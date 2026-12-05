@@ -16,8 +16,8 @@
 //! overlay slots declare `Raw` because the same words stage arguments first.
 
 use ds_vm::{
-    Const, ConstFuncRef, FiberId, FrameAnswer, FunctionDef, ModuleRegistry, ModuleVersion, Trap,
-    Value, Vm,
+    Const, ConstFuncRef, FiberId, FrameAnswer, FunctionDef, MissedRange, ModuleRegistry,
+    ModuleVersion, Trap, Value, Vm,
     abi::{
         ConstIdx, FrameLayout, Inst, RcOp, SlideError, SlotType,
         SlotType::{Bool, I64, Raw, Ref, Tag},
@@ -25,10 +25,11 @@ use ds_vm::{
     },
     assemble,
     native::{
-        BUILTIN_CHAR_AT, BUILTIN_CONCAT, BUILTIN_JOIN, BUILTIN_LEN, BUILTIN_LIST_NEW,
-        BUILTIN_LIST_PUSH, BUILTIN_PARSE_INT, BUILTIN_SPLIT, BUILTIN_STR_CHAR, BUILTIN_STR_INT,
-        BUILTIN_SUBSTRING, BUILTIN_TO_LOWER, BUILTIN_TO_UPPER, BUILTIN_TRIM, PLATFORM_NONE,
-        PLATFORM_PARSE_ERR,
+        BUILTIN_CHAR_AT, BUILTIN_CHAR_UTF8_LEN, BUILTIN_CONCAT, BUILTIN_JOIN, BUILTIN_LEN,
+        BUILTIN_LIST_NEW, BUILTIN_LIST_PUSH, BUILTIN_PARSE_INT, BUILTIN_SPLIT,
+        BUILTIN_STR_BYTE_LEN, BUILTIN_STR_CHAR, BUILTIN_STR_CHAR_STEP, BUILTIN_STR_ENDS_WITH,
+        BUILTIN_STR_INT, BUILTIN_STR_STARTS_WITH, BUILTIN_SUBSTRING, BUILTIN_TO_LOWER,
+        BUILTIN_TO_UPPER, BUILTIN_TRIM, PLATFORM_NONE, PLATFORM_PARSE_ERR,
     },
     platform::{OP_PRINTLN, Platform, STD_NAME},
     value::RefId,
@@ -56,21 +57,26 @@ fn platform(index: u32) -> Const {
 /// pure natives address the builtin core; println is the platform's.
 fn pool() -> Vec<Const> {
     vec![
-        Const::I64(0),              // k0: substring/char_at base index
-        Const::I64(3),              // k1: substring width
-        builtin(BUILTIN_TO_UPPER),  // k2
-        builtin(BUILTIN_SUBSTRING), // k3
-        builtin(BUILTIN_CHAR_AT),   // k4
-        builtin(BUILTIN_TRIM),      // k5
-        builtin(BUILTIN_LEN),       // k6
-        builtin(BUILTIN_STR_INT),   // k7
-        platform(OP_PRINTLN),       // k8
-        builtin(BUILTIN_CONCAT),    // k9
-        builtin(BUILTIN_TO_LOWER),  // k10
-        builtin(BUILTIN_SPLIT),     // k11
-        builtin(BUILTIN_PARSE_INT), // k12
-        builtin(BUILTIN_STR_CHAR),  // k13
-        Const::I64(1),              // k14: the char member's tag constant
+        Const::I64(0),                    // k0: substring/char_at base index
+        Const::I64(3),                    // k1: substring width
+        builtin(BUILTIN_TO_UPPER),        // k2
+        builtin(BUILTIN_SUBSTRING),       // k3
+        builtin(BUILTIN_CHAR_AT),         // k4
+        builtin(BUILTIN_TRIM),            // k5
+        builtin(BUILTIN_LEN),             // k6
+        builtin(BUILTIN_STR_INT),         // k7
+        platform(OP_PRINTLN),             // k8
+        builtin(BUILTIN_CONCAT),          // k9
+        builtin(BUILTIN_TO_LOWER),        // k10
+        builtin(BUILTIN_SPLIT),           // k11
+        builtin(BUILTIN_PARSE_INT),       // k12
+        builtin(BUILTIN_STR_CHAR),        // k13
+        Const::I64(1),                    // k14: the char member's tag constant
+        builtin(BUILTIN_STR_STARTS_WITH), // k15
+        builtin(BUILTIN_STR_ENDS_WITH),   // k16
+        builtin(BUILTIN_STR_BYTE_LEN),    // k17
+        builtin(BUILTIN_CHAR_UTF8_LEN),   // k18
+        builtin(BUILTIN_STR_CHAR_STEP),   // k19
     ]
 }
 
@@ -105,6 +111,11 @@ fn st_registry() -> ModuleRegistry {
         parts(),
         pick(),
         report(),
+        prefix(),
+        suffix(),
+        bytes(),
+        width(),
+        step(),
     ])
 }
 
@@ -367,6 +378,77 @@ fn report() -> FunctionDef {
             nargs: 1,
         },
         Uop::Halt { slot: 2 },
+    ])
+}
+
+/// `(s, prefix: string) -> bool`: `starts_with`.
+fn prefix() -> FunctionDef {
+    def("prefix", &[Ref, Ref, Bool, Raw, Raw], 2, 2, &[
+        Uop::Funcf { frame_slots: 5 },
+        Uop::Mov { dst: 3, src: 0 },
+        Uop::Mov { dst: 4, src: 1 },
+        Uop::Call {
+            callee: k(15),
+            nargs: 2,
+        },
+        Uop::Ret { src: 3 },
+    ])
+}
+
+/// `(s, suffix: string) -> bool`: `ends_with`.
+fn suffix() -> FunctionDef {
+    def("suffix", &[Ref, Ref, Bool, Raw, Raw], 2, 2, &[
+        Uop::Funcf { frame_slots: 5 },
+        Uop::Mov { dst: 3, src: 0 },
+        Uop::Mov { dst: 4, src: 1 },
+        Uop::Call {
+            callee: k(16),
+            nargs: 2,
+        },
+        Uop::Ret { src: 3 },
+    ])
+}
+
+/// `(s: string) -> int`: the stored byte length.
+fn bytes() -> FunctionDef {
+    def("bytes", &[Ref, I64, Raw], 1, 1, &[
+        Uop::Funcf { frame_slots: 3 },
+        Uop::Mov { dst: 2, src: 0 },
+        Uop::Call {
+            callee: k(17),
+            nargs: 1,
+        },
+        Uop::Ret { src: 2 },
+    ])
+}
+
+/// `(c: char) -> int`: the scalar's UTF-8 width.
+fn width() -> FunctionDef {
+    def("width", &[I64, I64, Raw], 1, 1, &[
+        Uop::Funcf { frame_slots: 3 },
+        Uop::Mov { dst: 2, src: 0 },
+        Uop::Call {
+            callee: k(18),
+            nargs: 1,
+        },
+        Uop::Ret { src: 2 },
+    ])
+}
+
+/// `(s: string, offset: int) -> (char, int)`: one walk step, the
+/// tag-less two-word answer moved out.
+fn step() -> FunctionDef {
+    def("step", &[Ref, I64, I64, I64, Raw, Raw], 2, 2, &[
+        Uop::Funcf { frame_slots: 6 },
+        Uop::Mov { dst: 4, src: 0 },
+        Uop::Mov { dst: 5, src: 1 },
+        Uop::Call {
+            callee: k(19),
+            nargs: 2,
+        },
+        Uop::Mov { dst: 2, src: 4 },
+        Uop::Mov { dst: 3, src: 5 },
+        Uop::RetSpan { src: 2, n: 2 },
     ])
 }
 
@@ -843,6 +925,133 @@ fn kstr_pool_consts_share_one_object_and_the_cache_claim_releases() {
 /// `join`'s fixture pool: the string family's producer and renderer plus
 /// the empty-list constructor, the plain comma separator, and one
 /// non-string element word.
+/// The byte-prefix facts answer over CJK and the empty operand, both
+/// borrowed so neither side copies out.
+#[test]
+fn starts_with_and_ends_with_answer_the_byte_facts() {
+    let mut vm = Vm::new(st_registry());
+    let text = string(&mut vm, "héllo世");
+    let empty = string(&mut vm, "");
+    let cjk = string(&mut vm, "世");
+    assert_eq!(
+        vm.run("st", "prefix", &[text, cjk]),
+        Ok(FrameAnswer::one(Value::Bool(false))),
+        "the CJK scalar sits inside, not at the front"
+    );
+    assert_eq!(
+        vm.run("st", "suffix", &[text, cjk]),
+        Ok(FrameAnswer::one(Value::Bool(true)))
+    );
+    assert_eq!(
+        vm.run("st", "prefix", &[text, empty]),
+        Ok(FrameAnswer::one(Value::Bool(true))),
+        "the empty prefix occurs at every front"
+    );
+    assert_eq!(
+        vm.run("st", "suffix", &[empty, empty]),
+        Ok(FrameAnswer::one(Value::Bool(true)))
+    );
+    assert_eq!(
+        vm.run("st", "prefix", &[empty, cjk]),
+        Ok(FrameAnswer::one(Value::Bool(false)))
+    );
+}
+
+/// The byte length is the stored length; the char widths are 1..4 and
+/// sum to it for valid text.
+#[test]
+fn byte_len_and_char_utf8_len_answer_the_byte_tier() {
+    let mut vm = Vm::new(st_registry());
+    let text = string(&mut vm, "aé世😀");
+    assert_eq!(
+        vm.run("st", "bytes", &[text]),
+        Ok(FrameAnswer::one(Value::I64(10)))
+    );
+    for (code, expected) in [(0x61, 1), (0xe9, 2), (0x4e16, 3), (0x1f600, 4)] {
+        assert_eq!(
+            vm.run("st", "width", &[Value::I64(code)]),
+            Ok(FrameAnswer::one(Value::I64(expected))),
+            "the scalar's encoded width"
+        );
+    }
+}
+
+/// The walk step reads the stored UTF-8 bytes directly: each call names
+/// the scalar at the offset and the offset just past its encoding.
+#[test]
+fn char_step_walks_the_stored_bytes_in_order() {
+    let mut vm = Vm::new(st_registry());
+    let text = string(&mut vm, "aé世😀");
+    let expected = [('a', 1), ('é', 3), ('世', 6), ('😀', 10)];
+    let mut offset = 0;
+    for (ch, next) in expected {
+        let result = vm
+            .run("st", "step", &[text, Value::I64(offset)])
+            .expect("the step runs");
+        assert_eq!(
+            result.as_slice(),
+            &[Value::I64(i64::from(u32::from(ch))), Value::I64(next)],
+            "the scalar at {offset} and the next boundary"
+        );
+        offset = next;
+    }
+}
+
+/// The walk step's loop freezes the byte length at entry and advances
+/// on char boundaries, so only a hand-assembled frame stages an offset
+/// past the text or inside a multi-byte code point; each refusal names
+/// the range the offset missed.
+#[test]
+fn char_step_refuses_offsets_outside_a_char_boundary() {
+    let mut vm = Vm::new(st_registry());
+    let text = string(&mut vm, "aé世😀");
+    assert_eq!(
+        vm.run("st", "step", &[text, Value::I64(10)]),
+        Err(Trap::OutOfRange {
+            slot: 1,
+            given: 10,
+            range: MissedRange::TextBytes { len: 10 },
+        }),
+        "offset 10 sits at the ten-byte text's end"
+    );
+    assert_eq!(
+        vm.run("st", "step", &[text, Value::I64(-1)]),
+        Err(Trap::OutOfRange {
+            slot: 1,
+            given: -1,
+            range: MissedRange::TextBytes { len: 10 },
+        }),
+        "a negative offset names no byte"
+    );
+    assert_eq!(
+        vm.run("st", "step", &[text, Value::I64(2)]),
+        Err(Trap::OutOfRange {
+            slot: 1,
+            given: 2,
+            range: MissedRange::InsideCodePoint,
+        }),
+        "offset 2 sits inside é's two bytes"
+    );
+}
+
+/// A char word outside the Unicode scalar range names that range at its
+/// own slot; the scalar range is the char word's whole contract.
+#[test]
+fn char_word_readers_refuse_a_code_point_outside_the_scalar_range() {
+    let mut vm = Vm::new(st_registry());
+    for code in [0x0011_0000, -1] {
+        assert_eq!(
+            vm.run("st", "width", &[Value::I64(code)]),
+            Err(Trap::OutOfRange {
+                slot: 0,
+                given: code,
+                range: MissedRange::CodePoint,
+            }),
+            "{code} spells no char"
+        );
+    }
+}
+
 fn jn_pool() -> Vec<Const> {
     vec![
         builtin(BUILTIN_SPLIT),     // k0

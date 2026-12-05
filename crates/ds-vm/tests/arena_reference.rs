@@ -15,7 +15,7 @@ use ds_vm::{
 fn a_mint_reads_back_and_the_deref_moves_no_count() {
     let mut objects = Objects::new(FIBER_ROOT);
     let text = objects.intern("payload");
-    let arena = objects.alloc_arena();
+    let arena = objects.alloc_arena().expect("the arena allocates");
     let handle = objects
         .arena_insert(arena, &[Value::Ref(RefId::new(FIBER_ROOT, text))])
         .expect("the element stores");
@@ -27,7 +27,7 @@ fn a_mint_reads_back_and_the_deref_moves_no_count() {
         (arena, 0, 0)
     );
     // the mint names the arena object: a second arena mints its own identity
-    let second = objects.alloc_arena();
+    let second = objects.alloc_arena().expect("the arena allocates");
     let second_handle = objects
         .arena_insert(second, &[Value::I64(0)])
         .expect("the scalar element stores");
@@ -59,7 +59,7 @@ fn a_mint_reads_back_and_the_deref_moves_no_count() {
 #[test]
 fn a_removal_retires_the_reference_and_names_the_new_generation() {
     let mut objects = Objects::new(FIBER_ROOT);
-    let arena = objects.alloc_arena();
+    let arena = objects.alloc_arena().expect("the arena allocates");
     let handle = objects
         .arena_insert(arena, &[Value::I64(11)])
         .expect("the element stores");
@@ -107,7 +107,7 @@ fn a_removal_retires_the_reference_and_names_the_new_generation() {
 #[test]
 fn the_arenas_death_answers_unknown_object() {
     let mut objects = Objects::new(FIBER_ROOT);
-    let arena = objects.alloc_arena();
+    let arena = objects.alloc_arena().expect("the arena allocates");
     let handle = objects
         .arena_insert(arena, &[Value::I64(1)])
         .expect("the element stores");
@@ -124,7 +124,7 @@ fn the_arenas_death_answers_unknown_object() {
 #[test]
 fn a_freed_and_reused_arena_id_answers_reused() {
     let mut objects = Objects::new(FIBER_ROOT);
-    let arena = objects.alloc_arena();
+    let arena = objects.alloc_arena().expect("the arena allocates");
     let handle = objects
         .arena_insert(arena, &[Value::I64(1)])
         .expect("the element stores");
@@ -132,7 +132,7 @@ fn a_freed_and_reused_arena_id_answers_reused() {
         .arena_ref(arena, handle)
         .expect("the live handle mints");
     objects.dec(arena).expect("the arena's only share dies");
-    let reused = objects.alloc_arena();
+    let reused = objects.alloc_arena().expect("the arena allocates");
     assert_eq!(reused, arena, "the freed id comes back first");
     let fresh_handle = objects
         .arena_insert(reused, &[Value::I64(2)])
@@ -164,7 +164,7 @@ fn a_freed_and_reused_arena_id_answers_reused() {
 #[test]
 fn the_one_word_element_policy_stands() {
     let mut objects = Objects::new(FIBER_ROOT);
-    let arena = objects.alloc_arena();
+    let arena = objects.alloc_arena().expect("the arena allocates");
     let text = objects.intern("payload");
     let scalar = objects
         .arena_insert(arena, &[Value::I64(5)])

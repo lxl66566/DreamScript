@@ -357,13 +357,15 @@ pub(super) fn overlay_tag(
 /// at the copy-out, which runs after the foreign frame returned, so the
 /// callee's allocation never crosses into the heap and the answer is
 /// nobody else's), and the wide envelope's two field words riding the
-/// call's whole result span. A blocking
+/// call's whole result span. An export whose recorded loader resolution
+/// is missing refuses here, before any staged word is read. A blocking
 /// call pins the calling fiber for its whole duration — no preemption
 /// point exists inside the C call — and a foreign abort kills the process
 /// (panic=abort, the VM never unwinding through a foreign frame).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn invoke_bound(
     heaps: &mut Heaps<'_>,
+    artifact: &str,
     module: &crate::bound::BoundModule,
     index: u32,
     ret: BoundRet,
@@ -374,6 +376,21 @@ pub(super) fn invoke_bound(
 ) -> Result<NativeResult, Trap> {
     let body_len = caller.body_len();
     check_bound_call_site(caller, staged, usize::from(ret.answer_words()))?;
+    let symbol = match module.resolution(index) {
+        Some(crate::bound::BoundSymbol::Resolved(symbol)) => symbol,
+        Some(crate::bound::BoundSymbol::Missing) => {
+            return Err(Trap::MissingBoundSymbol {
+                artifact: artifact.to_owned(),
+                symbol: module.name(index).to_owned(),
+            });
+        },
+        None => {
+            return Err(Trap::BoundMarshaling {
+                symbol: module.name(index).to_owned(),
+                reason: "an export index past the artifact's enumeration",
+            });
+        },
+    };
     let start = caller.arg_area().start;
     let mut staged_words = StagedWords::new();
     let args = staged_words.stage(staged, |i| {
@@ -442,10 +459,6 @@ pub(super) fn invoke_bound(
         params.push(param);
         marshaled[at] = arg;
     }
-    let symbol = module.symbol(index).ok_or_else(|| Trap::BoundMarshaling {
-        symbol: module.name(index).to_owned(),
-        reason: "an export index past the artifact's enumeration",
-    })?;
     let sig = ds_ffi::Sig {
         params,
         ret: crate::bound::marshal_ret(ret),

@@ -428,7 +428,7 @@ impl Objects {
     /// outside the set still panics: the shadow counts guarantee every
     /// freed object's external edges are gone, so a miss is a balance
     /// bug like any other.
-    fn free_collected(&mut self, garbage: &[u32], skip: &std::collections::HashSet<u32>) {
+    fn free_collected(&mut self, garbage: &[u32], skip: &CollectedSet) {
         let mut dying = std::mem::take(&mut self.scratch.dying);
         let mut zeros = std::mem::take(&mut self.scratch.zeros);
         let mut spill = std::mem::take(&mut self.scratch.words);
@@ -458,7 +458,7 @@ impl Objects {
         dying: &mut Vec<(u32, NonNull<RcHeader>)>,
         zeros: &mut Vec<(u32, NonNull<RcHeader>)>,
         spill: &mut Vec<Value>,
-        collected: Option<&std::collections::HashSet<u32>>,
+        collected: Option<&CollectedSet>,
     ) {
         while let Some((id, header)) = dying.pop() {
             // an interned entry pointing here must not outlive the object:
@@ -675,7 +675,7 @@ impl Objects {
                     self.pending.push_back(ForeignOp::Dec(child));
                     continue;
                 }
-                if collected.is_some_and(|skip| skip.contains(&child.id())) {
+                if collected.is_some_and(|skip| skip.holds(child.id())) {
                     // the target dies whole in this same pass: its own
                     // seed frees it, the count it holds is internal edge
                     // noise, and the slot may already be threaded
@@ -718,95 +718,134 @@ impl Objects {
     /// frees whole with the cascade skipping internal decs, and a
     /// survivor only clears its mark, free to re-buffer on a later dec.
     fn collect_cycles_pass(&mut self) {
-        let roots = std::mem::take(&mut self.candidates);
+        let mut roots = std::mem::take(&mut self.candidates);
         let mut scan = std::mem::take(&mut self.cycle.scan);
-        let mut sim = std::mem::take(&mut self.cycle.sim);
+        let mut flags = std::mem::take(&mut self.cycle.alive_flags);
+        let mut work = std::mem::take(&mut self.cycle.work);
+        let mut kids = std::mem::take(&mut self.cycle.kids);
         // the closed set: still-live marked roots, then their local
         // children read-only. A stale root — freed or reused since its
-        // registration — carries no mark and drops out here.
-        let mut work: Vec<u32> = Vec::new();
-        for root in roots {
+        // registration — carries no mark and drops out here. The header
+        // mark doubles as the in-scan flag below: a root's mark clears as
+        // it enters the scan stack, and every scanned member sets its own,
+        // so a member pushed by several parents scans once and the
+        // registration dedup stays silent (nothing registers inside a
+        // pass).
+        for &root in &roots {
             if let Ok(header) = self.header_of(root)
                 && self.heap.is_candidate(header)
             {
+                self.heap.clear_candidate(header);
                 work.push(root);
             }
         }
         while let Some(id) = work.pop() {
-            if sim.contains_key(&id) {
-                continue;
-            }
             let Ok(header) = self.header_of(id) else {
                 continue;
             };
-            sim.insert(id, self.heap.rc_count(header));
-            scan.push(id);
-            let mut kids = Vec::new();
+            if self.heap.is_candidate(header) {
+                continue;
+            }
+            self.heap.set_candidate(header);
+            scan.push((id, self.heap.rc_count(header)));
+            kids.clear();
             owned_ref_words(self.heap.payload::<Object>(header), self.owner, &mut kids);
             work.extend(kids.iter().map(|word| word.id()));
         }
+        // the pairs sort: every id lookup below is a binary search over
+        // the sorted scan, the shadow counts riding beside their ids
+        scan.sort_unstable_by_key(|&(key, _)| key);
         // one shadow subtraction per internal edge
-        for &id in &scan {
+        for at in 0..scan.len() {
+            let (id, _) = scan[at];
             let header = self
                 .header_of(id)
                 .expect("a scanned object stays live within the pass");
-            let mut kids = Vec::new();
+            kids.clear();
             owned_ref_words(self.heap.payload::<Object>(header), self.owner, &mut kids);
-            for word in kids {
-                if let Some(shadow) = sim.get_mut(&word.id()) {
-                    *shadow -= 1;
+            for word in &kids {
+                if let Ok(hit) = scan.binary_search_by_key(&word.id(), |&(key, _)| key) {
+                    scan[hit].1 -= 1;
                 }
             }
         }
         // the alive closure: a surviving shadow passes through to
         // everything it reaches
-        let mut alive = std::collections::HashSet::new();
         let mut wave = std::mem::take(&mut self.cycle.alive);
-        wave.extend(scan.iter().copied().filter(|id| sim[id] > 0));
+        flags.clear();
+        flags.resize(scan.len(), false);
+        for &(id, shadow) in &scan {
+            if shadow > 0 {
+                wave.push(id);
+            }
+        }
         while let Some(id) = wave.pop() {
-            if !alive.insert(id) {
+            let Ok(at) = scan.binary_search_by_key(&id, |&(key, _)| key) else {
+                continue;
+            };
+            if flags[at] {
                 continue;
             }
+            flags[at] = true;
             let Ok(header) = self.header_of(id) else {
                 continue;
             };
-            let mut kids = Vec::new();
+            kids.clear();
             owned_ref_words(self.heap.payload::<Object>(header), self.owner, &mut kids);
-            for word in kids {
-                if sim.contains_key(&word.id()) && !alive.contains(&word.id()) {
+            for word in &kids {
+                if let Ok(hit) = scan.binary_search_by_key(&word.id(), |&(key, _)| key)
+                    && !flags[hit]
+                {
                     wave.push(word.id());
                 }
             }
         }
-        let garbage: Vec<u32> = scan
-            .iter()
-            .copied()
-            .filter(|id| !alive.contains(id))
-            .collect();
+        // the scan stack drained with the closed set, so its buffer
+        // carries the garbage set out (ascending by id: the scan pairs
+        // sorted)
+        for (at, &(id, _)) in scan.iter().enumerate() {
+            if !flags[at] {
+                work.push(id);
+            }
+        }
+        let garbage: &[u32] = &work;
         if garbage.is_empty() {
             // survivors: clear the marks, the next nonzero dec re-buffers
-            for &id in &scan {
+            for &(id, _) in &scan {
                 if let Ok(header) = self.header_of(id) {
                     self.heap.clear_candidate(header);
                 }
             }
         } else {
-            let skip: std::collections::HashSet<u32> = garbage.iter().copied().collect();
-            for &id in &scan {
-                if !skip.contains(&id)
+            // survivors clear their mark; a garbage member dies with its
+            // block, whose next allocation resets the header flags
+            for (at, &(id, _)) in scan.iter().enumerate() {
+                if !flags[at]
                     && let Ok(header) = self.header_of(id)
                 {
                     self.heap.clear_candidate(header);
                 }
             }
-            self.free_collected(&garbage, &skip);
+            self.free_collected(garbage, &CollectedSet::new(&scan, &flags));
         }
+        // every buffer returns cleared with its capacity retained — no
+        // stale id may survive into the next pass. The candidate buffer
+        // returns empty too: nothing registers inside the pass (the
+        // cascade's collected guard silences the candidate hint, and no
+        // dec funnel runs here).
+        debug_assert_eq!(self.candidates, [] as [u32; 0]);
         scan.clear();
-        sim.clear();
+        flags.clear();
+        work.clear();
+        kids.clear();
         wave.clear();
+        roots.clear();
         self.cycle.scan = scan;
-        self.cycle.sim = sim;
+        self.cycle.alive_flags = flags;
         self.cycle.alive = wave;
+        self.cycle.work = work;
+        self.cycle.kids = kids;
+        self.candidates = roots;
     }
 
     /// Registers `obj` a cycle candidate after a dec left its count above

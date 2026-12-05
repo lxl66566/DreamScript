@@ -20,14 +20,24 @@
 //! worker-local nurseries for a nested combinator). What is refused:
 //! the world surface never reaches a worker (the snapshot strips the
 //! platform tables, so a world call refuses with the standard
-//! unresolved-callee trap — the pool's purity contract), and a child
-//! whose entry frame holds a `Ref` word naming another slot (a heap
-//! that did not move with the cargo) never pools — the host drive takes
-//! the sequential interlock for it, byte-identical by construction.
+//! unresolved-callee trap — the pool's purity contract).
+//!
+//! The entry staging box: a fresh child's foreign `Ref` entry words name
+//! stores that did not move with the cargo, so the fork boundary copies
+//! each into the child's own store (one minted object per distinct word,
+//! the child's segment word rewritten to the copy) before the cargo
+//! moves — the copy is share by the copy-before-write value semantics,
+//! and the shapes a copy cannot answer soundly (a chan, a shared cell, a
+//! hook-fact-carrying payload, an arena payload, a cycle or a walk past
+//! the depth budget) keep the sequential interlock, byte-identical by
+//! construction. The checker's confinement refusal holds the
+//! fiber-confined words (a checked reference, a shared cell — scalar
+//! pairs the copy walk cannot see) out of every source-spelled entry
+//! before the gate ever reads them.
 
 use std::{
     cell::RefCell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -37,11 +47,12 @@ use std::{
 
 use crate::{
     claims::ClaimTable,
-    fiber::{Fiber, FiberId, FiberState},
+    fiber::{Fiber, FiberId, FiberState, Segment},
     module::CodeSnapshot,
     nursery::{ChildOutcome, Nursery, NurseryId},
+    object::{Objects, PayloadSnapshot, span_holds_ref},
     reactor::Reactor,
-    value::{Value, Word},
+    value::{RefId, Value, Word},
     vm::{DriveOutcome, Vm},
 };
 
@@ -100,8 +111,8 @@ pub(crate) struct ForkReturn {
     pub(crate) worker_thread: std::thread::ThreadId,
 }
 
-/// Whether a fresh fork child may pool: its entry frame's whole segment
-/// must hold words the worker can route — the scalars, plus a `Ref`
+/// Whether a fresh child's entry routes worker-side as it stands: its
+/// whole segment must hold words the worker can route — the scalars, plus a `Ref`
 /// word naming the child's own store, never an arena word (one cannot
 /// exist at spawn). The store rides the cargo, so an own-store word's
 /// routing lands worker-side; a word naming another slot routes to a
@@ -118,6 +129,9 @@ pub(crate) struct ForkReturn {
 /// the sendability gate; the walk refuses an unresolvable id — the
 /// sequential drive takes that child and answers exactly what it
 /// always answered.
+/// The fork-join admission stages foreign entry words instead of
+/// refusing them (`stage_plan`); this strict walk stays the multithread
+/// executor's batch gate, whose ready children ride as they stand.
 pub(crate) fn poolable(fiber: &Fiber, self_id: FiberId) -> bool {
     let mut pending: Vec<u32> = Vec::new();
     let mut seen: HashSet<u32> = HashSet::new();
@@ -150,6 +164,230 @@ pub(crate) fn poolable(fiber: &Fiber, self_id: FiberId) -> bool {
         }
     }
     true
+}
+
+/// The nesting budget of the staging walk: the graph depth a staged entry
+/// may carry. A deeper nesting, or a cycle (which never bottoms out), keeps
+/// the sequential drive — the walk stays on the host stack, bounded.
+const STAGE_DEPTH: usize = 64;
+
+/// One fresh child's admission decision at the fork boundary.
+pub(crate) enum StagePlan {
+    /// Every segment word routes worker-side already (the scalars, plus a
+    /// `Ref` word naming the child's own store): the cargo moves as is.
+    Route,
+    /// Some segment words name foreign stores: the (segment position,
+    /// foreign word) pairs the staging box copies, one minted object per
+    /// distinct foreign word, the child's words rewritten to the copies.
+    Stage(Vec<(usize, RefId)>),
+}
+
+/// Plans one fresh child's admission at the fork boundary: the whole
+/// entry segment must route worker-side after staging — the scalars as
+/// they stand, every foreign `Ref` word copied into the child's own store
+/// by the staging box (the copy the cargo moves), every arena word and
+/// every unresolvable id refused. The copy walk refuses what a copy
+/// cannot answer soundly: the identity-bearing kinds (a chan, a shared
+/// cell, an arena payload), the hook-fact-carrying payloads (one
+/// element's death firing twice), cycles, and depth past the budget.
+/// `None` keeps the sequential drive for the child.
+pub(crate) fn stage_plan(pool: &[Fiber], child: FiberId) -> Option<StagePlan> {
+    let fiber = &pool[child.index()];
+    let mut foreign: Vec<(usize, RefId)> = Vec::new();
+    let mut own_pending: Vec<u32> = Vec::new();
+    let mut own_seen: HashSet<u32> = HashSet::new();
+    for at in 0..fiber.segment.len() {
+        match fiber.segment.get(at) {
+            Some(Word::Slot(Value::Ref(word))) if word.fiber() != child => {
+                foreign.push((at, *word));
+            },
+            Some(Word::Slot(Value::Ref(word))) => own_pending.push(word.id()),
+            Some(Word::Slot(Value::Arena(_))) => return None,
+            _ => {},
+        }
+    }
+    while let Some(id) = own_pending.pop() {
+        if !own_seen.insert(id) {
+            continue;
+        }
+        let words = fiber.objects.payload_ref_words(id)?;
+        for word in words {
+            match word {
+                Value::Ref(word) if word.fiber() != child => return None,
+                Value::Ref(word) => own_pending.push(word.id()),
+                _ => {},
+            }
+        }
+    }
+    if foreign.is_empty() {
+        return Some(StagePlan::Route);
+    }
+    let mut seen: HashSet<RefId> = HashSet::new();
+    for &(_, word) in &foreign {
+        let mut path: Vec<RefId> = Vec::new();
+        plan_foreign(pool, word, &mut seen, &mut path, 0)?;
+    }
+    Some(StagePlan::Stage(foreign))
+}
+
+/// The plan walk over one foreign word's transitive payload: every
+/// reachable object must snapshot into a stageable shape. `seen` holds the
+/// fully walked words (a shared subtree copies once), `path` the walk's
+/// own descent (a revisit on it is a cycle — the sequential drive keeps
+/// it, the copy's termination never resting on the shape's own discipline).
+fn plan_foreign(
+    pool: &[Fiber],
+    word: RefId,
+    seen: &mut HashSet<RefId>,
+    path: &mut Vec<RefId>,
+    depth: usize,
+) -> Option<()> {
+    if depth > STAGE_DEPTH || seen.contains(&word) {
+        return if depth > STAGE_DEPTH { None } else { Some(()) };
+    }
+    if path.contains(&word) {
+        return None;
+    }
+    let store = &pool[word.fiber().index()].objects;
+    let snap = store.payload_snapshot(word.id()).ok()??;
+    path.push(word);
+    for inner in snapshot_words(&snap) {
+        match *inner {
+            Value::Arena(_) => {
+                path.pop();
+                return None;
+            },
+            Value::Ref(inner) => {
+                plan_foreign(pool, inner, seen, path, depth + 1)?;
+            },
+            _ => {},
+        }
+    }
+    path.pop();
+    seen.insert(word);
+    Some(())
+}
+
+/// The `Ref` words one snapshot's payload carries (the walk's edges).
+fn snapshot_words(snap: &PayloadSnapshot) -> Vec<&Value> {
+    use crate::object::PayloadSnapshot;
+    match snap {
+        PayloadSnapshot::Str(_) | PayloadSnapshot::Bytes(_) => Vec::new(),
+        PayloadSnapshot::List { elems, .. } => elems.iter().collect(),
+        PayloadSnapshot::Map { keys, values, .. } => keys.iter().chain(values.iter()).collect(),
+        PayloadSnapshot::Cell { words } => words.iter().collect(),
+        PayloadSnapshot::Closure { captures, .. } => captures.iter().collect(),
+    }
+}
+
+/// Applies one child's staged admission to its extracted fiber: mints the
+/// copies into the child's own store (the cargo moves them), rewrites each
+/// staged segment word to its copy's word, and answers the (foreign word,
+/// copy word) pairs the boundary must settle — the child's acquired share
+/// of each foreign object releases (one claim row and one count per
+/// occurrence), the copies' birth counts becoming the child's own edges.
+/// The plan walk already refused every unstageable shape, so the copy walk
+/// here cannot refuse.
+pub(crate) fn stage_apply(
+    segment: &mut Segment,
+    objects: &mut Objects,
+    child: FiberId,
+    pool: &[Fiber],
+    plan: StagePlan,
+) -> Vec<(RefId, RefId)> {
+    let StagePlan::Stage(foreign) = plan else {
+        return Vec::new();
+    };
+    let mut memo: HashMap<RefId, u32> = HashMap::new();
+    let mut settled: Vec<(RefId, RefId)> = Vec::with_capacity(foreign.len());
+    for (at, word) in foreign {
+        let id = copy_word(objects, pool, word, child, &mut memo, 0)
+            .expect("the plan walk staged every shape");
+        let copy = RefId::new(child, id);
+        segment[at] = Word::Slot(Value::Ref(copy));
+        settled.push((word, copy));
+    }
+    settled
+}
+
+/// Mints the staging copy of one foreign word into the child's store,
+/// memoized per foreign word (a word staged twice shares one copy — its
+/// second occurrence's edge count acquired on the copy).
+fn copy_word(
+    objects: &mut Objects,
+    pool: &[Fiber],
+    word: RefId,
+    child: FiberId,
+    memo: &mut HashMap<RefId, u32>,
+    depth: usize,
+) -> Option<u32> {
+    if depth > STAGE_DEPTH {
+        return None;
+    }
+    if let Some(&id) = memo.get(&word) {
+        objects.inc(id).expect("the staged copy stays live");
+        return Some(id);
+    }
+    let store = &pool[word.fiber().index()].objects;
+    let snap = store
+        .payload_snapshot(word.id())
+        .expect("the plan walk staged every shape")?;
+    let id = match snap {
+        PayloadSnapshot::Str(_)
+        | PayloadSnapshot::Bytes(_)
+        | PayloadSnapshot::Cell { .. }
+        | PayloadSnapshot::Closure { .. } => objects.mint_snapshot(snap),
+        PayloadSnapshot::List { elems, stride } => {
+            let mut staged = Vec::with_capacity(elems.len());
+            for inner in elems {
+                staged.push(copy_inner(objects, pool, inner, child, memo, depth + 1));
+            }
+            let holds_ref = span_holds_ref(&staged);
+            objects.alloc_list_strided_holding(staged, stride, holds_ref)
+        },
+        PayloadSnapshot::Map {
+            keys,
+            values,
+            vstride,
+        } => {
+            let keys: Vec<Value> = keys
+                .into_iter()
+                .map(|key| copy_inner(objects, pool, key, child, memo, depth + 1))
+                .collect();
+            let values: Vec<Value> = values
+                .into_iter()
+                .map(|word| copy_inner(objects, pool, word, child, memo, depth + 1))
+                .collect();
+            objects.mint_snapshot(PayloadSnapshot::Map {
+                keys,
+                values,
+                vstride,
+            })
+        },
+    };
+    memo.insert(word, id);
+    Some(id)
+}
+
+/// One payload word of a copy under staging: a foreign word copies (its
+/// memoized mint), anything else rides as it stands (a fresh child's
+/// store holds nothing of its own to reach, so the scalar words carry).
+fn copy_inner(
+    objects: &mut Objects,
+    pool: &[Fiber],
+    word: Value,
+    child: FiberId,
+    memo: &mut HashMap<RefId, u32>,
+    depth: usize,
+) -> Value {
+    match word {
+        Value::Ref(inner) if inner.fiber() != child => {
+            let id = copy_word(objects, pool, inner, child, memo, depth)
+                .expect("the plan walk staged every shape");
+            Value::Ref(RefId::new(child, id))
+        },
+        other => other,
+    }
 }
 
 /// One cargo's stop bits: the pump raises, the worker's quanta cadence

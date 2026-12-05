@@ -1138,6 +1138,7 @@ fn a_runtime_evidence_dispatch_tail_transfers_from_the_frame_slot() {
     let chains = vec![ds_mod::EvidenceChain {
         func: 1, // `step`'s table index; its demand-less body closes the chain
         next: Vec::new(),
+        keyed: Vec::new(),
     }];
     reg.install(
         ModuleVersion::new("sent", vec![sentinel_def("drive"), sentinel_def("step")])
@@ -1214,10 +1215,12 @@ fn a_sentinel_dispatch_with_a_rider_eaten_gap_traps() {
         ds_mod::EvidenceChain {
             func: 1, // `pair`: four parameters, three tail chains
             next: vec![1, 1, 1],
+            keyed: Vec::new(),
         },
         ds_mod::EvidenceChain {
             func: 2, // `wide`: two parameters, no tails
             next: Vec::new(),
+            keyed: Vec::new(),
         },
     ];
     reg.install(

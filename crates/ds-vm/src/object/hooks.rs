@@ -194,13 +194,10 @@ impl ChanFire {
 /// A fire's held span loses the words a collector pass frees in the same
 /// breath: their counts die with the set, so the door must release only
 /// what survives.
-pub(crate) fn retain_surviving_held(
-    held: &mut Vec<Value>,
-    collected: Option<&std::collections::HashSet<u32>>,
-) {
+pub(crate) fn retain_surviving_held(held: &mut Vec<Value>, collected: Option<&CollectedSet>) {
     if let Some(skip) = collected {
         held.retain(|word| match word {
-            Value::Ref(id) => !skip.contains(&id.id()),
+            Value::Ref(id) => !skip.holds(id.id()),
             _ => true,
         });
     }
@@ -208,10 +205,7 @@ pub(crate) fn retain_surviving_held(
 
 /// The held span a staged fire owns: the span's `Ref` words, filtered from
 /// a collector pass's garbage members.
-pub(crate) fn held_ref_words(
-    words: &[Value],
-    collected: Option<&std::collections::HashSet<u32>>,
-) -> Vec<Value> {
+pub(crate) fn held_ref_words(words: &[Value], collected: Option<&CollectedSet>) -> Vec<Value> {
     let mut held: Vec<Value> = words
         .iter()
         .filter(|word| matches!(word, Value::Ref(_)))
@@ -231,7 +225,7 @@ pub(crate) fn stage_fire(
     fires: &mut Vec<ChanFire>,
     hook: ChanHook,
     words: Vec<Value>,
-    collected: Option<&std::collections::HashSet<u32>>,
+    collected: Option<&CollectedSet>,
 ) {
     let held = held_ref_words(&words, collected);
     fires.push(ChanFire {

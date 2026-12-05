@@ -82,6 +82,7 @@ mod map;
 mod rc;
 mod reads;
 mod scratch;
+mod stage;
 mod table;
 mod text;
 
@@ -100,7 +101,9 @@ use intern::*;
 use list::*;
 use map::*;
 pub use reads::*;
+pub(crate) use scratch::CollectedSet;
 use scratch::*;
+pub(crate) use stage::*;
 pub(crate) use table::*;
 
 impl Objects {
@@ -206,8 +209,9 @@ pub struct Objects {
     /// instead of walking the table.
     materialized: u64,
     /// The next arena identity mint this store hands out, monotone and
-    /// wrapping at 2^32: the object id space reuses ids, the mint does not
-    /// reuse its identity.
+    /// saturating: the object id space reuses ids, the mint never does —
+    /// the saturated word (every identity minted) refuses the next arena
+    /// allocation instead of wrapping into a live identity.
     arena_mint: u32,
     pending: VecDeque<ForeignOp>,
     scratch: DeathScratch,

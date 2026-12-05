@@ -90,7 +90,8 @@ impl Objects {
     ///
     /// # Errors
     ///
-    /// [`Trap::UnknownObject`] when the reference names no list object;
+    /// [`Trap::UnknownObject`] when the reference names no list object or
+    /// the staged span is empty;
     /// [`Trap::ElementStride`] when the staged span's width disagrees
     /// with the non-empty list's stride.
     pub fn push_list(&mut self, obj: u32, words: &[Value]) -> Result<(), Trap> {
@@ -351,7 +352,13 @@ impl Objects {
             return Err(Trap::UnknownObject { obj });
         }
         let (stride, len, at) = match self.payload_of(obj) {
-            Some(Object::List(data)) if data.elems.is_empty() => (0usize, 0usize, Some(0)),
+            // the empty list's window is `0..=0`, so a written index past
+            // it traps like any other out-of-range one
+            Some(Object::List(data)) if data.elems.is_empty() => (
+                0usize,
+                0usize,
+                usize::try_from(index).ok().filter(|&at| at == 0),
+            ),
             Some(Object::List(data)) => {
                 let len = data.elems.len() / data.stride;
                 (

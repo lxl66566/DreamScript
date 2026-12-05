@@ -103,15 +103,51 @@ impl SpanPool {
 }
 
 /// The cycle collector's working buffers, reused across passes so a
-/// steady-state scan allocates nothing: `scan` is the closed set S in
-/// insertion order, `sim` the shadow counts (its keys are S), `alive`
-/// the alive-closure worklist, and `garbage` the skip set a
-/// collector-driven cascade consults.
+/// steady-state scan allocates nothing: `scan` is the closed set S as
+/// (id, shadow) pairs in DFS discovery order, sorted ascending by id once
+/// the scan closes — the sort is the pass's only index, answering every
+/// id lookup below by binary search with no hash anywhere — `alive_flags`
+/// is the alive closure's membership riding scan's positions, `alive` the
+/// closure's worklist, `work` the scan's depth-first stack (its drained
+/// buffer carries the garbage set out, ascending by id), and `kids` the
+/// owned-words walk buffer, cleared per member of the three walks. Every
+/// buffer is cleared on a pass's way out with its capacity retained, so
+/// no stale id survives into the next pass.
 #[derive(Debug, Default)]
 pub(super) struct CycleScratch {
-    pub(super) scan: Vec<u32>,
-    pub(super) sim: HashMap<u32, u32>,
+    pub(super) scan: Vec<(u32, u32)>,
+    pub(super) alive_flags: Vec<bool>,
     pub(super) alive: Vec<u32>,
+    pub(super) work: Vec<u32>,
+    pub(super) kids: Vec<RefId>,
+}
+
+/// The pass's garbage set as one lookup: the sorted scan pairs beside the
+/// alive flags, so the cascade's staging asks "does this word name a
+/// member this pass frees" with a binary search over the pairs — no map,
+/// no per-word hash. Built only for the free phase, borrowing the pass's
+/// local buffers; both slices outlive it in the scratch restore.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CollectedSet<'a> {
+    scan: &'a [(u32, u32)],
+    alive: &'a [bool],
+}
+
+impl<'a> CollectedSet<'a> {
+    /// Assembles the lookup from the pass's sorted scan pairs and alive
+    /// flags.
+    pub(super) fn new(scan: &'a [(u32, u32)], alive: &'a [bool]) -> Self {
+        Self { scan, alive }
+    }
+
+    /// Whether `id` names a garbage member of the pass: a scan member
+    /// whose alive flag stayed clear.
+    pub(crate) fn holds(&self, id: u32) -> bool {
+        match self.scan.binary_search_by_key(&id, |&(key, _)| key) {
+            Ok(at) => !self.alive[at],
+            Err(_) => false,
+        }
+    }
 }
 
 /// Allocations between two collection passes, counted from the buffer's

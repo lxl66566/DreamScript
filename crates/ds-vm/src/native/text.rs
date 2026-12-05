@@ -284,16 +284,16 @@ pub(super) fn code_of_fn(
 }
 
 /// The char one staged integer spells: the code point validated against
-/// the scalar range, a hand-assembled frame's out-of-range word trapping
+/// the scalar range, a hand-assembled frame's word outside it trapping
 /// at its own slot.
 pub(super) fn char_word_at(code: i64, slot: u8) -> Result<char, Trap> {
     u32::try_from(code)
         .ok()
         .and_then(char::from_u32)
-        .ok_or(Trap::SlotTypeMismatch {
+        .ok_or(Trap::OutOfRange {
             slot,
-            expected: SlotType::I64,
-            actual: SlotType::I64,
+            given: code,
+            range: MissedRange::CodePoint,
         })
 }
 
@@ -329,10 +329,10 @@ pub(super) fn bytes_of_fn(
                 actual: word.slot_type(),
             });
         };
-        payload.push(u8::try_from(byte).map_err(|_| Trap::SlotTypeMismatch {
+        payload.push(u8::try_from(byte).map_err(|_| Trap::OutOfRange {
             slot: 0,
-            expected: SlotType::I64,
-            actual: SlotType::I64,
+            given: byte,
+            range: MissedRange::Byte,
         })?);
     }
     Ok(NativeResult::Word(
@@ -395,6 +395,101 @@ pub(super) fn contains_fn(
     let haystack = heaps.str_ref(ref_arg(args, 0)?)?;
     let needle = heaps.str_ref(ref_arg(args, 1)?)?;
     Ok(NativeResult::Word(Value::Bool(haystack.contains(needle))))
+}
+
+/// `starts_with(haystack, prefix: string) -> bool` — the byte-prefix
+/// fact: whether the text opens with the prefix, the empty prefix always.
+/// Both operands borrow shared, so neither side copies out.
+pub(super) fn starts_with_fn(
+    heaps: &mut Heaps,
+    _out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    let haystack = heaps.str_ref(ref_arg(args, 0)?)?;
+    let prefix = heaps.str_ref(ref_arg(args, 1)?)?;
+    Ok(NativeResult::Word(Value::Bool(
+        haystack.starts_with(prefix),
+    )))
+}
+
+/// `ends_with(haystack, suffix: string) -> bool` — the byte-suffix
+/// fact: whether the text closes with the suffix, the empty suffix always.
+/// Both operands borrow shared, so neither side copies out.
+pub(super) fn ends_with_fn(
+    heaps: &mut Heaps,
+    _out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    let haystack = heaps.str_ref(ref_arg(args, 0)?)?;
+    let suffix = heaps.str_ref(ref_arg(args, 1)?)?;
+    Ok(NativeResult::Word(Value::Bool(haystack.ends_with(suffix))))
+}
+
+/// `byte_len(s: string) -> int` — the stored byte count, read O(1) off
+/// the object's own length word (the char-count read's byte-tier twin).
+pub(super) fn byte_len_fn(
+    heaps: &mut Heaps,
+    _out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    let text = heaps.str_at(ref_arg(args, 0)?)?;
+    Ok(NativeResult::Word(Value::I64(
+        i64::try_from(text.len()).expect("string byte length fits i64"),
+    )))
+}
+
+/// `char_utf8_len(c: char) -> int` — the scalar's UTF-8 width in bytes,
+/// 1..4. A hand-assembled frame's out-of-range word traps at its slot.
+pub(super) fn char_utf8_len_fn(
+    _heaps: &mut Heaps,
+    _out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    let c = char_word_at(i64_arg(args, 0)?, 0)?;
+    Ok(NativeResult::Word(Value::I64(
+        i64::try_from(c.len_utf8()).expect("a UTF-8 width fits i64"),
+    )))
+}
+
+/// `str_char_step(s: string, offset: int) -> (char, int)` — the blessed
+/// for-walk's one step: the char starting at the byte offset and the
+/// offset just past its UTF-8 bytes. The loop froze the byte length at
+/// entry, so the offset stands inside the text and on a char boundary;
+/// a hand-assembled frame past either bound traps at its slot, the
+/// refusal naming which of the two the offset missed.
+pub(super) fn char_step_fn(
+    heaps: &mut Heaps,
+    _out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    let text = heaps.str_at(ref_arg(args, 0)?)?;
+    let offset = i64_arg(args, 1)?;
+    let start = usize::try_from(offset)
+        .ok()
+        .filter(|start| *start < text.len())
+        .ok_or(Trap::OutOfRange {
+            slot: 1,
+            given: offset,
+            range: MissedRange::TextBytes { len: text.len() },
+        })?;
+    if !text.is_char_boundary(start) {
+        return Err(Trap::OutOfRange {
+            slot: 1,
+            given: offset,
+            range: MissedRange::InsideCodePoint,
+        });
+    }
+    let c = text[start..]
+        .chars()
+        .next()
+        .expect("a char-boundary offset inside the text spells a char");
+    let next = start + c.len_utf8();
+    Ok(NativeResult::Total {
+        words: vec![
+            Value::I64(i64::from(u32::from(c))),
+            Value::I64(i64::try_from(next).expect("byte offset fits i64")),
+        ],
+    })
 }
 
 /// `index_of(haystack, needle: string) -> int | none` — the checked

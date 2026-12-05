@@ -320,7 +320,13 @@ impl Machine {
                 // table index (the CALLS seam resolves its target from it)
                 frame.vals[dst.index()] = Some(Value::Fn(*func));
             },
-            Ins::LoadStr { dst, pool } => {
+            // the claim is the writer's call choice; the reader's heap interns
+            // one object per content for either shape
+            Ins::LoadStr {
+                dst,
+                pool,
+                claim: _,
+            } => {
                 let ds_jit::PoolConst::Str(text) = &frame.func.pool[*pool as usize] else {
                     return Err(Trap::Type);
                 };

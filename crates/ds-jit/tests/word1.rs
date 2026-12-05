@@ -21,6 +21,20 @@ fn stencils() -> bool {
     word1::available()
 }
 
+/// The verified target ships the whole stencil table: a failed extraction
+/// or a shape disagreement fails that target's build, and the build emits
+/// one row per manifest row before `AVAILABLE` turns true, so a silently
+/// emptied table cannot pass this pin.
+#[test]
+fn only_the_verified_target_ships_the_stencil_table() {
+    let verified = cfg!(target_arch = "x86_64") && cfg!(target_os = "linux");
+    assert_eq!(
+        word1::available(),
+        verified,
+        "the table ships on exactly the target that extracts it"
+    );
+}
+
 fn leaf_record() -> Module {
     // a wrap-add loop summing 1..n: slots n i acc one t tmp, one argument
     let sum = Function::new(

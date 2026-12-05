@@ -345,3 +345,65 @@ fn an_unreachable_subgraph_frees_as_one_set() {
         "the list and its cycle freed as one set"
     );
 }
+
+/// The pressure-scale pass: 512 self-referential lists buffered at once,
+/// collected as one garbage set at the next forced scan — the pass's
+/// pause rides the buffered set's size, and the toy faces above hold it
+/// at one to three members, so this face pins the shape the cadence
+/// actually runs (a buffer approaching `MAX_CANDIDATES` pressure).
+#[test]
+fn a_512_member_cycle_set_collects_whole() {
+    let mut current = Objects::new(FIBER_ROOT);
+    for _ in 0..512 {
+        let cyc = current.alloc_list(vec![]);
+        let word = RefId::new(FIBER_ROOT, cyc);
+        current
+            .push_list(cyc, &[Value::Ref(word)])
+            .expect("the self edge stores");
+        current.dec(cyc).expect("the binding drops");
+    }
+    assert_eq!(
+        current.candidates_buffered(),
+        512,
+        "every binding drop buffered its list"
+    );
+    force_scan(&mut current);
+    assert!(
+        current.is_empty() && current.queued() == 0,
+        "the whole buffered set freed as one pass"
+    );
+}
+
+/// Two passes back to back: the second runs on the buffers the first
+/// grew and handed back, so no stale id from the first set may surface
+/// in the second's scan, alive closure, or garbage cascade.
+#[test]
+fn back_to_back_passes_keep_their_buffers_clean() {
+    let mut current = Objects::new(FIBER_ROOT);
+    let first = current.alloc_list(vec![]);
+    let word = RefId::new(FIBER_ROOT, first);
+    current
+        .push_list(first, &[Value::Ref(word)])
+        .expect("the self edge stores");
+    current.dec(first).expect("the first binding drops");
+    force_scan(&mut current);
+    assert!(current.is_empty(), "the first pass freed its set whole");
+    // the second episode buffers onto the retained capacity and points
+    // its cycle at an external survivor, so the alive closure, the
+    // garbage set, and the skip set all refill with fresh ids
+    let kept = current.alloc_str("kept".to_owned());
+    current.inc(kept).expect("the second cycle's edge acquire");
+    let second = current.alloc_list(vec![Value::Ref(RefId::new(FIBER_ROOT, kept))]);
+    let word = RefId::new(FIBER_ROOT, second);
+    current
+        .push_list(second, &[Value::Ref(word)])
+        .expect("the self edge stores");
+    current.dec(second).expect("the second binding drops");
+    force_scan(&mut current);
+    assert_eq!(current.len(), 1, "only the external value lives");
+    assert_eq!(
+        current.rc_at(kept),
+        Ok(1),
+        "the survivor keeps its own claim only"
+    );
+}

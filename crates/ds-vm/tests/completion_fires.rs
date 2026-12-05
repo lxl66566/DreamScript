@@ -14,15 +14,15 @@
 //! match.
 
 use ds_vm::{
-    Const, ConstFuncRef, FrameAnswer, FunctionDef, IoDrive, ModuleRegistry, ModuleVersion,
-    Platform, Value, Vm,
+    Const, ConstFuncRef, FiberState, FrameAnswer, FunctionDef, IoDrive, ModuleRegistry,
+    ModuleVersion, Platform, Value, Vm,
     abi::{
         ConstIdx, FrameLayout, Inst, SlotType,
         native::HOOK_STAMP,
         uop::{Uop, rc::RcOp},
     },
     assemble, native,
-    native::BUILTIN_BOX_NEW,
+    native::{BUILTIN_BOX_NEW, BUILTIN_FIBER_RESUME},
     platform::{OP_SLEEP, STD_NAME},
 };
 
@@ -188,16 +188,50 @@ fn mint_tail_def() -> FunctionDef {
     )
 }
 
-/// The fixture module: the minting fiber, the tail-parked twin, and the hook
-/// they stage by index (a bare spawn under no root nursery is detached, so the
-/// host owns its drive).
+/// `() -> int`: resume fiber 1 (the tail-parked minter) with 0 and answer
+/// its delivered word — the resumer stands parked at the resume call while
+/// the sentinel delivery completes the minter back into it.
+fn resume_main_def() -> FunctionDef {
+    def(
+        "resume_main",
+        &[SlotType::Raw, SlotType::Raw],
+        0,
+        2,
+        vec![
+            Const::I64(0),                 // k0 the resume payload
+            Const::I64(1),                 // k1 the minting fiber's id
+            builtin(BUILTIN_FIBER_RESUME), // k2
+        ],
+        &[
+            Uop::Funcf { frame_slots: 2 }.into(),
+            Uop::Kimm { dst: 0, kidx: k(1) }.into(),
+            Uop::Kimm { dst: 1, kidx: k(0) }.into(),
+            Uop::Call {
+                callee: k(2),
+                nargs: 2,
+            }
+            .into(),
+            Uop::Ret { src: 0 }.into(),
+        ],
+    )
+}
+
+/// The fixture module: the minting fiber, the tail-parked twin, the hook
+/// they stage by index, and the resumer driver that enters the twin through
+/// the debug control switch (a bare spawn under no root nursery is detached,
+/// so the host owns its drive).
 fn registry() -> ModuleRegistry {
     let mut reg = ModuleRegistry::new();
     reg.install_native(native::BUILTIN_MODULE, native::builtin_module());
     reg.install_platform(Platform::std());
     reg.install(
-        ModuleVersion::new("cf", vec![mint_box_def(), hook("fired"), mint_tail_def()])
-            .expect("valid fixture module"),
+        ModuleVersion::new("cf", vec![
+            mint_box_def(),
+            hook("fired"),
+            mint_tail_def(),
+            resume_main_def(),
+        ])
+        .expect("valid fixture module"),
     );
     reg
 }
@@ -249,6 +283,29 @@ fn a_sentinel_delivered_completion_fires_its_exit_drop() {
         },
         other => panic!("the sentinel delivery answers the completion, got {other:?}"),
     }
+    assert_eq!(vm.captured_output(), b"fired\n");
+    assert!(
+        vm.objects_at(fiber).is_empty(),
+        "the fire released the payload's held word: the fiber's store drains"
+    );
+}
+
+#[test]
+fn a_live_resumers_sentinel_delivery_fires_its_exit_drop() {
+    let mut vm = Vm::new(registry());
+    vm.capture_output();
+    let fiber = vm
+        .spawn_fiber("cf", "mint_tail", &[])
+        .expect("spawn the tail-parked fiber");
+    // the resumer's call enters the minter and parks at the resume site;
+    // the minter's entry frame tail-parks on the due sleep, and the
+    // sentinel delivery completes it back into the live resumer — the
+    // fires drain at the delivery whatever the resumer's liveness
+    assert_eq!(
+        vm.run("cf", "resume_main", &[]),
+        Ok(FrameAnswer::one(Value::I64(0)))
+    );
+    assert_eq!(vm.fiber_state(fiber), Some(FiberState::Dead));
     assert_eq!(vm.captured_output(), b"fired\n");
     assert!(
         vm.objects_at(fiber).is_empty(),

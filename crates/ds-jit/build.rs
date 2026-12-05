@@ -4,10 +4,12 @@
 //!
 //! A target the step cannot verify ships the empty table: the writer then
 //! refuses every function and execution stays interpreted. The stencil
-//! build is verified for x86-64 Linux; every other target configuration
-//! takes the empty-table degradation rather than failing the build. The
-//! gate below is also the cfg the writer's modules compile under, so one
-//! expression names the verified target for both sides.
+//! build is verified for x86-64 Linux, where a failed extraction fails the
+//! build: a compiler that stops satisfying the paste contract is a
+//! build-host regression, not an unsupported target. Every other target
+//! configuration takes the empty-table degradation rather than failing the
+//! build. The gate below is also the cfg the writer's modules compile
+//! under, so one expression names the verified target for both sides.
 
 use std::{env, fmt::Write as _, fs, path::Path};
 
@@ -592,11 +594,32 @@ fn main() {
         println!("cargo:rustc-cfg=ds_jit_stencil_target");
     }
     let extracted = match attempt.then(extract) {
-        Some(Ok(stencils)) => Some(stencils),
+        Some(Ok(stencils)) => {
+            // the verified target pastes every manifest row: a table that
+            // lost a row would silently empty the compiled subset
+            assert_eq!(
+                stencils.len(),
+                STENCILS.len(),
+                "the stencil build lost a manifest row"
+            );
+            Some(stencils)
+        },
+        // a verified target's failure is a build-host regression, not an
+        // unsupported target: fail here instead of shipping the empty
+        // table behind a warning a warm target dir never replays. A host
+        // that merely cross-builds for the verified target compiles the
+        // stencil with its own toolchain, so its extraction answer says
+        // nothing about the paste contract: that shape warns and degrades.
         Some(Err(reason)) => {
+            let host = env::var("HOST").unwrap_or_default();
+            let target = env::var("TARGET").unwrap_or_default();
+            assert_ne!(
+                host, target,
+                "the stencil build failed on the verified target: {reason}"
+            );
             println!(
-                "cargo:warning=the stencil build failed: {reason}; this target ships the empty \
-                 table and execution stays interpreted"
+                "cargo:warning=the stencil build answers nothing for {target} from this host: \
+                 {reason}"
             );
             None
         },
@@ -647,7 +670,7 @@ fn emit_trap() -> String {
 }
 
 /// Compiles and verifies the stencils, answering the generated Rust table.
-/// Any failure degrades to the empty table: the writer refuses every
+/// `None` is the unverified target's empty table: the writer refuses every
 /// function and no compiled code exists to mistrust.
 fn emit_table(extracted: Option<Vec<ExtractedStencil>>) -> String {
     // the holes' role names, generated from the one operand table so a
@@ -682,13 +705,8 @@ fn emit_table(extracted: Option<Vec<ExtractedStencil>>) -> String {
         out.push_str(&emit_checked());
         return out;
     };
-    // the rows and the ids both derive from the manifest, so a length
-    // disagreement would mislabel every row after it
-    assert_eq!(
-        extracted.len(),
-        STENCILS.len(),
-        "one extracted stencil per manifest row"
-    );
+    // the rows and the ids both derive from the manifest: the caller
+    // checked the length, so a row cannot land under another's id
     for (id, stencil) in extracted.iter().enumerate() {
         let name = STENCILS[id].name;
         let _ = writeln!(out, "    // {name}");
@@ -859,19 +877,21 @@ fn extract_one(
             break;
         }
     }
-    let symbol = found.ok_or_else(|| format!("the stencil symbol {symbol_name} is missing"))?;
+    let symbol = found.ok_or_else(|| format!("{}: the stencil symbol is missing", spec.name))?;
     let section_index = symbol
         .section_index()
-        .ok_or("a stencil lives in a section")?;
+        .ok_or_else(|| format!("{}: the stencil has no section", spec.name))?;
     let section = file
         .section_by_index(section_index)
-        .map_err(|e| e.to_string())?;
-    let data = section.data().map_err(|e| e.to_string())?;
-    let start = usize::try_from(symbol.address()).map_err(|_| "a stencil address fits")?;
-    let size = usize::try_from(symbol.size()).map_err(|_| "a stencil size fits")?;
+        .map_err(|e| format!("{}: {e}", spec.name))?;
+    let data = section.data().map_err(|e| format!("{}: {e}", spec.name))?;
+    let start = usize::try_from(symbol.address())
+        .map_err(|_| format!("{}: the stencil's address fits", spec.name))?;
+    let size = usize::try_from(symbol.size())
+        .map_err(|_| format!("{}: the stencil's size fits", spec.name))?;
     let bytes = data
         .get(start..start + size)
-        .ok_or("the stencil's section bytes are missing")?;
+        .ok_or_else(|| format!("{}: the stencil's section bytes are missing", spec.name))?;
     if section.relocations().next().is_some() {
         return Err(format!(
             "{}: the stencil's own bytes must be relocation-free",
@@ -883,9 +903,8 @@ fn extract_one(
 
 /// Verifies one compiled stencil against the paste contract and answers
 /// its holes. The checks are whole-failure: any surprise refuses the build
-/// (the caller then ships the empty table), so a compiler version that
-/// lays a stencil out differently degrades rather than pasting bytes the
-/// contract cannot reason about.
+/// rather than pasting bytes the contract cannot reason about, and every
+/// refusal names the row.
 fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<ExtractedStencil, String> {
     use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
 

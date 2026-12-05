@@ -2,9 +2,14 @@
 //! run's graph resolved installs as a native module under its manifest
 //! name — the loaded library's own symbols, in export enumeration order,
 //! so a pool `Constant::Bound` callee addresses one symbol by its
-//! position in the same table the lowerer validated against. The C-ABI
-//! marshaling itself lives in the ds-ffi crate's marshaling face (the
-//! scalar words, the string/bytes pair over one enumerated transmute);
+//! position in the same table the lowerer validated against. Each export
+//! records its own loader resolution: a name the loader resolves nothing
+//! for (a PE forwarder into a missing DLL, an ELF name exported at a
+//! non-default version) keeps its index and refuses only its own call
+//! site, so one such name never refuses the artifact's other exports.
+//! The C-ABI marshaling itself lives in the ds-ffi crate's marshaling
+//! face (the scalar words, the string/bytes pair over one enumerated
+//! transmute);
 //! this module owns the registry face alone (the table's lifetime, pinned
 //! by the load reference) and the answer boxing, a `string`/`bytes`
 //! answer becoming a fresh object on the running fiber's store under the
@@ -26,67 +31,74 @@ use ds_ffi::{Answer, Library, Ret, Symbol};
 
 use crate::{object::Heaps, value::Value};
 
-/// Why a bound module cannot bind: the export tables refuse to read, or a
-/// listed export the platform loader cannot resolve.
+/// Why a bound module cannot bind: its export tables refuse to read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BindError {
     /// The library's export tables do not read.
     ExportRead,
-    /// An enumerated export the loader refuses: the enumeration and the
-    /// loader read the same table, so this names a library whose loader
-    /// view disagrees with its bytes.
-    MissingSymbol(String),
 }
 
 impl fmt::Display for BindError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ExportRead => out.write_str("the library's export tables refuse to read"),
-            Self::MissingSymbol(name) => {
-                write!(out, "the loader resolves no symbol `{name}`")
-            },
         }
     }
 }
 
 impl std::error::Error for BindError {}
 
+/// One enumerated export's loader resolution.
+#[derive(Clone, Copy, Debug)]
+pub enum BoundSymbol {
+    /// The loader resolved the exported name to its address.
+    Resolved(Symbol),
+    /// The loader resolves no address for the exported name — a PE
+    /// forwarder into a missing DLL, an ELF name exported at a
+    /// non-default version. The enumeration reports the name, the
+    /// artifact binds every other export, and a call site addressing
+    /// this one refuses with
+    /// [`Trap::MissingBoundSymbol`](crate::Trap::MissingBoundSymbol)
+    /// before any foreign frame runs.
+    Missing,
+}
+
 /// One bound artifact's installed module: the loaded library (its load
 /// reference keeping every symbol address valid for the table's
-/// lifetime) and the exported symbols in enumeration order — the same
-/// order `ds bind` reports and the lowerer validates a bound extern
-/// against.
+/// lifetime), the enumerated exports and their per-name loader
+/// resolution in enumeration order — the same order `ds bind` reports
+/// and the lowerer validates a bound extern against.
 #[derive(Debug)]
 pub struct BoundModule {
     /// The loaded library: the load reference that pins every symbol
     /// address the table holds — held for its drop, never read again.
     _library: Library,
-    /// Each exported symbol, in export enumeration order.
-    symbols: Vec<Symbol>,
+    /// Each export's loader resolution, in export enumeration order.
+    symbols: Vec<BoundSymbol>,
     /// Each export's name, the same order (diagnostics).
     names: Vec<String>,
 }
 
 impl BoundModule {
     /// Binds one loaded library over its own bytes: the export reader
-    /// enumerates the C symbols, and each one resolves through the
-    /// loader — the addresses land in enumeration order, the indices the
-    /// pool `Constant::Bound` callees address.
+    /// enumerates the C symbols, and each one records its own loader
+    /// resolution — the addresses land in enumeration order, the indices
+    /// the pool `Constant::Bound` callees address. One name the loader
+    /// resolves nothing for binds the artifact beside its resolvable
+    /// exports; only a call site addressing that name refuses.
     ///
     /// # Errors
     ///
-    /// [`BindError`] when the export tables refuse to read or a listed
-    /// export does not resolve through the loader.
+    /// [`BindError`] when the export tables refuse to read.
     pub fn bind(library: Library, bytes: &[u8]) -> Result<Self, BindError> {
         let names = ds_ffi::enumerate(bytes).map_err(|_| BindError::ExportRead)?;
-        let mut symbols = Vec::with_capacity(names.len());
-        for name in &names {
-            symbols.push(
-                library
-                    .symbol(name)
-                    .ok_or_else(|| BindError::MissingSymbol(name.clone()))?,
-            );
-        }
+        let symbols = names
+            .iter()
+            .map(|name| match library.symbol(name) {
+                Some(symbol) => BoundSymbol::Resolved(symbol),
+                None => BoundSymbol::Missing,
+            })
+            .collect();
         Ok(Self {
             _library: library,
             symbols,
@@ -106,10 +118,10 @@ impl BoundModule {
         self.symbols.is_empty()
     }
 
-    /// The symbol at `index`, when the index addresses the export
-    /// enumeration.
+    /// The loader resolution at `index`: `None` when the index addresses
+    /// nothing past the export enumeration.
     #[must_use]
-    pub fn symbol(&self, index: u32) -> Option<Symbol> {
+    pub fn resolution(&self, index: u32) -> Option<BoundSymbol> {
         self.symbols.get(usize::try_from(index).ok()?).copied()
     }
 

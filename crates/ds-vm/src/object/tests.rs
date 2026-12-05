@@ -811,6 +811,34 @@ fn a_lists_holds_ref_fact_is_derived_at_birth_and_only_ever_set() {
     assert_eq!(objects.list_holds_ref(spliced), Ok(true), "never cleared");
 }
 
+/// The insert's `0..=len` window over the empty list: an index past it
+/// traps at the same door a non-empty list's does, never splicing at 0
+/// whatever index a hand-assembled frame staged.
+#[test]
+fn an_insert_past_the_empty_list_s_window_traps_at_the_index_door() {
+    let mut objects = Objects::new(FIBER_ROOT);
+    let list = objects.alloc_list(Vec::new());
+    for index in [-1_i64, 1, 100] {
+        assert_eq!(
+            objects.insert_list(list, index, &[Value::I64(1)]),
+            Err(Trap::ListIndex {
+                obj: list,
+                index,
+                len: 0
+            }),
+        );
+        assert_eq!(
+            objects.list_parts(list),
+            Ok((&[][..], 0)),
+            "the refused insert stores"
+        );
+    }
+    objects
+        .insert_list(list, 0, &[Value::I64(1)])
+        .expect("the one legal index");
+    assert_eq!(objects.list_parts(list), Ok((&[Value::I64(1)][..], 1)));
+}
+
 /// A list death walks its span only when the payload says it holds a
 /// `Ref` word: a scalar span owes no walk, a held word releases exactly
 /// the one edge the list owned, and a held container's death cascades
@@ -1259,7 +1287,7 @@ fn channels_carry_multi_word_element_spans() {
 fn arena_slots_retire_and_reuse_with_generation_bumps() {
     let mut objects = Objects::new(FIBER_ROOT);
     let text = objects.intern("payload");
-    let arena = objects.alloc_arena();
+    let arena = objects.alloc_arena().expect("the arena allocates");
     let first = objects
         .arena_insert(arena, &[Value::Ref(RefId::new(FIBER_ROOT, text))])
         .expect("the first element stores");
@@ -2201,7 +2229,7 @@ fn every_allocation_path_charges_its_payload_words() {
     assert_eq!(current.materialized_words(), 13);
     let closure = current.alloc_closure(FuncRef::new(0, 0), vec![Value::I64(1)]);
     assert_eq!(current.materialized_words(), 14);
-    let arena = current.alloc_arena();
+    let arena = current.alloc_arena().expect("the arena allocates");
     current
         .arena_insert(arena, &[Value::I64(1)])
         .expect("the insert");
@@ -2297,7 +2325,7 @@ fn a_refused_cell_store_releases_the_counts_the_span_already_took() {
 fn a_refused_arena_insert_releases_the_counts_the_span_already_took() {
     let mut objects = Objects::new(FIBER_ROOT);
     let held = objects.alloc_str("held".to_owned());
-    let arena = objects.alloc_arena();
+    let arena = objects.alloc_arena().expect("the arena allocates");
     let dead = dead_word(&mut objects);
     assert_eq!(
         objects.arena_insert(arena, &[
@@ -2336,4 +2364,29 @@ fn a_refused_chan_deposit_releases_the_counts_the_span_already_took() {
     );
     assert_eq!(objects.rc_at(held), Ok(1), "the deposit released its edge");
     assert_eq!(objects.chan_pop(chan), Ok(None), "the buffer never took it");
+}
+
+/// The arena identity mint saturates into a refusal, never a wrap: the
+/// last identity below the ceiling still mints, the counter's saturated
+/// word refuses the next allocation (a wrapped mint would reuse a live
+/// arena's identity and a stale reference would pass the deref check),
+/// and the refusal leaves the word saturated.
+#[test]
+fn the_arena_mint_saturates_into_a_refusal_never_a_wrap() {
+    let mut objects = Objects::new(FIBER_ROOT);
+    objects.arena_mint = u32::MAX - 1;
+    let arena = objects.alloc_arena().expect("the last identity mints");
+    assert_eq!(objects.arena_mint, u32::MAX, "the counter sits saturated");
+    assert_eq!(
+        objects.alloc_arena(),
+        Err(Trap::ArenaMintExhausted),
+        "a further mint would reuse a live identity, so it refuses"
+    );
+    assert_eq!(
+        objects.arena_mint,
+        u32::MAX,
+        "the refusal keeps the word saturated"
+    );
+    objects.dec(arena).expect("the arena drops");
+    assert!(objects.is_empty(), "nothing outlives the store word");
 }

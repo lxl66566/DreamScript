@@ -569,6 +569,31 @@ fn http_get_serves_the_local_body() {
     );
 }
 
+/// The chunked transfer coding decodes in the tier end to end: the size
+/// lines (one carrying a chunk extension), the terminating zero chunk,
+/// and the trailer section the tier drops.
+#[test]
+fn http_get_decodes_a_chunked_response() {
+    let response: &'static [u8] = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\
+        5\r\nhello\r\n7;x=y\r\n spaces\r\n0\r\nX-Trailer: t\r\n\r\n";
+    let (listener, port) = local_listener();
+    let request = http_server(listener, response);
+    let mut vm = Vm::new(net_registry());
+    let url = [string(&mut vm, &format!("http://127.0.0.1:{port}/chunked"))];
+    let result = vm
+        .run("net", "fetch", &url)
+        .expect("the chunked exchange succeeds");
+    assert_eq!(payload_string(&mut vm, &result), "hello spaces");
+    let head = request
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the server saw the request");
+    assert!(
+        head.starts_with(b"GET /chunked HTTP/1.0\r\nHost: 127.0.0.1")
+            && head.ends_with(b"\r\n\r\n"),
+        "the request is a well-formed HTTP/1.0 GET: {head:?}"
+    );
+}
+
 #[test]
 fn http_get_rejects_an_over_cap_response() {
     // a header terminator plus more than the 1 MiB cap of body

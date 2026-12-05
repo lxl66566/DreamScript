@@ -594,6 +594,34 @@ fn try_restore_refuses_the_same_classes_without_panicking() {
 }
 
 #[test]
+fn try_restore_refuses_a_cursor_below_the_frame_entry() {
+    let arena = Arena::new();
+    let _outer = arena.alloc(1u64);
+    arena.push_frame_mark();
+    let _inner = arena.alloc(2u64);
+    assert_eq!(
+        arena.try_restore(Mark::at(0, 0)),
+        Err(ArenaMisuse::BelowFrame),
+        "the cursor sits below the frame entry: the enclosing grant is live"
+    );
+    assert_eq!(
+        arena.stats().used_bytes,
+        2 * MIN_ALIGN,
+        "the refused rewind moved nothing"
+    );
+    // the frame's own entry mark stays inside the contract, and the pop's
+    // restore then unwinds both grants
+    let entry = arena.mark();
+    assert_eq!(arena.try_restore(entry), Ok(()));
+    arena.pop_frame_mark();
+    assert_eq!(
+        arena.stats().used_bytes,
+        MIN_ALIGN,
+        "the frame pop reclaims its own temporaries"
+    );
+}
+
+#[test]
 fn frame_marks_restore_in_reverse_and_release_all_clears_them() {
     let arena = Arena::new();
     let live = arena.alloc(1u64);

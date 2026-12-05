@@ -91,6 +91,20 @@ pub enum ModuleBuildError {
         /// The index that escapes its table.
         index: u32,
     },
+    /// An `ARENA_RESTORE` reads a slot this body never wrote a mark into:
+    /// a hand-packed cursor can rewind below the frame's entry, name a
+    /// chunk the arena re-grew, or address a slot past the function's
+    /// frame, so the body is refused at load. The refusal also stands in
+    /// for the dominance analysis's budget guard, which no converging
+    /// body reaches.
+    ArenaRestoreWithoutMark {
+        /// The function whose body carries the rewind.
+        func: String,
+        /// The instruction index of the rewind.
+        pc: u32,
+        /// The source slot the body reads the cursor from.
+        slot: u8,
+    },
 }
 
 /// A loaded function: definition plus its two-word entry descriptor.
@@ -532,15 +546,22 @@ fn validate_body(def: &FunctionDef) -> Result<(), ModuleBuildError> {
             slots: def.layout.slots().len(),
         });
     }
+    // decode once: the load checks and the arena dominance walk read the
+    // same stream
+    let mut ops: Vec<Inst> = Vec::with_capacity(def.code.len());
     for (pc, &word) in def.code.iter().enumerate() {
         let pc = u32::try_from(pc).expect("pc fits u32");
-        let inst = Inst::decode(pc, word).map_err(|cause| ModuleBuildError::BodyDecode {
-            func: def.name.clone(),
-            pc,
-            cause,
-        })?;
+        ops.push(
+            Inst::decode(pc, word).map_err(|cause| ModuleBuildError::BodyDecode {
+                func: def.name.clone(),
+                pc,
+                cause,
+            })?,
+        );
+    }
+    for inst in &ops {
         let op = match inst {
-            Inst::Uop(op) => op,
+            Inst::Uop(op) => *op,
             // the 0xE RC pair: no pool, no layout fact to check —
             // the slot addressing traps at run time like every other
             // operand
@@ -604,7 +625,159 @@ fn validate_body(def: &FunctionDef) -> Result<(), ModuleBuildError> {
             });
         }
     }
+    check_arena_restores(def, &ops)
+}
+
+/// One word per 64 frame slots: the u8 slot operands cap a frame at 256
+/// slots, so a per-pc mark state fits this stride.
+const SLOT_WORDS: usize = 4;
+
+/// Refuses an `ARENA_RESTORE` whose source slot no `ARENA_MARK` dominates
+/// (a source addressing past the function's frame holds no mark any
+/// spelling could have written, so it refuses under the same rule): a
+/// cursor read from a constant or an argument can name a re-grown chunk
+/// or a position below the frame's entry, and no runtime check tells it from
+/// a live cursor once the arena re-grew the chunk. The forward
+/// must-analysis keeps one bit per frame slot per pc: a slot holds a mark
+/// only where every predecessor agrees, `ARENA_MARK` is the one write that
+/// sets a bit, every other write clears it, and the entry frame holds none.
+/// Each worklist step strictly narrows at least one bit, so a converging
+/// walk stays under `ops.len() * words * 64 + 2` steps; a generous multiple
+/// of that bound arms the budget guard, which turns a narrowing regression
+/// into this rule's refusal instead of a hang.
+fn check_arena_restores(def: &FunctionDef, ops: &[Inst]) -> Result<(), ModuleBuildError> {
+    // the walk's states are read at restores alone: a body without one
+    // skips the analysis entirely
+    if !ops
+        .iter()
+        .any(|inst| matches!(inst, Inst::Uop(Uop::ArenaRestore { .. })))
+    {
+        return Ok(());
+    }
+    let slots = def.layout.slots().len();
+    let words = slots.div_ceil(64).max(1);
+    debug_assert!(words <= SLOT_WORDS);
+    // in-states: the universe for every pc but entry; the fixpoint only
+    // removes bits, so a join narrows to what all its predecessors agree on
+    let mut states = vec![u64::MAX; ops.len() * words];
+    states[..words].fill(0);
+    // the worklist carries the pcs whose in-state a predecessor changed;
+    // the budget holds four times the converging bound, so a body that
+    // spends it names a regression in the narrowing, not its own shape
+    let budget = ops
+        .len()
+        .saturating_mul(words * 64)
+        .saturating_mul(4)
+        .saturating_add(16);
+    let mut steps = 0usize;
+    let mut work = vec![0u32];
+    while let Some(pc) = work.pop() {
+        steps += 1;
+        if steps > budget {
+            // a converging walk cannot spend the budget, so reaching it
+            // means no restore's mark could be proven: the first restore
+            // carries the refusal
+            let (pc, slot) = ops
+                .iter()
+                .enumerate()
+                .find_map(|(at, inst)| match inst {
+                    Inst::Uop(Uop::ArenaRestore { src }) => {
+                        Some((u32::try_from(at).expect("pc fits u32"), *src))
+                    },
+                    _ => None,
+                })
+                .expect("the early return leaves a body with a restore");
+            return Err(ModuleBuildError::ArenaRestoreWithoutMark {
+                func: def.name.clone(),
+                pc,
+                slot,
+            });
+        }
+        let at = usize::try_from(pc).expect("pc fits usize");
+        let mut out = [0u64; SLOT_WORDS];
+        out[..words].copy_from_slice(&states[at * words..(at + 1) * words]);
+        match ops[at] {
+            Inst::Uop(Uop::ArenaMark { dst }) => set_mark(&mut out[..words], slots, dst, true),
+            Inst::Uop(op) => {
+                for &written in op.writes().as_slice() {
+                    set_mark(&mut out[..words], slots, written, false);
+                }
+            },
+            Inst::Rc(_) => {},
+        }
+        let (successors, len) = successors(ops[at], pc);
+        for &succ in &successors[..len] {
+            let Ok(succ) = usize::try_from(succ) else {
+                continue;
+            };
+            let Some(base) = succ.checked_mul(words).filter(|&base| {
+                base.checked_add(words)
+                    .is_some_and(|end| end <= states.len())
+            }) else {
+                continue;
+            };
+            let mut changed = false;
+            for (word, &incoming) in out[..words].iter().enumerate() {
+                let narrowed = states[base + word] & incoming;
+                changed |= narrowed != states[base + word];
+                states[base + word] = narrowed;
+            }
+            if changed {
+                work.push(u32::try_from(succ).expect("a body pc fits u32"));
+            }
+        }
+    }
+    for (at, inst) in ops.iter().enumerate() {
+        let Inst::Uop(Uop::ArenaRestore { src }) = inst else {
+            continue;
+        };
+        // a source addressing past the frame holds no mark this body
+        // could have written, so it refuses under the same rule
+        let slot = usize::from(*src);
+        if slot < slots && (states[at * words + slot / 64] >> (slot % 64)) & 1 == 1 {
+            continue;
+        }
+        return Err(ModuleBuildError::ArenaRestoreWithoutMark {
+            func: def.name.clone(),
+            pc: u32::try_from(at).expect("pc fits u32"),
+            slot: *src,
+        });
+    }
     Ok(())
+}
+
+/// Sets or clears one frame slot's mark bit in a state word span.
+fn set_mark(state: &mut [u64], slots: usize, slot: u8, held: bool) {
+    let slot = usize::from(slot);
+    if slot >= slots {
+        return;
+    }
+    let bit = 1u64 << (slot % 64);
+    if held {
+        state[slot / 64] |= bit;
+    } else {
+        state[slot / 64] &= !bit;
+    }
+}
+
+/// The pcs one instruction transfers to: the branch target and/or the
+/// fallthrough. A return, halt, or tail transfer leaves the body.
+fn successors(inst: Inst, pc: u32) -> ([u32; 2], usize) {
+    let fallthrough = pc + 1;
+    match inst {
+        Inst::Uop(Uop::Jmp { target }) => ([target, fallthrough], 1),
+        Inst::Uop(Uop::Jmpif { target, .. } | Uop::JmpifNot { target, .. }) => {
+            ([target, fallthrough], 2)
+        },
+        Inst::Uop(
+            Uop::Ret { .. }
+            | Uop::RetSpan { .. }
+            | Uop::Halt { .. }
+            | Uop::Callt { .. }
+            | Uop::Calltg { .. },
+        ) => ([fallthrough, fallthrough], 0),
+        _ => ([fallthrough, fallthrough], 1),
+    }
 }
 
 /// A module version's row in the per-VM version table: the u32 name the hot

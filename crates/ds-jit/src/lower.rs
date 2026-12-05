@@ -882,7 +882,8 @@ impl Lowerer<'_> {
                 Ok(None)
             },
             // KSTR_BORROW is KSTR without the count claim: no dataflow
-            // difference, so one SSA spelling serves both
+            // difference, so one SSA spelling serves both and the claim
+            // rides the instruction
             Uop::Kstr { dst, kidx } | Uop::KstrBorrow { dst, kidx } => {
                 let entry = self.pool_entry(pc, kidx)?;
                 if PoolKind::of(entry) != PoolKind::Str {
@@ -897,6 +898,7 @@ impl Lowerer<'_> {
                 insts.push(Ins::LoadStr {
                     dst: v,
                     pool: kidx.0,
+                    claim: matches!(uop, Uop::Kstr { .. }),
                 });
                 self.write(env, pc, dst, v)?;
                 Ok(None)

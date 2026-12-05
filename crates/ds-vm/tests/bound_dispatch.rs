@@ -87,6 +87,36 @@ fn fixture(tag: &str) -> (Vec<u8>, PathBuf) {
     (bytes, path)
 }
 
+/// Rewrites one export name in the fixture's bytes in place: both the
+/// dynamic string table and the symbol table spell the same bytes, so
+/// the enumeration reports the new name while the loader resolves no
+/// address for it — a PE forwarder into a missing DLL, an ELF name
+/// exported at a non-default version, in miniature.
+fn rename_export(bytes: &mut [u8], from: &str, to: &str) {
+    assert_eq!(
+        from.len(),
+        to.len(),
+        "the rewrite keeps every table offset in place"
+    );
+    let mut renamed = 0;
+    for at in 0..bytes.len() - from.len() {
+        if &bytes[at..at + from.len()] == from.as_bytes() {
+            bytes[at..at + from.len()].copy_from_slice(to.as_bytes());
+            renamed += 1;
+        }
+    }
+    assert!(renamed > 0, "the fixture's bytes spell `{from}`");
+}
+
+/// The fixture with `ds_scale` renamed to `ds_alias`: one enumerated
+/// export the loader resolves nothing for, beside the exports it does.
+fn fixture_with_unresolvable_export(tag: &str) -> (Vec<u8>, PathBuf) {
+    let (mut bytes, path) = fixture(tag);
+    rename_export(&mut bytes, "ds_scale", "ds_alias");
+    fs::write(&path, &bytes).expect("the rewritten fixture writes back");
+    (bytes, path)
+}
+
 /// The fixture's bound module plus its export enumeration: the order is
 /// the table's index space.
 fn bound_of(bytes: &[u8], path: &Path) -> (BoundModule, Vec<String>) {
@@ -345,6 +375,65 @@ fn a_call_past_the_word_boundary_answers_through_the_cif() {
         vm.run("app", "main", &[]),
         Ok(FrameAnswer::one(Value::I64(15))),
         "the past-boundary call marshals through the CIF path"
+    );
+}
+
+/// One enumerated export the loader resolves nothing for binds beside
+/// the resolvable ones: the artifact installs, its resolvable call
+/// answers, and the unresolvable index refuses at its own call site
+/// naming the artifact and the symbol — never a transmute of no address.
+#[test]
+fn an_unresolvable_export_refuses_its_own_call_site_alone() {
+    let (bytes, path) = fixture_with_unresolvable_export("unresolvable");
+    let names = ds_ffi::enumerate(&bytes).expect("the export tables read");
+    assert!(
+        names.iter().any(|name| name == "ds_alias"),
+        "the rewritten name enumerates (found: {names:?})"
+    );
+    let library = ds_ffi::Library::open(&path).expect("the loader takes the fixture");
+    let bound =
+        BoundModule::bind(library, &bytes).expect("the artifact binds its resolvable exports");
+    assert_eq!(
+        bound.len(),
+        names.len(),
+        "the unresolvable name keeps its enumeration index"
+    );
+    let index = |name: &str| {
+        u32::try_from(
+            names
+                .iter()
+                .position(|symbol| symbol == name)
+                .expect("the fixture enumerates the name"),
+        )
+        .expect("the export index fits u32")
+    };
+    let call = |index: u32| {
+        call_module(
+            &[I64, I64],
+            vec![Constant::I64(20), Constant::I64(22), Constant::Bound {
+                module: "math".to_owned(),
+                index,
+                ret: BoundRet::Int,
+            }],
+            false,
+        )
+    };
+    let resolvable = call(index("ds_add"));
+    let mut vm = vm_over(bound, &resolvable);
+    assert_eq!(
+        vm.run("app", "main", &[]),
+        Ok(FrameAnswer::one(Value::I64(42))),
+        "the resolvable export answers while its neighbour does not resolve"
+    );
+    let unresolvable = call(index("ds_alias"));
+    let mut vm = vm_over(bound_again(&bytes, &path), &unresolvable);
+    assert_eq!(
+        vm.run("app", "main", &[]),
+        Err(Trap::MissingBoundSymbol {
+            artifact: "math".to_owned(),
+            symbol: "ds_alias".to_owned(),
+        }),
+        "the unresolvable export refuses only its own call site"
     );
 }
 

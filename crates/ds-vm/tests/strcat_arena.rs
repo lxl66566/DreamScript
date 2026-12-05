@@ -6,13 +6,13 @@
 //! the two domains and leaves no count behind, every count-bearing
 //! funnel refuses the arena word, the 24-bit length boundary traps by
 //! name before the allocation, a hand-packed restore cursor names its
-//! misuse class, and the back-edge restore keeps the arena bounded
+//! rewind's pc and slot, and the back-edge restore keeps the arena bounded
 //! where a restore-less spelling of the same loop grows it
 //! unboundedly.
 
 use ds_vm::{
-    ArenaMisuse, ArenaPackError, Const, ConstKind, FrameAnswer, FunctionDef, ModuleBuildError,
-    ModuleRegistry, ModuleVersion, Value, Vm,
+    ArenaPackError, Const, ConstKind, FrameAnswer, FunctionDef, ModuleBuildError, ModuleRegistry,
+    ModuleVersion, Value, Vm,
     abi::{RcOp, SlotType, uop::Uop},
     assemble,
 };
@@ -192,11 +192,11 @@ fn an_oversized_concat_traps_at_the_length_field() {
     );
 }
 
-/// The hand-packed cursor: a restore cursor whose chunk field sits past
-/// the arena's growth names the chunk misuse class - the packed layout
-/// refuses lies structurally instead of walking a fabricated mark.
+/// A hand-packed cursor: a restore reading a slot this body never wrote a
+/// mark into is refused at load, because no runtime check tells a fabricated
+/// cursor from a live one once the arena re-grew the chunk it names.
 #[test]
-fn a_restore_cursor_past_the_growth_names_the_chunk_class() {
+fn a_restore_without_a_mark_of_its_own_refuses_at_load() {
     let mut main = def(
         "main",
         &[
@@ -217,14 +217,9 @@ fn a_restore_cursor_past_the_growth_names_the_chunk_class() {
             }
             .into(),
             Uop::ArenaMark { dst: 3 }.into(),
-            // add one to the cursor's chunk field (bits 48..64)
-            Uop::Kimm { dst: 4, kidx: k(2) }.into(),
-            Uop::AddI64 {
-                dst: 3,
-                lhs: 3,
-                rhs: 4,
-            }
-            .into(),
+            // the cursor field is overwritten with a constant past the
+            // arena's growth (bits 48..64)
+            Uop::Kimm { dst: 3, kidx: k(2) }.into(),
             Uop::ArenaRestore { src: 3 }.into(),
             Uop::Ret { src: 3 }.into(),
         ],
@@ -234,15 +229,14 @@ fn a_restore_cursor_past_the_growth_names_the_chunk_class() {
         Const::Str("cd".into()),
         Const::I64(1 << 48),
     ];
-    let mut reg = ModuleRegistry::new();
-    reg.install(ModuleVersion::new("strcat_arena", vec![main]).expect("valid fixture module"));
-    let mut vm = Vm::new(reg);
     assert_eq!(
-        vm.run("strcat_arena", "main", &[]),
-        Err(ds_vm::Trap::ArenaHandle {
-            class: ArenaMisuse::Chunk
-        }),
-        "the restore cursor names a chunk the arena never grew"
+        ModuleVersion::new("strcat_arena", vec![main]).unwrap_err(),
+        ModuleBuildError::ArenaRestoreWithoutMark {
+            func: "main".into(),
+            pc: 6,
+            slot: 3,
+        },
+        "the rewind reads a cursor its body never wrote a mark into"
     );
 }
 
@@ -389,4 +383,263 @@ fn an_operand_borrow_load_validates_the_pool_kind() {
         }) => {},
         other => panic!("the borrow load refuses a non-string pool entry at validation: {other:?}"),
     }
+}
+
+/// The dominance pin: a branch that reaches the restore without passing the
+/// mark it reads leaves the slot holding whatever the frame left there, so
+/// the load refuses naming the rewind's pc and slot even though a mark for
+/// that slot sits earlier in stream order.
+#[test]
+fn a_branch_that_skips_the_mark_refuses_at_load() {
+    let mut main = def(
+        "main",
+        &[
+            SlotType::Bool,
+            SlotType::Ref,
+            SlotType::Ref,
+            SlotType::I64,
+            SlotType::I64,
+        ],
+        &[
+            Uop::Funcf { frame_slots: 5 }.into(),
+            Uop::Kconst { dst: 0, kidx: k(0) }.into(),
+            // the false arm lands on the restore, over the mark
+            Uop::JmpifNot { cond: 0, target: 5 }.into(),
+            Uop::ArenaMark { dst: 3 }.into(),
+            Uop::Kimm { dst: 4, kidx: k(1) }.into(),
+            Uop::ArenaRestore { src: 3 }.into(),
+            Uop::Ret { src: 4 }.into(),
+        ],
+    );
+    main.pool = vec![Const::Bool(false), Const::I64(0)];
+    assert_eq!(
+        ModuleVersion::new("strcat_arena", vec![main]).unwrap_err(),
+        ModuleBuildError::ArenaRestoreWithoutMark {
+            func: "main".into(),
+            pc: 5,
+            slot: 3,
+        },
+        "the rewind is reached along a path that never marked the slot"
+    );
+}
+
+/// The join pin: a diamond whose both arms mark the same slot before the
+/// join dominates the join's rewind, so the body loads and runs - the meet
+/// holds the slot because every predecessor agrees.
+#[test]
+fn a_diamond_whose_both_arms_mark_still_restores() {
+    let mut main = def(
+        "main",
+        &[
+            SlotType::Bool,
+            SlotType::Ref,
+            SlotType::Ref,
+            SlotType::I64,
+            SlotType::I64,
+        ],
+        &[
+            Uop::Funcf { frame_slots: 5 }.into(),
+            Uop::Kconst { dst: 0, kidx: k(0) }.into(),
+            Uop::Jmpif { cond: 0, target: 5 }.into(),
+            Uop::ArenaMark { dst: 3 }.into(),
+            Uop::Jmp { target: 6 }.into(),
+            Uop::ArenaMark { dst: 3 }.into(),
+            Uop::ArenaRestore { src: 3 }.into(),
+            Uop::Kimm { dst: 4, kidx: k(1) }.into(),
+            Uop::Ret { src: 4 }.into(),
+        ],
+    );
+    main.pool = vec![Const::Bool(true), Const::I64(0)];
+    let mut reg = ModuleRegistry::new();
+    reg.install(ModuleVersion::new("strcat_arena", vec![main]).expect("valid fixture module"));
+    let mut vm = Vm::new(reg);
+    assert_eq!(
+        vm.run("strcat_arena", "main", &[]),
+        Ok(FrameAnswer::one(Value::I64(0))),
+        "the taken arm's mark is the join's own mark"
+    );
+}
+
+/// The legit pair: the lowering's head mark and back-edge restore over a
+/// fresh slot still loads and runs, so the dominance rule keeps the
+/// compiler's own bodies.
+#[test]
+fn a_head_and_back_edge_pair_still_loads_and_runs() {
+    let mut main = def(
+        "main",
+        &[
+            SlotType::Ref,
+            SlotType::Ref,
+            SlotType::Ref,
+            SlotType::I64,
+            SlotType::Bool,
+            SlotType::I64,
+            SlotType::I64,
+            SlotType::I64,
+        ],
+        &[
+            Uop::Funcf { frame_slots: 8 }.into(),
+            Uop::Kimm { dst: 3, kidx: k(0) }.into(),
+            Uop::Kimm { dst: 5, kidx: k(1) }.into(),
+            Uop::Kimm { dst: 6, kidx: k(2) }.into(),
+            // the loop head's mark
+            Uop::ArenaMark { dst: 7 }.into(),
+            Uop::AddI64 {
+                dst: 3,
+                lhs: 3,
+                rhs: 5,
+            }
+            .into(),
+            // the back edge's restore, ahead of the condition and the jump
+            Uop::ArenaRestore { src: 7 }.into(),
+            Uop::LtI64 {
+                dst: 4,
+                lhs: 3,
+                rhs: 6,
+            }
+            .into(),
+            Uop::Jmpif { cond: 4, target: 4 }.into(),
+            Uop::Ret { src: 3 }.into(),
+        ],
+    );
+    main.pool = vec![Const::I64(0), Const::I64(1), Const::I64(3)];
+    let mut reg = ModuleRegistry::new();
+    reg.install(ModuleVersion::new("strcat_arena", vec![main]).expect("valid fixture module"));
+    let mut vm = Vm::new(reg);
+    assert_eq!(
+        vm.run("strcat_arena", "main", &[]),
+        Ok(FrameAnswer::one(Value::I64(3))),
+        "each iteration re-marks at the head before the back edge restores"
+    );
+}
+
+/// A hand-packed cursor addressing past the function's frame: the slot
+/// could never have received a mark, so the restore refuses at load
+/// under the dominance rule instead of waiting for a run-time trap.
+#[test]
+fn a_restore_reading_past_the_frame_refuses_at_load() {
+    let mut main = def("main", &[SlotType::I64, SlotType::I64], &[
+        Uop::Funcf { frame_slots: 2 }.into(),
+        Uop::ArenaMark { dst: 0 }.into(),
+        Uop::ArenaRestore { src: 3 }.into(),
+        Uop::Ret { src: 0 }.into(),
+    ]);
+    main.pool = Vec::new();
+    assert_eq!(
+        ModuleVersion::new("strcat_arena", vec![main]).unwrap_err(),
+        ModuleBuildError::ArenaRestoreWithoutMark {
+            func: "main".into(),
+            pc: 2,
+            slot: 3,
+        },
+        "the rewind names a slot the two-slot frame cannot hold a mark in"
+    );
+}
+
+/// A body crafted to force many descents: three nested loops, each head
+/// re-marking its own slot inside the loop, and each guarded clear
+/// narrowing a join behind a back edge — every narrowed bit re-walks
+/// the inner loops. The dominance analysis still converges inside its
+/// budget (a multiple of the provable bit-removal bound), so the module
+/// loads and runs; a body that ever spent the budget would name a
+/// narrowing regression, not this shape.
+#[test]
+fn nested_loops_with_guarded_clears_stay_inside_the_analysis_budget() {
+    let mut main = def(
+        "main",
+        &[
+            SlotType::I64,
+            SlotType::I64,
+            SlotType::I64,
+            SlotType::I64,
+            SlotType::Bool,
+            SlotType::I64,
+            SlotType::I64,
+            SlotType::I64,
+        ],
+        &[
+            Uop::Funcf { frame_slots: 8 }.into(),
+            Uop::Kimm { dst: 5, kidx: k(0) }.into(), // i = 0
+            Uop::Kimm { dst: 6, kidx: k(1) }.into(), // one = 1
+            Uop::Kimm { dst: 7, kidx: k(2) }.into(), // limit = 100
+            Uop::ArenaMark { dst: 3 }.into(),        // cursor: dominates the exit
+            Uop::ArenaMark { dst: 0 }.into(),        // outer head mark
+            Uop::LtI64 {
+                dst: 4,
+                lhs: 5,
+                rhs: 7,
+            }
+            .into(),
+            Uop::JmpifNot {
+                cond: 4,
+                target: 27,
+            }
+            .into(), // outer exit -> restore
+            Uop::Jmpif {
+                cond: 4,
+                target: 10,
+            }
+            .into(), // guarded clear of slot 0
+            Uop::Jmp { target: 11 }.into(),
+            Uop::Kimm { dst: 0, kidx: k(0) }.into(),
+            Uop::ArenaMark { dst: 1 }.into(), // mid head mark
+            Uop::LtI64 {
+                dst: 4,
+                lhs: 5,
+                rhs: 7,
+            }
+            .into(),
+            Uop::JmpifNot {
+                cond: 4,
+                target: 26,
+            }
+            .into(), // mid exit -> back edge
+            Uop::Jmpif {
+                cond: 4,
+                target: 16,
+            }
+            .into(), // guarded clear of slot 1
+            Uop::Jmp { target: 17 }.into(),
+            Uop::Kimm { dst: 1, kidx: k(0) }.into(),
+            Uop::ArenaMark { dst: 2 }.into(), // inner head mark
+            Uop::LtI64 {
+                dst: 4,
+                lhs: 5,
+                rhs: 7,
+            }
+            .into(),
+            Uop::JmpifNot {
+                cond: 4,
+                target: 25,
+            }
+            .into(), // inner exit -> back edge
+            Uop::Jmpif {
+                cond: 4,
+                target: 22,
+            }
+            .into(), // guarded clear of slot 2
+            Uop::Jmp { target: 23 }.into(),
+            Uop::Kimm { dst: 2, kidx: k(0) }.into(),
+            Uop::AddI64 {
+                dst: 5,
+                lhs: 5,
+                rhs: 6,
+            }
+            .into(),
+            Uop::Jmp { target: 17 }.into(), // inner back edge
+            Uop::Jmp { target: 11 }.into(), // mid back edge
+            Uop::Jmp { target: 5 }.into(),  // outer back edge
+            Uop::ArenaRestore { src: 3 }.into(),
+            Uop::Ret { src: 5 }.into(),
+        ],
+    );
+    main.pool = vec![Const::I64(0), Const::I64(1), Const::I64(100)];
+    let mut reg = ModuleRegistry::new();
+    reg.install(ModuleVersion::new("strcat_arena", vec![main]).expect("valid fixture module"));
+    let mut vm = Vm::new(reg);
+    assert_eq!(
+        vm.run("strcat_arena", "main", &[]),
+        Ok(FrameAnswer::one(Value::I64(100))),
+        "the nested descents converge inside the budget and the walk's cursor restores"
+    );
 }

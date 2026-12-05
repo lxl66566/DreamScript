@@ -310,8 +310,11 @@ pub(super) struct ScalarText {
 }
 
 impl ScalarText {
-    /// `f64`'s Display spells every digit out, so the smallest subnormal
-    /// (5e-324, 326 bytes) and its negative form are the widest.
+    /// The text faces render bounded forms: `i64`'s Display tops out at
+    /// 20 bytes, the float's shortest decimal stays a couple dozen, and
+    /// the quoted string's escapes widen each char at most a few bytes —
+    /// the cap leaves the widest scalar run headroom, the growing path
+    /// covering anything past it.
     const CAP: usize = 384;
 
     pub(super) fn new() -> Self {
@@ -364,26 +367,39 @@ pub(super) fn str_int_fn(
 
 /// `str_char(c: char) -> string` — the scalar-to-text conversion over
 /// the char width: the code point's UTF-8 encoding, the interpolation
-/// hole's and the `show` impl's seat for a char word.
+/// hole's and the `show` impl's seat for a char word. A hand-assembled
+/// frame's word outside the scalar range traps at its slot.
 pub(super) fn str_char_fn(
     heaps: &mut Heaps,
     _out: &mut OutputSink,
     args: &[Value],
 ) -> Result<NativeResult, Trap> {
     let code = i64_arg(args, 0)?;
-    let c = char::from_u32(u32::try_from(code).map_err(|_| Trap::SlotTypeMismatch {
-        slot: 0,
-        expected: SlotType::I64,
-        actual: SlotType::I64,
-    })?)
-    .ok_or(Trap::SlotTypeMismatch {
-        slot: 0,
-        expected: SlotType::I64,
-        actual: SlotType::I64,
-    })?;
+    let c = u32::try_from(code)
+        .ok()
+        .and_then(char::from_u32)
+        .ok_or(Trap::OutOfRange {
+            slot: 0,
+            given: code,
+            range: MissedRange::CodePoint,
+        })?;
     Ok(NativeResult::Word(
         heaps.new_str_part(c.encode_utf8(&mut [0u8; 4])),
     ))
+}
+
+/// A float's text face: the shortest round-tripping decimal with the
+/// fraction dot always present (`2.0` answers `2.0`), the exponent form
+/// past the fixed band (decimal exponent >= 16 or <= -5), and the
+/// non-finite words lowercase (`nan`, `inf`, `-inf`). Rust's Debug
+/// spelling already picks the shortest round-tripping decimal, keeps
+/// the dot, and draws that band; only NaN's casing re-spells.
+pub(super) struct FloatText(pub(super) f64);
+
+impl core::fmt::Display for FloatText {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        if self.0.is_nan() { f.write_str("nan") } else { write!(f, "{:?}", self.0) }
+    }
 }
 
 pub(super) fn str_float_fn(
@@ -392,13 +408,41 @@ pub(super) fn str_float_fn(
     args: &[Value],
 ) -> Result<NativeResult, Trap> {
     match args {
-        [Value::F64(v)] => Ok(NativeResult::Word(scalar_str(heaps, *v))),
+        [Value::F64(v)] => Ok(NativeResult::Word(scalar_str(heaps, FloatText(*v)))),
         _ => Err(Trap::SlotTypeMismatch {
             slot: 0,
             expected: SlotType::F64,
             actual: args.first().map_or(SlotType::I64, Value::slot_type),
         }),
     }
+}
+
+/// `str_show(s: string) -> string` — the string's text face under
+/// `show`: the quoted, escaped spelling Rust's Debug form spells, so
+/// control characters and the specials read back as their escape words
+/// and the rendered structure never splices raw newlines. `str` and the
+/// interpolation stay the raw face; this is the quoted one.
+pub(super) fn str_show_fn(
+    heaps: &mut Heaps,
+    _out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    let id = ref_arg(args, 0)?;
+    // the quoted render measured off the borrowed text: the stack buffer
+    // carries the common short string, the growing path the escaped
+    // sizes past it, and either way the fresh object copies the render
+    // once
+    let text = heaps.str_ref(id)?;
+    let mut shown = ScalarText::new();
+    let grown = match core::fmt::write(&mut shown, format_args!("{text:?}")) {
+        Ok(()) => None,
+        Err(core::fmt::Error) => Some(format!("{text:?}")),
+    };
+    let word = match grown {
+        Some(text) => heaps.new_str(text),
+        None => heaps.new_str_part(shown.as_str()),
+    };
+    Ok(NativeResult::Word(word))
 }
 
 /// The decimal places an `f64`'s exact value can carry: the smallest
@@ -421,7 +465,10 @@ pub(super) fn str_fixed_fn(
             // cannot lose the sign
             let digits = (*digits).clamp(0, EXACT_FRACTION_DIGITS);
             let digits = usize::try_from(digits).expect("the clamped width fits usize");
-            Ok(NativeResult::Word(heaps.new_str(format!("{v:.digits$}"))))
+            // NaN answers the `str` spelling's own lowercase word at any
+            // width, where the fixed form spells Rust's `NaN`
+            let text = if v.is_nan() { "nan".to_owned() } else { format!("{v:.digits$}") };
+            Ok(NativeResult::Word(heaps.new_str(text)))
         },
         _ => Err(Trap::SlotTypeMismatch {
             slot: 0,

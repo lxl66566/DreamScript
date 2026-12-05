@@ -287,32 +287,37 @@ impl Vm {
         }
     }
 
-    /// A worker-completed child's exit-drop fires: the worker drove the
-    /// child to its death and its outcome rode home ledgered, so the
-    /// fiber arrived Dead with the container deaths of its final scope
-    /// queued in its own store — no dispatch boundary ever ran after
-    /// them. The homecoming is the door: the hooks drive on the child's
-    /// parked context (the takeover pass; the store rides the pool
-    /// slot), and the fresh literal copies the hook bodies pinned
+    /// A dead fiber's exit-drop fires drained on its own slot store: the
+    /// worker homecoming (the worker drove the child to its death, its
+    /// outcome rode home ledgered, and no dispatch boundary ever ran
+    /// after the container deaths of its final scope) and the sentinel
+    /// final delivery answering a live resumer (its switch-in holds the
+    /// resumer's store as the live context). The hooks drive on the dead
+    /// fiber's parked context (the takeover pass; the store rides the
+    /// pool slot), and the fresh literal copies the hook bodies pinned
     /// release with the store's intern rows after the pass — the frames
     /// never run again. A refusing hook consumes its fire, its effects
     /// standing, for the same already-ledgered death.
-    fn drain_worker_exit_fires(&mut self, child: FiberId) {
-        self.fire_teardown_hooks(child, &[]);
-        self.pool[child.index()].objects.release_pins();
-        self.reclaim_fiber_kstr_rows(child);
+    pub(super) fn drain_worker_exit_fires(&mut self, fiber: FiberId) {
+        self.fire_teardown_hooks(fiber, &[]);
+        self.pool[fiber.index()].objects.release_pins();
+        self.reclaim_fiber_kstr_rows(fiber);
     }
 
     /// The worker-pool half of the fork drive: eligible frames are exactly
     /// a `par_map` seam (`par_reduce`'s fold chains one child
     /// per step — the left data dependency — and every other seam keeps
     /// the sequential drive) whose children all still belong to the
-    /// nursery and all pass the sendability gate — a `Ref` word naming
-    /// another slot in an entry frame names a heap a worker cannot route,
-    /// so one such child sends the whole frame back to the sequential
-    /// interlock, byte-identical by construction. The eligible children's fibers and
-    /// ledgers leave the pool (the slots vacated) for a youpipe scoped
-    /// drive over the code snapshot, and the homecoming runs the
+    /// nursery and all pass the admission: every entry word either routes
+    /// worker-side as it stands, or stages — the fork boundary copying
+    /// each foreign `Ref` word into the child's own store (the staging
+    /// box), the shares the spawn copy-in acquired releasing here — and
+    /// the shapes no copy answers soundly (a chan, a shared cell, a
+    /// hook-fact-carrying payload, an arena payload, a cycle or a walk
+    /// past the depth budget) send the whole frame back to the sequential
+    /// interlock, byte-identical by construction. The eligible children's
+    /// fibers and ledgers leave the pool (the slots vacated) for a youpipe
+    /// scoped drive over the code snapshot, and the homecoming runs the
     /// sequential drive's own tails in spawn order: the death walk for a
     /// fiber the worker left non-Dead (a trapped child keeps its frames),
     /// the nursery's ledger write, and the first-failure flag. The seam's
@@ -324,12 +329,24 @@ impl Vm {
             frame.seam,
             DriveSeam::Fork(crate::native::ForkStage::Map { .. })
         ) || frame.children.len() < 2
-            || !frame.children.iter().all(|&child| {
-                self.pool[child.index()].nursery == Some(frame.nursery)
-                    && crate::forkpool::poolable(&self.pool[child.index()], child)
-            })
         {
             return false;
+        }
+        // the admission: each child plans whole (a pure walk — nothing
+        // mutates until every child plans), so a single refusal sends the
+        // whole frame back to the sequential interlock byte-identically.
+        // The context stashes first, so every foreign store the walk
+        // reads sits in its own pool slot
+        self.host_release();
+        let mut plans = Vec::with_capacity(frame.children.len());
+        for &child in &frame.children {
+            if self.pool[child.index()].nursery != Some(frame.nursery) {
+                return false;
+            }
+            let Some(plan) = crate::forkpool::stage_plan(&self.pool, child) else {
+                return false;
+            };
+            plans.push(plan);
         }
         let nursery = frame.nursery;
         self.fork_pool_drives += 1;
@@ -342,6 +359,40 @@ impl Vm {
                 claims,
                 child,
             });
+        }
+        // the staging box: each staged child's foreign entry words copy
+        // into the child's own store (the cargo moves the copies), the
+        // child's words rewritten to them, and the shares the spawn
+        // copy-in acquired on the foreign stores release here — one count
+        // and one claim row per occurrence, the copies' birth counts
+        // becoming the child's own edges
+        let mut settled: Vec<Vec<(RefId, RefId)>> = Vec::with_capacity(cargos.len());
+        for cargo in &mut cargos {
+            let plan = plans.remove(0);
+            let crate::forkpool::ForkCargo {
+                fiber: Fiber {
+                    segment, objects, ..
+                },
+                child,
+                ..
+            } = cargo;
+            settled.push(crate::forkpool::stage_apply(
+                segment, objects, *child, &self.pool, plan,
+            ));
+        }
+        {
+            let mut walk = self.heaps_walk();
+            for pairs in &settled {
+                for (foreign, _) in pairs {
+                    let _ = walk.dec_walk(*foreign);
+                }
+            }
+        }
+        for (cargo, pairs) in cargos.iter_mut().zip(settled) {
+            for (foreign, copy) in pairs {
+                cargo.claims.release(foreign);
+                cargo.claims.acquire(copy);
+            }
         }
         let code = self.registry.code_snapshot();
         let drive = crate::forkpool::next_drive_id();

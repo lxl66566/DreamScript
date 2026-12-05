@@ -119,9 +119,11 @@ impl Vm {
     /// inline here; its cancel death resolves the race and the owner
     /// takes the failure span at the parked call. The wait finishes
     /// here only when no racer stood to resolve it. The wheel fires
-    /// only between the racer's yields; a racer that never parks
-    /// answers the deadline through the interpreter's back-edge
-    /// deadline poll, which raises the same marks at the edge.
+    /// only between the racer's yields; a racer that never parks, and
+    /// a block's child the racer spawned, answer the deadline through
+    /// the interpreter's back-edge deadline poll, which raises the same
+    /// marks at the edge — over the racer's owner chain when the
+    /// running fiber is the block's descendant.
     pub(super) fn expire_race(&mut self, token: u64, owner: FiberId) {
         if let Some(nursery) = self.race_of(owner) {
             let slot = nursery.index();
@@ -192,7 +194,9 @@ impl Vm {
     /// shape, a wider struct or tuple or union span the span channel's,
     /// every `Ref` word's claim crossing to the owner, the counts the
     /// racer's death left in flight), the failure span with the
-    /// `timed_out` class tag once a deadline door expired the race, or
+    /// `timed_out` class tag once a deadline door expired the race — an
+    /// answer that lands after the expiry's marks resolving the same way,
+    /// the deadline outranking a completion it observed first — or
     /// the racer's own trap re-raised on the owner the way a nursery
     /// boundary re-raises a child's. An unexpired cancel ends a race its
     /// owner's death already closed: nothing is delivered, the user
@@ -214,22 +218,39 @@ impl Vm {
         };
         let wake = match outcome {
             ChildOutcome::Completed(span) => {
-                for word in span.as_slice() {
-                    if let Value::Ref(word) = word {
-                        self.claims[owner.index()].acquire(*word);
+                // a deadline door expired the race before the racer's
+                // answer arrived — the poll's owner-chain inheritance cuts
+                // a block's child its wheel door cannot reach mid-drive,
+                // and the cut's unwind can then carry the racer through a
+                // boundary answer into an ordinary completion. The race
+                // answers the failure span exactly a cut racer's, the
+                // answer's `Ref` words dying here through the boundary's
+                // own discard door, the owner never receiving them.
+                if expired {
+                    for word in span.as_slice() {
+                        if let Value::Ref(word) = word {
+                            let _ = self.heaps_walk().dec_walk(*word);
+                        }
                     }
+                    Some(Wake::Answer(timeout_failure_span()))
+                } else {
+                    for word in span.as_slice() {
+                        if let Value::Ref(word) = word {
+                            self.claims[owner.index()].acquire(*word);
+                        }
+                    }
+                    let wake = match span.as_slice() {
+                        [word] => NativeResult::Tag {
+                            tag: PLATFORM_IO_OK,
+                            payload: *word,
+                        },
+                        words => NativeResult::Span {
+                            tag: PLATFORM_IO_OK,
+                            payload: words.to_vec(),
+                        },
+                    };
+                    Some(Wake::Answer(wake))
                 }
-                let wake = match span.as_slice() {
-                    [word] => NativeResult::Tag {
-                        tag: PLATFORM_IO_OK,
-                        payload: *word,
-                    },
-                    words => NativeResult::Span {
-                        tag: PLATFORM_IO_OK,
-                        payload: words.to_vec(),
-                    },
-                };
-                Some(Wake::Answer(wake))
             },
             ChildOutcome::Cancelled if expired => Some(Wake::Answer(timeout_failure_span())),
             ChildOutcome::Trapped(trap) => {

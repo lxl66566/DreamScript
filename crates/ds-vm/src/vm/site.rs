@@ -28,10 +28,12 @@ pub(super) enum Resolved {
         index: u32,
     },
     /// Invoke the bound artifact's C symbol in the caller's frame, with no
-    /// frame push: the loaded module's shared symbol table, the
-    /// export's enumeration index, and the return's marshaling word —
-    /// the absent word or a scalar word.
+    /// frame push: the artifact's manifest name, the loaded module's
+    /// shared symbol table, the export's enumeration index, and the
+    /// return's marshaling word — the absent word or a scalar word.
     Bound {
+        /// The artifact's manifest name (diagnostics).
+        artifact: String,
         /// The bound module's shared symbol table.
         module: Arc<crate::bound::BoundModule>,
         /// The symbol's index in the export enumeration.
@@ -57,11 +59,14 @@ pub(super) enum CachedCallee {
         table: Arc<Vec<NativeFunction>>,
         index: u32,
     },
-    /// The bound-artifact shape: the loaded module's shared symbol
-    /// table, the export's index, and the return's marshaling word (a
-    /// bound symbol is not a value — the table is the stable handle, the
-    /// index the callee).
+    /// The bound-artifact shape: the artifact's manifest name, the
+    /// loaded module's shared symbol table, the export's index, and the
+    /// return's marshaling word (a bound symbol is not a value — the
+    /// table is the stable handle, the index the callee).
     Bound {
+        /// The artifact's manifest name (diagnostics).
+        artifact: String,
+        /// The bound module's shared symbol table.
         module: Arc<crate::bound::BoundModule>,
         index: u32,
         ret: BoundRet,
@@ -560,7 +565,13 @@ impl Vm {
                     table: Arc::clone(table),
                     index: *index,
                 },
-                CachedCallee::Bound { module, index, ret } => Resolved::Bound {
+                CachedCallee::Bound {
+                    artifact,
+                    module,
+                    index,
+                    ret,
+                } => Resolved::Bound {
+                    artifact: artifact.clone(),
                     module: Arc::clone(module),
                     index: *index,
                     ret: *ret,
@@ -617,6 +628,7 @@ impl Vm {
                 pc,
                 stamp,
                 callee: CachedCallee::Bound {
+                    artifact: module.clone(),
                     module: Arc::clone(bound),
                     index: *index,
                     ret: *ret,

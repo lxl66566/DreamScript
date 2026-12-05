@@ -88,8 +88,10 @@
 //!
 //! One `net_recv` reads at most `max_bytes` bytes, clamped to the 1 MiB
 //! [`NET_CAP`] per call (a larger request streams across calls), and
-//! `http_get` reads at most 1 MiB of response, answering `net_err` past
-//! the cap. The string recv validates UTF-8, an invalid payload the
+//! `http_get` reads at most 1 MiB of decoded response body, answering
+//! `net_err` past the cap — the chunked framing overhead free of the
+//! count, the raw read bound ([`HTTP_RAW_BOUND`]) over the received
+//! bytes the memory guard. The string recv validates UTF-8, an invalid payload the
 //! taxonomy's own `utf8_err` tag (never a net class, never mangled
 //! text); the binary twins `net_send_raw`/`net_recv_raw` move the
 //! bytes as they stand, so a binary protocol is expressible.
@@ -107,13 +109,16 @@
 //! — the status the payload (a non-2xx answer is data, never a
 //! failure), header names lowercased with a repeated name keeping its
 //! last value, the body close-delimited (a `Content-Length` truncating
-//! to its count) — and a transport failure (no terminator, a status
-//! line that names no `HTTP/1.x` answer, a body past the cap or invalid
-//! UTF-8) is the `net_err` the class mapping names. An interim `1xx`
-//! answer precedes the final one and carries no body, so the parse
-//! restarts past it; no transfer coding (`chunked` among them) decodes
-//! at this tier, and a coded body refuses rather than reaching the
-//! caller as its framing.
+//! to its count), the `chunked` transfer coding decoded with its
+//! framing free of the cap — and a transport failure (no terminator, a
+//! status line that names no `HTTP/1.x` answer, a body past the cap or
+//! invalid UTF-8) is the `net_err` the class mapping names. An interim
+//! `1xx` answer precedes the final one and carries no body, so the
+//! parse restarts past it; the `chunked` coding decodes natively (the
+//! size lines' extensions and the trailers dropping, the terminating
+//! zero chunk closing the body, a declared `Content-Length` standing
+//! down to the framing), and any other coding refuses rather than
+//! reaching the caller as its framing.
 //!
 //! The server half rides the same capability: the
 //! host or test pins the rustls server identity
@@ -155,8 +160,16 @@ pub(crate) use raw::stream_handle;
 /// The default bound on every blocking net wait.
 pub const NET_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// The per-call byte cap of `net_recv` and of an `http_get` response.
+/// The decoded body cap of `net_recv` and of an `http_get` response.
 pub const NET_CAP: usize = 1024 * 1024;
+
+/// The raw read bound of an `http_get` response loop: the decoded cap
+/// ([`NET_CAP`]) plus the allowance the chunk framing takes (size
+/// lines, the gap a chunk's CRLF pair costs, the dropped trailers —
+/// six raw bytes per data byte at the finest legal chunking). A memory
+/// guard over the received bytes, never the refusal itself: the 1 MiB
+/// cap reads the decoded body alone (`parse_response`).
+pub(crate) const HTTP_RAW_BOUND: usize = NET_CAP * 8;
 
 /// The default HTTP port when a URL names none.
 const HTTP_PORT: u16 = 80;
@@ -708,19 +721,20 @@ pub(crate) fn request(authority: &str, path: &str) -> String {
 /// section (names lowercased, a repeated name keeping its last value),
 /// and the body text.
 #[derive(Debug, PartialEq)]
-pub(crate) struct HttpResponse {
+pub struct HttpResponse {
     /// The status code as sent (200, 404, ...).
     pub(crate) status: i64,
     /// The headers, names lowercased, in arrival order.
     pub(crate) headers: Vec<(String, String)>,
-    /// The body text, close-delimited (a `Content-Length` bounding it:
-    /// a shorter body is a short read, never a partial answer).
+    /// The body text: close-delimited (a `Content-Length` bounding it:
+    /// a shorter body is a short read, never a partial answer), the
+    /// chunked framing decoded with its overhead free of the cap.
     pub(crate) body: String,
 }
 
 /// The shared request/response exchange: write the request, read to the
-/// server's close-delimited end or past the cap, parse the response
-/// record. Generic over the stream so the TLS tier rides the same
+/// server's close-delimited end or past the raw read bound, parse the
+/// response record. Generic over the stream so the TLS tier rides the same
 /// discipline (its rustls stream honors the socket timeouts the
 /// connection table installs). The failure channel keeps the
 /// `io::Error` whole, so the caller reads the error class off it.
@@ -743,8 +757,8 @@ where
             Ok(0) => break,
             Ok(n) => {
                 response.extend_from_slice(&chunk[..n]);
-                if response.len() > NET_CAP {
-                    return Err(io::Error::other("response exceeds the 1 MiB cap"));
+                if response.len() > HTTP_RAW_BOUND {
+                    return Err(over_cap());
                 }
             },
             // a signal took no bytes from the socket: the read retries
@@ -758,11 +772,13 @@ where
 /// The response's decode, the blocking exchange's and the parked
 /// machine's shared finish: the status line and the header section
 /// parse into the response record, the body the bytes after the header
-/// terminator (a `Content-Length` bounding it), refused without the
-/// terminator, past the cap, over a status line that names no `HTTP/1.x`
-/// answer, over a body that is not UTF-8, over a body shorter than its
-/// announced count, or over a body this tier cannot decode.
-pub(crate) fn parse_response(seen: &[u8]) -> Result<HttpResponse, io::Error> {
+/// terminator — the chunked coding decoding there (a declared
+/// `Content-Length` standing down to the framing), an announced length
+/// bounding it otherwise — refused without the terminator, past the
+/// cap, over a status line that names no `HTTP/1.x` answer, over a body
+/// that is not UTF-8, over a body shorter than its announced count or
+/// its announced chunk, or over a coding this tier cannot decode.
+pub fn parse_response(seen: &[u8]) -> Result<HttpResponse, io::Error> {
     // an interim answer precedes the final one and carries no body, so the
     // parse restarts past its header terminator; a protocol switch ends the
     // HTTP/1 exchange instead of preceding another answer (RFC 9110 15.2)
@@ -783,8 +799,9 @@ pub(crate) fn parse_response(seen: &[u8]) -> Result<HttpResponse, io::Error> {
             _ => break (status, headers, body),
         }
     };
-    // no transfer coding decodes at this tier: a coded body's framing is not
-    // its payload, and the chunk sizes would reach the caller as body text
+    // the codings read ahead of the Content-Length bound: the chunked
+    // coding takes the body's extent over an announced length, and a
+    // coding this tier does not decode refuses before any length reads
     let codings: Vec<&str> = headers
         .iter()
         .filter(|(name, _)| name == "transfer-encoding")
@@ -792,51 +809,147 @@ pub(crate) fn parse_response(seen: &[u8]) -> Result<HttpResponse, io::Error> {
         .map(str::trim)
         .filter(|coding| !coding.is_empty() && !coding.eq_ignore_ascii_case("identity"))
         .collect();
-    if !codings.is_empty() {
+    let chunked = codings
+        .last()
+        .is_some_and(|last| last.eq_ignore_ascii_case("chunked"));
+    // the codings a chunked decode leaves behind still stand between the
+    // caller and the payload: `gzip, chunked` names gzip alone, a list
+    // the chunked coding does not end names all of them
+    let undecoded = if chunked { &codings[..codings.len() - 1] } else { &codings[..] };
+    if !undecoded.is_empty() {
         return Err(io::Error::other(format!(
             "undecoded transfer coding {}",
-            codings.join(", ")
+            undecoded.join(", ")
         )));
     }
-    let mut body = body;
-    let mut announced: Option<usize> = None;
-    for (_, len) in headers.iter().filter(|(name, _)| name == "content-length") {
-        let len: usize = len
-            .parse()
-            .map_err(|_| io::Error::other("malformed response: Content-Length"))?;
-        // a duplicate the rows disagree on leaves the body's extent ambiguous
-        if let Some(before) = announced
-            && before != len
-        {
-            return Err(io::Error::other(format!(
-                "conflicting Content-Length {before} and {len}"
-            )));
+    let body = if chunked {
+        decode_chunked(body)?
+    } else {
+        let mut announced: Option<usize> = None;
+        for (_, len) in headers.iter().filter(|(name, _)| name == "content-length") {
+            let len: usize = len
+                .parse()
+                .map_err(|_| io::Error::other("malformed response: Content-Length"))?;
+            // a duplicate the rows disagree on leaves the body's extent ambiguous
+            if let Some(before) = announced
+                && before != len
+            {
+                return Err(io::Error::other(format!(
+                    "conflicting Content-Length {before} and {len}"
+                )));
+            }
+            announced = Some(len);
         }
-        announced = Some(len);
-    }
-    if let Some(len) = announced {
-        // a body the received bytes do not reach is a short read: taking
-        // the partial bytes as the whole answer would hand a caller a
-        // silently cut payload, while bytes past the count belong to the
-        // connection's next message
-        if body.len() < len {
-            return Err(io::Error::new(
-                ErrorKind::UnexpectedEof,
-                format!(
-                    "response body truncated: announced {len} bytes, saw {}",
-                    body.len()
-                ),
-            ));
-        }
-        body = &body[..len];
-    }
-    let body = String::from_utf8(body.to_owned())
+        let bounded: &[u8] = match announced {
+            // an announcement past the cap is over-cap whatever arrived,
+            // so it refuses before the short read names the absurd count
+            Some(len) if len > NET_CAP => return Err(over_cap()),
+            // a body the received bytes do not reach is a short read: taking
+            // the partial bytes as the whole answer would hand a caller a
+            // silently cut payload, while bytes past the count belong to the
+            // connection's next message
+            Some(len) => {
+                if body.len() < len {
+                    return Err(io::Error::new(
+                        ErrorKind::UnexpectedEof,
+                        format!(
+                            "response body truncated: announced {len} bytes, saw {}",
+                            body.len()
+                        ),
+                    ));
+                }
+                &body[..len]
+            },
+            // close-delimited: the body is what arrived, the cap reading
+            // it whole
+            None if body.len() > NET_CAP => return Err(over_cap()),
+            None => body,
+        };
+        bounded.to_owned()
+    };
+    let body = String::from_utf8(body)
         .map_err(|_| io::Error::other("invalid UTF-8 in the response body"))?;
     Ok(HttpResponse {
         status,
         headers,
         body,
     })
+}
+
+/// The cap refusal, the read loops' raw bound and the decode's decoded
+/// bound naming one failure: the 1 MiB answers the decoded body alone,
+/// the raw bound standing over it as the memory guard.
+pub(crate) fn over_cap() -> io::Error {
+    io::Error::other("response exceeds the 1 MiB cap")
+}
+
+/// The chunked transfer coding's decode: each size line reads hex (any
+/// extension dropped), bounds its data bytes, and the CRLF after them
+/// closes the chunk; the zero size ends the body and the trailer
+/// section behind it drops whole. The cap reads the decoded bytes
+/// alone — the framing costs nothing — so a chunk carrying the total
+/// past [`NET_CAP`] refuses mid-decode, and a body cut before its
+/// framing finishes is the short read an announced length answers.
+pub fn decode_chunked(body: &[u8]) -> Result<Vec<u8>, io::Error> {
+    let truncated = |detail: &str| {
+        io::Error::new(
+            ErrorKind::UnexpectedEof,
+            format!("chunked body truncated: {detail}"),
+        )
+    };
+    let malformed = |detail: &str| io::Error::other(format!("malformed response: {detail}"));
+    let mut decoded: Vec<u8> = Vec::new();
+    let mut rest = body;
+    loop {
+        let Some(at) = rest.windows(2).position(|w| w == b"\r\n") else {
+            return Err(truncated("the chunk size line"));
+        };
+        let (line, after) = rest.split_at(at);
+        // the size is the hex token an extension list may follow; the
+        // extensions drop
+        let size: usize = std::str::from_utf8(line)
+            .ok()
+            .and_then(|text| text.split(';').next())
+            .map(str::trim)
+            .and_then(|text| usize::from_str_radix(text, 16).ok())
+            .ok_or_else(|| malformed("chunk size line"))?;
+        rest = &after[2..];
+        // the framing is free of the cap, so the bound reads the decoded
+        // total the chunks carry
+        if decoded
+            .len()
+            .checked_add(size)
+            .is_none_or(|total| total > NET_CAP)
+        {
+            return Err(over_cap());
+        }
+        if size == 0 {
+            // the trailer section drops whole: its rows run to the empty
+            // line, and nothing behind it belongs to this answer
+            if rest.starts_with(b"\r\n") {
+                return Ok(decoded);
+            }
+            if !rest.windows(4).any(|w| w == b"\r\n\r\n") {
+                return Err(truncated("the trailer section"));
+            }
+            return Ok(decoded);
+        }
+        if rest.len() < size {
+            return Err(truncated(&format!(
+                "announced {size} chunk bytes, saw {}",
+                rest.len()
+            )));
+        }
+        decoded.extend_from_slice(&rest[..size]);
+        rest = &rest[size..];
+        if rest.len() < 2 {
+            return Err(truncated("the chunk's closing CRLF"));
+        }
+        if &rest[..2] != b"\r\n" {
+            return Err(malformed("chunk framing"));
+        }
+        rest = &rest[2..];
+    }
 }
 
 /// One response head: the status line's code and the header section's
@@ -2074,27 +2187,49 @@ mod tests {
         );
     }
 
-    /// The body's framing: a transfer coding this tier never decodes answers
-    /// instead of handing its chunk framing out as the body, and the rows that
-    /// announce a length must agree.
+    /// The body's framing: the chunked coding decodes — the size lines
+    /// (extensions dropped), the terminating zero chunk, the trailers
+    /// behind it dropped, an announced length standing down to the
+    /// framing — while a coding this tier does not decode refuses naming
+    /// itself instead of handing its framing out as the body, and the
+    /// rows that announce a length must agree.
     #[test]
-    fn the_body_framing_refuses_what_it_cannot_decode() {
+    fn the_chunked_body_decodes_and_undecodable_codings_refuse() {
         let chunked =
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
-        let err = parse_response(chunked).expect_err("chunk framing is no payload");
-        assert_eq!(err.to_string(), "undecoded transfer coding chunked");
+        let resp = parse_response(chunked).expect("the chunk framing decodes");
+        assert_eq!(resp.body, "hello");
+        // extensions drop, sizes read case-insensitively, chunks stack, and
+        // the zero chunk's trailer section stays out of the parsed headers
+        let loaded = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\
+            a\r\n0123456789\r\n3;x=y\r\nxyz\r\n0\r\nX-Trailer: kept-out\r\n\r\n";
+        let resp = parse_response(loaded).expect("the framed chunks decode");
+        assert_eq!(resp.body, "0123456789xyz");
+        assert!(resp.headers.iter().all(|(name, _)| name != "x-trailer"));
+        // the framing takes the body's extent over an announced length: the
+        // count stands down even when it cannot parse
+        let over_len = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: wide\
+            \r\n\r\n5\r\nhello\r\n0\r\n\r\n";
         assert_eq!(
-            NetClass::of(&err),
-            NetClass::Other,
-            "an undecoded body folds into the floor"
+            parse_response(over_len)
+                .expect("the coding takes the extent over the length")
+                .body,
+            "hello"
         );
         let stacked =
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\nContent-Length: 4\r\n\r\nbody";
         assert_eq!(
             parse_response(stacked)
-                .expect_err("the coding wins over the length")
+                .expect_err("the gzip leg still refuses")
                 .to_string(),
-            "undecoded transfer coding gzip, chunked"
+            "undecoded transfer coding gzip"
+        );
+        let misordered = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked, gzip\r\n\r\n0\r\n\r\n";
+        assert_eq!(
+            parse_response(misordered)
+                .expect_err("the chunked coding must end the list")
+                .to_string(),
+            "undecoded transfer coding chunked, gzip"
         );
         let identity = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: identity\r\n\r\nbody";
         assert_eq!(
@@ -2102,13 +2237,6 @@ mod tests {
                 .expect("identity is no coding")
                 .body,
             "body"
-        );
-        let agreed = b"HTTP/1.0 200 OK\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nkept-out";
-        assert_eq!(
-            parse_response(agreed)
-                .expect("agreeing duplicates parse")
-                .body,
-            "kept-"
         );
         // names are case-insensitive: the bound and the coding read lowercased
         let upper = b"HTTP/1.0 200 OK\r\nCONTENT-LENGTH: 5\r\n\r\nkept-out";
@@ -2121,9 +2249,16 @@ mod tests {
         let upper_coded = b"HTTP/1.0 200 OK\r\nTRANSFER-ENCODING: Chunked\r\n\r\n0\r\n\r\n";
         assert_eq!(
             parse_response(upper_coded)
-                .expect_err("an uppercased coding refuses too")
-                .to_string(),
-            "undecoded transfer coding Chunked"
+                .expect("an uppercased coding decodes too")
+                .body,
+            ""
+        );
+        let agreed = b"HTTP/1.0 200 OK\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nkept-out";
+        assert_eq!(
+            parse_response(agreed)
+                .expect("agreeing duplicates parse")
+                .body,
+            "kept-"
         );
         let conflicting =
             b"HTTP/1.0 200 OK\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nhello!";
@@ -2135,9 +2270,126 @@ mod tests {
         );
     }
 
+    /// The chunked framing's own failures: a size line that is not hex
+    /// refuses malformed, a chunk whose data or closing CRLF the received
+    /// bytes do not reach is the short read, and a cut trailer section is
+    /// one too.
+    #[test]
+    fn the_chunked_framing_refuses_its_cuts_and_garbage() {
+        let garbage = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n0\r\n\r\n";
+        let err = parse_response(garbage).expect_err("a size line is hex or nothing");
+        assert_eq!(err.to_string(), "malformed response: chunk size line");
+        assert_eq!(
+            NetClass::of(&err),
+            NetClass::Other,
+            "a malformed body folds into the floor"
+        );
+        let garbled =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabcX\r\n0\r\n\r\n";
+        assert_eq!(
+            parse_response(garbled)
+                .expect_err("the chunk's closing CRLF is framing")
+                .to_string(),
+            "malformed response: chunk framing"
+        );
+        let cut = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhel";
+        let err = parse_response(cut).expect_err("an announced chunk short read refuses");
+        assert_eq!(
+            err.to_string(),
+            "chunked body truncated: announced 5 chunk bytes, saw 3"
+        );
+        assert_eq!(
+            err.kind(),
+            ErrorKind::UnexpectedEof,
+            "a cut body is the short read"
+        );
+        let cut_line = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5";
+        assert_eq!(
+            parse_response(cut_line)
+                .expect_err("the size line's own cut refuses")
+                .to_string(),
+            "chunked body truncated: the chunk size line"
+        );
+        let cut_trailers =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX-Trailer: t";
+        assert_eq!(
+            parse_response(cut_trailers)
+                .expect_err("a trailer section without its end refuses")
+                .to_string(),
+            "chunked body truncated: the trailer section"
+        );
+    }
+
+    /// The 1 MiB cap reads the decoded body bytes alone: the framing
+    /// overhead is free of it, a chunk carrying the decoded total past it
+    /// refuses, and an announced length past it refuses before its short
+    /// read names the absurd count.
+    #[test]
+    fn the_cap_reads_the_decoded_body_alone() {
+        let head = b"HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+        // the cap of decoded bytes in 16-byte chunks: the framing pushes the
+        // raw response well past the cap, the decode still answers whole
+        let mut framed = Vec::new();
+        for _ in 0..(NET_CAP / 16) {
+            framed.extend_from_slice(b"10\r\n0123456789abcdef\r\n");
+        }
+        framed.extend_from_slice(b"0\r\n\r\n");
+        let mut raw = head.to_vec();
+        raw.extend_from_slice(&framed);
+        assert!(
+            raw.len() > NET_CAP,
+            "the framing leaves the raw response over the cap"
+        );
+        let resp = parse_response(&raw).expect("the framing overhead costs the cap nothing");
+        assert_eq!(resp.body.len(), NET_CAP);
+        // one more chunk takes the decoded total past the cap
+        let mut over = head.to_vec();
+        over.extend_from_slice(b"1\r\nx\r\n");
+        over.extend_from_slice(&framed);
+        let err = parse_response(&over).expect_err("the decoded total is the cap's subject");
+        assert_eq!(err.to_string(), "response exceeds the 1 MiB cap");
+        let announced = b"HTTP/1.0 200 OK\r\nContent-Length: 2097152\r\n\r\na few bytes";
+        assert_eq!(
+            parse_response(announced)
+                .expect_err("an announced length past the cap refuses")
+                .to_string(),
+            "response exceeds the 1 MiB cap"
+        );
+    }
+
+    /// The exchange's raw read bound stops the reads: a stream whose
+    /// received bytes pass it answers the refusal without the buffer
+    /// growing further — the decode-side cap's memory guard.
+    #[test]
+    fn the_raw_read_bound_stops_the_exchange() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("loopback bind");
+        let addr = listener.local_addr().expect("local address");
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("the exchange connects");
+            let mut request = [0; 18];
+            sock.read_exact(&mut request)
+                .expect("the server reads the request");
+            assert_eq!(&request, b"GET / HTTP/1.0\r\n\r\n");
+            sock.write_all(b"HTTP/1.0 200 OK\r\n\r\n")
+                .expect("the server sends its head");
+            let body = vec![b'x'; HTTP_RAW_BOUND - 16];
+            sock.write_all(&body).expect("the server sends its body");
+            sock.write_all(b"xxx")
+                .expect("the server finishes the stream");
+        });
+        let mut client = TcpStream::connect(addr).expect("loopback connect");
+        assert_eq!(
+            exchange(&mut client, "GET / HTTP/1.0\r\n\r\n", NET_TIMEOUT)
+                .expect_err("the raw bound refuses")
+                .to_string(),
+            "response exceeds the 1 MiB cap"
+        );
+        server.join().expect("the server thread ends");
+    }
+
     /// The decode over a loopback socket: the interim answer a server sends
-    /// ahead of its final one costs the caller nothing, and an undecoded body
-    /// answers instead of arriving as text.
+    /// ahead of its final one costs the caller nothing, and a chunked
+    /// answer's framing decodes away.
     #[test]
     fn the_loopback_exchange_parses_past_an_interim_answer() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("loopback bind");
@@ -2161,12 +2413,9 @@ mod tests {
             .expect("the final answer parses");
         assert_eq!((resp.status, resp.body.as_str()), (200, "body"));
         let mut chunked = TcpStream::connect(addr).expect("loopback connect");
-        assert_eq!(
-            exchange(&mut chunked, "GET / HTTP/1.0\r\n\r\n", NET_TIMEOUT)
-                .expect_err("the chunk framing refuses")
-                .to_string(),
-            "undecoded transfer coding chunked"
-        );
+        let resp = exchange(&mut chunked, "GET / HTTP/1.0\r\n\r\n", NET_TIMEOUT)
+            .expect("the chunked answer decodes");
+        assert_eq!(resp.body, "hello");
         server.join().expect("the server thread ends");
     }
 

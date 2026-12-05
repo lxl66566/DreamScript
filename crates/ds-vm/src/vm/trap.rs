@@ -60,6 +60,27 @@ pub enum StaleReferenceCause {
     },
 }
 
+/// The range a [`Trap::OutOfRange`] word missed. The checker holds every
+/// source program inside these ranges, so only a hand-assembled frame
+/// stages a word outside one, and the report names the range itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MissedRange {
+    /// The Unicode scalar range, `0..=0x10FFFF` less the surrogate block:
+    /// the code points a char spells.
+    CodePoint,
+    /// A byte's own range, `0..=255`.
+    Byte,
+    /// A text's live bytes: an offset below the text's start, or at or
+    /// past its byte length.
+    TextBytes {
+        /// The text's byte length.
+        len: usize,
+    },
+    /// A text's live bytes, but at a byte inside a multi-byte code point:
+    /// only a code point's leading byte begins a char.
+    InsideCodePoint,
+}
+
 /// A structured stop condition raised as an enum error, never a panic (the
 /// per-entry stack-limit compare is the only stack exit).
 #[derive(Clone, Debug, PartialEq)]
@@ -135,6 +156,17 @@ pub enum Trap {
         /// Why the marshaling refused.
         reason: &'static str,
     },
+    /// A bound call addressed an export the artifact's enumeration
+    /// reports while the platform loader resolves no address for it —
+    /// a PE forwarder into a missing DLL, an ELF name exported at a
+    /// non-default version. The artifact binds its resolvable exports;
+    /// only this call site refuses, before any foreign frame runs.
+    MissingBoundSymbol {
+        /// The artifact's manifest name.
+        artifact: String,
+        /// The refused export's name.
+        symbol: String,
+    },
     /// A call or run passed the wrong argument count.
     ArityMismatch {
         /// Parameter count the callee's layout declares.
@@ -150,6 +182,20 @@ pub enum Trap {
         expected: SlotType,
         /// The value's type.
         actual: SlotType,
+    },
+    /// A staged word sits outside the range its operation serves: a code
+    /// point outside the Unicode scalar range, a list element outside a
+    /// byte's range, a text offset past the text's bytes or inside a
+    /// multi-byte code point. The checker holds source programs to every
+    /// one of these ranges, so only a hand-assembled frame reaches the
+    /// refusal.
+    OutOfRange {
+        /// The offending slot index.
+        slot: u8,
+        /// The refused word.
+        given: i64,
+        /// The range the word missed.
+        range: MissedRange,
     },
     /// A runtime-evidence dispatch read the dead sentinel: the entering
     /// site staged no chain for a demand whose variable its branch never
@@ -423,6 +469,12 @@ pub enum Trap {
         /// Which half of the check refused.
         cause: StaleReferenceCause,
     },
+    /// The store's arena identity mint saturated: this fiber minted the
+    /// full identity space, and the next arena construction would wrap
+    /// into an identity a live arena already carries — the reuse the
+    /// deref's mint check leans on never happening — so the
+    /// construction refuses and every minted identity stays unique.
+    ArenaMintExhausted,
     /// `cancel(payload)`: the fiber's own deliberate failure. The
     /// payload is the error value's whole word span — word 0 the
     /// failing member's tag, the rest its payload words in declaration
@@ -473,6 +525,17 @@ pub enum Trap {
     /// installed the interest owns the status it answers, per the die
     /// split.
     Shutdown,
+    /// The host's interrupt event cut the drive: the flag a host arms
+    /// ([`Vm::set_interrupt_flag`]) stood at the running fiber's next
+    /// quanta edge, so the drive ends like any other trap — the frames
+    /// stay kept for [`Vm::backtrace`], the partial run's deinit hooks
+    /// fire exactly once at the host's release door, and the fiber is
+    /// not resumable where it stands. The engine decides nothing here
+    /// and latches nothing: no message, no exit code, no shutdown, and
+    /// no nursery flag moves — the host that armed the flag owns the
+    /// answer (a REPL rolls the submission's frame back and re-parks, a
+    /// batch cuts).
+    Interrupt,
     /// A REPL entry met the root fiber in the wrong session state:
     /// [`Vm::repl_start`](crate::repl::Vm::repl_start) needs an empty
     /// root, `repl_resume` and `repl_drop_binding` a parked one. The

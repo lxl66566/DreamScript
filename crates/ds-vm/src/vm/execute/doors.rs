@@ -1,6 +1,7 @@
 //! The dispatch's quanta cadence doors: the deadline poll, the shutdown
-//! door, the batch pump's stop door, and the cancel adjudication the
-//! taken back edge and the tail transfer serve at the shared countdown.
+//! door, the host's interrupt door, the batch pump's stop door, and the
+//! cancel adjudication the taken back edge and the tail transfer serve at
+//! the shared countdown.
 
 use super::*;
 
@@ -13,9 +14,10 @@ impl Vm {
     /// here. A timeout racer's own nursery is its race's: the wheel's
     /// deadline door and the back-edge deadline poll raise the same
     /// flag, so the racer observes its deadline exactly a user cancel's
-    /// flag. The nursery half is the cached byte
-    /// ([`Vm::refresh_cancel_armed`]); the shutdown half stays a live
-    /// read beside it.
+    /// flag. A descendant the racer spawned reads the same raise through
+    /// the poll's owner-chain marks on its own nursery. The nursery half
+    /// is the cached byte ([`Vm::refresh_cancel_armed`]); the shutdown
+    /// half stays a live read beside it.
     #[inline]
     pub(super) fn cancel_requested(&self) -> bool {
         self.shutdown || self.cancel_armed
@@ -110,37 +112,123 @@ impl Vm {
             .is_some_and(|(flags, at)| flags.fired(*at))
     }
 
-    /// The back-edge deadline poll: the running fiber's own race
-    /// compares its deadline against the clock. Past it, the expiry is
-    /// recorded — the wheel's deadline door's own marks — and the
-    /// nursery's cancel flag rises, so the cut at this same edge answers
-    /// the failure span through the racer's ordinary cancel death. No
-    /// scheduler state moves here: a parked owner's delivery stays the
-    /// racer-death resolution's, and the pool slots hold every other
-    /// fiber's true store while this drive runs, so the flag write
-    /// never meets a checked-out context.
+    /// The host's interrupt door: one relaxed load at the quanta cadence,
+    /// consuming the host's raise — [`Trap::Interrupt`] ends the drive
+    /// when it stands. The observation point is the same edge the cancel
+    /// and deadline cuts ride (a taken backward branch, a CALLT/CALLTG
+    /// tail transfer), so the interrupt's granularity is one quanta
+    /// ([`FUEL_QUANTA`] edges) of the running fiber's own code — never a
+    /// mid-instruction cut, and never a park: a fiber parked on a world
+    /// op is the host's own to cut at its read.
+    ///
+    /// The flag is a pulse, so the read swaps it down: one raise abandons
+    /// one drive, and the next drive of the same VM runs as ever. Nothing
+    /// latches, so a host that raises it between drives burns nothing.
+    /// The raise is the host's to route, and the host keeps it: the engine
+    /// stores no observation for it. Two doors outrank it — the shutdown
+    /// cut stands over every drive, and a teardown walk must finish
+    /// (its hook's drive never cuts the fiber whose death drives it).
+    /// With no flag armed it is one None test per quanta, the batch stop
+    /// door's cost.
+    #[inline]
+    pub(super) fn interrupt_door_fired(&mut self) -> bool {
+        let Some(flag) = self.interrupt_flag.as_ref() else {
+            return false;
+        };
+        if self.shutdown || self.teardown_drive {
+            return false;
+        }
+        flag.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The back-edge deadline poll: the nearest race over the running
+    /// fiber's owner chain compares its deadline against the clock —
+    /// the fiber's own race first, then every race above it, because a
+    /// racer's block nursery carries no race of its own and the chain
+    /// is what lets the wheel's marks reach the block's children. Past
+    /// it, the expiry is recorded — the wheel's deadline door's own
+    /// marks: the race nursery's cancel flag and `race.expired`, the
+    /// flag on every open nursery the walk stands under, and the flag
+    /// on every open nursery the racer owns — so the running
+    /// descendant's own cached byte reads the raise at this same edge
+    /// and the cut at this edge answers the failure span through the
+    /// race's ordinary resolution. No scheduler state moves here: a
+    /// parked owner's delivery stays the racer-death resolution's, and
+    /// the pool slots hold every other fiber's true store while this
+    /// drive runs, so the flag write never meets a checked-out context.
     pub(super) fn poll_race_deadline(&mut self) {
-        let Some(n) = self.pool[self.current.index()].nursery else {
+        let Some(race) = self.expired_race_over_owner_chain() else {
             return;
         };
-        let slot = n.index();
-        let nursery = &self.nurseries[slot];
-        if nursery.state != NurseryState::Open
-            || nursery.cancelled
-            || nursery
-                .race
-                .as_ref()
-                .is_none_or(|race| race.deadline > Instant::now())
-        {
-            return;
+        let slot = race.index();
+        self.nurseries[slot].cancelled = true;
+        if let Some(expired) = self.nurseries[slot].race.as_mut() {
+            expired.expired = true;
         }
-        let nursery = &mut self.nurseries[slot];
-        nursery.cancelled = true;
-        if let Some(race) = nursery.race.as_mut() {
-            race.expired = true;
+        // the walk's nurseries below the race take the flag too: the
+        // running fiber's own nursery is one of them, and the cached
+        // byte reads that link alone
+        let mut chain = self.pool[self.current.index()].nursery;
+        while let Some(id) = chain {
+            if id == race {
+                break;
+            }
+            let nursery = &mut self.nurseries[id.index()];
+            let owner = nursery.owner;
+            if nursery.state == NurseryState::Open {
+                nursery.cancelled = true;
+            }
+            chain = owner
+                .and_then(|owner| self.pool.get(owner.index()).and_then(|fiber| fiber.nursery));
+        }
+        // the wheel's own cut marks every open nursery the racer owns,
+        // a side block of the racer's whose own children run elsewhere
+        let racer = self.nurseries[slot]
+            .children
+            .first()
+            .copied()
+            .filter(|&racer| self.pool[racer.index()].nursery == Some(race));
+        if let Some(racer) = racer {
+            for nursery in &mut self.nurseries {
+                if nursery.state == NurseryState::Open && nursery.owner == Some(racer) {
+                    nursery.cancelled = true;
+                }
+            }
         }
         // the same back edge bounds this flag and checks it, so the cached
         // byte must carry the raise before the check runs
         self.refresh_cancel_armed();
+    }
+
+    /// The owner-chain walk: the running fiber's nursery, then each
+    /// opener fiber's own nursery, up to the root. Answers the first
+    /// open race on the chain whose deadline has passed, `None` when
+    /// none stands — one or two hops of Option reads for ordinary
+    /// fibers, the clock read only where a race stands. An unexpired
+    /// race stands in a deeper racer's place: the walk continues past
+    /// it, so an outer deadline still cuts a block's child the inner
+    /// race has not reached. Every hop moves to a strictly older fiber
+    /// or nursery, so the walk terminates. A cancelled hop does not stop
+    /// the walk either: its own flag still applies — its members' cached
+    /// bytes read it — and the walk proceeds past it, the deadline above
+    /// still cutting the blocks standing below, a first failure in one
+    /// block never masking an outer race's expiry from a deeper spinner.
+    fn expired_race_over_owner_chain(&self) -> Option<NurseryId> {
+        let mut nursery = self.pool[self.current.index()].nursery?;
+        loop {
+            let slot = &self.nurseries[nursery.index()];
+            if slot.state != NurseryState::Open {
+                return None;
+            }
+            if slot
+                .race
+                .as_ref()
+                .is_some_and(|race| race.deadline <= Instant::now())
+            {
+                return Some(nursery);
+            }
+            let owner = slot.owner?;
+            nursery = self.pool[owner.index()].nursery?;
+        }
     }
 }

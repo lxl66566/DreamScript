@@ -167,9 +167,10 @@ impl Objects {
     /// The byte offsets of the char range `[start, end)` of string object
     /// `obj`, building its char-boundary map on the first char-indexed
     /// query. Both bounds are valid char positions with
-    /// `start <= end <= char count` — the contract the clamping in
-    /// `substring` establishes — so both offsets sit on char boundaries
-    /// and the slice between them cannot cut a code point.
+    /// `start <= end <= char count` — the contract the checked
+    /// `substring` establishes before it answers — so both offsets sit on
+    /// char boundaries and the slice between them cannot cut a code
+    /// point.
     ///
     /// # Errors
     ///

@@ -55,8 +55,12 @@ pub struct RcHeader {
     /// Count of live references; 1 means the instance is unique. Non-atomic;
     /// thread confinement of the owning heap keeps it sound.
     pub(crate) rc: u32,
-    /// Dormant collector word. Zero now; bits are reserved for the two-hook
-    /// interface so the header format never migrates.
+    /// The two-hook collector word. Bit 0 is the cycle collector's candidate
+    /// mark, set while the block's id sits in its store's buffered candidate
+    /// list and cleared once a pass inspects the id (the store's seam owns
+    /// the transitions); bits 1-31 stay reserved for the weak-ref head, which
+    /// writes nothing today. A reused block starts with the word zeroed, so a
+    /// pooled block's leftover mark never reaches a fresh object.
     pub(crate) flags: u32,
     /// Static `deinit` dispatch; `None` for types without one. When the
     /// block is a pooled reuse candidate this slot holds the freelist `next`

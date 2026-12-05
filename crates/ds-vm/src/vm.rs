@@ -128,7 +128,7 @@ use proto::*;
 pub(crate) use proto::{DriveOutcome, DriveSeam, ExecutorStep, ParkKind};
 use site::*;
 use stack::*;
-pub use trap::{ReentrancyDoor, StaleReferenceCause, Trap};
+pub use trap::{MissedRange, ReentrancyDoor, StaleReferenceCause, Trap};
 use value::*;
 
 /// The deadline poll's quanta in taken backward branches: one poll per
@@ -545,8 +545,10 @@ pub struct Vm {
     sample_every: u32,
     sample_tick: u32,
     /// The deadline poll's countdown in taken backward branches: at zero
-    /// the running fiber's own race compares its deadline against the
-    /// clock, a racer that never parks answering the wheel at its edge.
+    /// the nearest race over the running fiber's owner chain compares
+    /// its deadline against the clock, a racer that never parks — and a
+    /// block's child the racer spawned — answering the wheel at its
+    /// edge.
     fuel_tick: u32,
     /// The sampler's histogram: (version, function, pc) hits.
     samples: BTreeMap<(u32, u32, u32), u64>,
@@ -589,11 +591,12 @@ pub struct Vm {
     /// ran-on-a-worker witness, the drive counter's identity half).
     last_worker_thread: Option<std::thread::ThreadId>,
     /// The tier switch (the tiering decision's tier-off switch): off by
-    /// default, and the only surface it arms today is the module load
-    /// path's tier-2 SSA construction — the stored lowering is consumed
-    /// by nothing until the word-1 writer lands, so a switch-on VM still
-    /// answers byte-identically. The pin-bake job and the differential's
-    /// forced-tier selector share this one switch.
+    /// default, and the only surface it arms is the module load path —
+    /// the tier-2 SSA construction and the word-1 writer compiling it, so
+    /// a switch-on load flips every covered descriptor and answers the
+    /// same results. The differential harness's tier-pair legs are its
+    /// only reader; the pin-bake kernels build their own registries and
+    /// run tier 1.
     tier2: bool,
     /// The builtin core native table's shared handle, captured at
     /// construction: the host-shadow bounce's one cheap table test — a
@@ -634,6 +637,14 @@ pub struct Vm {
     /// mid-drive, the blocking twins keeping theirs for their poll
     /// cycles.
     shutdown_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// The host's interrupt flag ([`Vm::set_interrupt_flag`]): the
+    /// event the drive observes as [`Trap::Interrupt`] — a host's
+    /// signal helper raises it, the drive's quanta observation swaps it
+    /// down, and the host's own policy answers above the trap. None on
+    /// every host that arms nothing, which is every host today: the
+    /// door then costs the observation one None test per quanta and
+    /// nothing else.
+    interrupt_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Whether the host registered the shutdown interest
     /// ([`Vm::watch_shutdown`]): the drive's quanta observation drains
     /// the reactor only then, its zero-timeout poll reading a standing
@@ -894,6 +905,7 @@ impl Vm {
             sched: SchedState::default(),
             shutdown: false,
             shutdown_flag: None,
+            interrupt_flag: None,
             shutdown_interest: false,
             drain_tick: DOOR_DRAIN_QUANTA,
         }
@@ -956,13 +968,15 @@ impl Vm {
     }
 
     /// The tier switch: opts this VM's module loads into the tier-2 SSA
-    /// construction — every dsmod this VM installs, directly or through
-    /// the deps walk, carries the built lowering on its installed
-    /// version (`ModuleVersion::lowering`), stored for the word-1 writer
-    /// and read by nothing else; a module the lowering refuses stores
-    /// no lowering. Default off. Tier-1 behavior is byte-identical in
-    /// both states today: no tier-2 code exists, and the entry
-    /// descriptor's word-1 flip stays uncalled until its writer lands.
+    /// construction and the word-1 writer — every dsmod this VM installs,
+    /// directly or through the deps walk, carries the built lowering on its
+    /// installed version (`ModuleVersion::lowering`), which the writer
+    /// compiles as a whole, callees before callers, flips each covered
+    /// function's entry descriptor, and records the compiled entry's facts
+    /// beside it (`ModuleVersion::word1`). A module the lowering refuses
+    /// stores no lowering, and a function the writer refuses keeps word 1
+    /// null and stays interpreted. Default off: a switch-off load builds
+    /// no lowering and flips nothing.
     pub fn enable_tier2(&mut self) {
         self.tier2 = true;
     }
@@ -1073,6 +1087,28 @@ impl Vm {
     pub fn set_shutdown_flag(&mut self, flag: Arc<std::sync::atomic::AtomicBool>) {
         self.shutdown_flag = Some(Arc::clone(&flag));
         self.out.set_shutdown_flag(flag);
+    }
+
+    /// Hands the drive its interrupt flag: a host whose compute window
+    /// must stay abandonable — an interactive session's submission, a
+    /// watcher's rebuild — raises its own flag from its signal helper,
+    /// and the drive's quanta observation answers [`Trap::Interrupt`] at
+    /// its next tick, so the partial run's kept frames wait for the
+    /// host's own rollback (the trap discipline every other stop shares:
+    /// the frames stay for [`Vm::backtrace`], the deinit hooks fire
+    /// exactly once at whichever release door closes them, and nothing
+    /// latches — a later drive of the same VM runs as ever).
+    ///
+    /// The door is the host's pulse, not a standing event: the
+    /// observation swaps the flag down, so one raise abandons one
+    /// drive, and the host keeps the clone it hands over. A raise that
+    /// stands during a teardown walk is not consumed there — the hook
+    /// must finish — so it lands on the next drive of the same VM.
+    /// Neither the shutdown latch nor any nursery's cancel flag moves
+    /// here — the engine decides nothing, and the interrupt is not a
+    /// shutdown.
+    pub fn set_interrupt_flag(&mut self, flag: Arc<std::sync::atomic::AtomicBool>) {
+        self.interrupt_flag = Some(flag);
     }
 
     /// Whether the drive observed the host's shutdown event (the

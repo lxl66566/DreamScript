@@ -5,14 +5,27 @@ use super::*;
 impl Objects {
     /// Allocates a fresh empty arena, owned by the caller: the birth
     /// count is the creating frame's, exactly a fresh list's, and the
-    /// store's mint counter hands the object its identity.
-    pub fn alloc_arena(&mut self) -> u32 {
+    /// store's mint counter hands the object its identity — monotone and
+    /// saturating, so a minted identity is never minted again.
+    ///
+    /// # Errors
+    ///
+    /// [`Trap::ArenaMintExhausted`] once every identity is minted: a
+    /// further allocation refuses instead of wrapping into a live
+    /// arena's identity.
+    pub fn alloc_arena(&mut self) -> Result<u32, Trap> {
+        // saturate, never wrap: a wrapped mint would hand a fresh arena
+        // an identity a live arena already carries, and a reference
+        // minted against the dead one would pass the deref's mint check
+        if self.arena_mint == u32::MAX {
+            return Err(Trap::ArenaMintExhausted);
+        }
         let mint = self.arena_mint;
-        self.arena_mint = self.arena_mint.wrapping_add(1);
-        self.alloc(Object::Arena(ArenaData {
+        self.arena_mint += 1;
+        Ok(self.alloc(Object::Arena(ArenaData {
             mint,
             ..ArenaData::default()
-        }))
+        })))
     }
 
     /// The live slot a handle names: the arena payload's header with the

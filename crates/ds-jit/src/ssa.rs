@@ -235,8 +235,10 @@ pub enum Ins {
     LoadBool { dst: Vreg, imm: bool },
     /// Heap-string materialization from the function's pool: interned, one
     /// object per distinct content. Allocating, so it stays an instruction
-    /// and keeps its order — never a pure constant.
-    LoadStr { dst: Vreg, pool: u16 },
+    /// and keeps its order — never a pure constant. `claim` is the placement
+    /// pass's per-word decision: a claiming load's slot owns a count, a
+    /// borrowing one rides the intern map's pin and owns none.
+    LoadStr { dst: Vreg, pool: u16, claim: bool },
     /// The pool's callable word: the enclosing module's function at this
     /// table index, minted as the scalar Fn word (`KCONST` over a FuncRef
     /// entry). The CALLS seam resolves its target from this word.

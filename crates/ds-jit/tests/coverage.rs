@@ -1087,6 +1087,40 @@ fn the_lowered_vocabulary_split_is_pinned() {
     }
 }
 
+/// The load's count claim is the placement pass's per-word decision: `KSTR`
+/// owns a count, `KSTR_BORROW` borrows. Both words lower to one SSA spelling,
+/// so the instruction's flag is the only place the choice survives.
+#[test]
+fn the_load_claim_rides_the_instruction() {
+    let kidx = ConstIdx(0);
+    for (uop, want) in [
+        (Uop::Kstr { dst: 0, kidx }, true),
+        (Uop::KstrBorrow { dst: 0, kidx }, false),
+    ] {
+        let def = FnFix::new(
+            "entry",
+            &[SlotType::Ref],
+            1,
+            0,
+            vec![Pool::Str("hello")],
+            &[uop, Uop::Ret { src: 0 }],
+        );
+        let lowered = lower(&build(&[def])).expect("the load lowers");
+        let loaded = lowered.functions[0].blocks[0]
+            .insts
+            .iter()
+            .find_map(|ins| match ins {
+                Ins::LoadStr { pool, claim, .. } => Some((*pool, *claim)),
+                _ => None,
+            });
+        assert_eq!(
+            loaded,
+            Some((0, want)),
+            "{uop:?}: the claim and the pool entry ride the instruction"
+        );
+    }
+}
+
 /// The RC pair is an ordered effect inside its block: the lowering keeps the
 /// order and the walk's dataflow around it unchanged.
 #[test]

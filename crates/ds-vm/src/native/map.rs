@@ -24,8 +24,8 @@
 //! crate's checked-API convention — the same two-word span `parse_int`
 //! answers: in range is [`PLATFORM_IO_OK`] with the element, out of
 //! range (either side) is [`PLATFORM_NONE`] with the rejected index as
-//! the payload. The string ops' clamping fits no generic element type
-//! (there is no empty value of every `t`), and a trap would deny the
+//! the payload. A generic element type has no benign total answer and
+//! no empty value of every `t`, and a trap would deny the
 //! caller the `t | none` extraction, so the span is the one shape both
 //! the caller and the checker can see.
 

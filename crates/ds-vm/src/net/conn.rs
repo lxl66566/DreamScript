@@ -688,11 +688,9 @@ impl Connections {
                     },
                     NetAttempt::Done(Ok(bytes)) => {
                         machine.seen.extend_from_slice(&bytes);
-                        if machine.seen.len() > NET_CAP {
+                        if machine.seen.len() > HTTP_RAW_BOUND {
                             self.close(machine.conn);
-                            return FetchWake::Done(Err(io::Error::other(
-                                "response exceeds the 1 MiB cap",
-                            )));
+                            return FetchWake::Done(Err(over_cap()));
                         }
                     },
                 }

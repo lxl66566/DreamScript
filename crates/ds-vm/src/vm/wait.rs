@@ -1117,7 +1117,15 @@ impl Vm {
         if final_delivery {
             let answer = frame_answer_of(result);
             return Ok(match self.complete_current_span(&answer) {
-                Some((a, at)) => Woken::Step((a, at)),
+                Some(step) => {
+                    // a live resumer's switch-in holds its store as the
+                    // live context, so the exit-drop fires drain through
+                    // the dead fiber's own door — the takeover pass parks
+                    // the resumer's context and re-adopts it, and the
+                    // returned step continues on the resumer's frames
+                    self.drain_worker_exit_fires(fiber);
+                    Woken::Step(step)
+                },
                 None => Woken::Completed(answer),
             });
         }

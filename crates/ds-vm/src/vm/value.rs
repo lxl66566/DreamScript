@@ -221,7 +221,55 @@ pub(super) fn evidence_chain_dispatch(
             pc,
         ));
     };
-    let chain = &chains[index];
+    let mut chain = &chains[index];
+    // The member-keyed dispatch: the entry carries no body of its own —
+    // the receiver word (the call's first staged argument) holds the
+    // value's live member tag, and the table names each covered member's
+    // chain. A tag the table does not answer, or a picked entry that is
+    // itself keyed, is a corrupted table: a named trap, never a silent
+    // wrong call.
+    if !chain.keyed.is_empty() {
+        let receiver_slot = u8::try_from(caller.arg_area().start)
+            .map_err(|_| (Trap::MetaWordCorrupt { fp }, pc))?;
+        let word =
+            read_value(&vm.stack, fp, receiver_slot, slots, body_len).map_err(|e| (e, pc))?;
+        let Value::Tag(tag) = word else {
+            return Err((
+                Trap::SlotTypeMismatch {
+                    slot: receiver_slot,
+                    expected: SlotType::Tag,
+                    actual: word.slot_type(),
+                },
+                pc,
+            ));
+        };
+        let picked = chain
+            .keyed
+            .iter()
+            .find(|(member_tag, _)| *member_tag == tag)
+            .map(|(_, tail)| *tail);
+        let Some(picked) = picked else {
+            return Err((
+                Trap::UnknownCallee {
+                    module: EVIDENCE_MODULE.to_owned(),
+                    func: u32::from(tag),
+                },
+                pc,
+            ));
+        };
+        let picked_chain = chains
+            .get(usize::try_from(picked).unwrap_or(usize::MAX))
+            .filter(|picked_chain| picked_chain.keyed.is_empty());
+        chain = picked_chain.ok_or_else(|| {
+            (
+                Trap::UnknownCallee {
+                    module: EVIDENCE_MODULE.to_owned(),
+                    func: picked,
+                },
+                pc,
+            )
+        })?;
+    }
     let func_id = chain.func;
     let target = &module.functions()[func_id as usize];
     let params_len = target.layout.params_len();

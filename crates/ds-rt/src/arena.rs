@@ -43,6 +43,9 @@ pub enum ArenaMisuse {
     /// The position's range runs past its chunk's bump cursor (freed by
     /// a restore, or never allocated).
     Range,
+    /// The position sits below the current frame's entry mark: restoring it
+    /// would reclaim the enclosing frames' live grants.
+    BelowFrame,
 }
 
 impl Mark {
@@ -354,6 +357,15 @@ impl Arena {
         let last = inner.chunks.get(mark.chunk).ok_or(ArenaMisuse::Chunk)?;
         if mark.offset > last.len {
             return Err(ArenaMisuse::Range);
+        }
+        // A cursor below the newest frame's entry mark belongs to an
+        // enclosing frame's live temporaries; the frame pop's own restore
+        // asserts on such a rewind, so the checked face refuses it first.
+        if let Some(floor) = inner.frame_marks.last()
+            && (mark.chunk < floor.chunk
+                || (mark.chunk == floor.chunk && mark.offset < floor.offset))
+        {
+            return Err(ArenaMisuse::BelowFrame);
         }
         self.restore(mark);
         Ok(())

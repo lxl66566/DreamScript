@@ -33,11 +33,12 @@ impl Vm {
         Ok(())
     }
 
-    /// One list store step: the receiver's copy-before-write door, then
-    /// the hooked store (the optional stamp stripped off the staged span
-    /// — the trailing index and tag pair, or the guarded fact's band,
-    /// window word, index and tag), answering the receiver's
-    /// post-mutation word.
+    /// One list store step: the receiver's copy-before-write door (the
+    /// construction push's unique door excepted — its newborn receiver
+    /// skips the read), then the hooked store (the optional stamp
+    /// stripped off the staged span — the trailing index and tag pair,
+    /// or the guarded fact's band, window word, index and tag),
+    /// answering the receiver's post-mutation word.
     pub(super) fn list_step(
         &mut self,
         list: ListNative,
@@ -58,7 +59,7 @@ impl Vm {
         let mut words = (skip..usize::from(nargs))
             .map(|index| control_word(&self.stack, fp, caller, index))
             .collect::<Result<Vec<_>, Trap>>()?;
-        if list != ListNative::Push {
+        if !matches!(list, ListNative::Push | ListNative::PushUnique) {
             let index = control_i64(&self.stack, fp, caller, 1)?;
             let hook = take_hook_stamp(&mut words, version, module)?;
             let refused = hook.clone();
@@ -81,12 +82,22 @@ impl Vm {
         }
         let hook = take_hook_stamp(&mut words, version, module)?;
         let refused = hook.clone();
-        let (target, answer) = match self.heaps().list_mutation_word(receiver) {
-            Ok(pair) => pair,
-            Err(trap) => {
-                self.queue_refused_fire(refused.as_ref(), &words);
-                return Err(trap);
-            },
+        // the construction push's static door: the receiver is the
+        // constructing frame's newborn list word, its count one by the
+        // lowering's proof, so the append lands in place and the answer
+        // is the receiver's own word — no count moves, the call site's
+        // own claim persisting. The door read stays for the member
+        // spelling, whose receiver carries any count.
+        let (target, answer) = if list == ListNative::PushUnique {
+            (receiver, Value::Ref(receiver))
+        } else {
+            match self.heaps().list_mutation_word(receiver) {
+                Ok(pair) => pair,
+                Err(trap) => {
+                    self.queue_refused_fire(refused.as_ref(), &words);
+                    return Err(trap);
+                },
+            }
         };
         if let Err(trap) = self.heaps().push_list_hooked(target, &words, hook) {
             self.queue_refused_fire(refused.as_ref(), &words);

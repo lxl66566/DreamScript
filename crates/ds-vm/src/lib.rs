@@ -47,11 +47,13 @@
 //!   into its frame starting at the first local slot. No tail variant exists; every CALLS is an
 //!   ordinary frame push bounded by the stack limit.
 //! - Entries. Every function carries a two-word [`ds_abi::EntryDescriptor`]; word 0 (the function's
-//!   table index, written once at module load and immutable after) is all that exists until the JIT
-//!   does. All calls route through [`ds_abi::EntryDescriptor::resolve`]. Behind the
-//!   `Vm::enable_tier2` opt-in, the load path builds each installed version's ds-jit SSA lowering
-//!   and stores it on the version, consumed by nothing until the word-1 writer lands; the off state
-//!   is byte-identical.
+//!   table index, written once at module load and immutable after) is the interpreted entry, and
+//!   word 1 is the compiled code pointer, null while the function stays interpreted. All calls
+//!   route through [`ds_abi::EntryDescriptor::resolve`], which answers word 1 once it is set and
+//!   word 0 otherwise. Behind the `Vm::enable_tier2` opt-in, the load path builds each installed
+//!   version's ds-jit SSA lowering, runs the word-1 writer over it, and flips every covered
+//!   function's word 1 at install; a function the writer refuses keeps word 1 null and stays
+//!   interpreted, and a switch-off load builds no lowering and flips nothing.
 //! - Loading. [`load_dsmod`] walks a root module's dep list depth-first through a caller-supplied
 //!   provider, installing dependencies before their dependent (deterministic first-install ids) and
 //!   validating every link's content hash against the installed slot or the fetched module's source
@@ -151,6 +153,10 @@ pub use module::{
     Function, ModuleBuildError, ModuleRegistry, ModuleSlots, ModuleVersion, VersionIdx,
 };
 pub use native::{ControlNative, NativeFunction, NativeResult, OutputSink};
+// The fuzzing seam: the framing decode reaches the fuzz crate only
+// under cfg(fuzzing), the release surface carrying no re-export.
+#[cfg(fuzzing)]
+pub use net::{HttpResponse, NET_CAP, decode_chunked, parse_response};
 pub use nursery::{ChildOutcome, JoinOutcome, NurseryId, NurseryState};
 pub use platform::{Capability, Platform};
 pub use program::{Const, ConstFuncRef, ConstKind, FunctionDef, assemble};
@@ -160,6 +166,6 @@ pub use value::{
 };
 pub use vm::{
     BacktraceFrame, Breakpoint, BreakpointHit, DebugStop, ErrorTraceFrame, FrameAnswer, FramePc,
-    IoDrive, IoScheduler, ProfileRow, ReentrancyDoor, SourceLocation, StaleReferenceCause, Trap,
-    Vm,
+    IoDrive, IoScheduler, MissedRange, ProfileRow, ReentrancyDoor, SourceLocation,
+    StaleReferenceCause, Trap, Vm,
 };

@@ -255,6 +255,10 @@ impl Vm {
             let recycled = FiberId(u32::try_from(slot).expect("slot fits u32"));
             self.teardown_fiber(recycled, &[]);
             self.reclaim_fiber_kstr_rows(recycled);
+            // the new life starts with an empty error trace: the ring is
+            // the recycled life's diagnostic, and the root's reset door
+            // clears its own ring the same way
+            self.pool[recycled.index()].err_ring.clear();
         }
         let fiber = &mut self.pool[slot];
         fiber.segment.truncate(0); // reuse keeps the allocation: spawn stays cheap

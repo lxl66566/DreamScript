@@ -35,9 +35,9 @@ use ds_vm::{
     },
     assemble,
     native::{
-        BUILTIN_FIBER_RESUME, BUILTIN_LIST_GET, BUILTIN_LIST_LEN, BUILTIN_LIST_NEW,
-        BUILTIN_LIST_PUSH, BUILTIN_NURSERY_CANCEL, BUILTIN_NURSERY_JOIN, BUILTIN_NURSERY_OPEN,
-        BUILTIN_PAR_MAP, BUILTIN_PAR_REDUCE, BUILTIN_STR_INT, PLATFORM_NONE,
+        BUILTIN_CHAN_NEW, BUILTIN_FIBER_RESUME, BUILTIN_LIST_GET, BUILTIN_LIST_LEN,
+        BUILTIN_LIST_NEW, BUILTIN_LIST_PUSH, BUILTIN_NURSERY_CANCEL, BUILTIN_NURSERY_JOIN,
+        BUILTIN_NURSERY_OPEN, BUILTIN_PAR_MAP, BUILTIN_PAR_REDUCE, BUILTIN_STR_INT, PLATFORM_NONE,
     },
 };
 
@@ -1562,6 +1562,29 @@ fn fp_functions() -> Vec<FunctionDef> {
     }
     fns.push(map_main_def("main_deep_fork", &[0, 1], 36 + DEEP_LEVELS));
     fns.push(map_main_def("main_deep_boundary", &[300_000, 100], 21));
+    // the staged-admission fixtures: the Ref-entry shapes the staging box
+    // pools, the identity shape it refuses, and the chunk-fold
+    // composition whose map half pools
+    let chan_take = u32::try_from(fns.len()).expect("the chan index fits");
+    fns.push(chan_take_def());
+    fns.push(chans_main_def("main_chans", 2, chan_take));
+    let widen = u32::try_from(fns.len()).expect("the widen index fits");
+    fns.push(widen_def());
+    fns.push(wide_ref_main_def("main_wide_ref", &[1, 2, 3], widen));
+    let fold = u32::try_from(fns.len()).expect("the fold index fits");
+    fns.push(chunk_fold_def());
+    fns.push(chunks_main_def(
+        "main_chunks",
+        &[&[1, 2], &[3, 4], &[5]],
+        fold,
+    ));
+    let identity = u32::try_from(fns.len()).expect("the identity index fits");
+    fns.push(identity_string_def());
+    fns.push(strings_readback_main_def(
+        "main_strings_readback",
+        &[1, 2, 3],
+        identity,
+    ));
     fns
 }
 
@@ -1715,18 +1738,18 @@ fn an_i64_capture_closure_pools() {
 }
 
 #[test]
-fn a_ref_capture_falls_back_to_the_sequential_drive() {
+fn a_ref_capture_stages_and_pools_identically() {
     let (answer, _, pool) = differential("main_ref_capture");
     // [1, 2, 3] through the string-capturing closure: x*2
-    // -> first 2, last 6, len 3
+    // -> first 2, last 6, len 3 — the capture block's foreign word
+    // stages into the child's own store, the frame pooling
     assert_eq!(
         answer,
         Ok(FrameAnswer::one(Value::I64(2 * 1000 + 6 * 10 + 3)))
     );
-    assert_eq!(
-        pool.pooled_fork_drives(),
-        0,
-        "a Ref word in an entry frame never pools"
+    assert!(
+        pool.pooled_fork_drives() > 0,
+        "the staged Ref capture pooled"
     );
     assert_children_dead(&pool, 3);
 }
@@ -1901,17 +1924,159 @@ fn an_own_nursery_join_refusal_traps_identically() {
 }
 
 #[test]
-fn ref_words_in_the_entry_span_fall_back_identically() {
+fn staged_ref_entries_pool_and_answer_identically() {
     // the elements are counted string words minted on the main heap — a
-    // foreign word in every child's entry span, so the gate sends the
-    // whole frame back to the sequential drive; word_elem answers 1 only
-    // for "2", so [1, 2, 3] -> [0, 1, 0] -> first 0, last 0, len 3
+    // foreign word in every child's entry span, the staging box's shape:
+    // the fork boundary copies each word into the child's own store and
+    // the frame pools; word_elem answers 1 only for "2", so
+    // [1, 2, 3] -> [0, 1, 0] -> first 0, last 0, len 3
     let (answer, _, pool) = differential("main_strings");
     assert_eq!(answer, Ok(FrameAnswer::one(Value::I64(3))));
+    assert!(
+        pool.pooled_fork_drives() > 0,
+        "the staged Ref entries pooled"
+    );
+    assert_children_dead(&pool, 3);
+}
+
+#[test]
+fn the_staged_entry_words_release_their_foreign_shares() {
+    // count balance across the staging: the readback main answers the
+    // result list beside the input list, so both sides' words are
+    // reachable. Each input string held the input list's edge plus the
+    // child's acquired share; the staging releases the share at the
+    // boundary, so every input word ends at the input list's single edge
+    // on the main store, while each result word is the child's staged
+    // copy at the result list's single edge on the child's own store
+    let run = |pooled: bool| {
+        let mut vm = Vm::new(fp_registry());
+        if pooled {
+            vm.enable_fork_pool();
+        }
+        (vm.run("fp", "main_strings_readback", &[]), vm)
+    };
+    let (seq_answer, seq_vm) = run(false);
+    let (pool_answer, pool_vm) = run(true);
+    // the answer words themselves differ across drives (the sequential
+    // children answer the originals, the pooled ones their staged
+    // copies), so the comparison reads the lists' content and counts
+    let seq_answer = seq_answer.expect("the readback answers");
+    let seq_words: Vec<Value> = seq_answer.as_slice().to_vec();
+    let [Value::Ref(_), Value::Ref(seq_input)] = seq_words.as_slice() else {
+        panic!("the sequential readback answers the two lists");
+    };
+    let read_list = |vm: &Vm, list: ds_vm::RefId| -> Vec<(u32, String)> {
+        vm.objects_of(list)
+            .list_at(list.id())
+            .expect("the list reads")
+            .iter()
+            .map(|word| match word {
+                Value::Ref(word) => {
+                    let rc = vm.objects_of(*word).rc_at(word.id()).expect("live");
+                    let text = vm
+                        .objects_of(*word)
+                        .str_at(word.id())
+                        .expect("string")
+                        .to_string();
+                    (rc, text)
+                },
+                other => panic!("a Ref word per element, got {other:?}"),
+            })
+            .collect()
+    };
+    let seq_inputs = read_list(&seq_vm, *seq_input);
+    let answer = pool_answer.expect("the readback answers");
+    let words: Vec<Value> = answer.as_slice().to_vec();
+    let [Value::Ref(result), Value::Ref(input)] = words.as_slice() else {
+        panic!("the readback answers the two lists, got {words:?}");
+    };
+    let pool_inputs = read_list(&pool_vm, *input);
+    assert_eq!(
+        pool_inputs,
+        vec![(1, "1".into()), (1, "2".into()), (1, "3".into())],
+        "each input string ends at the input list's single edge"
+    );
+    assert_eq!(
+        seq_inputs,
+        vec![(2, "1".into()), (2, "2".into()), (2, "3".into())],
+        "the sequential drive still holds the children's shares at the readback"
+    );
+    let pool_results = read_list(&pool_vm, *result);
+    assert_eq!(
+        pool_results,
+        vec![(1, "1".into()), (1, "2".into()), (1, "3".into())],
+        "each result word is a live staged copy at one edge"
+    );
+    let result_words: Vec<Value> = pool_vm
+        .objects_of(*result)
+        .list_at(result.id())
+        .expect("reads")
+        .to_vec();
+    for word in &result_words {
+        let Value::Ref(word) = word else {
+            panic!("a Ref word per element, got {word:?}");
+        };
+        assert_ne!(
+            word.fiber(),
+            input.fiber(),
+            "the result words name the children's stores, not the main's"
+        );
+    }
+    assert_children_dead(&pool_vm, 3);
+}
+
+#[test]
+fn wide_ref_entry_spans_stage_and_pool_identically() {
+    // the elements are stride-2 spans whose second word is a foreign
+    // string: the staging copies each word whole, the frame pooling, and
+    // widen answers x*2 — [1, 2, 3] -> [2, 4, 6] -> first 2, last 6, len 3
+    let (answer, _, pool) = differential("main_wide_ref");
+    assert_eq!(
+        answer,
+        Ok(FrameAnswer::one(Value::I64(2 * 1000 + 6 * 10 + 3)))
+    );
+    assert!(
+        pool.pooled_fork_drives() > 0,
+        "the wide Ref spans staged and pooled"
+    );
+    assert_children_dead(&pool, 3);
+}
+
+#[test]
+fn chan_entry_words_keep_the_sequential_fallback() {
+    // the elements are fresh chan words — a chan copy is not the same
+    // carrier, so the staging refuses the shape and the frame keeps the
+    // sequential drive byte-identically; chan_take answers 7
+    let (answer, _, pool) = differential("main_chans");
+    assert_eq!(
+        answer,
+        Ok(FrameAnswer::one(Value::I64(7 * 1000 + 7 * 10 + 2)))
+    );
     assert_eq!(
         pool.pooled_fork_drives(),
         0,
-        "a Ref word in an entry span never pools"
+        "a chan entry word never stages"
+    );
+    assert_children_dead(&pool, 2);
+}
+
+#[test]
+fn the_chunk_fold_composition_pools_its_map_half() {
+    // the par_reduce composition's pooled recognition: the caller splits
+    // the input into chunk lists, fork_map folds each chunk on a child
+    // over its staged copy (chunk_fold sums it), and the partials merge
+    // in input order — [1,2],[3,4],[5] folds to 3, 7, 5 -> first 3, last
+    // 5, len 3, with the fold chain itself staying sequential (the left
+    // data dependency, par_reduce_stays_sequential_under_the_pool)
+    let (answer, _, pool) = differential("main_chunks");
+    assert_eq!(
+        answer,
+        Ok(FrameAnswer::one(Value::I64(3 * 1000 + 5 * 10 + 3)))
+    );
+    assert_eq!(
+        pool.pooled_fork_drives(),
+        1,
+        "exactly the chunk fold's map frame pooled"
     );
     assert_children_dead(&pool, 3);
 }
@@ -1988,6 +2153,656 @@ fn a_foreign_nursery_join_diverges_worker_side() {
     );
     assert!(pool.pooled_fork_drives() > 0);
     assert_children_dead(&pool, 2);
+}
+
+/// `(ch: chan) -> int`: answers 7, the entry's chan word dec'd at the
+/// exit — the identity-shape entry (a chan copy is not the same carrier)
+/// the staging refuses, the sequential drive's own shape either way.
+fn chan_take_def() -> FunctionDef {
+    def_inst("chan_take", &[Ref, I64], 1, 0, vec![Const::I64(7)], &[
+        Uop::Funcf { frame_slots: 2 }.into(),
+        RcOp::Dec { src: 0 }.into(),
+        Uop::Kimm { dst: 1, kidx: k(0) }.into(),
+        Uop::Ret { src: 1 }.into(),
+    ]
+        as &[Inst])
+}
+
+/// One chan-element par_map main: open a fresh chan per element, fork
+/// them through `callable`, answer the checksum — every child's entry
+/// span holds a foreign chan word, the staging refusal's shape.
+fn chans_main_def(name: &str, count: usize, callable: u32) -> FunctionDef {
+    let mut pool = vec![
+        builtin(BUILTIN_CHAN_NEW),                // k0
+        builtin(BUILTIN_LIST_NEW),                // k1
+        builtin(BUILTIN_LIST_PUSH),               // k2
+        builtin(BUILTIN_PAR_MAP),                 // k3
+        builtin(BUILTIN_LIST_LEN),                // k4
+        builtin(BUILTIN_LIST_GET),                // k5
+        fp_ref(callable),                         // k6
+        Const::I64(BuiltinInstance::List as i64), // k7
+    ];
+    let word_at = |pool: &mut Vec<Const>, word: i64| {
+        pool.push(Const::I64(word));
+        k(u16::try_from(pool.len() - 1).expect("pool index fits u16"))
+    };
+    let mut body: Vec<Inst> = vec![Uop::Funcf { frame_slots: 11 }.into()];
+    body.push(
+        Uop::Call {
+            callee: k(1),
+            nargs: 0,
+        }
+        .into(),
+    );
+    body.push(Uop::Mov { dst: 0, src: 7 }.into());
+    for _ in 0..count {
+        let cap = word_at(&mut pool, 4);
+        body.push(Uop::Kimm { dst: 7, kidx: cap }.into());
+        body.push(
+            Uop::Call {
+                callee: k(0),
+                nargs: 1,
+            }
+            .into(),
+        );
+        body.push(Uop::Mov { dst: 8, src: 7 }.into());
+        body.push(Uop::Mov { dst: 7, src: 0 }.into());
+        body.push(
+            Uop::Call {
+                callee: k(2),
+                nargs: 2,
+            }
+            .into(),
+        );
+        // the push's answer word's own count, beside the string's staged
+        // edge: both staging slots release
+        body.push(RcOp::Dec { src: 7 }.into());
+        body.push(RcOp::Dec { src: 8 }.into());
+    }
+    body.push(Uop::Mov { dst: 7, src: 0 }.into());
+    body.push(Uop::Kconst { dst: 8, kidx: k(6) }.into());
+    body.push(Uop::Kimm { dst: 9, kidx: k(7) }.into());
+    body.push(
+        Uop::Kimm {
+            dst: 10,
+            kidx: k(7),
+        }
+        .into(),
+    );
+    body.push(
+        Uop::Callg {
+            callee: k(3),
+            nargs: 2,
+        }
+        .into(),
+    );
+    body.push(Uop::Mov { dst: 1, src: 7 }.into());
+    body.push(Uop::Mov { dst: 7, src: 1 }.into());
+    body.push(Uop::Kimm { dst: 8, kidx: k(7) }.into());
+    body.push(
+        Uop::Callg {
+            callee: k(4),
+            nargs: 1,
+        }
+        .into(),
+    );
+    body.push(Uop::Mov { dst: 4, src: 7 }.into());
+    for (slot, index) in [(2u8, 0usize), (3, count - 1)] {
+        let word = word_at(&mut pool, i64::try_from(index).expect("index fits i64"));
+        body.push(Uop::Mov { dst: 7, src: 1 }.into());
+        body.push(Uop::Kimm { dst: 8, kidx: word }.into());
+        body.push(Uop::Kimm { dst: 9, kidx: k(7) }.into());
+        body.push(
+            Uop::Callg {
+                callee: k(5),
+                nargs: 2,
+            }
+            .into(),
+        );
+        body.push(Uop::Mov { dst: slot, src: 8 }.into());
+    }
+    let thousand = word_at(&mut pool, 1000);
+    let ten = word_at(&mut pool, 10);
+    body.push(
+        Uop::Kimm {
+            dst: 5,
+            kidx: thousand,
+        }
+        .into(),
+    );
+    body.push(
+        Uop::MulI64 {
+            dst: 5,
+            lhs: 2,
+            rhs: 5,
+        }
+        .into(),
+    );
+    body.push(Uop::Mov { dst: 6, src: 5 }.into());
+    body.push(Uop::Kimm { dst: 5, kidx: ten }.into());
+    body.push(
+        Uop::MulI64 {
+            dst: 5,
+            lhs: 3,
+            rhs: 5,
+        }
+        .into(),
+    );
+    body.push(
+        Uop::AddI64 {
+            dst: 6,
+            lhs: 6,
+            rhs: 5,
+        }
+        .into(),
+    );
+    body.push(
+        Uop::AddI64 {
+            dst: 6,
+            lhs: 6,
+            rhs: 4,
+        }
+        .into(),
+    );
+    body.push(Uop::Ret { src: 6 }.into());
+    def(
+        name,
+        &[Ref, Ref, Raw, Raw, I64, I64, I64, Raw, Raw, Raw, Raw],
+        0,
+        4,
+        pool,
+        &body,
+    )
+}
+
+/// `(x: int, s: string) -> int`: x * 2 with the string param dec'd at the
+/// exit — the two-word element span carrying a foreign `Ref` word, the
+/// multi-word staging shape.
+fn widen_def() -> FunctionDef {
+    def_inst("widen", &[I64, Ref, I64], 2, 0, vec![Const::I64(2)], &[
+        Uop::Funcf { frame_slots: 3 }.into(),
+        RcOp::Dec { src: 1 }.into(),
+        Uop::Kimm { dst: 2, kidx: k(0) }.into(),
+        Uop::MulI64 {
+            dst: 2,
+            lhs: 0,
+            rhs: 2,
+        }
+        .into(),
+        Uop::Ret { src: 2 }.into(),
+    ]
+        as &[Inst])
+}
+
+/// One two-word-element par_map main: mint an int and a string per
+/// element, push the whole inline span, fork through `callable`, answer
+/// the checksum — every child's entry span is a stride-2 span whose
+/// second word is a foreign string the staging copies.
+fn wide_ref_main_def(name: &str, elems: &[i64], callable: u32) -> FunctionDef {
+    let mut pool = vec![
+        builtin(BUILTIN_STR_INT),                 // k0
+        builtin(BUILTIN_LIST_NEW),                // k1
+        builtin(BUILTIN_LIST_PUSH),               // k2
+        builtin(BUILTIN_PAR_MAP),                 // k3
+        builtin(BUILTIN_LIST_LEN),                // k4
+        builtin(BUILTIN_LIST_GET),                // k5
+        fp_ref(callable),                         // k6
+        Const::I64(BuiltinInstance::List as i64), // k7
+    ];
+    let word_at = |pool: &mut Vec<Const>, word: i64| {
+        pool.push(Const::I64(word));
+        k(u16::try_from(pool.len() - 1).expect("pool index fits u16"))
+    };
+    let mut body: Vec<Inst> = vec![Uop::Funcf { frame_slots: 11 }.into()];
+    body.push(
+        Uop::Call {
+            callee: k(1),
+            nargs: 0,
+        }
+        .into(),
+    );
+    body.push(Uop::Mov { dst: 0, src: 7 }.into());
+    for &elem in elems {
+        let text = word_at(&mut pool, elem);
+        body.push(Uop::Kimm { dst: 7, kidx: text }.into());
+        body.push(
+            Uop::Call {
+                callee: k(0),
+                nargs: 1,
+            }
+            .into(),
+        );
+        let int = word_at(&mut pool, elem);
+        body.push(Uop::Kimm { dst: 8, kidx: int }.into());
+        body.push(Uop::Mov { dst: 9, src: 7 }.into());
+        body.push(Uop::Mov { dst: 7, src: 0 }.into());
+        body.push(
+            Uop::Call {
+                callee: k(2),
+                nargs: 3,
+            }
+            .into(),
+        );
+        body.push(RcOp::Dec { src: 7 }.into());
+        body.push(RcOp::Dec { src: 9 }.into());
+    }
+    body.push(Uop::Mov { dst: 7, src: 0 }.into());
+    body.push(Uop::Kconst { dst: 8, kidx: k(6) }.into());
+    body.push(Uop::Kimm { dst: 9, kidx: k(7) }.into());
+    body.push(
+        Uop::Kimm {
+            dst: 10,
+            kidx: k(7),
+        }
+        .into(),
+    );
+    body.push(
+        Uop::Callg {
+            callee: k(3),
+            nargs: 2,
+        }
+        .into(),
+    );
+    body.push(Uop::Mov { dst: 1, src: 7 }.into());
+    body.push(Uop::Mov { dst: 7, src: 1 }.into());
+    body.push(Uop::Kimm { dst: 8, kidx: k(7) }.into());
+    body.push(
+        Uop::Callg {
+            callee: k(4),
+            nargs: 1,
+        }
+        .into(),
+    );
+    body.push(Uop::Mov { dst: 4, src: 7 }.into());
+    for (slot, index) in [(2u8, 0usize), (3, elems.len() - 1)] {
+        let word = word_at(&mut pool, i64::try_from(index).expect("index fits i64"));
+        body.push(Uop::Mov { dst: 7, src: 1 }.into());
+        body.push(Uop::Kimm { dst: 8, kidx: word }.into());
+        body.push(Uop::Kimm { dst: 9, kidx: k(7) }.into());
+        body.push(
+            Uop::Callg {
+                callee: k(5),
+                nargs: 2,
+            }
+            .into(),
+        );
+        body.push(Uop::Mov { dst: slot, src: 8 }.into());
+    }
+    let thousand = word_at(&mut pool, 1000);
+    let ten = word_at(&mut pool, 10);
+    body.push(
+        Uop::Kimm {
+            dst: 5,
+            kidx: thousand,
+        }
+        .into(),
+    );
+    body.push(
+        Uop::MulI64 {
+            dst: 5,
+            lhs: 2,
+            rhs: 5,
+        }
+        .into(),
+    );
+    body.push(Uop::Mov { dst: 6, src: 5 }.into());
+    body.push(Uop::Kimm { dst: 5, kidx: ten }.into());
+    body.push(
+        Uop::MulI64 {
+            dst: 5,
+            lhs: 3,
+            rhs: 5,
+        }
+        .into(),
+    );
+    body.push(
+        Uop::AddI64 {
+            dst: 6,
+            lhs: 6,
+            rhs: 5,
+        }
+        .into(),
+    );
+    body.push(
+        Uop::AddI64 {
+            dst: 6,
+            lhs: 6,
+            rhs: 4,
+        }
+        .into(),
+    );
+    body.push(Uop::Ret { src: 6 }.into());
+    def(
+        name,
+        &[Ref, Ref, Raw, Raw, I64, I64, I64, Raw, Raw, Raw, Raw],
+        0,
+        4,
+        pool,
+        &body,
+    )
+}
+
+/// `(chunk: list[int]) -> int`: folds its chunk's elements by summing
+/// through `list_len`/`list_get` — the fold body a pooled chunk child
+/// runs over its own store's staged copy.
+fn chunk_fold_def() -> FunctionDef {
+    let evid = k(0);
+    let zero = k(1);
+    let one = k(2);
+    def(
+        "chunk_fold",
+        &[Ref, I64, I64, I64, Bool, I64, I64, Raw, Raw, Raw],
+        1,
+        3,
+        vec![
+            Const::I64(BuiltinInstance::List as i64), // k0
+            Const::I64(0),                            // k1
+            Const::I64(1),                            // k2
+            builtin(BUILTIN_LIST_LEN),                // k3
+            builtin(BUILTIN_LIST_GET),                // k4
+        ],
+        &[
+            Uop::Funcf { frame_slots: 10 },
+            // n = list_len(chunk)
+            Uop::Mov { dst: 7, src: 0 },
+            Uop::Kimm { dst: 8, kidx: evid },
+            Uop::Callg {
+                callee: k(3),
+                nargs: 1,
+            },
+            Uop::Mov { dst: 2, src: 7 },
+            Uop::Kimm { dst: 3, kidx: zero },
+            Uop::Kimm { dst: 1, kidx: zero },
+            // loop: while i < n { x = list_get(chunk, i); acc += x; i += 1 }
+            Uop::LtI64 {
+                dst: 4,
+                lhs: 1,
+                rhs: 2,
+            },
+            Uop::JmpifNot {
+                cond: 4,
+                target: 18,
+            },
+            Uop::Mov { dst: 7, src: 0 },
+            Uop::Mov { dst: 8, src: 1 },
+            Uop::Kimm { dst: 9, kidx: evid },
+            Uop::Callg {
+                callee: k(4),
+                nargs: 2,
+            },
+            Uop::Mov { dst: 5, src: 8 },
+            Uop::AddI64 {
+                dst: 3,
+                lhs: 3,
+                rhs: 5,
+            },
+            Uop::Kimm { dst: 6, kidx: one },
+            Uop::AddI64 {
+                dst: 1,
+                lhs: 1,
+                rhs: 6,
+            },
+            Uop::Jmp { target: 7 },
+            Uop::Ret { src: 3 },
+        ],
+    )
+}
+
+/// One chunk-list par_map main — the par_reduce composition's map half:
+/// the caller splits the input into chunks (a list of lists), `fork_map`
+/// folds each chunk on a child, and the checksum reads the partials in
+/// input order. Every child's entry span holds a foreign list word the
+/// staging copies whole (the chunk's elements inside it).
+fn chunks_main_def(name: &str, chunks: &[&[i64]], callable: u32) -> FunctionDef {
+    let mut pool = vec![
+        builtin(BUILTIN_LIST_NEW),                // k0
+        builtin(BUILTIN_LIST_PUSH),               // k1
+        builtin(BUILTIN_PAR_MAP),                 // k2
+        builtin(BUILTIN_LIST_LEN),                // k3
+        builtin(BUILTIN_LIST_GET),                // k4
+        fp_ref(callable),                         // k5
+        Const::I64(BuiltinInstance::List as i64), // k6
+    ];
+    let word_at = |pool: &mut Vec<Const>, word: i64| {
+        pool.push(Const::I64(word));
+        k(u16::try_from(pool.len() - 1).expect("pool index fits u16"))
+    };
+    let mut body: Vec<Inst> = vec![Uop::Funcf { frame_slots: 11 }.into()];
+    body.push(
+        Uop::Call {
+            callee: k(0),
+            nargs: 0,
+        }
+        .into(),
+    );
+    body.push(Uop::Mov { dst: 0, src: 7 }.into());
+    for &chunk in chunks {
+        // the chunk's own list, its elements pushed, then the chunk onto
+        // the outer list
+        body.push(
+            Uop::Call {
+                callee: k(0),
+                nargs: 0,
+            }
+            .into(),
+        );
+        body.push(Uop::Mov { dst: 6, src: 7 }.into());
+        for &elem in chunk {
+            let word = word_at(&mut pool, elem);
+            body.push(Uop::Mov { dst: 7, src: 6 }.into());
+            body.push(Uop::Kimm { dst: 8, kidx: word }.into());
+            body.push(
+                Uop::Call {
+                    callee: k(1),
+                    nargs: 2,
+                }
+                .into(),
+            );
+            body.push(RcOp::Dec { src: 7 }.into());
+        }
+        body.push(Uop::Mov { dst: 7, src: 0 }.into());
+        body.push(Uop::Mov { dst: 8, src: 6 }.into());
+        body.push(
+            Uop::Call {
+                callee: k(1),
+                nargs: 2,
+            }
+            .into(),
+        );
+        body.push(RcOp::Dec { src: 7 }.into());
+        body.push(RcOp::Dec { src: 6 }.into());
+    }
+    body.push(Uop::Mov { dst: 7, src: 0 }.into());
+    body.push(Uop::Kconst { dst: 8, kidx: k(5) }.into());
+    body.push(Uop::Kimm { dst: 9, kidx: k(6) }.into());
+    body.push(
+        Uop::Kimm {
+            dst: 10,
+            kidx: k(6),
+        }
+        .into(),
+    );
+    body.push(
+        Uop::Callg {
+            callee: k(2),
+            nargs: 2,
+        }
+        .into(),
+    );
+    body.push(Uop::Mov { dst: 1, src: 7 }.into());
+    body.push(Uop::Mov { dst: 7, src: 1 }.into());
+    body.push(Uop::Kimm { dst: 8, kidx: k(6) }.into());
+    body.push(
+        Uop::Callg {
+            callee: k(3),
+            nargs: 1,
+        }
+        .into(),
+    );
+    body.push(Uop::Mov { dst: 4, src: 7 }.into());
+    for (slot, index) in [(2u8, 0usize), (3, chunks.len() - 1)] {
+        let word = word_at(&mut pool, i64::try_from(index).expect("index fits i64"));
+        body.push(Uop::Mov { dst: 7, src: 1 }.into());
+        body.push(Uop::Kimm { dst: 8, kidx: word }.into());
+        body.push(Uop::Kimm { dst: 9, kidx: k(6) }.into());
+        body.push(
+            Uop::Callg {
+                callee: k(4),
+                nargs: 2,
+            }
+            .into(),
+        );
+        body.push(Uop::Mov { dst: slot, src: 8 }.into());
+    }
+    let thousand = word_at(&mut pool, 1000);
+    let ten = word_at(&mut pool, 10);
+    body.push(
+        Uop::Kimm {
+            dst: 5,
+            kidx: thousand,
+        }
+        .into(),
+    );
+    body.push(
+        Uop::MulI64 {
+            dst: 5,
+            lhs: 2,
+            rhs: 5,
+        }
+        .into(),
+    );
+    body.push(Uop::Mov { dst: 6, src: 5 }.into());
+    body.push(Uop::Kimm { dst: 5, kidx: ten }.into());
+    body.push(
+        Uop::MulI64 {
+            dst: 5,
+            lhs: 3,
+            rhs: 5,
+        }
+        .into(),
+    );
+    body.push(
+        Uop::AddI64 {
+            dst: 6,
+            lhs: 6,
+            rhs: 5,
+        }
+        .into(),
+    );
+    body.push(
+        Uop::AddI64 {
+            dst: 6,
+            lhs: 6,
+            rhs: 4,
+        }
+        .into(),
+    );
+    body.push(Uop::Ret { src: 6 }.into());
+    def(
+        name,
+        &[Ref, Ref, Raw, Raw, I64, Raw, Raw, Raw, Raw, Raw, Raw],
+        0,
+        4,
+        pool,
+        &body,
+    )
+}
+
+/// The strings readback main: fork the string elements through the
+/// identity callable, answer the result list beside the input list (the
+/// staged copy's words and the originals' counts both reachable).
+fn strings_readback_main_def(name: &str, elems: &[i64], callable: u32) -> FunctionDef {
+    let mut pool = vec![
+        builtin(BUILTIN_STR_INT),                 // k0
+        builtin(BUILTIN_LIST_NEW),                // k1
+        builtin(BUILTIN_LIST_PUSH),               // k2
+        builtin(BUILTIN_PAR_MAP),                 // k3
+        fp_ref(callable),                         // k4
+        Const::I64(BuiltinInstance::List as i64), // k5
+    ];
+    let word_at = |pool: &mut Vec<Const>, word: i64| {
+        pool.push(Const::I64(word));
+        k(u16::try_from(pool.len() - 1).expect("pool index fits u16"))
+    };
+    let mut body: Vec<Inst> = vec![Uop::Funcf { frame_slots: 11 }.into()];
+    body.push(
+        Uop::Call {
+            callee: k(1),
+            nargs: 0,
+        }
+        .into(),
+    );
+    body.push(Uop::Mov { dst: 0, src: 7 }.into());
+    for &elem in elems {
+        let word = word_at(&mut pool, elem);
+        body.push(Uop::Kimm { dst: 7, kidx: word }.into());
+        body.push(
+            Uop::Call {
+                callee: k(0),
+                nargs: 1,
+            }
+            .into(),
+        );
+        body.push(Uop::Mov { dst: 8, src: 7 }.into());
+        body.push(Uop::Mov { dst: 7, src: 0 }.into());
+        body.push(
+            Uop::Call {
+                callee: k(2),
+                nargs: 2,
+            }
+            .into(),
+        );
+        // the push's answer word's own count, beside the string's staged
+        // edge: both staging slots release
+        body.push(RcOp::Dec { src: 7 }.into());
+        body.push(RcOp::Dec { src: 8 }.into());
+    }
+    body.push(Uop::Mov { dst: 7, src: 0 }.into());
+    body.push(Uop::Kconst { dst: 8, kidx: k(4) }.into());
+    body.push(Uop::Kimm { dst: 9, kidx: k(5) }.into());
+    body.push(
+        Uop::Kimm {
+            dst: 10,
+            kidx: k(5),
+        }
+        .into(),
+    );
+    body.push(
+        Uop::Callg {
+            callee: k(3),
+            nargs: 2,
+        }
+        .into(),
+    );
+    // the result list beside the input list, whole
+    body.push(Uop::Mov { dst: 5, src: 7 }.into());
+    body.push(Uop::Mov { dst: 6, src: 0 }.into());
+    body.push(Uop::RetSpan { src: 5, n: 2 }.into());
+    def(
+        name,
+        &[Ref, Ref, Raw, Raw, I64, Ref, Ref, Raw, Raw, Raw, Raw],
+        0,
+        4,
+        pool,
+        &body,
+    )
+}
+
+/// `(s: string) -> string`: the identity — the entry word answers whole,
+/// so each result word is the child's own word for it.
+fn identity_string_def() -> FunctionDef {
+    def(
+        "identity_string",
+        &[Ref, Ref],
+        1,
+        0,
+        vec![Const::I64(0)],
+        &[
+            Uop::Funcf { frame_slots: 2 },
+            Uop::Mov { dst: 1, src: 0 },
+            Uop::Ret { src: 1 },
+        ],
+    )
 }
 
 /// The fixture's bound module over the real cdylib, plus `ds_add`'s

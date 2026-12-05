@@ -80,7 +80,7 @@ pub(super) fn list_get_fn(
     let (elems, stride) = heaps.list_at(ref_arg(args, 0)?)?;
     let index = i64_arg(args, 1)?;
     // Bounds follow the crate's checked-API convention (the span shape
-    // `parse_int` answers), not the string ops' clamping: a generic
+    // `parse_int` answers): a generic
     // element type has no benign total answer, and a trap would deny the
     // caller the `t | none` extraction. A negative index fails the
     // usize conversion, so both out-of-range sides meet in `None`. The
@@ -168,6 +168,31 @@ pub(super) fn list_push_fn(
     let (target, answer) = heaps.list_mutation_word(list)?;
     heaps.push_list(target, &args[1..])?;
     Ok(NativeResult::Word(answer))
+}
+
+/// `list_push_unique(xs, x: element words) -> list` — the construction
+/// append's static door: the receiver is the newborn list the
+/// constructing frame uniquely owns, so the append lands in place and
+/// the answer is the receiver's own word with no count move (the call
+/// site's own claim persisting). The count-one rule is the lowering's
+/// proof; the debug check keeps a misrouted shared receiver from
+/// silently corrupting its siblings.
+// total: the Result is the calling convention every native shares, not
+// this body's
+#[allow(clippy::unnecessary_wraps)]
+pub(super) fn list_push_unique_fn(
+    heaps: &mut Heaps,
+    _out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    let list = ref_arg(args, 0)?;
+    #[cfg(debug_assertions)]
+    debug_assert!(
+        matches!(heaps.count_is_unique(list), Ok(true)),
+        "the unique push's receiver carries a shared count",
+    );
+    heaps.push_list(list, &args[1..])?;
+    Ok(NativeResult::Word(Value::Ref(list)))
 }
 
 pub(super) fn list_set_fn(
@@ -383,15 +408,12 @@ pub(super) fn first_element_fn(
 // interception; the handle packing and the slot discipline live in the
 // store (`crate::object`).
 
-// total: the Result is the calling convention every native shares, not
-// this body's
-#[allow(clippy::unnecessary_wraps)]
 pub(super) fn arena_new_fn(
     heaps: &mut Heaps,
     _out: &mut OutputSink,
     _args: &[Value],
 ) -> Result<NativeResult, Trap> {
-    Ok(NativeResult::Word(heaps.alloc_arena()))
+    Ok(NativeResult::Word(heaps.alloc_arena()?))
 }
 
 pub(super) fn arena_insert_fn(

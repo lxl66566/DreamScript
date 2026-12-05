@@ -107,29 +107,31 @@ pub use ds_abi::native::{
     BUILTIN_BYTE_OF, BUILTIN_BYTES_COMPARE, BUILTIN_BYTES_EQ, BUILTIN_BYTES_HASH, BUILTIN_BYTES_OF,
     BUILTIN_CEIL, BUILTIN_CHAN_NEW, BUILTIN_CHAN_RECV, BUILTIN_CHAN_RECV_DEADLINE,
     BUILTIN_CHAN_SEND, BUILTIN_CHAN_SEND_DEADLINE, BUILTIN_CHAR_AT, BUILTIN_CHAR_COMPARE,
-    BUILTIN_CHAR_HASH, BUILTIN_CHAR_OF, BUILTIN_CODE_OF, BUILTIN_COLLECT, BUILTIN_CONCAT,
-    BUILTIN_CONS, BUILTIN_CONTAINS, BUILTIN_COS, BUILTIN_EXP, BUILTIN_FIBER_RESUME,
+    BUILTIN_CHAR_HASH, BUILTIN_CHAR_OF, BUILTIN_CHAR_UTF8_LEN, BUILTIN_CODE_OF, BUILTIN_COLLECT,
+    BUILTIN_CONCAT, BUILTIN_CONS, BUILTIN_CONTAINS, BUILTIN_COS, BUILTIN_EXP, BUILTIN_FIBER_RESUME,
     BUILTIN_FIBER_YIELD, BUILTIN_FILTER, BUILTIN_FIRST, BUILTIN_FLOAT_HASH, BUILTIN_FLOOR,
     BUILTIN_HEAD, BUILTIN_INDEX_OF, BUILTIN_INT_OF_BYTE, BUILTIN_INT_OF_U32, BUILTIN_JOIN,
     BUILTIN_LEN, BUILTIN_LIST_CLEAR, BUILTIN_LIST_CONCAT, BUILTIN_LIST_CONTAINS,
     BUILTIN_LIST_COUNT, BUILTIN_LIST_EQ, BUILTIN_LIST_GET, BUILTIN_LIST_INSERT, BUILTIN_LIST_LEN,
-    BUILTIN_LIST_NEW, BUILTIN_LIST_PUSH, BUILTIN_LIST_REMOVE, BUILTIN_LIST_SET, BUILTIN_LN,
-    BUILTIN_MAP, BUILTIN_MAP_CONTAINS, BUILTIN_MAP_COUNT, BUILTIN_MAP_ENTRIES, BUILTIN_MAP_EQ,
-    BUILTIN_MAP_GET, BUILTIN_MAP_KEYS, BUILTIN_MAP_LEN, BUILTIN_MAP_NEW, BUILTIN_MAP_REMOVE,
-    BUILTIN_MAP_SET, BUILTIN_MAX, BUILTIN_MIN, BUILTIN_NURSERY_BOUNDARY, BUILTIN_NURSERY_CANCEL,
-    BUILTIN_NURSERY_JOIN, BUILTIN_NURSERY_OPEN, BUILTIN_NURSERY_SPAWN, BUILTIN_PAR_MAP,
-    BUILTIN_PAR_REDUCE, BUILTIN_PARSE_FLOAT, BUILTIN_PARSE_INT, BUILTIN_PARTITION, BUILTIN_POW,
-    BUILTIN_REDUCE, BUILTIN_REF_DEREF, BUILTIN_REPL_PARK, BUILTIN_REPLACE, BUILTIN_ROUND,
-    BUILTIN_SIN, BUILTIN_SORT, BUILTIN_SORT_BY, BUILTIN_SPLIT, BUILTIN_SQRT, BUILTIN_STR_BOOL,
-    BUILTIN_STR_CHAR, BUILTIN_STR_COMPARE, BUILTIN_STR_FIXED, BUILTIN_STR_FLOAT, BUILTIN_STR_HASH,
-    BUILTIN_STR_INT, BUILTIN_SUBSTRING, BUILTIN_TABLE_LEN, BUILTIN_TAIL, BUILTIN_TAN,
-    BUILTIN_TIMEOUT, BUILTIN_TO_LOWER, BUILTIN_TO_UPPER, BUILTIN_TOTAL_COMPARE, BUILTIN_TRAP,
-    BUILTIN_TRIM, BUILTIN_TRUNC, BUILTIN_U32_OF, BUILTIN_UTF8_DECODE, BUILTIN_UTF8_ENCODE,
-    NURSERY_BOUNDARY_ERR, NURSERY_BOUNDARY_OK, PLATFORM_CANCELLED, PLATFORM_IO_ALREADY_EXISTS,
-    PLATFORM_IO_NOT_FOUND, PLATFORM_IO_OK, PLATFORM_IO_OTHER, PLATFORM_IO_PERMISSION_DENIED,
-    PLATFORM_IO_TIMED_OUT, PLATFORM_IO_UNEXPECTED_EOF, PLATFORM_NET_ADDR_IN_USE,
-    PLATFORM_NET_OTHER, PLATFORM_NET_REFUSED, PLATFORM_NET_RESET, PLATFORM_NET_TIMEOUT,
-    PLATFORM_NONE, PLATFORM_PARSE_ERR, PLATFORM_UTF8_ERR, STD_PLATFORM_NAME,
+    BUILTIN_LIST_NEW, BUILTIN_LIST_PUSH, BUILTIN_LIST_PUSH_UNIQUE, BUILTIN_LIST_REMOVE,
+    BUILTIN_LIST_SET, BUILTIN_LN, BUILTIN_MAP, BUILTIN_MAP_CONTAINS, BUILTIN_MAP_COUNT,
+    BUILTIN_MAP_ENTRIES, BUILTIN_MAP_EQ, BUILTIN_MAP_GET, BUILTIN_MAP_KEYS, BUILTIN_MAP_LEN,
+    BUILTIN_MAP_NEW, BUILTIN_MAP_REMOVE, BUILTIN_MAP_SET, BUILTIN_MAX, BUILTIN_MIN,
+    BUILTIN_NURSERY_BOUNDARY, BUILTIN_NURSERY_CANCEL, BUILTIN_NURSERY_JOIN, BUILTIN_NURSERY_OPEN,
+    BUILTIN_NURSERY_SPAWN, BUILTIN_PAR_MAP, BUILTIN_PAR_REDUCE, BUILTIN_PARSE_FLOAT,
+    BUILTIN_PARSE_INT, BUILTIN_PARTITION, BUILTIN_POW, BUILTIN_REDUCE, BUILTIN_REF_DEREF,
+    BUILTIN_REPL_PARK, BUILTIN_REPLACE, BUILTIN_ROUND, BUILTIN_SIN, BUILTIN_SORT, BUILTIN_SORT_BY,
+    BUILTIN_SPLIT, BUILTIN_SQRT, BUILTIN_STR_BOOL, BUILTIN_STR_BYTE_LEN, BUILTIN_STR_CHAR,
+    BUILTIN_STR_CHAR_STEP, BUILTIN_STR_COMPARE, BUILTIN_STR_ENDS_WITH, BUILTIN_STR_FIXED,
+    BUILTIN_STR_FLOAT, BUILTIN_STR_HASH, BUILTIN_STR_INT, BUILTIN_STR_STARTS_WITH,
+    BUILTIN_SUBSTRING, BUILTIN_TABLE_LEN, BUILTIN_TAIL, BUILTIN_TAN, BUILTIN_TIMEOUT,
+    BUILTIN_TO_LOWER, BUILTIN_TO_UPPER, BUILTIN_TOTAL_COMPARE, BUILTIN_TRAP, BUILTIN_TRIM,
+    BUILTIN_TRUNC, BUILTIN_U32_OF, BUILTIN_UTF8_DECODE, BUILTIN_UTF8_ENCODE, NURSERY_BOUNDARY_ERR,
+    NURSERY_BOUNDARY_OK, PLATFORM_CANCELLED, PLATFORM_IO_ALREADY_EXISTS, PLATFORM_IO_NOT_FOUND,
+    PLATFORM_IO_OK, PLATFORM_IO_OTHER, PLATFORM_IO_PERMISSION_DENIED, PLATFORM_IO_TIMED_OUT,
+    PLATFORM_IO_UNEXPECTED_EOF, PLATFORM_NET_ADDR_IN_USE, PLATFORM_NET_OTHER, PLATFORM_NET_REFUSED,
+    PLATFORM_NET_RESET, PLATFORM_NET_TIMEOUT, PLATFORM_NONE, PLATFORM_PARSE_ERR, PLATFORM_UTF8_ERR,
+    STD_PLATFORM_NAME,
 };
 use ds_abi::{NativeModule, SlotType};
 use fork::{chan_refuse_fn, fiber_control_bounce_fn};
@@ -139,8 +141,8 @@ use generic::GENERIC_BODIES;
 use io::io_class;
 use list::{
     arena_at_fn, arena_insert_fn, arena_new_fn, arena_ref_fn, arena_remove_fn, list_clear_fn,
-    list_contains_fn, list_insert_fn, list_new_fn, list_push_fn, list_remove_fn, list_set_fn,
-    ref_deref_fn,
+    list_contains_fn, list_insert_fn, list_new_fn, list_push_fn, list_push_unique_fn,
+    list_remove_fn, list_set_fn, ref_deref_fn,
 };
 #[cfg(test)]
 use list::{collect_fn, cons_fn, list_concat_fn, list_get_fn, list_len_fn, tail_fn};
@@ -148,26 +150,32 @@ use map::{
     list_eq_fn, map_contains_fn, map_entries_fn, map_eq_fn, map_new_fn, map_remove_fn, map_set_fn,
 };
 #[cfg(test)]
-use scalar::{ScalarText, abs_fn};
+use scalar::{FloatText, ScalarText, abs_fn};
 use scalar::{
     atan2_fn, byte_compare_fn, byte_of_fn, ceil_fn, char_compare_fn, char_hash_fn, cos_fn, exp_fn,
     float_hash_fn, floor_fn, int_of_byte_fn, int_of_u32_fn, log_fn, pow_fn, round_fn, sin_fn,
     sqrt_fn, str_bool_fn, str_char_fn, str_compare_fn, str_fixed_fn, str_float_fn, str_hash_fn,
-    str_int_fn, tan_fn, to_float_fn, to_int_fn, total_compare_fn, trunc_fn, u32_of_fn,
+    str_int_fn, str_show_fn, tan_fn, to_float_fn, to_int_fn, total_compare_fn, trunc_fn, u32_of_fn,
 };
 use sink::trap_fn;
 use text::{
-    byte_at_fn, byte_list_fn, bytes_compare_fn, bytes_eq_fn, bytes_hash_fn, bytes_of_fn,
-    char_at_fn, char_of_fn, code_of_fn, concat_fn, contains_fn, index_of_fn, join_fn,
-    parse_float_fn, parse_int_fn, replace_fn, split_fn, substring_fn, to_lower_fn, to_upper_fn,
-    trim_fn, utf8_decode_fn, utf8_encode_fn,
+    byte_at_fn, byte_len_fn, byte_list_fn, bytes_compare_fn, bytes_eq_fn, bytes_hash_fn,
+    bytes_of_fn, char_at_fn, char_of_fn, char_step_fn, char_utf8_len_fn, code_of_fn, concat_fn,
+    contains_fn, ends_with_fn, index_of_fn, join_fn, parse_float_fn, parse_int_fn, replace_fn,
+    split_fn, starts_with_fn, substring_fn, to_lower_fn, to_upper_fn, trim_fn, utf8_decode_fn,
+    utf8_encode_fn,
 };
 #[cfg(test)]
 use text::{float_stop, int_stop};
 
 #[cfg(test)]
 use crate::value::RefId;
-use crate::{nursery::NurseryId, object::Heaps, value::Value, vm::Trap};
+use crate::{
+    nursery::NurseryId,
+    object::Heaps,
+    value::Value,
+    vm::{MissedRange, Trap},
+};
 
 mod cell;
 mod fork;
@@ -276,6 +284,11 @@ pub enum ListNative {
     /// `list_push`: the receiver's post-mutation word beside the element
     /// span plus the optional hook-fact stamp.
     Push,
+    /// `list_push_unique`: the construction append's static door — the
+    /// receiver is the newborn list the constructing frame uniquely owns,
+    /// so the append lands in place and the answer is the receiver's own
+    /// word with no count move. Stages exactly `Push`'s span.
+    PushUnique,
     /// `list_set`: the replaced element's fact fires before the incoming
     /// span arms.
     Set,
@@ -290,7 +303,7 @@ impl ListNative {
     #[must_use]
     pub fn staged_prefix_words(self) -> usize {
         match self {
-            Self::Push => 1,
+            Self::Push | Self::PushUnique => 1,
             Self::Set | Self::Insert => 2,
         }
     }
@@ -578,7 +591,6 @@ macro_rules! reserved {
 
 reserved!(builtin_reserved_0 in BUILTIN_MODULE at 0); // was println
 reserved!(builtin_reserved_1 in BUILTIN_MODULE at 1); // was print
-reserved!(builtin_reserved_5 in BUILTIN_MODULE at 5); // was read_file
 reserved!(builtin_reserved_6 in BUILTIN_MODULE at 6); // was write_file
 reserved!(builtin_reserved_7 in BUILTIN_MODULE at 7); // was file_exists
 reserved!(builtin_reserved_8 in BUILTIN_MODULE at 8); // was fs_list
@@ -670,7 +682,7 @@ pub fn builtin_module() -> Vec<NativeFunction> {
 #[rustfmt::skip]
 const BUILTIN_BODIES: [NativeFn; BUILTIN_TABLE_LEN as usize] = [
     builtin_reserved_0, builtin_reserved_1, str_int_fn, str_float_fn,
-    str_bool_fn, builtin_reserved_5, builtin_reserved_6, builtin_reserved_7,
+    str_bool_fn, str_show_fn, builtin_reserved_6, builtin_reserved_7,
     builtin_reserved_8, builtin_reserved_9, builtin_reserved_10, substring_fn,
     concat_fn, to_upper_fn, to_lower_fn, trim_fn,
     parse_int_fn, split_fn, char_at_fn, parse_float_fn,
@@ -700,6 +712,8 @@ const BUILTIN_BODIES: [NativeFn; BUILTIN_TABLE_LEN as usize] = [
     box_get_fn, box_seam_fn, builtin_reserved_115, builtin_reserved_116,
     box_take_fn, box_eq_fn, arena_ref_fn, ref_deref_fn, box_read_fn,
     to_float_fn, to_int_fn, builtin_reserved_124, builtin_reserved_125, cell_eq_fn,
+    list_push_unique_fn, starts_with_fn, ends_with_fn, byte_len_fn,
+    char_utf8_len_fn, char_step_fn,
 ];
 
 /// How the dispatcher intercepts a slot ahead of its body.
@@ -758,6 +772,10 @@ const BUILTIN_DISPATCH: &[(u32, Dispatch)] = &[
     (BUILTIN_BOX_NEW, Dispatch::Cell(CellNative::New)),
     (BUILTIN_BOX_SET, Dispatch::Cell(CellNative::Set)),
     (BUILTIN_LIST_PUSH, Dispatch::List(ListNative::Push)),
+    (
+        BUILTIN_LIST_PUSH_UNIQUE,
+        Dispatch::List(ListNative::PushUnique),
+    ),
     (BUILTIN_LIST_SET, Dispatch::List(ListNative::Set)),
     (BUILTIN_LIST_INSERT, Dispatch::List(ListNative::Insert)),
     (BUILTIN_MAP_SET, Dispatch::Map(MapNative::Set)),
@@ -803,10 +821,10 @@ mod tests {
             );
         }
         // a gap keeps its position as a refused slot: the retired world
-        // rows, the string block's spare, the retired yield, and the
-        // generic rows' monomorphic slots
+        // rows, the string block's spares (5 is str_show's row now), the
+        // retired yield, and the generic rows' monomorphic slots
         for index in [
-            0u32, 1, 5, 6, 7, 8, 9, 10, 21, 22, 23, 24, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+            0u32, 1, 6, 7, 8, 9, 10, 21, 22, 23, 24, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40,
             46, 47, 48, 59, 83, 90, 115, 116, 124, 125,
         ] {
             assert_eq!(fns[index as usize].name, "reserved", "index {index}");
@@ -861,6 +879,7 @@ mod tests {
         );
         for (index, list) in [
             (BUILTIN_LIST_PUSH, ListNative::Push),
+            (BUILTIN_LIST_PUSH_UNIQUE, ListNative::PushUnique),
             (BUILTIN_LIST_SET, ListNative::Set),
             (BUILTIN_LIST_INSERT, ListNative::Insert),
         ] {
@@ -868,7 +887,7 @@ mod tests {
         }
         assert_eq!(
             fns.iter().filter(|f| f.list.is_some()).count(),
-            3,
+            4,
             "the list stores"
         );
         assert_eq!(fns[BUILTIN_MAP_SET as usize].map, Some(MapNative::Set));
@@ -918,6 +937,48 @@ mod tests {
         );
     }
 
+    /// The construction push's unique door: the append lands in place
+    /// and the answer is the receiver's own word with no count moved —
+    /// the object's count staying at the call site's own one, so a
+    /// single dec drains the heap. The member spelling's door twin
+    /// (`list_mutation_word`'s unique leg) moves the same word with a
+    /// transient count pair; this contract is the elision's observable.
+    #[test]
+    fn the_unique_push_lands_in_place_and_moves_no_count() {
+        let mut objects = Objects::new(FIBER_ROOT);
+        let mut fibers: Vec<Fiber> = Vec::new();
+        let mut claims: Vec<ClaimTable> = vec![ClaimTable::default()];
+        {
+            let mut heaps = Heaps::new(FIBER_ROOT, &mut objects, &mut fibers, &mut claims, true);
+            let word = heaps.new_list(vec![Value::I64(1)]);
+            let Value::Ref(id) = word else {
+                unreachable!("a list answer names its object")
+            };
+            let mut out = OutputSink::captured();
+            assert_eq!(
+                list_push_unique_fn(&mut heaps, &mut out, &[word, Value::I64(2)]),
+                Ok(NativeResult::Word(word)),
+                "the answer is the receiver's own word"
+            );
+            assert_eq!(
+                heaps.list_at(id),
+                Ok((&[Value::I64(1), Value::I64(2)][..], 1)),
+                "the append landed in place"
+            );
+            assert_eq!(
+                heaps.count_is_unique(id),
+                Ok(true),
+                "no count moved: the call site's claim is the one count"
+            );
+            heaps.dec(id).expect("the frame's claim drops");
+        }
+        assert!(
+            objects.is_empty(),
+            "one claim, one dec, the heap drains ({} live)",
+            objects.len()
+        );
+    }
+
     #[test]
     fn reserved_gap_entries_trap_like_uninstalled_indices() {
         // each module's gaps report the module's own name and their index,
@@ -937,7 +998,7 @@ mod tests {
         };
         let core = builtin_module();
         traps_like(BUILTIN_MODULE, 0, &core); // the console pair's slots
-        traps_like(BUILTIN_MODULE, 5, &core); // the file-IO slots
+        traps_like(BUILTIN_MODULE, 6, &core); // the file-IO slots (5 is str_show's row now)
         traps_like(BUILTIN_MODULE, 24, &core); // the retired fiber_yield slot
         traps_like(BUILTIN_MODULE, 59, &core); // the retired parse_json neighbor gap
     }
@@ -1008,10 +1069,11 @@ mod tests {
         );
     }
 
-    /// The stack render covers every scalar's expansion and paints the
-    /// text `to_string` paints: the widest `i64`, and `f64`'s widest
-    /// Display (the smallest subnormal spells 326 bytes, 327 with the
-    /// sign). Every listed rendering must fit the buffer, so a cap that
+    /// The stack render covers every scalar's text face and paints the
+    /// text that face paints: the widest `i64`, and the float face's
+    /// widest form (the shortest decimal inside the fixed band, the
+    /// exponent form outside it, the extremes spelled in a couple dozen
+    /// bytes). Every listed rendering must fit the buffer, so a cap that
     /// stops covering a scalar fails here instead of silently taking the
     /// growing fallback.
     #[test]
@@ -1049,7 +1111,7 @@ mod tests {
             f64::INFINITY,
             f64::NAN,
         ] {
-            fits(&v);
+            fits(&FloatText(v));
             let Value::Ref(word) = str_float_fn(&mut heaps, &mut out, &[Value::F64(v)])
                 .expect("float converts")
                 .word()
@@ -1057,18 +1119,18 @@ mod tests {
             else {
                 panic!("a string ref")
             };
-            let want = v.to_string();
+            let want = FloatText(v).to_string();
             assert_eq!(heaps.str_at(word), Ok(want.as_str()));
         }
     }
 
-    /// The float's rendered text is the shortest round-trip decimal with
-    /// no exponent form: the integral values spell without a fraction
-    /// (`2.0` answers `2`, so a literal-preserving consumer re-adds the
-    /// point), a negative zero keeps its sign, the non-finite values are
-    /// `NaN`/`inf`/`-inf`, and the extremes keep their whole decimal
-    /// expansion. Every spelling reads back as the same bits through the
-    /// float reader.
+    /// The float's rendered text is the literal-preserving shortest
+    /// round-trip decimal: the fraction dot always present (`2.0`
+    /// answers `2.0`, so `str(x)` reads back as the same float), the
+    /// exponent form past the fixed band (decimal exponent >= 16 or
+    /// <= -5), a negative zero keeping its sign, and the non-finite
+    /// words lowercase (`nan`/`inf`/`-inf`). Every spelling reads back
+    /// as the same bits through the float reader.
     #[test]
     fn float_spellings_are_the_shortest_round_trip_decimal() {
         let mut objects = Objects::new(FIBER_ROOT);
@@ -1087,25 +1149,26 @@ mod tests {
             heaps.str_at(word).expect("a live string").to_owned()
         };
         for (value, want) in [
-            (0.0, "0"),
-            (-0.0, "-0"),
-            (1.0, "1"),
+            (0.0, "0.0"),
+            (-0.0, "-0.0"),
+            (1.0, "1.0"),
             (2.5, "2.5"),
             (0.1 + 0.2, "0.30000000000000004"),
-            (1e-7, "0.0000001"),
+            (1e15, "1000000000000000.0"),
+            (1e-4, "0.0001"),
+            (1e-5, "1e-5"),
+            (1e-7, "1e-7"),
             (f64::INFINITY, "inf"),
             (f64::NEG_INFINITY, "-inf"),
-            (f64::NAN, "NaN"),
+            (f64::NAN, "nan"),
         ] {
             assert_eq!(render(&mut heaps, &mut out, value), want, "{value:?}");
         }
-        // the extremes never spell an exponent form
-        let huge = render(&mut heaps, &mut out, 1e300);
-        assert_eq!(huge.len(), 301, "the whole expansion, no exponent");
-        assert!(huge.starts_with('1') && huge[1..].bytes().all(|b| b == b'0'));
-        let tiny = render(&mut heaps, &mut out, f64::from_bits(1));
-        assert_eq!(tiny.len(), 326, "the subnormal's whole expansion");
-        assert!(tiny.starts_with("0.") && tiny.ends_with('5'));
+        // past the band the exponent form carries the value: the
+        // sixteen-digit magnitude and the subnormal both ride it
+        assert_eq!(render(&mut heaps, &mut out, 1e16), "1e16");
+        assert_eq!(render(&mut heaps, &mut out, 1e300), "1e300");
+        assert_eq!(render(&mut heaps, &mut out, f64::from_bits(1)), "5e-324");
         // every spelling reads back as the same value
         for value in [f64::from_bits(1), f64::MAX, -0.0, 0.1 + 0.2] {
             let text = render(&mut heaps, &mut out, value);
@@ -1166,7 +1229,7 @@ mod tests {
         );
         // NaN and the infinities answer the `str` spelling's words at any width
         for (value, want) in [
-            (f64::NAN, "NaN"),
+            (f64::NAN, "nan"),
             (f64::INFINITY, "inf"),
             (f64::NEG_INFINITY, "-inf"),
         ] {
@@ -1208,6 +1271,41 @@ mod tests {
             let text = heaps.str_at(word).expect("a live string");
             assert_eq!(text, want, "U+{code:04X}");
             assert_eq!(text.len(), bytes, "the UTF-8 byte count for {c:?}");
+        }
+    }
+
+    /// The string's `show` seat renders the quoted, escaped spelling:
+    /// the specials and the control characters read back as their
+    /// escape words (a raw newline never crosses the render), printable
+    /// unicode keeps its own bytes, and the empty string spells its
+    /// bare pair of quotes.
+    #[test]
+    fn str_show_renders_the_quoted_escaped_form() {
+        let mut objects = Objects::new(FIBER_ROOT);
+        let mut fibers: Vec<Fiber> = Vec::new();
+        let mut claims: Vec<ClaimTable> = vec![ClaimTable::default()];
+        let mut heaps = Heaps::new(FIBER_ROOT, &mut objects, &mut fibers, &mut claims, true);
+        let mut out = OutputSink::captured();
+        for (text, want) in [
+            ("", "\"\""),
+            ("plain", "\"plain\""),
+            ("a\"b", "\"a\\\"b\""),
+            ("a\\b", "\"a\\\\b\""),
+            ("a\nb\tc\0d", "\"a\\nb\\tc\\0d\""),
+            ("\u{7f}", "\"\\u{7f}\""),
+            ("e\u{301}", "\"e\\u{301}\""),
+            ("\u{e9}\u{4f60}\u{1f600}", "\"\u{e9}\u{4f60}\u{1f600}\""),
+        ] {
+            let id = heaps.current().intern(text);
+            let Value::Ref(word) = str_show_fn(&mut heaps, &mut out, &[Value::Ref(RefId::new(
+                FIBER_ROOT, id,
+            ))])
+            .expect("the show renders")
+            .word()
+            .expect("a single word") else {
+                panic!("a string ref")
+            };
+            assert_eq!(heaps.str_at(word), Ok(want), "{text:?}");
         }
     }
 

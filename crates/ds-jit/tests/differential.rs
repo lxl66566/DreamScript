@@ -2060,6 +2060,61 @@ fn string_equality_agrees() {
     assert_same(MODULE, &defs, "streq", &[], Some(&[NWord::B(true)]), false);
 }
 
+/// Both load shapes answer the same: a borrowed load interns the intern map's
+/// canonical copy with no count claim, and the test SSA reader's interning is
+/// the same object either way, so the claim the SSA carries changes no answer.
+#[test]
+fn the_two_load_shapes_agree() {
+    // slots: s0 s1 s2 | b0 b1 b2 | ov  (7, args 0)
+    let defs = vec![fix(
+        "bstr",
+        &[
+            SlotType::Ref,
+            SlotType::Ref,
+            SlotType::Ref,
+            SlotType::Bool,
+            SlotType::Bool,
+            SlotType::Bool,
+            SlotType::Bool,
+        ],
+        0,
+        0,
+        vec![Pool::Str("abc"), Pool::Str("abc"), Pool::Str("xyz")],
+        vec![
+            Uop::Funcf { frame_slots: 7 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }, // 1: no count claim
+            Uop::Kstr {
+                dst: 1,
+                kidx: ConstIdx(1),
+            }, // 2: the same content, claiming a count
+            Uop::KstrBorrow {
+                dst: 2,
+                kidx: ConstIdx(2),
+            }, // 3
+            Uop::EqStr {
+                dst: 3,
+                lhs: 0,
+                rhs: 1,
+            }, // 4: T
+            Uop::NeqStr {
+                dst: 4,
+                lhs: 0,
+                rhs: 2,
+            }, // 5: T
+            Uop::EqBool {
+                dst: 5,
+                lhs: 3,
+                rhs: 4,
+            }, // 6: T
+            ret(5),                        // 7
+        ],
+    )];
+    assert_same(MODULE, &defs, "bstr", &[], Some(&[NWord::B(true)]), false);
+}
+
 /// The dynamic dispatch point stays an honest refusal: this CALLS's
 /// callable word is the entry parameter itself — its target is runtime
 /// data no mint names, a fact the lowered words do not carry — so the

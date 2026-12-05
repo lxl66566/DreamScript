@@ -385,10 +385,8 @@ pub(crate) fn step(machine: &mut TlsFetch, net: &mut Connections) -> net::FetchW
                 },
                 Ok(n) => {
                     machine.seen.extend_from_slice(&chunk[..n]);
-                    if machine.seen.len() > net::NET_CAP {
-                        return net::FetchWake::Done(Err(io::Error::other(
-                            "response exceeds the 1 MiB cap",
-                        )));
+                    if machine.seen.len() > net::HTTP_RAW_BOUND {
+                        return net::FetchWake::Done(Err(net::over_cap()));
                     }
                 },
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,

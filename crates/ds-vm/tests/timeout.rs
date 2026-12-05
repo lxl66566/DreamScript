@@ -15,6 +15,9 @@
 //! - a deadline already past answers the failure span at once, no racer spawning, no park.
 //! - a racer that parks on a race of its own is cut where it parks: the outer deadline reaches a
 //!   nested owner through the same wheel door, its inner racer dying with the outer one.
+//! - a racer whose body opens a nursery block, spawns a `Jmp`-only child, and joins is cut through
+//!   the back-edge poll's owner-chain walk: the block nursery carries no race, the chain is what
+//!   reaches the deadline from the running child, the step budget the bound.
 //! - a trapping racer's trap re-raises on the caller.
 //! - the wheel alone drives the race: with no reactor installed the identical program answers the
 //!   same.
@@ -30,7 +33,11 @@ use ds_vm::{
     },
     assemble,
     fiber::{FIBER_ROOT, FiberId, FiberState},
-    native::{BUILTIN_TIMEOUT, PLATFORM_IO_OK, PLATFORM_IO_TIMED_OUT},
+    native::{
+        BUILTIN_NURSERY_BOUNDARY, BUILTIN_NURSERY_OPEN, BUILTIN_NURSERY_SPAWN, BUILTIN_TIMEOUT,
+        PLATFORM_IO_OK, PLATFORM_IO_TIMED_OUT,
+    },
+    nursery::{NurseryId, NurseryState},
     platform::{Capability, OP_SLEEP, Platform, STD_NAME},
 };
 
@@ -76,6 +83,19 @@ const TAIL_LOOPER: u32 = 6;
 const NESTED_RACER: u32 = 8;
 /// The nested racer's own thunk: a park far past the inner deadline.
 const NESTED_INNER: u32 = 7;
+/// The block racer: its body opens a nursery, spawns the spinner, and
+/// joins — the block nursery carries no race, so the deadline reaches
+/// the running child only through the poll's owner-chain walk.
+const BLOCK_RACER: u32 = 9;
+/// The block racer's spawned child: a tight `Jmp` loop, no park and no
+/// tail transfer anywhere.
+const SPINNER: u32 = 10;
+/// The cancelled-ancestor racer: its body opens a block, spawns the
+/// trapper and then the block racer of its own, and joins — the first
+/// child's trap cancels the ancestor before the deeper drive starts,
+/// the shape the deadline only reaches through the poll's walk
+/// continuing past the cancelled hop.
+const CANCEL_RACER: u32 = 11;
 /// The napper's park: far inside every generous deadline the tests arm.
 const NAP: i64 = 20_000_000;
 /// The sleeper's park: far past every deadline, and the bound a runaway
@@ -128,6 +148,24 @@ fn racer_defs() -> Vec<FunctionDef> {
             Uop::Kimm { dst: 1, kidx: k(0) },
             Uop::Jmp { target: 1 },
         ]),
+        // the tail looper: one self tail call per iteration — no
+        // backward branch and no park anywhere, so neither the wheel
+        // nor the back-edge poll ever meets it — the transfer's own
+        // observation is the cut it answers
+        def(
+            "tail_looper",
+            &[I64, Raw],
+            0,
+            1,
+            vec![Const::FuncRef(ConstFuncRef::Named {
+                module: "to".into(),
+                func: 6,
+            })],
+            &[Uop::Funcf { frame_slots: 2 }, Uop::Callt {
+                callee: k(0),
+                nargs: 0,
+            }],
+        ),
         // the nested racer's thunk: a long park inside the inner race
         def(
             "nested_inner",
@@ -161,23 +199,95 @@ fn racer_defs() -> Vec<FunctionDef> {
                 Uop::Ret { src: 0 },
             ],
         ),
-        // the tail looper: one self tail call per iteration — no
-        // backward branch and no park anywhere, so neither the wheel
-        // nor the back-edge poll ever meets it — the transfer's own
-        // observation is the cut it answers
+        // the block racer: open, spawn, join — the join parks the racer
+        // while its child loops on `Jmp` back edges alone, the shape the
+        // deadline only reaches through the poll's owner-chain walk
         def(
-            "tail_looper",
-            &[I64, Raw],
+            "block_racer",
+            &[I64, I64, Raw, Raw],
             0,
-            1,
-            vec![Const::FuncRef(ConstFuncRef::Named {
-                module: "to".into(),
-                func: 6,
-            })],
-            &[Uop::Funcf { frame_slots: 2 }, Uop::Callt {
-                callee: k(0),
-                nargs: 0,
-            }],
+            3,
+            vec![
+                native("builtin", BUILTIN_NURSERY_OPEN),
+                Const::FuncRef(ConstFuncRef::Named {
+                    module: "to".into(),
+                    func: SPINNER,
+                }),
+                native("builtin", BUILTIN_NURSERY_SPAWN),
+                Const::I64(0),
+                native("builtin", BUILTIN_NURSERY_BOUNDARY),
+            ],
+            &[
+                Uop::Funcf { frame_slots: 4 },
+                Uop::Call {
+                    callee: k(0),
+                    nargs: 0,
+                },
+                Uop::Mov { dst: 0, src: 1 },
+                Uop::Kconst { dst: 2, kidx: k(1) },
+                Uop::Call {
+                    callee: k(2),
+                    nargs: 2,
+                },
+                Uop::Mov { dst: 1, src: 0 },
+                Uop::Kimm { dst: 2, kidx: k(3) },
+                Uop::Call {
+                    callee: k(4),
+                    nargs: 2,
+                },
+                Uop::Ret { src: 1 },
+            ],
+        ),
+        // the spinner: a backward branch per iteration, no park and no
+        // transfer anywhere — the block child the deadline must reach
+        // through its racer's chain
+        def("spinner", &[I64], 0, 0, vec![Const::I64(0)], &[
+            Uop::Funcf { frame_slots: 1 },
+            Uop::Jmp { target: 1 },
+        ]),
+        // the cancelled-ancestor racer: open, spawn the trapper, spawn
+        // the block racer, join — the trapper's trap cancels this
+        // racer's own block first, so the deeper spinner's chain holds
+        // a cancelled hop below the race
+        def(
+            "cancel_racer",
+            &[I64, I64, Raw, Raw],
+            0,
+            3,
+            vec![
+                native("builtin", BUILTIN_NURSERY_OPEN),     // k0
+                native("to", TRAPPER),                       // k1
+                native("builtin", BUILTIN_NURSERY_SPAWN),    // k2
+                native("to", BLOCK_RACER),                   // k3
+                Const::I64(0),                               // k4
+                native("builtin", BUILTIN_NURSERY_BOUNDARY), // k5
+            ],
+            &[
+                Uop::Funcf { frame_slots: 4 },
+                Uop::Call {
+                    callee: k(0),
+                    nargs: 0,
+                },
+                Uop::Mov { dst: 0, src: 1 },
+                Uop::Kconst { dst: 2, kidx: k(1) },
+                Uop::Call {
+                    callee: k(2),
+                    nargs: 2,
+                },
+                Uop::Mov { dst: 1, src: 0 },
+                Uop::Kconst { dst: 2, kidx: k(3) },
+                Uop::Call {
+                    callee: k(2),
+                    nargs: 2,
+                },
+                Uop::Mov { dst: 1, src: 0 },
+                Uop::Kimm { dst: 2, kidx: k(4) },
+                Uop::Call {
+                    callee: k(5),
+                    nargs: 2,
+                },
+                Uop::Ret { src: 1 },
+            ],
         ),
     ]
 }
@@ -251,6 +361,8 @@ fn defs() -> Vec<FunctionDef> {
         ("race_spin_looper", SPIN_LOOPER),
         ("race_tail_looper", TAIL_LOOPER),
         ("race_nested", NESTED_RACER),
+        ("race_block_child", BLOCK_RACER),
+        ("race_cancel_block_child", CANCEL_RACER),
     ] {
         defs.push(race_disc_def(name, racer));
     }
@@ -295,6 +407,11 @@ fn answer(vm: &mut Vm, func: &str, nanos: i64) -> Result<FrameAnswer, Trap> {
 const SPARE: i64 = 5_000_000_000;
 /// A deadline far inside the long park and the loop's parks.
 const SOON: i64 = 20_000_000;
+/// The block-child pin's step budget: the deadline, not the budget, is the fixed run's stop
+/// (the cut spends a quanta of edges past the 20ms mark, orders of magnitude under this), while
+/// an unfixed tree burns the whole budget to `OutOfFuel` — or, on a host too slow to exhaust it
+/// inside the CI test bound, meets that kill — never the failure span either way.
+const BLOCK_BUDGET: u64 = 20_000_000;
 
 #[test]
 fn the_answer_span_lands_at_the_parked_call() {
@@ -483,6 +600,101 @@ fn the_deadline_cuts_a_racer_parked_on_its_own_race() {
         assert!(
             matches!(state, None | Some(FiberState::Dead)),
             "slot {slot} left {state:?}"
+        );
+    }
+}
+
+/// A racer whose body opens a nursery block, spawns a `Jmp`-only child, and joins: the block
+/// nursery carries no race, so the deadline reaches the running child only through the poll's
+/// owner-chain walk — the step budget the bound, the unfixed tree answering `OutOfFuel` where the
+/// fixed one answers the failure span.
+#[test]
+fn the_deadline_cuts_a_block_nursery_child_the_racer_spawned() {
+    let mut vm = Vm::new(registry());
+    let started = Instant::now();
+    let run = vm.run_with_budget(
+        "to",
+        "race_block_child",
+        &[Value::I64(SOON)],
+        BLOCK_BUDGET,
+        0,
+    );
+    assert_eq!(
+        run,
+        Ok(FrameAnswer::one(Value::Tag(PLATFORM_IO_TIMED_OUT))),
+        "the deadline answers the failure span over the block's running child"
+    );
+    let elapsed = started.elapsed().as_nanos();
+    assert!(
+        elapsed >= u128::try_from(SOON).expect("test span fits") * 3 / 4,
+        "the deadline was waited out"
+    );
+    assert!(
+        elapsed < Duration::from_secs(5).as_nanos(),
+        "the cut landed at the deadline, the budget never exhausted"
+    );
+    // every fiber of the race died at the cut: the racer and the
+    // block's child, no looping fiber left behind
+    for slot in 0..4 {
+        let state = vm.fiber_state(FiberId(slot));
+        assert!(
+            matches!(state, None | Some(FiberState::Dead)),
+            "slot {slot} left {state:?}"
+        );
+    }
+    // the race nursery and the block nursery both consumed
+    assert_eq!(vm.nursery_state(NurseryId(0)), Some(NurseryState::Dead));
+    assert_eq!(vm.nursery_state(NurseryId(1)), Some(NurseryState::Dead));
+}
+
+/// A race deadline above an already-cancelled ancestor: the racer's block
+/// spawns the trapper first, so the first failure cancels the ancestor
+/// before the deeper drive starts, and the deeper block's spinner answers
+/// the deadline only through the poll's walk continuing past the
+/// cancelled hop — a walk that stops there spins to the budget, where the
+/// fixed tree unwinds the cascade at the deadline and the first failure
+/// re-raises on the caller.
+#[test]
+fn the_deadline_cuts_a_spinning_child_below_a_cancelled_nursery() {
+    let mut vm = Vm::new(registry());
+    let started = Instant::now();
+    let run = vm.run_with_budget(
+        "to",
+        "race_cancel_block_child",
+        &[Value::I64(SOON)],
+        BLOCK_BUDGET,
+        0,
+    );
+    vm.release_interrupted(FIBER_ROOT);
+    assert_eq!(
+        run,
+        Err(Trap::DivideByZero),
+        "the deadline's cut unwinds the cascade, the sibling trap re-raised on the caller"
+    );
+    let elapsed = started.elapsed().as_nanos();
+    assert!(
+        elapsed >= u128::try_from(SOON).expect("test span fits") * 3 / 4,
+        "the deadline was waited out"
+    );
+    assert!(
+        elapsed < u128::try_from(LONG).expect("test span fits") / 4,
+        "the cascade landed at the deadline, the budget never exhausted"
+    );
+    // every fiber of the race died at the cut: the racer, the two block
+    // levels, the trapper and the spinner, no looping fiber left behind
+    for slot in 0..5 {
+        let state = vm.fiber_state(FiberId(slot));
+        assert!(
+            matches!(state, None | Some(FiberState::Dead)),
+            "slot {slot} left {state:?}"
+        );
+    }
+    // the race nursery and both block nurseries consumed
+    for slot in 0..3 {
+        assert_eq!(
+            vm.nursery_state(NurseryId(slot)),
+            Some(NurseryState::Dead),
+            "nursery {slot} consumed"
         );
     }
 }

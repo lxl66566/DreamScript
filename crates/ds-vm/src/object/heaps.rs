@@ -591,7 +591,7 @@ impl<'a> Heaps<'a> {
     /// Whether object `word`'s live count is one: the copy-before-write
     /// door's read, routed shared (a count read mutates no count and
     /// queues nothing).
-    fn count_is_unique(&self, word: RefId) -> Result<bool, Trap> {
+    pub(crate) fn count_is_unique(&self, word: RefId) -> Result<bool, Trap> {
         Ok(self.store_shared(word)?.rc_at(word.id())? == 1)
     }
 
@@ -716,9 +716,14 @@ impl<'a> Heaps<'a> {
     /// Allocates a fresh empty arena on the running fiber's store, the
     /// birth count claimed for the caller's frame — exactly a fresh
     /// list's.
-    pub(crate) fn alloc_arena(&mut self) -> Value {
-        let id = self.current.alloc_arena();
-        self.claimed_alloc(id)
+    ///
+    /// # Errors
+    ///
+    /// [`Trap::ArenaMintExhausted`] when the running store's identity
+    /// mint saturated.
+    pub(crate) fn alloc_arena(&mut self) -> Result<Value, Trap> {
+        let id = self.current.alloc_arena()?;
+        Ok(self.claimed_alloc(id))
     }
 
     /// Allocates a fresh owning container over `words` on the running

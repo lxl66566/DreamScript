@@ -115,6 +115,31 @@ fn pool_depth_caps_and_lifo_reuse() {
     heap.rc_dispose::<Wide>(next);
 }
 
+/// The header's collector word: `flags` bit 0 is the candidate mark the store's
+/// buffered list rides, the mark seam sets and clears it, and a reused block
+/// starts unmarked - the fresh header zeroes the word, so a pooled block's
+/// leftover mark can never reach a fresh object.
+#[test]
+fn the_collector_mark_is_the_flags_bit_and_reuse_clears_it() {
+    let heap = Heap::new();
+    let block = heap.alloc_store(Wide([3; 4]), None);
+    assert!(!heap.is_candidate(block), "a fresh block starts unmarked");
+    heap.set_candidate(block);
+    assert!(heap.is_candidate(block), "the marking seam writes the mark");
+    heap.clear_candidate(block);
+    assert!(!heap.is_candidate(block), "the clearing seam drops it");
+    heap.set_candidate(block);
+    // the mark stands at the death: the tombstone writes the count alone
+    assert!(heap.rc_dec_count(block));
+    heap.rc_dispose::<Wide>(block);
+    // the class row hands the dead block back, and the reuse zeroes the word
+    let reused = heap.alloc_store(Wide([4; 4]), None);
+    assert_eq!(reused, block, "the class row hands the block back");
+    assert!(!heap.is_candidate(reused), "a reused block starts unmarked");
+    assert!(heap.rc_dec_count(reused));
+    heap.rc_dispose::<Wide>(reused);
+}
+
 /// A payload the class pool cannot serve: past [`ds_rt::MAX_REUSE_CLASS`] once
 /// the block header is counted in.
 static OVERSIZED: [u8; 65_513] = [0; 65_513];
