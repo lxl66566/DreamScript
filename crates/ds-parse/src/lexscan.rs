@@ -8,6 +8,10 @@
 //!    useless: unterminated strings and interpolation holes (unterminated, or crossing the line the
 //!    hole opens on), raw-string hash counting, unbalanced or mismatched bracket pairs, stray
 //!    semicolons, and characters valid in no token.
+//!
+//! Stray closers are the one advisory class: a closer that closes nothing is a bracket fact
+//! reported beside the grammar's own refusal at the same bytes, never a refusal that ends the
+//! pipeline (see `Scanned`).
 
 // Span offsets are u32 by contract (Files::add_source rejects longer
 // sources), so narrowing casts from usize are total.
@@ -17,10 +21,16 @@ use ds_diag::{Diagnostic, ErrorCode, FileId, Span, Suggestion};
 
 use crate::arrowbudget::{ArrowBudget, RunSnap};
 
-/// Maximum bracket nesting depth. Bracket nesting bounds the grammar's
-/// recursion depth, so this is what keeps any source inside the stack segment
-/// the parse runs on. The bracket-free recursion classes (lambda arrow and
-/// `else if` chains) are budgeted separately by [`crate::arrowbudget`].
+/// Maximum bracket nesting depth and, independently, maximum
+/// interpolation-hole nesting depth. The scanner keeps two separate
+/// counters — one for brackets, one for holes — so each class alone is
+/// capped at this limit, while a mixed chain (a hole inside each
+/// bracket, a bracket inside each hole) stacks up to twice this limit
+/// before either guard refuses. The guards hold every chain under the
+/// stack segment the parse runs on through that mixed bound, not
+/// through either class's count alone. The bracket-free recursion
+/// classes (lambda arrow and `else if` chains) are budgeted separately
+/// by [`crate::arrowbudget`].
 pub(crate) const MAX_NEST: u32 = 40;
 
 /// What the scanner is inside of.
@@ -84,17 +94,18 @@ mod byte_class {
     }
 }
 
-/// Outcome of pushing an opening bracket.
+/// Outcome of pushing a nesting frame.
 enum Pushed {
     Ok,
     TooDeep(Diagnostic),
 }
 
-/// The open frames plus the bracket depth the guard reads; every pop keeps the
-/// two in step.
+/// The open frames plus the bracket and hole depths the guards read; every pop
+/// keeps the counters in step.
 struct Frames {
     stack: Vec<Frame>,
     opens: u32,
+    holes: u32,
 }
 
 impl Frames {
@@ -102,6 +113,7 @@ impl Frames {
         Self {
             stack: Vec::new(),
             opens: 0,
+            holes: 0,
         }
     }
 
@@ -109,17 +121,20 @@ impl Frames {
         self.stack.last().copied()
     }
 
-    /// Pushes anything but an opening bracket (brackets go through
-    /// [`Frames::push_open`], which guards depth).
+    /// Pushes anything but an opening bracket or a hole (brackets go through
+    /// [`Frames::push_open`] and holes through [`Frames::push_hole`], which
+    /// guard depth).
     fn push(&mut self, frame: Frame) {
-        debug_assert!(!matches!(frame, Frame::Open(..)));
+        debug_assert!(!matches!(frame, Frame::Open(..) | Frame::Hole(..)));
         self.stack.push(frame);
     }
 
     fn pop(&mut self) -> Option<Frame> {
         let frame = self.stack.pop();
-        if matches!(frame, Some(Frame::Open(..))) {
-            self.opens -= 1;
+        match frame {
+            Some(Frame::Open(..)) => self.opens -= 1,
+            Some(Frame::Hole(..)) => self.holes -= 1,
+            _ => {},
         }
         frame
     }
@@ -156,6 +171,28 @@ impl Frames {
         Pushed::Ok
     }
 
+    /// Pushes an interpolation hole, guarding its own nesting budget: a hole
+    /// re-enters the expression grammar with no bracket for the bracket guard
+    /// to count, so an unbounded hole chain would walk the parse worker off
+    /// its stack.
+    fn push_hole(&mut self, file: FileId, i: usize, snap: RunSnap) -> Pushed {
+        if self.holes >= MAX_NEST {
+            return Pushed::TooDeep(
+                Diagnostic::error(
+                    ErrorCode::NestingTooDeep,
+                    format!("interpolation nesting exceeds the parser limit of {MAX_NEST}"),
+                )
+                .with_primary(
+                    Span::new(file, i as u32, i as u32 + 2),
+                    "hole `${` nested here",
+                ),
+            );
+        }
+        self.stack.push(Frame::Hole(i as u32, snap, false));
+        self.holes += 1;
+        Pushed::Ok
+    }
+
     /// Reports a closing bracket against the stack top; answers the frame
     /// it popped, if any, so the caller restores the arrow-run snapshot.
     fn close(
@@ -164,6 +201,7 @@ impl Frames {
         ch: u8,
         i: usize,
         diags: &mut Vec<Diagnostic>,
+        strays: &mut Vec<Diagnostic>,
     ) -> Option<Frame> {
         let partner = match ch {
             b')' => '(',
@@ -195,7 +233,10 @@ impl Frames {
                 self.pop()
             },
             _ => {
-                diags.push(
+                // The advisory class: the closer closes nothing but the file
+                // stays scannable, so this rides beside the grammar's own
+                // refusal at the byte instead of ending the pipeline.
+                strays.push(
                     Diagnostic::error(
                         ErrorCode::UnbalancedDelimiter,
                         format!("stray `{}`", ch as char),
@@ -211,17 +252,33 @@ impl Frames {
     }
 }
 
-/// Scans `src`; returns diagnostics if anything is lexically broken.
-pub(crate) fn scan(file: FileId, src: &str) -> Option<Vec<Diagnostic>> {
+/// What the scan answered about one source.
+pub(crate) enum Scanned {
+    /// Nothing found: the file scans clean.
+    Clean,
+    /// A refusal the scan owns outright: these diagnostics are the whole
+    /// answer, and the grammar never starts.
+    Fatal(Vec<Diagnostic>),
+    /// The only findings are stray closers: brackets that close nothing.
+    /// The file is otherwise scannable, so the grammar still reads it and
+    /// these travel beside the grammar's own diagnostics, position-ordered.
+    Strays(Vec<Diagnostic>),
+}
+
+/// Scans `src`; answers what it found. A stray closer is the one advisory
+/// class: it never ends the pipeline, so the grammar's refusal at the same
+/// byte keeps its reading.
+pub(crate) fn scan(file: FileId, src: &str) -> Scanned {
     // A leading BOM is invisible in editors and no token in the grammar,
     // and the scan dispatch itself never reacts to its bytes, so it is
     // refused by name up front instead of leaving the grammar to fail at
     // it with a message about an invisible character.
     if src.starts_with('\u{feff}') {
-        return Some(vec![leading_bom(file)]);
+        return Scanned::Fatal(vec![leading_bom(file)]);
     }
     let b = src.as_bytes();
     let mut diags = Vec::new();
+    let mut strays = Vec::new();
     let mut frames = Frames::new();
     let mut arrows = ArrowBudget::new();
     let mut i = 0;
@@ -232,25 +289,42 @@ pub(crate) fn scan(file: FileId, src: &str) -> Option<Vec<Diagnostic>> {
         // of code and hole context runs the arrow budget on the way.
         i = skip_to_reaction(&mut frames, b, i, &mut arrows, file, &mut diags);
         if let Some(d) = arrows.take_refusal() {
-            return Some(vec![d]);
+            return Scanned::Fatal(vec![d]);
         }
         if i >= b.len() {
             break;
         }
-        i = match dispatch(&mut frames, &mut arrows, file, b, i, &mut diags) {
+        i = match dispatch(
+            &mut frames,
+            &mut arrows,
+            file,
+            b,
+            i,
+            &mut diags,
+            &mut strays,
+        ) {
             Ok(next) => next,
             // A depth refusal ends the scan with only itself.
-            Err(stop) => return Some(stop),
+            Err(stop) => return Scanned::Fatal(stop),
         };
         // An else charge can refuse during dispatch; catch it before any
         // later charge could overwrite the span.
         if let Some(d) = arrows.take_refusal() {
-            return Some(vec![d]);
+            return Scanned::Fatal(vec![d]);
         }
     }
 
     report_unclosed(file, src, &frames.stack, &mut diags);
-    (!diags.is_empty()).then_some(diags)
+    if !diags.is_empty() {
+        // A refusal the scan owns outright ends the pipeline; strays found
+        // on the way ride beside it (the position sort composes later).
+        diags.extend(strays);
+        return Scanned::Fatal(diags);
+    }
+    if strays.is_empty() {
+        return Scanned::Clean;
+    }
+    Scanned::Strays(strays)
 }
 
 /// Reacts to the one reaction byte at `i` in the current context; answers
@@ -262,6 +336,7 @@ fn dispatch(
     b: &[u8],
     i: usize,
     diags: &mut Vec<Diagnostic>,
+    strays: &mut Vec<Diagnostic>,
 ) -> Result<usize, Vec<Diagnostic>> {
     let mut i = i;
     let prev = if i > 0 { Some(b[i - 1]) } else { None };
@@ -292,13 +367,24 @@ fn dispatch(
             },
             b'$' => {
                 if at(1) == b'{' {
-                    frames.push(Frame::Hole(i as u32, arrows.snap(), false));
-                    arrows.after_open();
-                    i += 2;
+                    match frames.push_hole(file, i, arrows.snap()) {
+                        Pushed::Ok => {
+                            arrows.after_open();
+                            i += 2;
+                        },
+                        Pushed::TooDeep(d) => return Err(vec![d]),
+                    }
                 } else if ident_ish(at(1)) && !at(1).is_ascii_digit() {
+                    let start = i;
                     i += 2;
                     while i < b.len() && ident_ish(b[i]) {
                         i += 1;
+                    }
+                    // A simple hole's name is the grammar's `ident`, which
+                    // excludes every keyword: name the word instead of
+                    // letting the grammar refuse the whole hole.
+                    if let Some(word) = keyword(&b[start + 1..i]) {
+                        diags.push(hole_naming_a_keyword(file, word, start, i));
                     }
                 } else {
                     diags.push(
@@ -346,14 +432,17 @@ fn dispatch(
                 frames.push(Frame::Char(i as u32));
                 i += 1;
             },
-            b'r' if boundary_prev(prev) && (at(1) == b'"' || at(1) == b'#') => {
-                let mut k = 0;
-                while at(1 + k) == b'#' {
-                    k += 1;
+            b'r' if boundary_prev(prev) => {
+                if let Some(k) = raw_open(b, i) {
+                    frames.push(Frame::Raw(k, i as u32));
+                    // Skip `r`, the hashes, and the opening quote.
+                    i += 1 + k + 1;
+                } else {
+                    // A hash run with no quote opens no literal (see the code
+                    // arm's own note).
+                    arrows.dispatch_byte(b'r');
+                    i += 1;
                 }
-                frames.push(Frame::Raw(k, i as u32));
-                // Skip `r`, the hashes, and the opening quote.
-                i += 1 + k + 1;
             },
             b'b' if boundary_prev(prev) && at(1) == b'\'' => {
                 frames.push(Frame::Char(i as u32 + 1));
@@ -385,7 +474,7 @@ fn dispatch(
                 i += 1;
             },
             b')' | b']' => {
-                let popped = frames.close(file, b[i], i, diags);
+                let popped = frames.close(file, b[i], i, diags, strays);
                 if let Some(Frame::Open(_, _, snap)) = popped {
                     arrows.restore(snap);
                 }
@@ -426,14 +515,18 @@ fn dispatch(
                 frames.push(Frame::Char(i as u32));
                 i += 1;
             },
-            b'r' if boundary_prev(prev) && (at(1) == b'"' || at(1) == b'#') => {
-                let mut k = 0;
-                while at(1 + k) == b'#' {
-                    k += 1;
+            b'r' if boundary_prev(prev) => {
+                if let Some(k) = raw_open(b, i) {
+                    frames.push(Frame::Raw(k, i as u32));
+                    // Skip `r`, the hashes, and the opening quote.
+                    i += 1 + k + 1;
+                } else {
+                    // A hash run with no quote opens no literal: the `r` stays
+                    // an identifier byte and the stray hash answers at its own
+                    // byte instead of the scan swallowing the rest as raw text.
+                    arrows.dispatch_byte(b'r');
+                    i += 1;
                 }
-                frames.push(Frame::Raw(k, i as u32));
-                // Skip `r`, the hashes, and the opening quote.
-                i += 1 + k + 1;
             },
             b'b' if boundary_prev(prev) && at(1) == b'\'' => {
                 frames.push(Frame::Char(i as u32 + 1));
@@ -448,7 +541,7 @@ fn dispatch(
                 Pushed::TooDeep(d) => return Err(vec![d]),
             },
             b')' | b']' | b'}' => {
-                let popped = frames.close(file, b[i], i, diags);
+                let popped = frames.close(file, b[i], i, diags, strays);
                 if let Some(Frame::Open(_, _, snap)) = popped {
                     arrows.restore(snap);
                 }
@@ -784,6 +877,16 @@ fn boundary_prev(prev: Option<u8>) -> bool {
     !matches!(prev, Some(c) if c.is_ascii_alphanumeric() || c == b'_')
 }
 
+/// The hash count of a raw-string opener at `i`: `r`, any hashes, and the
+/// opening quote. A hash run with no quote opens no literal.
+fn raw_open(b: &[u8], i: usize) -> Option<usize> {
+    let mut k = 0;
+    while b.get(i + 1 + k) == Some(&b'#') {
+        k += 1;
+    }
+    (b.get(i + 1 + k) == Some(&b'"')).then_some(k)
+}
+
 /// Length of a valid escape sequence starting at `b[i] == '\\'`, if any.
 fn escape_len(b: &[u8], i: usize) -> Option<usize> {
     let simple = |c: u8| matches!(c, b'n' | b't' | b'r' | b'0' | b'\\' | b'"' | b'$' | b'\'');
@@ -905,6 +1008,28 @@ fn unterminated_literal(
     d
 }
 
+/// The keyword an identifier-shaped run spells, when it spells one.
+fn keyword(run: &[u8]) -> Option<&str> {
+    // `ident_ish` bytes are ASCII, so the run is always valid UTF-8.
+    core::str::from_utf8(run).ok().and_then(crate::keyword_word)
+}
+
+/// A simple hole names a binding, and the grammar's `ident` takes no
+/// keyword: the refusal names the word written after the `$` and spans the
+/// `$word`, so the reader sees the vocabulary mismatch rather than a token
+/// list that offers the interpolation it already wrote.
+fn hole_naming_a_keyword(file: FileId, word: &str, start: usize, end: usize) -> Diagnostic {
+    Diagnostic::error(
+        ErrorCode::InvalidInterpolation,
+        format!("`{word}` is a reserved word"),
+    )
+    .with_primary(Span::new(file, start as u32, end as u32), "reserved word")
+    .with_note(
+        "a simple hole spells `$name` with an ordinary identifier; write `${expr}` for an \
+         expression",
+    )
+}
+
 fn invalid_char(file: FileId, i: usize) -> Diagnostic {
     Diagnostic::error(ErrorCode::InvalidChar, "character not valid in any token")
         .with_primary(Span::new(file, i as u32, i as u32 + 1), "invalid character")
@@ -961,9 +1086,19 @@ mod tests {
     fn first_diag(src: &str) -> Diagnostic {
         let mut files = Files::new();
         let f = files.add_source("t.ds", src);
-        scan(f, src)
-            .and_then(|d| d.into_iter().next())
-            .expect("a diagnostic")
+        match scan(f, src) {
+            Scanned::Fatal(mut diags) | Scanned::Strays(mut diags) => diags.remove(0),
+            Scanned::Clean => panic!("a diagnostic"),
+        }
+    }
+
+    /// The scan's outright refusals: `None` when the file scans clean or
+    /// carries only advisory strays.
+    fn fatal(f: FileId, src: &str) -> Option<Vec<Diagnostic>> {
+        match scan(f, src) {
+            Scanned::Fatal(diags) => Some(diags),
+            Scanned::Clean | Scanned::Strays(_) => None,
+        }
     }
 
     #[test]
@@ -971,7 +1106,7 @@ mod tests {
         let src = "const s = \"a ${f(1)} b\"\nconst y = r#\"raw\"#\nprint(s, y)\n";
         let mut files = Files::new();
         let f = files.add_source("t.ds", src);
-        assert!(scan(f, src).is_none());
+        assert!(matches!(scan(f, src), Scanned::Clean));
     }
 
     #[test]
@@ -979,7 +1114,7 @@ mod tests {
         let src = "const s = \"a ${ \"b ${c}\" } d\"\n";
         let mut files = Files::new();
         let f = files.add_source("t.ds", src);
-        assert!(scan(f, src).is_none());
+        assert!(matches!(scan(f, src), Scanned::Clean));
     }
 
     /// Block-comment ends are found by scanning for `*`, so a lone `*` must
@@ -989,7 +1124,7 @@ mod tests {
         let src = "/* a * b */\nconst x = 1\n";
         let mut files = Files::new();
         let f = files.add_source("t.ds", src);
-        assert!(scan(f, src).is_none());
+        assert!(matches!(scan(f, src), Scanned::Clean));
     }
 
     #[test]
@@ -997,7 +1132,7 @@ mod tests {
         let src = "const x = 1 // trailing";
         let mut files = Files::new();
         let f = files.add_source("t.ds", src);
-        assert!(scan(f, src).is_none());
+        assert!(matches!(scan(f, src), Scanned::Clean));
     }
 
     #[test]
@@ -1005,7 +1140,7 @@ mod tests {
         let src = "## block two";
         let mut files = Files::new();
         let f = files.add_source("t.ds", src);
-        assert!(scan(f, src).is_none());
+        assert!(matches!(scan(f, src), Scanned::Clean));
     }
 
     #[test]
@@ -1047,7 +1182,7 @@ mod tests {
         let mut files = Files::new();
         let src = "const s = \"${ x\n\n y }\"\n";
         let f = files.add_source("t.ds", src);
-        let diags = scan(f, src).expect("diagnostics");
+        let diags = fatal(f, src).expect("diagnostics");
         assert_eq!(diags.len(), 1);
         assert_eq!(diags[0].code, ErrorCode::InterpolationLineBreak);
     }
@@ -1073,7 +1208,7 @@ mod tests {
         ] {
             let mut files = Files::new();
             let f = files.add_source("t.ds", src);
-            assert!(scan(f, src).is_none(), "source: {src}");
+            assert!(matches!(scan(f, src), Scanned::Clean), "source: {src}");
         }
     }
 
@@ -1085,14 +1220,75 @@ mod tests {
         assert_eq!(d.suggestions.len(), 1);
     }
 
+    /// A stray closer is the advisory class: the scan answers `Strays`, so
+    /// the grammar still reads the file and its own refusal at that byte
+    /// keeps its reading.
+    #[test]
+    fn a_stray_closer_is_advisory_not_fatal() {
+        let src = "fn f() -> int { 1 }\n}\n";
+        let mut files = Files::new();
+        let f = files.add_source("t.ds", src);
+        let Scanned::Strays(strays) = scan(f, src) else {
+            panic!("a stray closer is the advisory class: {src:?}");
+        };
+        assert_eq!(strays.len(), 1);
+        assert_eq!(strays[0].code, ErrorCode::UnbalancedDelimiter);
+        assert_eq!(strays[0].message, "stray `}`");
+        assert_eq!(strays[0].labels.len(), 1);
+    }
+
     #[test]
     fn deep_nesting_is_rejected_not_crashing() {
         let src = format!("{}x{})", "(".repeat(300), ")".repeat(300));
         let mut files = Files::new();
         let f = files.add_source("t.ds", &src);
-        let diags = scan(f, &src).expect("diagnostics");
+        let diags = fatal(f, &src).expect("diagnostics");
         assert_eq!(diags.len(), 1);
         assert_eq!(diags[0].code, ErrorCode::NestingTooDeep);
+    }
+
+    /// One nested interpolation chain: `n` strings inside each other's holes.
+    fn nested_holes(n: usize) -> String {
+        let mut body = String::from("1");
+        for _ in 0..n {
+            body = format!("\"${{{body}}}\"");
+        }
+        format!("const s = {body}\n")
+    }
+
+    /// Interpolation holes re-enter the expression grammar with no bracket
+    /// for the nesting guard to count, so their nesting is budgeted too: a
+    /// deep chain answers DS1009 at the budget-crossing `${` instead of
+    /// walking the parse worker off its stack.
+    #[test]
+    fn deep_interpolation_nesting_is_rejected_not_overflowing() {
+        let src = nested_holes(MAX_NEST as usize + 260);
+        let mut files = Files::new();
+        let f = files.add_source("t.ds", &src);
+        let diags = fatal(f, &src).expect("diagnostics");
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].code, ErrorCode::NestingTooDeep);
+        assert!(
+            diags[0].message.contains("interpolation nesting"),
+            "{}",
+            diags[0].message
+        );
+        let span = diags[0].labels[0].span;
+        assert_eq!(&src[span.start as usize..span.end as usize], "${");
+        assert_eq!(
+            src[..span.start as usize].matches("${").count(),
+            MAX_NEST as usize
+        );
+    }
+
+    /// One level below the budget parses: the hole guard charges the same
+    /// limit as the bracket guard.
+    #[test]
+    fn interpolation_nesting_within_budget_parses() {
+        let src = nested_holes(MAX_NEST as usize);
+        let mut files = Files::new();
+        let f = files.add_source("t.ds", &src);
+        crate::parse(&files, f).expect("nested holes within the budget parse");
     }
 
     /// The depth counter must track popping brackets exactly, so nesting one
@@ -1102,7 +1298,7 @@ mod tests {
         let balanced = format!("{}1{}\n", "(".repeat(39), ")".repeat(39));
         let mut files = Files::new();
         let f = files.add_source("t.ds", &balanced);
-        assert!(scan(f, &balanced).is_none());
+        assert!(matches!(scan(f, &balanced), Scanned::Clean));
 
         let past = format!(
             "{}(1{})\n",
@@ -1111,7 +1307,7 @@ mod tests {
         );
         let f = files.add_source("past.ds", &past);
         assert_eq!(
-            scan(f, &past).expect("diagnostics")[0].code,
+            fatal(f, &past).expect("diagnostics")[0].code,
             ErrorCode::NestingTooDeep
         );
     }
@@ -1155,7 +1351,7 @@ mod tests {
         let src = "const s = r###\"\"##\"###\nconst t = 1\n";
         let mut files = Files::new();
         let f = files.add_source("t.ds", src);
-        assert!(scan(f, src).is_none());
+        assert!(matches!(scan(f, src), Scanned::Clean));
         let ast = crate::parse(&files, f).expect("the escalated raw string parses");
         let ItemKind::Local(decl) = &ast.blocks[0].items[0].kind else {
             panic!("the const binding stays a binding");
@@ -1214,7 +1410,7 @@ mod tests {
         let src = bare_chain(200);
         let mut files = Files::new();
         let f = files.add_source("t.ds", &src);
-        let diags = scan(f, &src).expect("diagnostics");
+        let diags = fatal(f, &src).expect("diagnostics");
         assert_eq!(diags.len(), 1);
         assert_eq!(diags[0].code, ErrorCode::ArrowChainTooDeep);
         // The refused arrow is the budget-th, not the first.
@@ -1234,12 +1430,12 @@ mod tests {
         let ok = bare_chain(MAX_ARROWS as usize - 1);
         let mut files = Files::new();
         let f = files.add_source("ok.ds", &ok);
-        assert!(scan(f, &ok).is_none());
+        assert!(matches!(scan(f, &ok), Scanned::Clean));
 
         let past = bare_chain(MAX_ARROWS as usize);
         let f = files.add_source("past.ds", &past);
         assert_eq!(
-            scan(f, &past).expect("diagnostics")[0].code,
+            fatal(f, &past).expect("diagnostics")[0].code,
             ErrorCode::ArrowChainTooDeep
         );
     }
@@ -1259,7 +1455,10 @@ mod tests {
             let src = format!("fn f(x: int) -> int {{\n  match x {{\n    {arms}\n  }}\n}}\n");
             let mut files = Files::new();
             let f = files.add_source("t.ds", &src);
-            assert!(scan(f, &src).is_none(), "arms separated by {sep:?}");
+            assert!(
+                matches!(scan(f, &src), Scanned::Clean),
+                "arms separated by {sep:?}"
+            );
         }
     }
 
@@ -1271,7 +1470,7 @@ mod tests {
         }
         let mut files = Files::new();
         let f = files.add_source("t.ds", &src);
-        assert!(scan(f, &src).is_none());
+        assert!(matches!(scan(f, &src), Scanned::Clean));
     }
 
     #[test]
@@ -1286,7 +1485,7 @@ mod tests {
         let src = format!("fn f() -> int {{\n  g({args})\n}}\n");
         let mut files = Files::new();
         let f = files.add_source("t.ds", &src);
-        assert!(scan(f, &src).is_none());
+        assert!(matches!(scan(f, &src), Scanned::Clean));
     }
 
     /// Chains that nest without brackets through other shapes must keep
@@ -1298,11 +1497,11 @@ mod tests {
         let mut files = Files::new();
         let ok = paren_chain(3);
         let f = files.add_source("ok.ds", &ok);
-        assert!(scan(f, &ok).is_none());
+        assert!(matches!(scan(f, &ok), Scanned::Clean));
         let past = paren_chain(60);
         let f = files.add_source("past.ds", &past);
         assert_eq!(
-            scan(f, &past).expect("diagnostics")[0].code,
+            fatal(f, &past).expect("diagnostics")[0].code,
             ErrorCode::ArrowChainTooDeep
         );
     }
@@ -1312,11 +1511,11 @@ mod tests {
         let mut files = Files::new();
         let ok = else_if_chain(2);
         let f = files.add_source("ok.ds", &ok);
-        assert!(scan(f, &ok).is_none());
+        assert!(matches!(scan(f, &ok), Scanned::Clean));
         let past = else_if_chain(60);
         let f = files.add_source("past.ds", &past);
         assert_eq!(
-            scan(f, &past).expect("diagnostics")[0].code,
+            fatal(f, &past).expect("diagnostics")[0].code,
             ErrorCode::ArrowChainTooDeep
         );
     }
@@ -1326,11 +1525,11 @@ mod tests {
         let mut files = Files::new();
         let ok = in_chain(2);
         let f = files.add_source("ok.ds", &ok);
-        assert!(scan(f, &ok).is_none());
+        assert!(matches!(scan(f, &ok), Scanned::Clean));
         let past = in_chain(60);
         let f = files.add_source("past.ds", &past);
         assert_eq!(
-            scan(f, &past).expect("diagnostics")[0].code,
+            fatal(f, &past).expect("diagnostics")[0].code,
             ErrorCode::ArrowChainTooDeep
         );
     }
@@ -1342,11 +1541,11 @@ mod tests {
         let mut files = Files::new();
         let ok = hole_chain(3);
         let f = files.add_source("ok.ds", &ok);
-        assert!(scan(f, &ok).is_none());
+        assert!(matches!(scan(f, &ok), Scanned::Clean));
         let past = hole_chain(60);
         let f = files.add_source("past.ds", &past);
         assert_eq!(
-            scan(f, &past).expect("diagnostics")[0].code,
+            fatal(f, &past).expect("diagnostics")[0].code,
             ErrorCode::ArrowChainTooDeep
         );
     }
@@ -1374,7 +1573,7 @@ mod tests {
         let src = in_fn_body(&else_chain(599));
         let mut files = Files::new();
         let f = files.add_source("t.ds", &src);
-        let diags = scan(f, &src).expect("diagnostics");
+        let diags = fatal(f, &src).expect("diagnostics");
         assert_eq!(diags.len(), 1);
         assert_eq!(diags[0].code, ErrorCode::ElseChainTooDeep);
         // The primary span names the budget-crossing `else`.
@@ -1390,12 +1589,12 @@ mod tests {
         let mut files = Files::new();
         let ok = in_fn_body(&else_chain(MAX_ELSES as usize - 1));
         let f = files.add_source("ok.ds", &ok);
-        assert!(scan(f, &ok).is_none());
+        assert!(matches!(scan(f, &ok), Scanned::Clean));
 
         let past = in_fn_body(&else_chain(MAX_ELSES as usize));
         let f = files.add_source("past.ds", &past);
         assert_eq!(
-            scan(f, &past).expect("diagnostics")[0].code,
+            fatal(f, &past).expect("diagnostics")[0].code,
             ErrorCode::ElseChainTooDeep
         );
     }
@@ -1411,7 +1610,7 @@ mod tests {
         let src = in_fn_body(&body);
         let mut files = Files::new();
         let f = files.add_source("t.ds", &src);
-        assert!(scan(f, &src).is_none());
+        assert!(matches!(scan(f, &src), Scanned::Clean));
     }
 
     /// Brackets inside branch bodies must not lose the charges: the run
@@ -1427,7 +1626,7 @@ mod tests {
         let mut files = Files::new();
         let f = files.add_source("t.ds", &src);
         assert_eq!(
-            scan(f, &src).expect("diagnostics")[0].code,
+            fatal(f, &src).expect("diagnostics")[0].code,
             ErrorCode::ElseChainTooDeep
         );
     }
@@ -1449,7 +1648,7 @@ mod tests {
         let mut files = Files::new();
         let f = files.add_source("t.ds", &src);
         assert_eq!(
-            scan(f, &src).expect("diagnostics")[0].code,
+            fatal(f, &src).expect("diagnostics")[0].code,
             ErrorCode::ElseChainTooDeep
         );
     }
@@ -1467,7 +1666,7 @@ mod tests {
         let mut files = Files::new();
         let f = files.add_source("t.ds", &src);
         assert_eq!(
-            scan(f, &src).expect("diagnostics")[0].code,
+            fatal(f, &src).expect("diagnostics")[0].code,
             ErrorCode::ElseChainTooDeep
         );
     }

@@ -58,6 +58,26 @@ fn no_blank_between_adjacent_lines() {
     );
 }
 
+/// A statement's own leading comment run keeps the blank line the source put
+/// between the run and the statement: the element separator probes the
+/// statement's first token, the item-grain separator probes the item's, so a
+/// blank line means the same thing in both element runs.
+#[test]
+fn a_statement_leading_comment_keeps_its_blank_line() {
+    let src = "fn f() {\n  // note\n\n  g(a)\n}\n";
+    common::check("statement_lead_blank", src);
+    assert_eq!(fmt_once("t.ds", src), src);
+    // The item-grain sibling keeps the same gap.
+    let item = "tag a\n// note\n\ntag b\n";
+    common::check("item_lead_blank", item);
+    assert_eq!(fmt_once("t.ds", item), item);
+    // A comment on the previous line keeps no blank line.
+    assert_eq!(
+        fmt_once("t.ds", "fn f() {\n  // note\n  g(a)\n}\n"),
+        "fn f() {\n  // note\n  g(a)\n}\n"
+    );
+}
+
 #[test]
 fn doc_comments_travel_with_their_item() {
     let src = "/// doc for a\n// and a note\ntag a\ntag b\n";

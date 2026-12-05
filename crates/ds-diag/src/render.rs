@@ -96,7 +96,7 @@ fn focus_index(files: &Files, diagnostic: &Diagnostic) -> Option<usize> {
 /// dropped, so one broken label never aborts the whole report.
 ///
 /// Excerpt lines and their caret lines both render through the display
-/// cell rule ([`display_text`]), so a caret sits under the byte it names
+/// cell rule (`display_text`), so a caret sits under the byte it names
 /// whatever the source's script or indentation; line and column numbers
 /// stay scalar counts.
 #[must_use]

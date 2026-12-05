@@ -1501,6 +1501,24 @@ fn raw_string_hash_counting_is_exact() {
     assert_eq!(text, "a \"# b");
 }
 
+/// A `r` followed by hashes and no opening quote opens no literal: the
+/// refusal names the stray `#` at its own byte, never an unterminated
+/// string whose scan swallowed the rest of the file.
+#[test]
+fn a_raw_opener_without_its_quote_refuses_at_the_hash() {
+    for src in ["const s = r#x\n", "const s = r##x\n", "const s = r#\n"] {
+        let (code, starts, labels) = err(src);
+        assert_eq!(code, ErrorCode::InvalidChar, "source: {src}");
+        assert_eq!(labels, 1, "source: {src}");
+        assert_eq!(starts[0], Location { line: 1, col: 12 }, "source: {src}");
+    }
+    // A hash run inside an interpolation hole keeps the grammar's own refusal
+    // at the hash byte instead of the scan swallowing the hole as raw text.
+    let (code, starts, _) = err("const s = \"${r#x}\"\n");
+    assert_eq!(code, ErrorCode::UnexpectedToken);
+    assert_eq!(starts[0], Location { line: 1, col: 15 });
+}
+
 #[test]
 fn parse_error_messages_name_rules_in_user_terms() {
     // The expectation list maps grammar rules to human descriptions; no
@@ -2223,6 +2241,61 @@ fn invalid_interpolation_start() {
     assert_eq!(locs[0].col, 14);
 }
 
+/// A simple hole names an `ident`, and the grammar's `ident` excludes every
+/// keyword: the refusal names the word written after the `$` and spans the
+/// whole `$word`, instead of offering the interpolation the source already
+/// wrote.
+#[test]
+fn a_keyword_after_the_dollar_names_the_reserved_word() {
+    for (src, word) in [
+        ("const s = \"a $if b\"\n", "if"),
+        ("const s = \"a $type b\"\n", "type"),
+    ] {
+        let mut files = Files::new();
+        let f = files.add_source("t.ds", src);
+        let diags = parse(&files, f).expect_err("should fail");
+        let d = &diags[0];
+        assert_eq!(d.code, ErrorCode::InvalidInterpolation, "source: {src}");
+        assert_eq!(
+            d.message,
+            format!("`{word}` is a reserved word"),
+            "source: {src}"
+        );
+        let span = d.labels[0].span;
+        assert_eq!(
+            &src[span.start as usize..span.end as usize],
+            format!("${word}"),
+            "source: {src}"
+        );
+    }
+    // A keyword-prefixed name spells no keyword, so its hole stays legal.
+    ok("const s = \"a $ifx b\"\n");
+}
+
+/// A hole is expression context: the characters valid in no token refuse at
+/// their own byte there too, with the code context's code and message, never
+/// the grammar's expression-continuation list.
+#[test]
+fn invalid_characters_in_a_hole_keep_their_own_byte() {
+    for (src, needle) in [
+        ("const s = \"${a $ b}\"\n", "$"),
+        ("const s = \"${a ` b}\"\n", "`"),
+        ("const s = \"${a \\ b}\"\n", "\\"),
+    ] {
+        let mut files = Files::new();
+        let f = files.add_source("t.ds", src);
+        let diags = parse(&files, f).expect_err("should fail");
+        let d = &diags[0];
+        assert_eq!(d.code, ErrorCode::InvalidChar, "source: {src}");
+        let span = d.labels[0].span;
+        assert_eq!(
+            &src[span.start as usize..span.end as usize],
+            needle,
+            "source: {src}"
+        );
+    }
+}
+
 #[test]
 fn invalid_escape_reported() {
     let (code, ..) = err("const s = \"a\\q\"\n");
@@ -2334,11 +2407,85 @@ fn unclosed_brace_two_span() {
     assert_eq!(locs[1].line, 3); // input ended here
 }
 
+// ===== the bracket pre-scan beside the grammar =====
+
+// A stray closer is the scan's one advisory class: the grammar still reads
+// the file, and the position sort composes the two passes' findings.
+
+/// The card's repro: the grammar's missing-return-type refusal is named at
+/// the `->`, and the scan's stray closer keeps its own byte and message
+/// beside it instead of shadowing the grammar at the same stretch.
 #[test]
-fn stray_closer_is_single_span() {
-    let (code, _, labels) = err("}\n");
-    assert_eq!(code, ErrorCode::UnbalancedDelimiter);
-    assert_eq!(labels, 1);
+fn a_stray_closer_no_longer_shadows_the_grammar_refusal() {
+    let mut files = Files::new();
+    let src = "fn f() ->\n}\n";
+    let f = files.add_source("t.ds", src);
+    let diags = parse(&files, f).expect_err("should fail");
+    assert_eq!(diags.len(), 2, "{diags:?}");
+    assert!(
+        diags[0].message.contains("`->` expects its type"),
+        "{}",
+        diags[0].message
+    );
+    assert_eq!(diags[1].code, ErrorCode::UnbalancedDelimiter);
+    assert_eq!(diags[1].message, "stray `}`");
+    assert_eq!(usize::try_from(diags[1].labels[0].span.start), Ok(10));
+}
+
+/// The second card repro, one level up: the scan pairs the member line's
+/// `}` with the impl's brace, so the final `}` is its stray, while the
+/// grammar names the missing return type at the arrow.
+#[test]
+fn the_impl_repro_names_the_arrow_and_keeps_the_stray() {
+    let mut files = Files::new();
+    let src = "impl int {\n  fn f(self) ->\n  }\n}\n";
+    let f = files.add_source("t.ds", src);
+    let diags = parse(&files, f).expect_err("should fail");
+    assert_eq!(diags.len(), 2, "{diags:?}");
+    assert!(
+        diags[0].message.contains("`->` expects its type"),
+        "{}",
+        diags[0].message
+    );
+    assert_eq!(diags[1].code, ErrorCode::UnbalancedDelimiter);
+    assert_eq!(diags[1].message, "stray `}`");
+    assert_eq!(usize::try_from(diags[1].labels[0].span.start), Ok(31));
+}
+
+/// A lone closer refuses twice at one byte: the grammar's reading leads
+/// (the stray never replaces it), and the scan's single-span stray keeps
+/// its report beside it.
+#[test]
+fn a_lone_closer_refuses_twice_with_the_grammar_leading() {
+    let mut files = Files::new();
+    let f = files.add_source("t.ds", "}\n");
+    let diags = parse(&files, f).expect_err("should fail");
+    assert_eq!(diags.len(), 2, "{diags:?}");
+    assert_eq!(diags[0].code, ErrorCode::UnexpectedToken);
+    assert_eq!(diags[1].code, ErrorCode::UnbalancedDelimiter);
+    assert_eq!(diags[1].message, "stray `}`");
+    assert_eq!(diags[1].labels.len(), 1);
+}
+
+/// The findings compose by the position sort, not by pass order: the scan
+/// runs first, yet the grammar's earlier-named byte renders ahead of the
+/// strays it found.
+#[test]
+fn multiple_strays_order_by_position_beside_the_grammar() {
+    let mut files = Files::new();
+    let src = "fn f() ->\n}\n}\n";
+    let f = files.add_source("t.ds", src);
+    let diags = parse(&files, f).expect_err("should fail");
+    assert_eq!(diags.len(), 3, "{diags:?}");
+    assert!(
+        diags[0].message.contains("`->` expects its type"),
+        "{}",
+        diags[0].message
+    );
+    assert_eq!(diags[1].message, "stray `}`");
+    assert_eq!(usize::try_from(diags[1].labels[0].span.start), Ok(10));
+    assert_eq!(diags[2].message, "stray `}`");
+    assert_eq!(usize::try_from(diags[2].labels[0].span.start), Ok(12));
 }
 
 #[test]

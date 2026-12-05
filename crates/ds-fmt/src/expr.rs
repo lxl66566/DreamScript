@@ -172,7 +172,9 @@ pub(crate) fn write_stmt_elem(
     for t in &stmt.leading_trivia {
         push_comment(ctx, out, stream, indent, t);
     }
-    stream.begin(ctx, out, stmt_span_start(stmt));
+    // The statement's own first token, never the leading run's start: the gap
+    // between the run and the statement is a source blank line like any other.
+    stream.begin(ctx, out, stmt.span.start);
     // The tail run is classified after the statement renders, so a comment
     // carried inside a literal's bytes (an interpolation hole's) is known to
     // be already printed; the above-run splices in ahead of the statement.
@@ -266,16 +268,21 @@ fn write_block_inline(ctx: &Ctx, out: &mut String, b: &BlockExpr) {
         return;
     }
     out.push_str("{ ");
-    for (i, stmt) in b.stmts.iter().enumerate() {
-        if i > 0 {
+    let mut wrote = false;
+    for stmt in &b.stmts {
+        if wrote {
             // Grammar: multiple statements need newlines; total anyway.
             out.push(' ');
         }
         write_inline_stmt(ctx, out, stmt);
+        wrote = true;
     }
     for t in &b.trailing_trivia {
-        out.push(' ');
+        if wrote {
+            out.push(' ');
+        }
         ctx.push_verbatim(out, t.span);
+        wrote = true;
     }
     out.push_str(" }");
 }

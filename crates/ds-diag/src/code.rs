@@ -225,7 +225,7 @@ error_codes! {
     LinkedDefaultBodyRefusal => "DS2044", Type,
     /// A bare tag label matches no member of the expected type: the directed positions (match arms, `is` tests, annotated bindings, parameters, fields, returns) resolve a label against the expected union's members, and no member carries it.
     UnknownTagMember => "DS2045", Type,
-    /// A bare tag label matches several members of one expected union: two declarations sharing a label both sit in the expected set, and the qualified spelling `type::label` is the escape hatch.
+    /// A bare tag label matches several members of one expected union: two declarations sharing a label both sit in the expected set, and the qualified spelling `type::label` is the escape hatch. A generic enum head with several applications in one position refuses here too: the constructor names one with the bracket argument beside the case path (`slot::filled[int](7)`) and a match arm with its arm annotation (`slot::filled(v): slot[int]`).
     AmbiguousTagMember => "DS2046", Type,
     /// A linked impl shadows another impl of one trait over one head, or is shadowed: the link resolved the pair by package identity (the root package's own impls over every dependency's, an origin impl over a third party's), and the warning names the winner, the loser, and the action.
     LinkShadowedImpl => "DS2047", Type,
@@ -245,7 +245,7 @@ error_codes! {
     UnconstrainedReturnVariable => "DS2054", Type,
     /// An impl of a trait carrying the `#[sealed]` origin attribute, from outside the trait's declaring file: the seal admits only the origin's own impls, so a third-party package's impl (a linked trait's consumers included, the root package's own over a dep's sealed trait) and a foreign-file impl of the same package both refuse. The message names the trait and the seal.
     SealedImplRefused => "DS2055", Type,
-    /// A write through a checked reference's place: an assignment, a `mut`-receiving member call, or a store through `deref`. `ref[t]` is the read-side grant; mutation runs through the owning arena's `mut` window.
+    /// A write through a checked reference's place: an assignment, a `mut`-receiving member call, or a store through `deref`. `ref[t]` is the read-side grant; mutation runs through the owning container's members, never through the reference.
     ReferencePlaceWritten => "DS2056", Type,
     /// A type whose transitive mention carries a `ref[t]` crossed a fiber boundary: a spawned child's capture, a channel payload, a fork-join answer, or a nursery failure payload. A reference's domain is the arena's owning fiber.
     ReferenceAcrossFiber => "DS2057", Type,
@@ -257,6 +257,8 @@ error_codes! {
     SuperCycle => "DS2060", Type,
     /// The checker's instance machinery failed: a declaration door met a typed error it never renders, or the closure pass over the closed instance set refused a row the declarations had accepted. Never a judgment about the source's construct; the message asks for a bug report.
     InternalCheckError => "DS2061", Type,
+    /// A linked package's exported consts read one another in a cycle: no dependency order exists, so no value fact embodies them. The message names the ring.
+    LinkedConstCycle => "DS2062", Type,
     /// Binding used after being moved.
     MovedThenUsed => "DS3001", Linearity,
     /// Binding read on a path where it may not be initialized yet.
@@ -318,7 +320,7 @@ error_codes! {
     ImportUnsupportedShape => "DS4021", Module,
     /// Two imports of one file bind the same name.
     ImportDuplicate => "DS4022", Module,
-    /// A file's `##` block index exceeds the checker's DefId block-key budget (256); the block is skipped.
+    /// A file's `##` block index exceeds the checker's DefId block-key field (32 bits); the block is skipped.
     DefIdBlockOverflow => "DS4023", Module,
     /// An import's condition spells nothing the target vocabulary evaluates: a condition names the `os` or `arch` key against one lowercase target-triple word.
     ImportConditionMalformed => "DS4024", Module,
@@ -334,6 +336,8 @@ error_codes! {
     LinkedTagRowRefused => "DS4029", Module,
     /// The lowering's own machinery failed: its walk and the plan's discovery disagreed over a site the checker accepted, or a record the walk assumed (a solved dispatch, a parameter record, a use's shape) is missing. Never a judgment about the source's construct; the message asks for a bug report.
     InternalLowerError => "DS4030", Module,
+    /// A loaded artifact's target class is not the class the loading tier expects. The file loader takes the tier's expected class and refuses the mismatch naming both classes; the bytes themselves are a valid dsmod file of the other class.
+    ModuleTargetClassMismatch => "DS4031", Module,
 }
 
 #[cfg(test)]
@@ -434,6 +438,7 @@ mod tests {
             ("CyclicFieldType", "DS2059", ErrorClass::Type),
             ("SuperCycle", "DS2060", ErrorClass::Type),
             ("InternalCheckError", "DS2061", ErrorClass::Type),
+            ("LinkedConstCycle", "DS2062", ErrorClass::Type),
             ("MovedThenUsed", "DS3001", ErrorClass::Linearity),
             ("UninitializedUse", "DS3002", ErrorClass::Linearity),
             ("LinearCopy", "DS3003", ErrorClass::Linearity),
@@ -472,6 +477,7 @@ mod tests {
             ("ImportMintRefused", "DS4028", ErrorClass::Module),
             ("LinkedTagRowRefused", "DS4029", ErrorClass::Module),
             ("InternalLowerError", "DS4030", ErrorClass::Module),
+            ("ModuleTargetClassMismatch", "DS4031", ErrorClass::Module),
         ];
         assert_eq!(
             ErrorCode::ALL.len(),
@@ -488,7 +494,7 @@ mod tests {
     /// Machine checks the snapshot cannot express alone: every code string is
     /// a well-formed `DSnnnn`, its number sits inside its class's thousands
     /// range, strings are unique, `ALL` is strictly ascending, and the table
-    /// is terminal at DS4030.
+    /// is terminal at DS4031.
     #[test]
     fn all_codes_well_formed_in_range_unique_and_ascending() {
         let mut prev = 0;
@@ -509,6 +515,6 @@ mod tests {
             assert!(n > prev, "{code} ({n}) breaks ascending order after {prev}");
             prev = n;
         }
-        assert_eq!(prev, 4030, "the table's highest code is DS4030");
+        assert_eq!(prev, 4031, "the table's highest code is DS4031");
     }
 }

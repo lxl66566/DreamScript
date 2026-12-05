@@ -186,16 +186,16 @@ fn write_top_local(ctx: &Ctx, out: &mut String, base: usize, l: &LocalDecl, docs
 
 /// The parts of the arrow-less lambda a top-level binding renders as a
 /// written `fn` declaration: one immutable name, no binding annotation.
-struct FoldedFn<'a> {
-    name: &'a Ident,
-    generics: &'a [TypeParam],
-    params: &'a [Param],
-    ret: Option<&'a Type>,
-    body: &'a Expr,
+pub(crate) struct FoldedFn<'a> {
+    pub(crate) name: &'a Ident,
+    pub(crate) generics: &'a [TypeParam],
+    pub(crate) params: &'a [Param],
+    pub(crate) ret: Option<&'a Type>,
+    pub(crate) body: &'a Expr,
 }
 
 /// The fn spelling a top-level binding carries, when it carries one.
-fn folded_fn(l: &LocalDecl) -> Option<FoldedFn<'_>> {
+pub(crate) fn folded_fn(l: &LocalDecl) -> Option<FoldedFn<'_>> {
     if let (
         Pattern::Binding { name, .. },
         false,
@@ -557,7 +557,9 @@ fn write_enum_case(ctx: &Ctx, out: &mut String, base: usize, c: &EnumCase) {
         // Struct payloads are comma-only in the grammar (no decl_sep), so a
         // multiline payload keeps its commas.
         EnumPayload::Struct(fields) => {
-            if ctx.one_line(c.span) {
+            if fields.is_empty() {
+                out.push_str(" {}");
+            } else if ctx.one_line(c.span) {
                 out.push_str(" { ");
                 for (i, f) in fields.iter().enumerate() {
                     if i > 0 {
@@ -605,7 +607,9 @@ fn write_tag(ctx: &Ctx, out: &mut String, base: usize, t: &TagDecl, field_docs: 
         // each run above its field, the shape structs print. Payload fields
         // are comma-only in the grammar, so the opened form keeps commas.
         EnumPayload::Struct(fields) => {
-            if field_docs.iter().any(|run| !run.is_empty()) {
+            if fields.is_empty() {
+                out.push_str(" {}");
+            } else if field_docs.iter().any(|run| !run.is_empty()) {
                 out.push_str(" {\n");
                 for (i, (f, doc)) in fields.iter().zip(field_docs).enumerate() {
                     push_doc(ctx, out, base + 1, doc);

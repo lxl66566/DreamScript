@@ -37,9 +37,15 @@ pub trait LinkFiles {
 /// A half-open byte range `[start, end)` within one source file.
 ///
 /// Offsets are raw byte offsets into the registered source. Invariant:
-/// `start <= end`, enforced by [`Span::new`].
+/// `start <= end`, enforced by [`Span::new`] and refused at the `ast-serde`
+/// decode door, so no constructor and no decoded artifact can answer an
+/// inverted span.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "ast-serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(try_from = "SpanWire")
+)]
 pub struct Span {
     /// The file the range lies in.
     pub file: FileId,
@@ -47,6 +53,34 @@ pub struct Span {
     pub start: u32,
     /// Last byte offset, exclusive.
     pub end: u32,
+}
+
+/// The wire form of a [`Span`]: `Span`'s `ast-serde` decode reads this and
+/// answers through [`TryFrom`], so a decoded artifact carrying `start > end`
+/// is a decode error instead of an invariant breach the rendering paths
+/// would panic on.
+#[cfg(feature = "ast-serde")]
+#[derive(serde::Deserialize)]
+struct SpanWire {
+    file: FileId,
+    start: u32,
+    end: u32,
+}
+
+#[cfg(feature = "ast-serde")]
+impl TryFrom<SpanWire> for Span {
+    type Error = &'static str;
+
+    fn try_from(wire: SpanWire) -> Result<Self, Self::Error> {
+        if wire.start > wire.end {
+            return Err("span start must not exceed end");
+        }
+        Ok(Self {
+            file: wire.file,
+            start: wire.start,
+            end: wire.end,
+        })
+    }
 }
 
 impl Span {
@@ -503,6 +537,46 @@ mod tests {
     #[should_panic(expected = "span start must not exceed end")]
     fn span_rejects_start_after_end() {
         let _ = Span::new(FileId::new(0), 5, 3);
+    }
+
+    /// A linked artifact's bytes are untrusted: an inverted span refuses at
+    /// the decode, so the rendering paths' clamp never meets one.
+    #[cfg(all(feature = "json", feature = "ast-serde"))]
+    #[test]
+    fn serde_decode_refuses_an_inverted_span() {
+        assert_eq!(
+            sonic_rs::from_str::<Span>(r#"{"file":0,"start":2,"end":5}"#)
+                .expect("a well-formed span decodes"),
+            Span::new(FileId::new(0), 2, 5)
+        );
+        let err = sonic_rs::from_str::<Span>(r#"{"file":0,"start":5,"end":2}"#)
+            .expect_err("an inverted span refuses at the decode");
+        assert!(
+            err.to_string().contains("span start must not exceed end"),
+            "{err}"
+        );
+    }
+
+    /// The decode door's own conversion: the one route every decoded span
+    /// takes, whatever format carries it.
+    #[cfg(feature = "ast-serde")]
+    #[test]
+    fn span_wire_refuses_an_inverted_span() {
+        let inverted = SpanWire {
+            file: FileId::new(0),
+            start: 5,
+            end: 2,
+        };
+        assert!(Span::try_from(inverted).is_err());
+        let well_formed = SpanWire {
+            file: FileId::new(0),
+            start: 2,
+            end: 5,
+        };
+        assert_eq!(
+            Span::try_from(well_formed).expect("a well-formed span decodes"),
+            Span::new(FileId::new(0), 2, 5)
+        );
     }
 
     #[test]

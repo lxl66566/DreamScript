@@ -9,8 +9,8 @@
 use std::fmt::Write as _;
 
 use ds_parse::{
-    Ast, Delim, EnumCase, EnumPayload, FieldDecl, FnDecl, ImplDecl, Item, ItemKind, Pattern,
-    StructMember, TraitMember, Type,
+    Ast, Delim, EnumCase, EnumPayload, FieldDecl, FnDecl, ImplDecl, Item, ItemKind, StructMember,
+    TraitMember, Type,
 };
 
 use crate::{ctx::Ctx, expr, ty};
@@ -59,22 +59,17 @@ fn render_item(out: &mut String, ctx: &Ctx, item: &Item) {
         },
         ItemKind::Local(local) => {
             // A bodied top-level fn is the converted const-arrow binding
-            // of one lambda, so the .dsi renders its fn signature;
-            // a plain binding renders its names and annotation alone.
-            if let (
-                Pattern::Binding { name, .. },
-                ds_parse::Expr::Lambda {
-                    generics,
-                    params,
-                    ret,
-                    ..
-                },
-            ) = (&local.pat, &local.init)
-            {
-                let mut line = format!("pub fn {}", name.name);
-                ty::write_generics(ctx, &mut line, generics);
-                ty::write_params(ctx, &mut line, params);
-                if let Some(ret) = ret {
+            // of one lambda, so the .dsi renders its fn signature — the
+            // same converted shape the formatter spells back as `fn`
+            // (immutable, unannotated, block-bodied); a `var` or an
+            // annotated binding keeps its own spelling, which re-parses
+            // with the mutability and annotation the surface would
+            // otherwise drop.
+            if let Some(f) = crate::decl::folded_fn(local) {
+                let mut line = format!("pub fn {}", f.name.name);
+                ty::write_generics(ctx, &mut line, f.generics);
+                ty::write_params(ctx, &mut line, f.params);
+                if let Some(ret) = f.ret {
                     line.push_str(" -> ");
                     ty::write_ty(ctx, &mut line, ret);
                 }

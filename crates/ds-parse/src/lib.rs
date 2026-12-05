@@ -10,7 +10,9 @@
 //! panics: a lexical pre-scan guards nesting depth (recursive-descent stack
 //! safety) and produces precise two-span diagnostics for the string and
 //! bracket classes; remaining structural failures map onto the pest
-//! furthest-failure position.
+//! furthest-failure position. The scan's stray closers are the one advisory
+//! class: they travel beside the grammar's own refusals, position-ordered,
+//! so the grammar's reading at the same byte keeps its place.
 //!
 //! # Script entry
 //!
@@ -64,6 +66,7 @@ pub mod rebase;
 mod worker;
 
 use ds_diag::{Diagnostic, ErrorCode, FileId, Files, LabelStyle, Span};
+use lexscan::Scanned;
 use pest::{
     Parser,
     error::{ErrorVariant, InputLocation},
@@ -143,10 +146,23 @@ pub fn parse_script(files: &Files, file: FileId) -> Result<Ast, Vec<Diagnostic>>
 /// flag through to the conversion fold.
 fn parse_mode(files: &Files, file: FileId, script: bool) -> Result<Ast, Vec<Diagnostic>> {
     let src = files.source(file);
-    if let Some(diags) = lexscan::scan(file, src) {
-        return Err(position_ordered(diags));
+    match lexscan::scan(file, src) {
+        Scanned::Clean => worker::run(file, src, script).map_err(position_ordered),
+        Scanned::Fatal(diags) => Err(position_ordered(diags)),
+        // Stray closers never end the pipeline: the grammar still reads the
+        // file (the depth guard already vetted it, so the worker's stack
+        // holds) and its own refusal at the same byte keeps its reading, so
+        // a missing return type or body is named at its arrow instead of
+        // hiding behind the stray closer. The position sort composes the
+        // two passes' findings.
+        Scanned::Strays(strays) => match worker::run(file, src, script) {
+            Ok(_) => Err(position_ordered(strays)),
+            Err(mut grammar) => {
+                grammar.extend(strays);
+                Err(position_ordered(grammar))
+            },
+        },
     }
-    worker::run(file, src, script).map_err(position_ordered)
 }
 
 /// The one ordering decision every verb sees: the returned diagnostics are
@@ -155,7 +171,9 @@ fn parse_mode(files: &Files, file: FileId, script: bool) -> Result<Ast, Vec<Diag
 /// reports in scan order with the EOF-recovery class appended last
 /// (unclosed delimiters travel below later-position errors), so the sort
 /// is what keeps `ds check`, `ds run`, and `ds fmt` rendering one broken
-/// file in one order; first-error-first falls out of the position order.
+/// file in one order; first-error-first falls out of the position order. A
+/// stray closer the scan found travels this same sort beside the grammar's
+/// own refusals, so one order covers both passes.
 fn position_ordered(mut diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
     diags.sort_by_key(|diag| {
         diag.labels
@@ -205,12 +223,17 @@ fn reserved_at(src: &str, pos: usize) -> Option<&str> {
         }
         end += c.len_utf8();
     }
-    if end == 0 {
+    keyword_word(&rest[..end])
+}
+
+/// The keyword an identifier-shaped word spells: the grammar's `keyword`
+/// rule is the one authority on the reserved vocabulary, so the pre-scan's
+/// interpolation check and the parse's own refusal agree on it.
+pub(crate) fn keyword_word(word: &str) -> Option<&str> {
+    if word.is_empty() {
         return None;
     }
-    DsParser::parse(Rule::keyword, &rest[..end])
-        .ok()
-        .map(|_| &rest[..end])
+    DsParser::parse(Rule::keyword, word).ok().map(|_| word)
 }
 
 /// The whole word sitting immediately before `pos` on the same line

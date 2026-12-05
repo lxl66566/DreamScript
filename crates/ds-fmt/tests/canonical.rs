@@ -269,3 +269,33 @@ fn zero_arg_case_type_refs_keep_their_parens() {
     assert!(args.is_empty(), "the reference applies no argument");
     assert_eq!(*delim, Delim::Paren);
 }
+
+/// An inline container holding no element list prints ` {}` — one space
+/// between the braces, whatever the construct: an empty struct declaration, an
+/// empty tag payload, an empty enum-case payload, and a statement-less
+/// one-line block all answer it.
+#[test]
+fn an_empty_inline_container_prints_one_space() {
+    for src in [
+        "tag t {}\n",
+        "tag t { }\n",
+        "enum e { a {} }\n",
+        "enum e { a { } }\n",
+        "enum e {\n  a {\n  }\n}\n",
+        "fn f() { /* note */ }\n",
+        "struct s {}\n",
+    ] {
+        common::check("empty_inline_container", src);
+        let out = fmt_once("t.ds", src);
+        assert!(
+            !out.contains("{  "),
+            "an empty container doubled its opening space:\n--- src:\n{src}--- out:\n{out}"
+        );
+    }
+    assert_eq!(fmt_once("t.ds", "tag t { }\n"), "tag t {}\n");
+    assert_eq!(fmt_once("t.ds", "enum e { a { } }\n"), "enum e { a {} }\n");
+    assert_eq!(
+        fmt_once("t.ds", "fn f() { /* note */ }\n"),
+        "fn f() { /* note */ }\n"
+    );
+}
