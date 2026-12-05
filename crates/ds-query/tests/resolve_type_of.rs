@@ -5,7 +5,7 @@
 use std::fmt::Write;
 
 use ds_diag::FileId;
-use ds_query::{BlockId, BlockIndex, Db, DefId, PackageId, QueryError, QueryKey, Resolve, TypeOf};
+use ds_query::{BlockId, BlockIndex, Db, DefId, PackageId, QueryKey, Resolve, TypeOf};
 
 /// A package with one duplicate definition: block 0 declares `size`,
 /// block 2 declares it again (collection reports the duplicate, keeping
@@ -225,13 +225,13 @@ fn a_derive_edit_invalidates_the_expansion_and_its_readers() {
 }
 
 #[test]
-fn blocks_past_the_packing_width_reject_instead_of_aliasing() {
+fn blocks_past_the_old_packing_width_address_their_own_facts() {
     let mut db = Db::new();
     let first = db.add_file("first.ds", "tag int\nconst first = 1\n");
     assert_eq!(first.as_u32(), 0);
 
-    // The second file holds 257 blocks: index 256 exists but cannot be
-    // packed — `(1 << 8) | 256` would alias file 2's block 0.
+    // The second file holds 257 blocks: block 256 is the index the old
+    // 8-bit field could not pack, and the widened pair addresses it.
     let mut many = String::from("const b0 = 0\n");
     for i in 1..=256_u32 {
         many.push_str("##\n");
@@ -242,13 +242,23 @@ fn blocks_past_the_packing_width_reject_instead_of_aliasing() {
     let index = db.get::<BlockIndex>(second).unwrap();
     assert_eq!(index.blocks.len(), 257);
 
-    // The highest fitting block addresses its own declaration...
-    let story = db.get::<TypeOf>(def(1, 255)).unwrap();
+    let story = db.get::<TypeOf>(def(1, 256)).unwrap();
     assert_eq!(story.types.len(), 1);
-    assert_eq!(story.types[0].0, "b255");
-    // ...and block 256 is a typed rejection, not the next file's block 0.
+    assert_eq!(story.types[0].0, "b256");
+    // The pair cannot alias file 2's block 0: each field keeps its half.
     assert_eq!(
-        DefId::from_block(index.blocks[256].id),
-        Err(QueryError::DefIdOverflow(index.blocks[256].id))
+        DefId::from_block(index.blocks[256].id)
+            .expect("the widened pair holds the whole 32-bit block field")
+            .as_u64(),
+        (1_u64 << 32) | 256
     );
+
+    // Both 32-bit fields hold their whole range: the widest pair packs
+    // without a refusal, and only a value needing bits above the 32nd
+    // would refuse (unreachable from `BlockId`'s own u32 counters).
+    let widest = BlockId {
+        file: FileId::new(u32::MAX),
+        index: u32::MAX,
+    };
+    assert_eq!(DefId::from_block(widest).map(DefId::as_u64), Ok(u64::MAX));
 }

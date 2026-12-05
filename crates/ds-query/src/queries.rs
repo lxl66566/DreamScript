@@ -218,17 +218,17 @@ pub(crate) fn scope_index(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue
     }))
 }
 
-/// The block span of one definition: `DefId` packs `(file << 8) | block`
+/// The block span of one definition: `DefId` packs `(file << 32) | block`
 /// until real definition identity arrives, and a file's block indices are
 /// dense in source order, so the block index is a direct lookup. The file
 /// is the package member the slice is drawn from, so a registry file that
 /// is no member refuses the definition grain here.
 fn def_block(ctx: &mut Ctx<'_>, def: DefId) -> Result<(BlockId, Span), QueryError> {
-    let file = FileId::new(def.as_u32() >> 8);
+    let file = FileId::new(u32::try_from(def.as_u64() >> 32).expect("the file field is 32 bits"));
     member(ctx, file, Grain::Definition)?;
     let block = BlockId {
         file,
-        index: def.as_u32() & 0xff,
+        index: u32::try_from(def.as_u64() & 0xffff_ffff).expect("the block field is 32 bits"),
     };
     let index = ctx.get::<BlockIndex>(file)?;
     let span = index
@@ -304,7 +304,7 @@ pub(crate) fn analyzed(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, Q
 }
 
 /// The type story of one definition: a slice of the checked package
-/// into the definition's block. `DefId` packs `(file << 8) | block` like
+/// into the definition's block. `DefId` packs `(file << 32) | block` like
 /// [`queries::linearity_check`](crate), so the definition is its block
 /// until real definition identity arrives; a registered non-member file
 /// refuses the definition grain ([`QueryError::NonMember`]).

@@ -163,7 +163,7 @@ impl Query for Resolve {
 }
 
 /// Marker for the type-of query: [`QueryKey::TypeOf`]. The key is the
-/// definition's block packed `(file << 8) | block` (see
+/// definition's block packed `(file << 32) | block` (see
 /// [`QueryKey::TypeOf`]); the value is its typed story. A definition whose
 /// file is no package member refuses
 /// [`QueryError::NonMember`](crate::QueryError::NonMember) at the

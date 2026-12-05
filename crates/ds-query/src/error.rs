@@ -62,9 +62,9 @@ pub enum QueryError {
     #[error("no block {} in file {}", .0.index, .0.file.as_u32())]
     UnknownBlock(BlockId),
     /// The (file, block) pair does not fit DefId's placeholder packing:
-    /// the block field is 8 bits and the file field 24, so a block index
-    /// past 255 (or a file id past 16 777 215) would silently alias
-    /// another file's block.
+    /// the block and file fields are 32 bits each, so a value needing bits
+    /// above the 32nd would alias another block. `BlockId`'s own counters
+    /// are 32-bit, so no parsed source reaches this refusal.
     #[error(
         "block {} of file {} does not fit the DefId packing",
         .0.index,

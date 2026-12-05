@@ -281,6 +281,87 @@ fn an_uncloneable_remote_refuses_hard() {
     );
 }
 
+/// One failed clone memoizes in the client's slot: the first failure is
+/// the client's answer for its lifetime, so a later demand refuses with
+/// the same clone refusal instead of re-running git — even one the
+/// world could now serve — and a fresh client over the same remote
+/// clones fine.
+#[test]
+fn a_failed_clone_memoizes_for_the_client_s_lifetime() {
+    if !git_present() {
+        eprintln!("skipping: the system git is absent");
+        return;
+    }
+    let work = tempfile::tempdir().expect("temp root");
+    let bare = work.path().join("late-registry.git");
+    let url = file_url(&bare);
+    let remote = GitRegistry::open(&url);
+    let Remote::Refused(first) = remote.fetch("lib", &Version::new(1, 0, 0)) else {
+        panic!("a remote nothing clones refuses hard");
+    };
+    assert!(
+        first.contains("cloning the registry snapshot"),
+        "the refusal names the clone it could not land: {first}"
+    );
+    // the remote lands now; the client's answer stays its first failure
+    let lib = package_of("lib", "1.0.0");
+    let tree = work.path().join("tree");
+    std::fs::create_dir_all(tree.join(INDEX_SEGMENT)).expect("the index segment creates");
+    std::fs::create_dir_all(tree.join("pkg")).expect("the storage creates");
+    let hash = lib.content_hash().expect("the fixture hashes");
+    std::fs::write(
+        tree.join(INDEX_SEGMENT).join("lib"),
+        format!("1.0.0 blake3:{hash}\n"),
+    )
+    .expect("the row writes");
+    std::fs::write(
+        tree.join("pkg").join(format!("{hash}.pkg")),
+        lib.to_bytes().expect("the fixture frames"),
+    )
+    .expect("the bundle writes");
+    git(&tree, &["init", "--quiet"]);
+    git(&tree, &["add", "."]);
+    git(&tree, &[
+        "-c",
+        "user.name=ds",
+        "-c",
+        "user.email=ds@localhost",
+        "commit",
+        "--quiet",
+        "--message",
+        "registry",
+    ]);
+    let published = Command::new("git")
+        .arg("clone")
+        .arg("--quiet")
+        .arg("--bare")
+        .arg(&tree)
+        .arg(&bare)
+        .output()
+        .expect("the bare clone runs");
+    assert!(
+        published.status.success(),
+        "the late registry publishes: {}",
+        String::from_utf8_lossy(&published.stderr)
+    );
+    // the same client keeps its memoized refusal, verbatim
+    let Remote::Refused(again) = remote.fetch("lib", &Version::new(1, 0, 0)) else {
+        panic!("the memoized failure answers every later demand of the client");
+    };
+    assert_eq!(first, again, "the memoized refusal repeats verbatim");
+    // a fresh client over the same remote serves: the failure was the
+    // one client's answer, not the remote's
+    let fresh = GitRegistry::open(&url);
+    let Remote::Found(served) = fresh.fetch("lib", &Version::new(1, 0, 0)) else {
+        panic!("a fresh client clones the now-present remote");
+    };
+    let served_manifest = served.manifest(FileId::new(0)).expect("the fixture parses");
+    assert_eq!(
+        served_manifest.name, "lib",
+        "the fresh client serves the remote's row"
+    );
+}
+
 /// Pre-release and build metadata ride the remote's rows: a demand for
 /// the pre-release spelling resolves exactly it, the build metadata
 /// riding the identity, and a plain demand takes the release exactly,

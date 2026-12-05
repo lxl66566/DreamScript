@@ -8,9 +8,10 @@
 //! bundle for a malformed listing). Every run also drives the
 //! known-malformed classes the manifest and row grammars' own tests pin
 //! — reordered inline fields, duplicate rows and keys, both dep shapes
-//! for one name, uppercase hex, zero-prefixed components, non-canonical
-//! row versions, a missing trailing newline, descending rows — through
-//! both parsers, each refusing with its diagnostic. Every second seed
+//! for one name, a colon in a dep path segment, uppercase hex,
+//! zero-prefixed components, non-canonical row versions, a missing
+//! trailing newline, descending rows — through both parsers, each
+//! refusing with its diagnostic. Every second seed
 //! biases its bytes with a valid head and a line pool, so the
 //! canonical-identity gate has a real acceptance rate; the census
 //! asserts it stays drawn.

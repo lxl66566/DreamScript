@@ -376,6 +376,43 @@ fn a_pin_the_store_does_not_hold_names_the_installed_identity() {
 }
 
 #[test]
+fn the_unserved_refusal_names_every_identity_at_the_pair_ascending() {
+    // the store never evicts, so one (name, version) pair can sit under
+    // two identities (a save after a source edit lands the second); the
+    // refusal names them all in ascending order, the same answer on
+    // every run and machine
+    let fixture = fixture();
+    fixture
+        .store
+        .install(&fixture.lib)
+        .expect("the lib installs");
+    let edited = package_of(
+        &manifest_of("lib", "1.0.0", &[]),
+        b"fn edited() -> int { 2 }",
+    );
+    fixture.store.install(&edited).expect("the edit installs");
+    let mut provider = StoreProvider::cached(&fixture.store);
+    let wrong = Hash128::new([9; 16]);
+    let root = manifest_of("app", "1.0.0", &[("lib", "1.0.0", wrong)]);
+    let error = resolve(&root, Path::new("."), |name, demand| match demand {
+        Demand::Registry { ver, pin } => provider.fetch(name, ver, pin),
+        Demand::Path { .. } => Fetched::Refused("the fixture serves no path".to_owned()),
+    })
+    .expect_err("the unserved pin refuses");
+    let first = fixture.lib.content_hash().expect("the fixture hashes");
+    let second = edited.content_hash().expect("the edit hashes");
+    let (low, high) = if first < second { (first, second) } else { (second, first) };
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "`lib` at 1.0.0: the store holds `lib` at 1.0.0 under blake3:{low}, blake3:{high}, \
+             but the demand pins blake3:{wrong}; repin the entry to the installed content, or \
+             install the pinned content"
+        )
+    );
+}
+
+#[test]
 fn the_remote_taxonomy_and_content_pass_through_the_seam() {
     let fixture = fixture();
     // the remote's own taxonomy wins when it answers

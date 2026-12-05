@@ -63,7 +63,7 @@ fn type_of_block(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, QueryEr
     };
     let text = ctx.get::<BlockSource>(BlockId {
         file: FileId::new(0),
-        index: def.as_u32(),
+        index: u32::try_from(def.as_u64()).expect("harness keys are block indices"),
     })?;
     Ok(QueryValue::BlockSource(text))
 }

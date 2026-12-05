@@ -7,7 +7,7 @@ use ds_check::{
     linearity::{DropSite, LastUse, Move},
     resolve::{Package, Resolutions},
 };
-use ds_diag::{Diagnostic, LabelStyle, Span};
+use ds_diag::{Diagnostic, Span};
 use ds_parse::Ast;
 
 use crate::{
@@ -123,39 +123,6 @@ pub struct LinearityOutput {
     pub last_uses: Arc<[LastUse]>,
 }
 
-/// One label's comparison fact: file, byte range, primary-ness.
-type LabelSig = (u32, u32, u32, bool);
-
-/// Compare two diagnostic lists by the facts their identity rests on:
-/// code plus, per label, file, span, and primary-ness. Labels' texts and
-/// notes are derived, but the same byte range in another file — or a
-/// primary/secondary swap, which moves a fact between blocks — is a
-/// different fact, so a memo holding the old list must renew.
-fn same_diags(left: &[Diagnostic], right: &[Diagnostic]) -> bool {
-    fn sig(diags: &[Diagnostic]) -> Vec<(&str, Vec<LabelSig>)> {
-        diags
-            .iter()
-            .map(|d| {
-                (
-                    d.code.as_str(),
-                    d.labels
-                        .iter()
-                        .map(|l| {
-                            (
-                                l.span.file.as_u32(),
-                                l.span.start,
-                                l.span.end,
-                                matches!(l.style, LabelStyle::Primary),
-                            )
-                        })
-                        .collect(),
-                )
-            })
-            .collect()
-    }
-    sig(left) == sig(right)
-}
-
 /// Compare two shared payloads by mutation identity first: a memo hit hands
 /// out the same arc, so pointer identity answers before the contents walk.
 fn same_arc<T: ?Sized + PartialEq>(left: &Arc<T>, right: &Arc<T>) -> bool {
@@ -163,8 +130,13 @@ fn same_arc<T: ?Sized + PartialEq>(left: &Arc<T>, right: &Arc<T>) -> bool {
 }
 
 impl PartialEq for LinearityOutput {
+    // Identity: the fact lists whole. Every field of a diagnostic is a fact a
+    // consumer publishes — the severity styles the client's marker, the label
+    // texts and notes render beside the excerpts, the suggestions render as
+    // edits — so a list that moved any of them is a different answer, however
+    // the slices are attributed.
     fn eq(&self, other: &Self) -> bool {
-        same_diags(&self.diags, &other.diags)
+        self.diags == other.diags
             && self.moves == other.moves
             && self.drops == other.drops
             && self.last_uses == other.last_uses
@@ -214,8 +186,10 @@ pub(crate) struct LinearityFacts {
 }
 
 impl PartialEq for PackageLinearityOutput {
+    // Identity: the fact lists whole, as the per-definition slice compares
+    // them; the block-grain index is derived from these lists and the trees.
     fn eq(&self, other: &Self) -> bool {
-        same_diags(&self.diags, &other.diags)
+        self.diags == other.diags
             && self.moves == other.moves
             && self.drops == other.drops
             && self.last_uses == other.last_uses
@@ -449,9 +423,11 @@ pub(crate) struct CheckedPackageFacts {
 /// the whole-package effect rows, the substrate the per-definition
 /// rows and the platform check both read.
 ///
-/// Equality compares the computed definitions (identity, name, row,
-/// capability set): those are the only facts the pass's consumers observe,
-/// so a recompute that moves none of them renews its readers.
+/// Equality compares the pass's whole observable product (`Effects`
+/// equality: the computed definitions, the `DefId` index `of` reads, and
+/// the per-expression row table): every row a consumer can read off the
+/// value — a definition's, a name's, an expression's — is identity, so a
+/// recompute that moved any of them renews its readers.
 #[derive(Clone)]
 pub struct PackageEffectsOutput {
     /// The computed rows, in declaration order.
@@ -469,8 +445,11 @@ impl fmt::Debug for PackageEffectsOutput {
 }
 
 impl PartialEq for PackageEffectsOutput {
+    // Sharing the effects arc is the one case that answers without the
+    // walk; otherwise `Effects` equality compares the product, so the
+    // compare never reads a private projection.
     fn eq(&self, other: &Self) -> bool {
-        self.effects.defs() == other.effects.defs()
+        same_arc(&self.effects, &other.effects)
     }
 }
 
@@ -627,10 +606,21 @@ mod tests {
 
     use ds_diag::{Diagnostic, ErrorCode, FileId, Span};
 
-    use super::{same_arc, same_diags};
+    use super::{LinearityOutput, same_arc};
 
     fn span(file: u32, start: u32, end: u32) -> Span {
         Span::new(FileId::new(file), start, end)
+    }
+
+    /// One linearity answer over `diags`: the payload whose renewal identity
+    /// these tests pin.
+    fn linear(diags: Vec<Diagnostic>) -> LinearityOutput {
+        LinearityOutput {
+            diags: diags.into(),
+            moves: Vec::new().into(),
+            drops: Vec::new().into(),
+            last_uses: Vec::new().into(),
+        }
     }
 
     fn moved(file: u32) -> Diagnostic {
@@ -644,8 +634,8 @@ mod tests {
     /// and new lists must renew instead of serving the stale label.
     #[test]
     fn a_same_range_diagnostic_in_another_file_differs() {
-        assert!(same_diags(&[moved(0)], &[moved(0)]));
-        assert!(!same_diags(&[moved(0)], &[moved(1)]));
+        assert_eq!(linear(vec![moved(0)]), linear(vec![moved(0)]));
+        assert_ne!(linear(vec![moved(0)]), linear(vec![moved(1)]));
     }
 
     /// The checked package and the analyzed query share one substrate: a
@@ -682,7 +672,63 @@ mod tests {
         let swapped = Diagnostic::error(ErrorCode::MovedThenUsed, "used after move".to_owned())
             .with_primary(span(0, 0, 1), "moved here")
             .with_secondary(span(0, 10, 11), "used again");
-        assert!(!same_diags(&[moved(0)], &[swapped]));
+        assert_ne!(linear(vec![moved(0)]), linear(vec![swapped]));
+    }
+
+    /// A message that moved while its code and labels held is a different
+    /// fact: the reader sees the text, so the memo must renew instead of
+    /// serving the stale wording.
+    #[test]
+    fn a_moved_message_differs() {
+        let reworded = Diagnostic::error(ErrorCode::MovedThenUsed, "used again here".to_owned())
+            .with_primary(span(0, 10, 11), "used again")
+            .with_secondary(span(0, 0, 1), "moved here");
+        assert_ne!(linear(vec![moved(0)]), linear(vec![reworded]));
+    }
+
+    /// A note the recompute added (or dropped) moves the list's identity
+    /// with the code and labels held, and equal texts stay green.
+    #[test]
+    fn a_moved_note_differs_and_equal_texts_stay_green() {
+        let noted = || moved(0).with_note("the value moved at the secondary label");
+        assert_ne!(linear(vec![moved(0)]), linear(vec![noted()]));
+        assert_ne!(linear(vec![noted()]), linear(vec![moved(0)]));
+        assert_eq!(linear(vec![noted()]), linear(vec![noted()]));
+    }
+
+    /// The severity rides the published marker: a list that moved from error
+    /// to warning is another answer even with every span, text, and note held.
+    #[test]
+    fn a_flipped_severity_differs() {
+        let warned = Diagnostic::warning(ErrorCode::MovedThenUsed, "used after move".to_owned())
+            .with_primary(span(0, 10, 11), "used again")
+            .with_secondary(span(0, 0, 1), "moved here");
+        assert_ne!(linear(vec![moved(0)]), linear(vec![warned]));
+    }
+
+    /// A label's text publishes beside its span (the LSP's related
+    /// information), so a list that reworded one renews however its spans held.
+    #[test]
+    fn a_moved_label_text_differs() {
+        let reworded = Diagnostic::error(ErrorCode::MovedThenUsed, "used after move".to_owned())
+            .with_primary(span(0, 10, 11), "used again HERE")
+            .with_secondary(span(0, 0, 1), "moved here");
+        assert_ne!(linear(vec![moved(0)]), linear(vec![reworded]));
+    }
+
+    /// A suggestion is a fact the renderer publishes (`= help:`, the JSON
+    /// `suggestions` array), so an added or moved one renews the list.
+    #[test]
+    fn a_moved_suggestion_differs() {
+        let suggested = |start: u32| {
+            moved(0).with_suggestion(ds_diag::Suggestion::Replace {
+                span: span(0, start, start + 1),
+                with: "h".to_owned(),
+            })
+        };
+        assert_ne!(linear(vec![moved(0)]), linear(vec![suggested(10)]));
+        assert_ne!(linear(vec![suggested(10)]), linear(vec![suggested(20)]));
+        assert_eq!(linear(vec![suggested(10)]), linear(vec![suggested(10)]));
     }
 
     /// Content equality says nothing; only pointer identity answers true here,

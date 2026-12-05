@@ -144,27 +144,37 @@ where
     /// demanded version under another identity is neither — the version
     /// is offered while the pin names content nothing serves, and
     /// answering the unoffered taxonomy would name the demanded version
-    /// as above itself — so that demand refuses naming both identities.
+    /// as above itself — so that demand refuses naming every identity
+    /// the pair sits under, in ascending order, beside the pin.
     /// The failing demand's path alone: resolution treats every taxonomy
     /// answer as terminal, so this pass over the installed rows runs at
     /// most once per resolution, never on a serving path.
     fn unserved(&self, name: &str, version: &Version, pin: Hash128) -> Fetched {
         let mut best: Option<Version> = None;
-        let mut installed: Option<Hash128> = None;
+        let mut installed: Vec<Hash128> = Vec::new();
         for row in self.store.rows() {
             if row.manifest.name != name {
                 continue;
             }
             if row.manifest.version == *version {
-                installed = Some(row.identity);
+                installed.push(row.identity);
             }
             best = best.max(Some(row.manifest.version));
         }
-        if let Some(identity) = installed {
+        if !installed.is_empty() {
+            // the store never evicts, so one pair can sit under several
+            // identities; ascending order keeps the refusal the same on
+            // every run and machine
+            installed.sort();
+            let held = installed
+                .iter()
+                .map(|identity| format!("blake3:{identity}"))
+                .collect::<Vec<_>>()
+                .join(", ");
             return Fetched::Refused(format!(
-                "the store holds `{name}` at {version} under blake3:{identity}, but the demand \
-                 pins blake3:{pin}; repin the entry to the installed content, or install the \
-                 pinned content"
+                "the store holds `{name}` at {version} under {held}, but the demand pins \
+                 blake3:{pin}; repin the entry to the installed content, or install the pinned \
+                 content"
             ));
         }
         match best {

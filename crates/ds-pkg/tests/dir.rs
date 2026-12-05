@@ -91,6 +91,204 @@ fn the_walk_admits_the_member_set_alone() {
     assert_eq!(walked_members(&empty), Vec::<String>::new());
 }
 
+/// A dot-prefixed name is tooling debris, not package source: the walk
+/// skips it at every depth — `.git` trees, a cache `target` tree, a
+/// hidden member — so every face reading through the walk admits the
+/// same member set.
+#[test]
+fn the_walk_skips_dot_prefixed_names_at_every_depth() {
+    let work = tempfile::tempdir().expect("a temp dir");
+    let root = work.path().join("pkg");
+    write_tree(&root, Some(MANIFEST), &[
+        ("a.ds", MEMBER),
+        (".swap.ds", MEMBER),
+        (".git/hooks/x.ds", MEMBER),
+        (".cache/y.ds", MEMBER),
+        ("sub/.hidden/z.ds", MEMBER),
+        ("sub/b.ds", MEMBER),
+    ]);
+
+    assert_eq!(walked_members(&root), vec![
+        "a.ds".to_owned(),
+        "sub/b.ds".to_owned()
+    ]);
+}
+
+/// A `.ds` link that resolves to no file inside the root — an escaping
+/// link, or a loop the platform refuses to resolve — refuses the tree
+/// naming the link, instead of dropping a source the author wrote and
+/// leaving the compile to answer an unresolved name far from the cause.
+/// A link whose target stays a file inside the root joins the walk as
+/// ever.
+#[test]
+fn a_ds_link_that_leaves_the_root_refuses_naming_it() {
+    let work = tempfile::tempdir().expect("a temp dir");
+    let root = work.path().join("pkg");
+    write_tree(&root, Some(MANIFEST), &[("a.ds", MEMBER)]);
+    let outside = work.path().join("outside");
+    fs::create_dir_all(&outside).expect("the outside dir creates");
+    fs::write(outside.join("x.ds"), MEMBER).expect("the outside member writes");
+    let escaped = root.join("escape.ds");
+    let created = {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.join("x.ds"), &escaped).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_file(outside.join("x.ds"), &escaped).is_ok()
+        }
+    };
+    if !created {
+        eprintln!("skipping: the platform refuses file links");
+        return;
+    }
+
+    let error = walk_sources(&root).expect_err("the escaping link refuses the walk");
+    assert!(
+        matches!(&error, DirError::UnresolvedLink { link, .. } if link.ends_with("escape.ds")),
+        "{error}"
+    );
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "the member link {} does not resolve to a file inside the package root {}",
+            escaped.display(),
+            root.display()
+        )
+    );
+
+    // the escaping link gone, a link whose target stays a file inside
+    // the root joins the walk
+    fs::remove_file(&escaped).expect("the escaping link removes");
+    let aliased = root.join("alias.ds");
+    let created = {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("a.ds"), &aliased).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_file(root.join("a.ds"), &aliased).is_ok()
+        }
+    };
+    assert!(created, "the platform that linked one file links two");
+    assert_eq!(
+        walked_members(&root),
+        vec!["a.ds".to_owned(), "alias.ds".to_owned()],
+        "the inside link joins the walk under its own path"
+    );
+}
+
+/// Two members whose paths fold together case-insensitively refuse the
+/// tree: a case-insensitive filesystem holds one of the two names, so
+/// the identity the member set frames is not materializable there. The
+/// refusal names the ascending-first colliding pair, the same answer
+/// whatever the platform's read order.
+#[test]
+fn a_case_folded_member_collision_refuses() {
+    let work = tempfile::tempdir().expect("a temp dir");
+    let root = work.path().join("pkg");
+    write_tree(&root, Some(MANIFEST), &[
+        ("entry.ds", MEMBER),
+        ("sub/A.ds", MEMBER),
+    ]);
+    // a case-insensitive filesystem holds one of the two names, so the
+    // tree cannot even stage the collision there
+    if root.join("sub").join("a.ds").exists() {
+        eprintln!("skipping: the filesystem folds case");
+        return;
+    }
+    fs::write(root.join("sub").join("a.ds"), MEMBER).expect("the colliding twin writes");
+
+    let error = walk_sources(&root).expect_err("the case-folded collision refuses the walk");
+    let DirError::CaseCollision { first, second } = &error else {
+        panic!("the collision answers its own refusal: {error}");
+    };
+    assert_eq!(
+        (first.as_str(), second.as_str()),
+        ("sub/A.ds", "sub/a.ds"),
+        "the pair names the member spellings ascending first: {error}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "the members `sub/A.ds` and `sub/a.ds` fold to one member on a case-insensitive filesystem"
+    );
+
+    // the fold runs over whole member paths, every depth: a same-named
+    // directory spelled in two cases collides the same way
+    let other = work.path().join("pkg2");
+    write_tree(&other, Some(MANIFEST), &[("Sub/x.ds", MEMBER)]);
+    if other.join("sub").exists() {
+        eprintln!("skipping: the filesystem folds case");
+        return;
+    }
+    fs::create_dir_all(other.join("sub")).expect("the lower-case dir creates");
+    fs::write(other.join("sub").join("x.ds"), MEMBER).expect("the dir twin writes");
+    let error = walk_sources(&other).expect_err("the directory-case collision refuses");
+    assert!(
+        matches!(&error, DirError::CaseCollision { first, second }
+            if first == "Sub/x.ds" && second == "sub/x.ds"),
+        "{error}"
+    );
+}
+
+/// A member whose OS path does not spell in UTF-8 text refuses naming
+/// the real file, not a lossy spelling of it: the bundle grammar frames
+/// member paths as text, so the walk is where the tree answers.
+#[test]
+fn a_member_name_outside_utf8_refuses_naming_the_real_file() {
+    let work = tempfile::tempdir().expect("a temp dir");
+    let root = work.path().join("pkg");
+    write_tree(&root, Some(MANIFEST), &[("a.ds", MEMBER)]);
+    let named = {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let name = std::ffi::OsStr::from_bytes(b"b.\xc3x.ds");
+            fs::write(root.join(name), MEMBER).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt;
+            // an ill-formed WTF-16 spelling (an unpaired surrogate where
+            // a UTF-16 unit of the name would sit); a filesystem that
+            // refuses it skips the pin
+            let name = std::ffi::OsString::from_wide(&[
+                0x62, 0xd800, 0x2e, 0x64, 0x73, // b, surrogate, `.ds`
+            ]);
+            fs::write(root.join(&name), MEMBER).is_ok()
+        }
+    };
+    if !named {
+        eprintln!("skipping: the platform refuses the ill-formed name");
+        return;
+    }
+
+    let error = walk_sources(&root).expect_err("the non-UTF-8 member name refuses the walk");
+    let DirError::MemberName { path } = &error else {
+        panic!("the name answers its own refusal: {error}");
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let named = root.join(std::ffi::OsStr::from_bytes(b"b.\xc3x.ds"));
+        assert_eq!(
+            path.as_os_str().as_bytes(),
+            named.as_os_str().as_bytes(),
+            "the refusal carries the real OS bytes: {error}"
+        );
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        assert!(
+            path.as_os_str().encode_wide().any(|unit| unit == 0xd800),
+            "the refusal carries the real OS name: {error}"
+        );
+    }
+}
+
 /// A directory shapes the saved twin's bundle: the same canonical bytes
 /// over the same members, so the content identity a path dep keys the
 /// store with is the identity a `ds save` of the tree reports. A

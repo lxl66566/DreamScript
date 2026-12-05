@@ -79,14 +79,19 @@ pub enum DepBound {
 }
 
 /// The dep path grammar: a relative directory, `/`-separated printable
-/// ASCII with no backslash, no leading or trailing separator, and no
-/// empty or `.` segment (`..` allowed — a sibling directory is the
-/// canonical workspace spelling). The path resolves against the
-/// declaring package's root.
+/// ASCII with no backslash, no colon in any segment, no leading or
+/// trailing separator, and no empty or `.` segment (`..` allowed — a
+/// sibling directory is the canonical workspace spelling). The path
+/// resolves against the declaring package's root. The colon refusal
+/// keeps a rooted host spelling out of the grammar: `C:/shared/lib`
+/// names an absolute directory on Windows and a relative one on unix,
+/// so one manifest would name two directories per host.
 #[must_use]
 pub fn valid_dep_path(path: &str) -> bool {
     !path.is_empty()
-        && path.bytes().all(|b| matches!(b, 0x20..=0x7e) && b != b'\\')
+        && path
+            .bytes()
+            .all(|b| matches!(b, 0x20..=0x7e) && b != b'\\' && b != b':')
         && !path.starts_with('/')
         && !path.ends_with('/')
         && path
@@ -1104,7 +1109,7 @@ impl Parse {
                 value_span.1,
                 format!(
                     "`{value}` is not a relative directory path (`/`-separated segments, `..` \
-                     allowed, no leading or trailing separator)"
+                     allowed, no leading or trailing separator, no `:` in any segment)"
                 ),
             );
             return;
@@ -1777,12 +1782,13 @@ mod tests {
             diags[0].message
         );
         // the path value grammar: absolute, backslash, dot segment, trailing
-        // slash, and a missing path key
+        // slash, a colon segment, and a missing path key
         for text in [
             "name = \"app\"\nversion = \"0.1.0\"\n\n[deps.u]\npath = \"/abs\"\n",
             "name = \"app\"\nversion = \"0.1.0\"\n\n[deps.u]\npath = \"a\\\\b\"\n",
             "name = \"app\"\nversion = \"0.1.0\"\n\n[deps.u]\npath = \"./x\"\n",
             "name = \"app\"\nversion = \"0.1.0\"\n\n[deps.u]\npath = \"x/\"\n",
+            "name = \"app\"\nversion = \"0.1.0\"\n\n[deps.u]\npath = \"C:/shared/lib\"\n",
             "name = \"app\"\nversion = \"0.1.0\"\n\n[deps.u]\n",
         ] {
             let Err(diags) = parse(text) else {
@@ -1799,6 +1805,34 @@ mod tests {
             "{:?}",
             diags[0].message
         );
+        let diags =
+            parse("name = \"app\"\nversion = \"0.1.0\"\n\n[deps.u]\npath = \"C:/shared/lib\"\n")
+                .expect_err("the rooted drive spelling refuses");
+        assert!(
+            diags
+                .iter()
+                .any(|diag| diag.message.contains("no `:` in any segment")),
+            "the refusal names the colon rule: {:?}",
+            diags[0].message
+        );
+    }
+
+    #[test]
+    fn the_dep_path_grammar_refuses_a_colon_in_any_segment() {
+        assert!(valid_dep_path("../foo"), "the sibling spelling stays legal");
+        assert!(
+            valid_dep_path("vendor/util"),
+            "the in-root spelling stays legal"
+        );
+        assert!(
+            !valid_dep_path("C:/shared/lib"),
+            "a drive-prefixed segment refuses"
+        );
+        assert!(
+            !valid_dep_path("vendor/util:cache"),
+            "a colon anywhere in a segment refuses"
+        );
+        assert!(!valid_dep_path(""), "the empty spelling refuses");
     }
 
     #[test]

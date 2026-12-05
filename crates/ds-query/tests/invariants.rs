@@ -121,8 +121,8 @@ fn type_of_block(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, QueryEr
         return Err(QueryError::KindMismatch(key));
     };
     let text = ctx.get::<BlockSource>(BlockId {
-        file: FileId::new(def.as_u32() >> 8),
-        index: def.as_u32() & 0xff,
+        file: FileId::new(u32::try_from(def.as_u64() >> 32).expect("the file field is 32 bits")),
+        index: u32::try_from(def.as_u64() & 0xffff_ffff).expect("the block field is 32 bits"),
     })?;
     Ok(QueryValue::BlockSource(text))
 }

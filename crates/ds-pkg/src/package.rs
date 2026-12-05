@@ -57,6 +57,13 @@ impl Package {
             if !valid_member_path(&path) {
                 return Err(BundleError::BadPath { path });
             }
+            // two sources under one path would silently keep the last
+            // bytes; the shipped walks answer distinct paths, so a repeat
+            // is a constructor-caller bug
+            debug_assert!(
+                !members.contains_key(&path),
+                "duplicate source path `{path}` folds into one member"
+            );
             members.insert(path, bytes);
             source_count += 1;
         }

@@ -34,8 +34,11 @@ use crate::{
 pub struct GitRegistry {
     /// The remote's URL spelling.
     url: String,
-    /// The snapshot clone, materialized at the first demand.
-    snapshot: RefCell<Option<TempDir>>,
+    /// The snapshot clone, materialized at the first demand; a clone
+    /// that failed memoizes its refusal, so the client attempts the
+    /// clone once — the first failure is the client's answer for its
+    /// lifetime, and a later demand never re-runs git.
+    snapshot: RefCell<Option<Result<TempDir, String>>>,
 }
 
 impl GitRegistry {
@@ -90,24 +93,34 @@ impl GitRegistry {
         Registry::open(&snapshot).fetch_artifact(hash)
     }
 
-    /// The snapshot's root, cloned at the first demand.
+    /// The snapshot's root, cloned at the first demand; a clone that
+    /// failed memoizes its refusal, so one unreachable host costs one
+    /// budget per client whatever the demanded names' count.
     fn ensure_snapshot(&self) -> Result<PathBuf, String> {
         let mut slot = self.snapshot.borrow_mut();
-        if let Some(dir) = slot.as_ref() {
-            return Ok(dir.path().to_path_buf());
+        match slot.as_ref() {
+            Some(Ok(dir)) => return Ok(dir.path().to_path_buf()),
+            Some(Err(message)) => return Err(message.clone()),
+            None => {},
         }
         let dir = tempfile::tempdir()
             .map_err(|source| format!("a temp dir for the registry snapshot: {source}"))?;
         let target = dir.path().to_string_lossy().into_owned();
-        git(&["clone", "--quiet", "--depth", "1", &self.url, &target]).map_err(|message| {
-            format!(
-                "cloning the registry snapshot from `{}`: {message}",
-                self.url
-            )
-        })?;
-        let path = dir.path().to_path_buf();
-        *slot = Some(dir);
-        Ok(path)
+        match git(&["clone", "--quiet", "--depth", "1", &self.url, &target]) {
+            Ok(()) => {
+                let path = dir.path().to_path_buf();
+                *slot = Some(Ok(dir));
+                Ok(path)
+            },
+            Err(message) => {
+                let message = format!(
+                    "cloning the registry snapshot from `{}`: {message}",
+                    self.url
+                );
+                *slot = Some(Err(message.clone()));
+                Err(message)
+            },
+        }
     }
 }
 

@@ -4,7 +4,10 @@
 //! id error, and the declared-rows table the database carries.
 
 use ds_check::{DeclaredRows, EffectRow};
-use ds_query::{BlockIndex, Db, DefId, DefIndex, Effect, EffectsOf, QueryError, QueryKey};
+use ds_query::{
+    BlockIndex, Db, DefId, DefIndex, Effect, EffectsOf, PackageEffects, PackageId, QueryError,
+    QueryKey,
+};
 
 #[test]
 fn rows_compute_over_registered_files() {
@@ -138,10 +141,38 @@ fn a_blocks_packing_is_not_a_package_index() {
     let index = db.get::<BlockIndex>(a).unwrap();
     assert_eq!(index.blocks.len(), 2, "the comment block indexes");
     let block = DefId::from_block(index.blocks[1].id).expect("block 1 fits the packing");
-    assert_eq!(block.as_u32(), 1);
+    assert_eq!(block.as_u64(), 1);
 
     let g = db
-        .get::<EffectsOf>(DefIndex::new(block.as_u32()))
+        .get::<EffectsOf>(DefIndex::new(
+            u32::try_from(block.as_u64()).expect("the packing reads as a package index here"),
+        ))
         .expect("g's row");
     assert!(g.contains(Effect::Trap));
+}
+
+/// The package-effects renewal identity is the pass's whole product, not
+/// the def rows alone: two fresh computes over one source answer equal
+/// (distinct arcs, so the compare really walks definitions, the DefId
+/// index, and the expression rows), and sources whose product differs
+/// refuse — the identity a dependent's renewal compare reads.
+#[test]
+fn the_package_effects_identity_covers_the_whole_product() {
+    let source = "fn g(x: int) -> int { x + 1 }\n";
+    let mut left = Db::new();
+    left.add_file("a.ds", source);
+    let mut right = Db::new();
+    right.add_file("a.ds", source);
+    let left = left.get::<PackageEffects>(PackageId::new(0)).unwrap();
+    let right = right.get::<PackageEffects>(PackageId::new(0)).unwrap();
+    assert!(
+        !std::sync::Arc::ptr_eq(&left.effects, &right.effects),
+        "separate computes, distinct arcs"
+    );
+    assert_eq!(left, right);
+
+    let mut trapless = Db::new();
+    trapless.add_file("a.ds", "fn g(x: int) -> int { x }\n");
+    let trapless = trapless.get::<PackageEffects>(PackageId::new(0)).unwrap();
+    assert_ne!(left, trapless, "a moved def row refuses");
 }

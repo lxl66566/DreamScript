@@ -13,7 +13,7 @@
 //! carrying one ever serves.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -91,6 +91,50 @@ pub enum DirError {
         /// The platform's refusal.
         source: std::io::Error,
     },
+    /// A `.ds` member link whose canonical target is not a file inside
+    /// the root: an escaping link, or a loop the platform refuses to
+    /// resolve. The tree refuses instead of silently dropping a source
+    /// the author wrote, which would surface as an unresolved name far
+    /// from the cause.
+    #[error(
+        "the member link {} does not resolve to a file inside the package root {}",
+        link.display(),
+        root.display()
+    )]
+    UnresolvedLink {
+        /// The link's path as the walk reached it.
+        link: PathBuf,
+        /// The package root the link must stay inside.
+        root: PathBuf,
+    },
+    /// Two members whose paths fold together case-insensitively: a
+    /// case-insensitive filesystem holds one of the two names, so the
+    /// member set the bundle frames is not materializable there. The
+    /// spellings are the bundle-relative member paths, the identity the
+    /// collision poisons.
+    #[error(
+        "the members `{}` and `{}` fold to one member on a case-insensitive filesystem",
+        first,
+        second
+    )]
+    CaseCollision {
+        /// One colliding member's bundle-relative spelling, ascending
+        /// first.
+        first: String,
+        /// The other colliding member's spelling.
+        second: String,
+    },
+    /// A member whose OS path does not spell in UTF-8 text: the bundle
+    /// grammar frames member paths as text, and the refusal names the
+    /// real file instead of a lossy spelling of it.
+    #[error(
+        "the member {} does not spell in UTF-8 text; the bundle grammar frames member paths as text",
+        path.display()
+    )]
+    MemberName {
+        /// The member's real OS path.
+        path: PathBuf,
+    },
     /// The manifest below the root does not read (the platform refused
     /// it, or its bytes are not UTF-8 text).
     #[error("reading {}: {source}", path.display())]
@@ -147,8 +191,12 @@ pub enum DirError {
 /// # Errors
 ///
 /// A root that reads as something other than a directory
-/// ([`DirError::NotDirectory`]) and an unreadable root or directory
-/// entry ([`DirError::Read`]).
+/// ([`DirError::NotDirectory`]), an unreadable root or directory entry
+/// ([`DirError::Read`]), a `.ds` link that resolves to no file inside
+/// the root ([`DirError::UnresolvedLink`]), a member whose OS path does
+/// not spell in UTF-8 text ([`DirError::MemberName`]), and two members
+/// whose paths fold together case-insensitively
+/// ([`DirError::CaseCollision`]).
 pub fn walk_sources(root: &Path) -> Result<Vec<PathBuf>, DirError> {
     check_root(root)?;
     let inside = root
@@ -167,6 +215,16 @@ pub fn walk_sources(root: &Path) -> Result<Vec<PathBuf>, DirError> {
         for entry in fs::read_dir(&dir).map_err(|source| read_refusal(&dir, source))? {
             let entry = entry.map_err(|source| read_refusal(&dir, source))?;
             let path = entry.path();
+            // A dot-prefixed name is the author's tooling debris, not
+            // package source (`.git`, a cache `target` tree, an editor
+            // swap): the walk skips it at every depth, so every face
+            // reading through the walk admits the same member set.
+            if path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+            {
+                continue;
+            }
             let file_type = entry
                 .file_type()
                 .map_err(|source| read_refusal(&path, source))?;
@@ -186,10 +244,51 @@ pub fn walk_sources(root: &Path) -> Result<Vec<PathBuf>, DirError> {
             if path.extension().and_then(|ext| ext.to_str()) != Some("ds") {
                 continue;
             }
+            // A `.ds` link joins the walk only when its canonical target
+            // is a file inside the root; one that escapes (or loops)
+            // refuses the tree instead of silently dropping a source
+            // the author wrote.
             if file_type.is_symlink() && !link_resolves_inside(&path, &inside) {
-                continue;
+                return Err(DirError::UnresolvedLink {
+                    link: path,
+                    root: root.to_path_buf(),
+                });
+            }
+            // The member path spells from the OS's own bytes; the bundle
+            // grammar frames member paths as text, so a name outside
+            // UTF-8 refuses naming the real file rather than a lossy
+            // spelling of it.
+            if path.to_str().is_none() {
+                return Err(DirError::MemberName { path });
             }
             sources.push(path);
+        }
+    }
+    // Two members whose paths fold together case-insensitively frame an
+    // identity no case-insensitive filesystem can materialize (a saved
+    // twin there holds one of the two names); the tree refuses, naming
+    // the ascending-first colliding pair so the answer is deterministic
+    // whatever the platform's read order.
+    let mut folded: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for path in &sources {
+        let relative = path
+            .strip_prefix(root)
+            .expect("the walk started at the root")
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
+        let key = relative.to_lowercase();
+        folded.entry(key).or_default().push(relative);
+    }
+    for members in folded.into_values() {
+        if members.len() > 1 {
+            let mut pair = members;
+            pair.sort();
+            return Err(DirError::CaseCollision {
+                first: pair.remove(0),
+                second: pair.remove(0),
+            });
         }
     }
     Ok(sources)
@@ -235,7 +334,10 @@ fn read_refusal(path: &Path, source: std::io::Error) -> DirError {
 /// ([`DirError::MissingManifest`]), an unreadable manifest or member, a
 /// manifest that does not parse ([`DirError::ManifestDrift`]), a member
 /// whose bytes are not UTF-8 source text ([`DirError::MemberText`]),
-/// and every framing refusal [`DirError::Bundle`] names.
+/// every admission refusal the shared walk answers
+/// ([`DirError::UnresolvedLink`], [`DirError::MemberName`],
+/// [`DirError::CaseCollision`]), and every framing refusal
+/// [`DirError::Bundle`] names.
 pub fn dir_package(dir: &Path) -> Result<Package, DirError> {
     check_root(dir)?;
     let manifest_path = dir.join(MANIFEST_FILE);

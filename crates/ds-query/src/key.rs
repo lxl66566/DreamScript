@@ -6,43 +6,51 @@ use crate::error::QueryError;
 
 /// Placeholder identifier of one definition at the block grain, to be
 /// replaced by the real id type when the definition table lands: the packed
-/// pair `(file << 8) | block` the [`QueryKey::TypeOf`] and
+/// pair `(file << 32) | block` the [`QueryKey::TypeOf`] and
 /// [`QueryKey::LinearityCheck`] computes read, since a definition is its
 /// `##` block until real identity arrives. Build it through
-/// [`DefId::from_block`], which rejects what the 8-bit block field cannot
-/// hold (a packed block 256 would silently alias the next file's block 0).
+/// [`DefId::from_block`], which rejects a value either 32-bit field cannot
+/// hold.
 ///
 /// The row query reads the other grain, a definition's package index
 /// ([`DefIndex`]): the two numbers have no relation, so no key serves both.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct DefId(u32);
+pub struct DefId(u64);
 
 impl DefId {
     /// Wraps a raw identifier.
     #[must_use]
-    pub const fn new(id: u32) -> Self {
+    pub const fn new(id: u64) -> Self {
         Self(id)
     }
 
-    /// Packs one block's `(file << 8) | block` pair: the identity the
-    /// `type_of` and `linearity_check` keys carry. The block field is 8
-    /// bits and the file field 24, so a pair past either bound is rejected
-    /// here rather than packed into the next file's block 0.
+    /// Packs one block's `(file << 32) | block` pair: the identity the
+    /// `type_of` and `linearity_check` keys carry. The block and file fields
+    /// are 32 bits each, so a pair past either bound is rejected here rather
+    /// than packed into the next file's block 0.
+    ///
+    /// [`BlockId`]'s own counters are both 32-bit, so the refusal is
+    /// unreachable from a parsed source: it states the representation's
+    /// bound instead of narrowing silently.
     ///
     /// # Errors
     ///
-    /// [`QueryError::DefIdOverflow`] when `block.index` exceeds `0xff` or
-    /// the file id exceeds `0xff_ffff`.
+    /// [`QueryError::DefIdOverflow`] when `block.index` or the file id needs
+    /// bits above the 32nd.
+    // `u64::from` is not const-callable on the pinned toolchain.
+    #[allow(clippy::cast_lossless)]
     pub const fn from_block(block: BlockId) -> Result<Self, QueryError> {
-        if block.index > 0xff || block.file.as_u32() > 0xff_ffff {
+        let file = block.file.as_u32() as u64;
+        let index = block.index as u64;
+        if file >> 32 != 0 || index >> 32 != 0 {
             return Err(QueryError::DefIdOverflow(block));
         }
-        Ok(Self((block.file.as_u32() << 8) | block.index))
+        Ok(Self((file << 32) | index))
     }
 
     /// Returns the raw identifier.
     #[must_use]
-    pub const fn as_u32(self) -> u32 {
+    pub const fn as_u64(self) -> u64 {
         self.0
     }
 }
@@ -152,7 +160,7 @@ pub enum QueryKey {
     /// [`QueryKey::CheckedPackage`] value into the definition's block — the
     /// declaration and body diagnostics whose primary labels address it,
     /// plus the solved type of each binding it holds. `DefId` packs
-    /// `(file << 8) | block` like [`QueryKey::LinearityCheck`].
+    /// `(file << 32) | block` like [`QueryKey::LinearityCheck`].
     TypeOf(DefId),
     /// Effect row of one definition: the definition's row out of the
     /// package's [`QueryKey::PackageEffects`] value. The key is the
