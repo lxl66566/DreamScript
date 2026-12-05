@@ -102,6 +102,9 @@ pub use std_blob::{StdBlobError, std_asts};
 #[cfg(feature = "ast-serde")]
 pub use std_dsi::{std_dsi, std_dsi_bytes, std_effect_names, std_linearity};
 
+mod artifact_identity;
+pub use artifact_identity::artifact_identity;
+
 mod std_identity;
 pub use std_identity::{STD_MEMBER_IDENTITY, STD_PACKAGE_VERSION};
 
@@ -124,6 +127,11 @@ static WORLD_CAPS: LazyLock<WorldCaps> = LazyLock::new(|| {
         .with("net_send_raw", "net")
         .with("net_recv_raw", "net")
         .with("net_close", "net")
+        .with("net_listen", "net")
+        .with("net_accept", "net")
+        .with("net_listener_close", "net")
+        .with("net_local_addr", "net")
+        .with("net_accept_tls", "net")
         .with("http_get", "net")
         .with("open_file", "fsys")
         .with("open_write", "fsys")
@@ -143,6 +151,14 @@ static WORLD_CAPS: LazyLock<WorldCaps> = LazyLock::new(|| {
         .with("args", "proc")
         .with("env", "proc")
         .with("proc_run", "proc")
+        .with("proc_spawn", "proc")
+        .with("proc_write", "proc")
+        .with("proc_read", "proc")
+        .with("proc_wait", "proc")
+        .with("proc_close", "proc")
+        .with("proc_close_in", "proc")
+        .with("proc_read_err", "proc")
+        .with("proc_try_wait", "proc")
         .with("exit", "proc")
 });
 
@@ -160,13 +176,13 @@ static WORLD_CAPS: LazyLock<WorldCaps> = LazyLock::new(|| {
 /// * `net`: the TCP surface, its linear handle face (`net_connect` answering `net_handle`, the
 ///   ds-source `send`/`recv`/`close_conn` handlers over it), the server half (`net_listen`
 ///   answering the `net_listener` handle with the ds-source `accept`/`close_listener` handlers over
-///   it), and `http_get`.
+///   it, its `net_local_addr` report, and the `net_accept_tls` upgrade), and `http_get`.
 /// * `time`: the clock pair (`time` the wall clock, `mono` the monotonic read), the parking
 ///   `sleep`, the timer race (`timeout`, its racer parked on the deadline wheel), and the datetime
 ///   face's local offset read (`utc_offset`).
 /// * `proc`: the CLI process surface — string argv, the environment read, process spawn (the piped
-///   capture half answering the linear `proc_handle` over the idempotent `proc_close` seam), and
-///   the deliberate-status `exit(code)` row.
+///   capture half answering the linear `proc_handle` over the idempotent `proc_close` seam, its
+///   write, read, wait, and try-wait rows), and the deliberate-status `exit(code)` row.
 ///
 /// The table is built on first read and shared: a consumer that must own
 /// one clones it.
@@ -520,15 +536,17 @@ pub fn std_member_texts() -> Vec<(String, String)> {
         .collect()
 }
 
-/// The checked-in ambient dsmod artifact: a 16-byte build-identity
-/// header followed by the module bytes the `gen-ambient-dsmod` example
+/// The checked-in ambient dsmod artifact: a 16-byte
+/// artifact-identity header, the std-owned fold [`artifact_identity`]
+/// answers, followed by the module bytes the `gen-ambient-dsmod` example
 /// writes (the ambient member lowered alone, the `lower_ambient`
 /// discipline). Raw bytes only — no feature, no dependency — the
 /// serving seam (the CLI run path) validates and decodes them.
 pub static AMBIENT_DSMOD: &[u8] = include_bytes!("ambient.dsmod");
 
-/// The checked-in `@std` bundle dsmod artifact: a 16-byte build-identity
-/// header followed by the module bytes the `gen-std-dsmod` example
+/// The checked-in `@std` bundle dsmod artifact: a 16-byte
+/// artifact-identity header, the std-owned fold [`artifact_identity`]
+/// answers, followed by the module bytes the `gen-std-dsmod` example
 /// writes (the bundle's six members lowered as one `@std` module under
 /// the member identity, the reserved package's own compile shape). Raw
 /// bytes only — no feature, no dependency — the serving seam (the CLI
@@ -900,6 +918,60 @@ mod tests {
         assert_eq!(platform_diags("time"), Vec::new());
     }
 
+    /// The net server half and the proc capture face are capability ops like the rest: a
+    /// console-only platform refuses their call sites at the subset check instead of licensing
+    /// them as unattributed world touches. The fixture spells the signatures by hand (a platform
+    /// declaration beside the ambient's own is the duplicate refusal) and reads the ambient's
+    /// tables.
+    #[test]
+    fn the_net_server_and_proc_capture_faces_need_their_capabilities() {
+        let caps = world_caps();
+        for name in [
+            "net_listen",
+            "net_accept",
+            "net_listener_close",
+            "net_local_addr",
+            "net_accept_tls",
+        ] {
+            assert_eq!(
+                caps.bit(name),
+                ds_check::capability_bit("net").expect("`net` is a capability"),
+                "`{name}` is a net op"
+            );
+        }
+        for name in [
+            "proc_spawn",
+            "proc_write",
+            "proc_read",
+            "proc_wait",
+            "proc_close",
+            "proc_close_in",
+            "proc_read_err",
+            "proc_try_wait",
+        ] {
+            assert_eq!(
+                caps.bit(name),
+                ds_check::capability_bit("proc").expect("`proc` is a capability"),
+                "`{name}` is a proc op"
+            );
+        }
+
+        let refused = net_proc_diags("console");
+        assert!(
+            !refused.is_empty(),
+            "the console platform refuses the faces"
+        );
+        for diag in &refused {
+            assert_eq!(diag.code, ds_diag::ErrorCode::PlatformNotProvided);
+            assert!(
+                diag.message.contains("needs the net") || diag.message.contains("needs the proc"),
+                "the refusal names the face's capability: {}",
+                diag.message
+            );
+        }
+        assert_eq!(net_proc_diags("net, proc"), Vec::new());
+    }
+
     /// The platform subset check over a narrowed platform and one `timeout` call, read against
     /// the ambient's tables. The fixture declares the signature by hand: a platform declaration
     /// beside the ambient's own is the duplicate refusal.
@@ -917,6 +989,42 @@ mod tests {
         );
         let mut files = ds_diag::Files::new();
         let file = files.add_source("race.ds", &source);
+        let ast = ds_parse::parse(&files, file).expect("the fixture parses");
+        let effects = ds_check::effects_of(&[&ast], declared_rows(), world_caps());
+        ds_check::check_platform(&[&ast], &effects)
+    }
+
+    /// The net server half and the proc capture face, read against the ambient's tables under
+    /// one provides list.
+    fn net_proc_diags(provides: &str) -> Vec<ds_diag::Diagnostic> {
+        let source = format!(
+            concat!(
+                "pub tag int\n",
+                "pub tag string\n",
+                "pub enum io_err {{ io_other {{ msg: string }} }}\n",
+                "pub enum net_err {{ net_other {{ msg: string }} }}\n",
+                "pub extern fn net_listen (host: string, port: int) -> int | net_err\n",
+                "pub extern fn net_accept (lid: int) -> int | net_err\n",
+                "pub extern fn net_local_addr (lid: int) -> string\n",
+                "pub extern fn net_accept_tls (lid: int) -> int | net_err\n",
+                "pub extern fn proc_spawn (cmd: string) -> int | io_err\n",
+                "pub extern fn proc_wait (pid: int) -> int | io_err\n",
+                "pub extern fn proc_close (pid: int) -> ()\n",
+                "platform \"host\" provides <{}>\n",
+                "fn serve () -> () {{\n",
+                "  net_listen(\"127.0.0.1\", 0)\n",
+                "  net_accept(0)\n",
+                "  net_local_addr(0)\n",
+                "  net_accept_tls(0)\n",
+                "  proc_spawn(\"true\")\n",
+                "  proc_wait(0)\n",
+                "  proc_close(0)\n",
+                "}}\n",
+            ),
+            provides
+        );
+        let mut files = ds_diag::Files::new();
+        let file = files.add_source("serve.ds", &source);
         let ast = ds_parse::parse(&files, file).expect("the fixture parses");
         let effects = ds_check::effects_of(&[&ast], declared_rows(), world_caps());
         ds_check::check_platform(&[&ast], &effects)
@@ -1345,9 +1453,9 @@ mod tests {
         }
         for name in ["par_map", "par_reduce"] {
             assert!(
-                pkg_package.lookup_value(name).is_none(),
-                "`{name}` stays retired from the @std bodied file (the pooled pair waits on the \
-                 fork-join admission round)"
+                pkg_package.lookup_value(name).is_some(),
+                "`{name}` lives in the @std bodied file over the private fork seams (the pooled \
+                 pair returned with the admission round)"
             );
         }
         for name in ["rand", "rand_next", "rand_seed"] {
@@ -1690,8 +1798,8 @@ mod tests {
         }
         for name in ["par_map", "par_reduce"] {
             assert!(
-                package.lookup_value(name).is_none(),
-                "the merged reading keeps the pooled `{name}` off the surface"
+                package.lookup_value(name).is_some(),
+                "the merged reading keeps the pooled `{name}` on the surface (namespace-identical)"
             );
         }
         for name in ["rand", "rand_next", "rand_seed"] {

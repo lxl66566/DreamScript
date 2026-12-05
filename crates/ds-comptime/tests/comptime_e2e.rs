@@ -574,6 +574,43 @@ fn a_parenthesized_literal_argument_stages() {
     assert_eq!(out, "hello, ds\n");
 }
 
+/// A raw string literal is the same argument text the escaped spelling
+/// carries: the staging reads its bytes, not its syntax.
+#[test]
+fn a_raw_string_literal_argument_stages() {
+    let out = output_of(&source(concat!(
+        "fn greet(comptime name: string) -> string {\n",
+        "  \"hello, \" + name\n",
+        "}\n",
+        "fn main() -> () {\n",
+        "  println(greet(r\"ds\"))\n",
+        "}\n",
+    )));
+    assert_eq!(out, "hello, ds\n");
+}
+
+/// A leading minus folds into a numeric argument the way the checker's
+/// own literal read folds it, the `i64::MIN` magnitude included.
+#[test]
+fn a_negative_numeric_literal_argument_stages() {
+    let out = output_of(&source(concat!(
+        "tag float\n",
+        "fn twice(comptime n: int) -> int {\n",
+        "  n * 2\n",
+        "}\n",
+        "fn echo(comptime n: int) -> int {\n",
+        "  n\n",
+        "}\n",
+        "fn neg(comptime n: float) -> float {\n",
+        "  n\n",
+        "}\n",
+        "fn main() -> () {\n",
+        "  println(\"${twice(-5)} ${echo(-9223372036854775808)} ${neg(-1.5)}\")\n",
+        "}\n",
+    )));
+    assert_eq!(out, "-10 -9223372036854775808 -1.5\n");
+}
+
 #[test]
 fn a_parenthesized_type_name_argument_stages() {
     let out = output_of(&source(concat!(
@@ -1442,6 +1479,26 @@ fn an_exported_computed_const_answers_its_fact() {
     );
 }
 
+/// An exported computed const whose initializer answers an empty list
+/// refuses naming the empty list, never a tuple or a nested answer: the
+/// link fact's list carries its element's word, so an elementless
+/// answer has none to cross with.
+#[test]
+fn an_empty_list_const_answer_names_the_empty_list() {
+    let rendered = const_refused(
+        "const_empty_list",
+        &source("pub const xs: list[int] = list[int]()"),
+    );
+    assert!(
+        rendered.contains("DS2043") && rendered.contains("empty list"),
+        "the refusal names the empty list: {rendered}"
+    );
+    assert!(
+        !rendered.contains("tuple"),
+        "the refusal never misnames the answer as a tuple: {rendered}"
+    );
+}
+
 /// A comptime call inside a deinit block is a runtime position like any
 /// other: its answer embeds there, so the block's body reads the literal a
 /// user would have written instead of refusing the lowering.
@@ -1464,4 +1521,93 @@ fn a_comptime_call_inside_a_deinit_block_embeds_its_answer() {
         "}\n",
     )));
     assert_eq!(out, "dying 1 4\n");
+}
+
+/// The evaluation's facts for the named consts, in the order asked: a
+/// name the source does not export answers `None`.
+fn const_facts(name: &str, source: &str, consts: &[&str]) -> Vec<Option<ds_check::ConstFact>> {
+    let (asts, analyzed, hash) = checked(name, source);
+    let values =
+        ds_comptime::evaluate_consts(name, hash, &asts, &analyzed, &rows_of(&asts, &analyzed), 0)
+            .map_err(|diags| rendered(&diags))
+            .expect("the exported consts evaluate");
+    consts
+        .iter()
+        .map(|name| {
+            let def = analyzed.package.lookup_value(name)?;
+            values.get(&def).cloned()
+        })
+        .collect()
+}
+
+/// A const whose initializer reads a neighbouring plain-literal const
+/// answers: the slice substitutes the literal's own fact, so the read is
+/// the value a user would have written, never a runtime read.
+#[test]
+fn an_exported_const_reads_a_neighbouring_const() {
+    let facts = const_facts(
+        "const_reads_neighbour",
+        &source(concat!("pub const b = 1\n", "pub const a = b + 1\n",)),
+        &["a"],
+    );
+    assert_eq!(
+        facts[0],
+        Some(ds_check::ConstFact::Int(2)),
+        "the read of `b` is its literal fact"
+    );
+}
+
+/// A three-deep read chain answers in dependency order: the middle site's
+/// solved fact is staged before the outermost initializer lowers, so a
+/// read of a computed const substitutes that const's value too.
+#[test]
+fn a_three_deep_const_read_chain_answers() {
+    let facts = const_facts(
+        "const_reads_chain",
+        &source(concat!(
+            "pub const c = 2\n",
+            "pub const b = c * 3\n",
+            "pub const a = b + 1\n",
+        )),
+        &["b", "a"],
+    );
+    assert_eq!(facts[0], Some(ds_check::ConstFact::Int(6)));
+    assert_eq!(facts[1], Some(ds_check::ConstFact::Int(7)));
+}
+
+/// A source whose consts read one another never reaches the evaluation:
+/// the checker's own value cycle refusal names the binding, so the
+/// evaluator's ring refusal stays the order's own invariant.
+#[test]
+fn a_const_read_ring_refuses_at_the_check() {
+    let mut files = Files::new();
+    let id = files.add_source(
+        "const_ring.ds",
+        &source(concat!("pub const a = b + 1\n", "pub const b = a + 1\n",)),
+    );
+    let asts = vec![parse(&files, id).expect("the source parses")];
+    let analyzed = analyze(&files, &asts);
+    let rendered = rendered(&analyzed.checked.diags);
+    assert!(
+        rendered.contains("DS2002") && rendered.contains("value cycle"),
+        "the checker names the ring: {rendered}"
+    );
+}
+
+/// A read of a top-level value the evaluation never answers keeps the
+/// slice's refusal: a computed local const outside the exported site list
+/// has no fact to substitute.
+#[test]
+fn a_const_read_of_an_unevaluated_top_level_value_refuses() {
+    let rendered = const_refused(
+        "const_read_tucked",
+        &source(concat!(
+            "const tucked = 6 * 7\n",
+            "pub const a = tucked + 1\n",
+        )),
+    );
+    assert!(
+        rendered.contains("DS2043") && rendered.contains("a top-level value"),
+        "the refusal keeps the top-level value line: {rendered}"
+    );
 }

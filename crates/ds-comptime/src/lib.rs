@@ -39,7 +39,10 @@
 //! embedded answer becomes the const's link fact — the consumer reads the
 //! const as its value exactly like a plain one, and a reach the fence
 //! refuses, a trap, or a runaway refuses the producer's artifact build
-//! naming the const.
+//! naming the const. An initializer that reads another exported const
+//! evaluates one dependency level at a time: the read substitutes the
+//! fact the earlier level solved, so it never becomes a call through the
+//! other site's body and never a runtime read.
 //!
 //! Reflection is static over tags-as-data: the evaluator projects the
 //! checker's declaration tables into the VM's reflection store (one field
@@ -153,6 +156,7 @@ where
         analyzed,
         admission.admitted(),
         &[],
+        &ds_check::IdTable::default(),
         admission.slice_members(),
     )
     .map_err(|error| {
@@ -333,19 +337,24 @@ where
 /// keep the plain fact's own vocabulary (the scalar words and a
 /// homogeneous list over one scalar word); everything else — a tuple, a
 /// nested answer — refuses here, honestly, the same vocabulary line the
-/// literal fact holds. `ambient_files` is the compile's ambient band:
-/// the ambient's own definitions never export. The fenced run charges
-/// [`COMPTIME_HEAP_WORDS`], the same object-heap word cap the comptime
-/// path's production entry charges.
+/// literal fact holds. The sites evaluate in dependency order — one slice
+/// lowering per level of the graph their initializers' local const reads
+/// induce — so a read substitutes the fact an earlier level solved; a
+/// read ring refuses [`ErrorCode::LinkedConstCycle`] naming it.
+/// `ambient_files` is the compile's ambient band: the ambient's own
+/// definitions never export. The fenced run charges [`COMPTIME_HEAP_WORDS`],
+/// the same object-heap word cap the comptime path's production entry
+/// charges.
 ///
 /// # Errors
 ///
 /// One diagnostic per honest refusal, each naming the const: a reach
 /// the fence refuses (an impure row, a generic or member or unmanageable
 /// callee, a deinit-carrying construction), a slice the initializer does
-/// not lower into, a trap or runaway the fenced run raised, or an answer
-/// outside the vocabulary. The refusals land at the producer's artifact
-/// build, never a silent drop or a consumer-side mystery.
+/// not lower into, a trap or runaway the fenced run raised, an answer
+/// outside the vocabulary, or a read ring. The refusals land at the
+/// producer's artifact build, never a silent drop or a consumer-side
+/// mystery.
 pub fn evaluate_consts<T>(
     module_name: &str,
     source_hash: Hash128,
@@ -392,87 +401,212 @@ where
     if let Some(diagnostic) = admission.check(&comptime_functions(asts, analyzed)) {
         return Err(vec![diagnostic]);
     }
-    let consts: Vec<DefId> = sites.iter().map(|site| site.def).collect();
+    let levels = match const_dependency_levels(&sites) {
+        Ok(levels) => levels,
+        Err(cycle) => return Err(vec![cycle]),
+    };
     let members = admission.slice_members().to_vec();
-    let slice = ds_lower::lower_comptime_slice(
-        module_name,
-        source_hash,
-        asts,
-        analyzed,
-        admission.admitted(),
-        &consts,
-        &members,
-    )
-    .map_err(|error| vec![slice_refusal(&error, &sites)])?;
-    // the fenced VM the comptime path drives: the platform name serves
-    // nothing (a world call in a slice refuses at its own install) and
-    // the comptime reflection natives ride their reserved module
-    let mut registry = ModuleRegistry::new();
-    registry.install_platform(Platform::new(ds_lower::platform_name(asts), &[]));
-    registry.install_native(COMPTIME_MODULE, ds_vm::comptime::comptime_module());
-    let mut vm = Vm::new(registry);
-    vm.install_native_module(
-        ds_vm::native::BUILTIN_MODULE,
-        ds_vm::comptime::fenced_builtin_module(),
-    );
+    // the facts the slice substitutes: a local plain literal's own fact
+    // stands from its initializer, and every level adds the sites it
+    // answers
+    let mut facts = local_const_facts(analyzed);
+    let mut diags = Vec::new();
     let mut reflection = Reflection::new(analyzed);
     let guard = ds_vm::comptime::set_reflection(reflection.table_mut());
-    let install = vm.install_dsmod(slice.into_module());
-    if let Err(error) = install {
-        drop(guard);
-        return Err(vec![fence_load_refusal(&error, &FenceVoice::Const(&sites))]);
-    }
-    let mut values = HashMap::default();
-    let mut diags = Vec::new();
-    for site in &sites {
-        let ty = analyzed.checked.def_types.get(&site.def).copied();
-        match vm.run_with_budget(module_name, &site.name, &[], COMPTIME_FUEL, heap_words) {
-            Ok(answer) if answer.as_slice().is_empty() => diags.push(site_refusal(
-                site,
-                "the initializer answers no word: a unit-typed const carries no value fact, so \
-                 nothing embeds here",
-            )),
-            Ok(answer) => match embed(answer.as_slice(), ty, analyzed, &vm) {
-                Ok(constant) => match const_fact(&constant) {
-                    Some(fact) => {
-                        values.insert(site.def, fact);
-                    },
-                    None => diags.push(site_refusal(
-                        site,
-                        "the initializer's answer is outside the const fact's vocabulary: the \
-                         crossing values are int, float, bool, string, and a list over one scalar \
-                         word of those; a tuple or nested answer refuses here",
-                    )),
-                },
-                Err(message) => diags.push(site_refusal(site, &message)),
-            },
-            Err(ds_vm::Trap::OutOfFuel) => diags.push(site_refusal(
-                site,
-                &format!(
-                    "the initializer's evaluation ran past its {COMPTIME_FUEL}-step budget: a \
-                     pure initializer's non-terminating loop or recursion never answers on its own"
-                ),
-            )),
-            Err(ds_vm::Trap::OutOfHeap { words, cap }) => diags.push(site_refusal(
-                site,
-                &format!(
-                    "the initializer's evaluation materialized {words} payload words, past its \
-                     {cap}-word object-heap budget: a pure initializer's loop that grows a \
-                     payload every iteration allocates without bound"
-                ),
-            )),
-            Err(trap) => diags.push(site_refusal(
-                site,
-                &format!(
-                    "the initializer {} — the value a dependent would read does not exist, so the \
-                     artifact build refuses",
-                    trap_text(&trap)
-                ),
-            )),
+    // one slice lowering per dependency level: every fact a level's
+    // initializers read is already solved when that level lowers, so no
+    // body ever reads an unanswered site
+    for level in &levels {
+        let consts: Vec<DefId> = level.iter().map(|&index| sites[index].def).collect();
+        let slice = ds_lower::lower_comptime_slice(
+            module_name,
+            source_hash,
+            asts,
+            analyzed,
+            admission.admitted(),
+            &consts,
+            &facts,
+            &members,
+        )
+        .map_err(|error| vec![slice_refusal(&error, &sites)])?;
+        // the fenced VM the comptime path drives: the platform name serves
+        // nothing (a world call in a slice refuses at its own install) and
+        // the comptime reflection natives ride their reserved module
+        let mut registry = ModuleRegistry::new();
+        registry.install_platform(Platform::new(ds_lower::platform_name(asts), &[]));
+        registry.install_native(COMPTIME_MODULE, ds_vm::comptime::comptime_module());
+        let mut vm = Vm::new(registry);
+        vm.install_native_module(
+            ds_vm::native::BUILTIN_MODULE,
+            ds_vm::comptime::fenced_builtin_module(),
+        );
+        if let Err(error) = vm.install_dsmod(slice.into_module()) {
+            return Err(vec![fence_load_refusal(&error, &FenceVoice::Const(&sites))]);
+        }
+        for &index in level {
+            run_const_site(
+                &sites[index],
+                &mut vm,
+                module_name,
+                analyzed,
+                heap_words,
+                &mut facts,
+                &mut diags,
+            );
+        }
+        if !diags.is_empty() {
+            break;
         }
     }
     drop(guard);
-    if diags.is_empty() { Ok(values) } else { Err(diags) }
+    if !diags.is_empty() {
+        return Err(diags);
+    }
+    Ok(sites
+        .iter()
+        .filter_map(|site| facts.get(&site.def).map(|fact| (site.def, fact.clone())))
+        .collect())
+}
+
+/// One site's fenced run inside its dependency level: the answer embeds
+/// as the const's value fact on success — the fact every later level's
+/// reads substitute — or the refusal names the const.
+fn run_const_site(
+    site: &ConstSite,
+    vm: &mut Vm,
+    module_name: &str,
+    analyzed: &Analyzed,
+    heap_words: u64,
+    facts: &mut ds_check::IdTable<DefId, ds_check::ConstFact>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    let ty = analyzed.checked.def_types.get(&site.def).copied();
+    match vm.run_with_budget(module_name, &site.name, &[], COMPTIME_FUEL, heap_words) {
+        Ok(answer) if answer.as_slice().is_empty() => diags.push(site_refusal(
+            site,
+            "the initializer answers no word: a unit-typed const carries no value fact, so \
+             nothing embeds here",
+        )),
+        Ok(answer) => match embed(answer.as_slice(), ty, analyzed, vm) {
+            Ok(constant) => match const_fact(&constant) {
+                Some(fact) => {
+                    facts.insert(site.def, fact);
+                },
+                None => diags.push(site_refusal(site, &const_fact_refusal(&constant))),
+            },
+            Err(message) => diags.push(site_refusal(site, &message)),
+        },
+        Err(ds_vm::Trap::OutOfFuel) => diags.push(site_refusal(
+            site,
+            &format!(
+                "the initializer's evaluation ran past its {COMPTIME_FUEL}-step budget: a pure \
+                 initializer's non-terminating loop or recursion never answers on its own"
+            ),
+        )),
+        Err(ds_vm::Trap::OutOfHeap { words, cap }) => diags.push(site_refusal(
+            site,
+            &format!(
+                "the initializer's evaluation materialized {words} payload words, past its \
+                 {cap}-word object-heap budget: a pure initializer's loop that grows a payload \
+                 every iteration allocates without bound"
+            ),
+        )),
+        Err(trap) => diags.push(site_refusal(
+            site,
+            &format!(
+                "the initializer {} — the value a dependent would read does not exist, so the \
+                 artifact build refuses",
+                trap_text(&trap)
+            ),
+        )),
+    }
+}
+
+/// The sites in dependency order: each level holds the sites whose
+/// initializer reads only already-solved sites, so lowering one level at
+/// a time stages every fact before the site that reads it. A read cycle
+/// answers its own diagnostic naming the ring.
+fn const_dependency_levels(sites: &[ConstSite]) -> Result<Vec<Vec<usize>>, Diagnostic> {
+    let position: HashMap<DefId, usize> = sites
+        .iter()
+        .enumerate()
+        .map(|(index, site)| (site.def, index))
+        .collect();
+    let mut readers: Vec<Vec<usize>> = vec![Vec::new(); sites.len()];
+    let mut pending: Vec<usize> = Vec::with_capacity(sites.len());
+    for (index, site) in sites.iter().enumerate() {
+        let reads = site.reads.iter().filter(|def| position.contains_key(def));
+        let mut count = 0;
+        for def in reads {
+            readers[position[def]].push(index);
+            count += 1;
+        }
+        pending.push(count);
+    }
+    let mut ready: Vec<usize> = (0..sites.len())
+        .filter(|&index| pending[index] == 0)
+        .collect();
+    let mut levels = Vec::new();
+    let mut solved = 0;
+    while !ready.is_empty() {
+        let level = std::mem::take(&mut ready);
+        for &index in &level {
+            solved += 1;
+            for &reader in &readers[index] {
+                pending[reader] -= 1;
+                if pending[reader] == 0 {
+                    ready.push(reader);
+                }
+            }
+        }
+        levels.push(level);
+    }
+    if solved < sites.len() {
+        return Err(const_cycle_refusal(sites, &position, &pending));
+    }
+    Ok(levels)
+}
+
+/// The refusal of a read cycle: every const still pending reads another
+/// still pending, so following the read chain from any of them repeats.
+fn const_cycle_refusal(
+    sites: &[ConstSite],
+    position: &HashMap<DefId, usize>,
+    pending: &[usize],
+) -> Diagnostic {
+    let start = pending
+        .iter()
+        .position(|count| *count > 0)
+        .expect("a pending site starts the ring");
+    let mut path: Vec<usize> = Vec::new();
+    let mut at = start;
+    let ring: &[usize] = loop {
+        if let Some(first) = path.iter().position(|&index| index == at) {
+            break &path[first..];
+        }
+        path.push(at);
+        at = sites[at]
+            .reads
+            .iter()
+            .filter_map(|def| position.get(def).copied())
+            .find(|&index| pending[index] > 0)
+            .expect("a pending site reads another pending site");
+    };
+    let names: Vec<&str> = ring
+        .iter()
+        .map(|&index| sites[index].name.as_str())
+        .collect();
+    Diagnostic::error(
+        ErrorCode::LinkedConstCycle,
+        format!(
+            "the exported consts read one another in a cycle ({} -> {}): no dependency order \
+             exists, so no value fact embodies them",
+            names.join(" -> "),
+            names[0]
+        ),
+    )
+    .with_primary(sites[ring[0]].span, "the const's initializer")
+    .with_secondary(sites[ring[0]].decl_span, "the exported const")
 }
 
 /// One dep-side evaluation site: a `pub` data const of a member file
@@ -485,6 +619,9 @@ struct ConstSite {
     decl_span: Span,
     /// The initializer's span, the refusals' primary.
     span: Span,
+    /// The local consts the initializer reads, in first-read order: the
+    /// dependency edges the evaluation's order and cycle check walk.
+    reads: Vec<DefId>,
 }
 
 /// Every dep-side evaluation site, in declaration order: the exported
@@ -499,7 +636,8 @@ where
     T: std::borrow::Borrow<Ast>,
 {
     let mut sites = Vec::new();
-    for ast in asts.iter().skip(ambient_files) {
+    for (index, ast) in asts.iter().enumerate().skip(ambient_files) {
+        let res = &analyzed.resolutions[index];
         for item in items_of(std::borrow::Borrow::borrow(ast)) {
             let ItemKind::Local(local) = &item.kind else {
                 continue;
@@ -536,6 +674,7 @@ where
                 name: name.name.clone(),
                 decl_span: name.span,
                 span: local.init.span(),
+                reads: const_reads(&local.init, res, analyzed),
             });
         }
     }
@@ -549,6 +688,42 @@ fn fn_typed(ty: Ty, analyzed: &Analyzed) -> bool {
         .universe
         .atom_decl(*only)
         .is_ok_and(|decl| matches!(decl.kind, ds_check::AtomKind::FnSig(..))))
+}
+
+/// The local data consts whose initializer is a plain literal: the fact
+/// the slice substitutes for a read. A computed local const outside the
+/// site list (a private one) answers no fact, so a read of it keeps the
+/// lowering's top-level refusal.
+fn local_const_facts(analyzed: &Analyzed) -> ds_check::IdTable<DefId, ds_check::ConstFact> {
+    let mut facts = ds_check::IdTable::default();
+    for (&def, local) in &analyzed.decls.consts {
+        if local.mutable {
+            continue;
+        }
+        if let Some(fact) = ds_check::ConstFact::of_expr(&local.init) {
+            facts.insert(def, fact);
+        }
+    }
+    facts
+}
+
+/// The local consts one initializer reads, in first-read order: the
+/// resolution's own def at each single-segment path use — the same
+/// resolution the slice's value walk reads, never a name lookup.
+fn const_reads(init: &Expr, res: &ds_check::Resolutions, analyzed: &Analyzed) -> Vec<DefId> {
+    let mut reads = Vec::new();
+    walk_expr(init, &mut |expr, _| {
+        let Expr::Path { path, .. } = expr else {
+            return;
+        };
+        let Some(Res::Def(def)) = path_target(path, res) else {
+            return;
+        };
+        if analyzed.decls.consts.contains_key(def) && !reads.contains(def) {
+            reads.push(*def);
+        }
+    });
+    reads
 }
 
 /// One embedded answer as the const link fact's own vocabulary: the
@@ -585,6 +760,26 @@ fn const_fact(constant: &ComptimeConst) -> Option<ds_check::ConstFact> {
         },
         other => scalar(other),
     }
+}
+
+/// One embedded answer outside the const link fact's vocabulary, named
+/// by its own shape: the fact's list carries its element's word, so an
+/// empty list names none, and a tuple spells no scalar or list fact.
+fn const_fact_refusal(constant: &ComptimeConst) -> String {
+    let answer = match constant {
+        ComptimeConst::List(items) if items.is_empty() => "an empty list carries no element word",
+        ComptimeConst::List(_) => "a mixed list spells no single element word",
+        ComptimeConst::Tuple(_) => "a tuple answer spells no scalar or list fact",
+        ComptimeConst::Int(_)
+        | ComptimeConst::Float(_)
+        | ComptimeConst::Bool(_)
+        | ComptimeConst::Str(_) => "the scalar answer spells no fact",
+    };
+    format!(
+        "the initializer's answer is outside the const fact's vocabulary: the crossing values are \
+         int, float, bool, string, and a list over one scalar word of those; {answer}, so nothing \
+         embeds here"
+    )
 }
 
 /// One evaluation site's refusal: the initializer primary, the binding
@@ -660,7 +855,8 @@ fn build_error_func(build: &ModuleBuildError) -> Option<&str> {
         | ModuleBuildError::FuncfMismatch { func, .. }
         | ModuleBuildError::PoolIndex { func, .. }
         | ModuleBuildError::PoolKind { func, .. }
-        | ModuleBuildError::RetSpanLayout { func, .. } => Some(func),
+        | ModuleBuildError::RetSpanLayout { func, .. }
+        | ModuleBuildError::ArenaRestoreWithoutMark { func, .. } => Some(func),
         ModuleBuildError::ChainIndex { .. } => None,
     }
 }
@@ -1251,30 +1447,19 @@ fn scalar_annotation(annotation: Option<&ds_parse::Type>) -> Option<ScalarKind> 
 /// One plain scalar literal staged as its word, a string interning into
 /// the VM's root heap (the host-facing staging discipline). Parentheses
 /// read through: a plain literal in parens stages as the same literal.
+/// A string literal is its own text whether raw or escaped, and a
+/// leading minus over a directly-spelled numeric literal folds into its
+/// word.
 fn stage_literal(vm: &mut Vm, kind: ScalarKind, arg: &Expr) -> Result<Value, String> {
     const SHAPE: &str = "a scalar comptime parameter takes a plain literal of its annotation; \
                          anything else (a name, an interpolated or suffixed literal) refuses here";
-    let arg = unparen(arg);
-    match (kind, arg) {
-        (
-            ScalarKind::Int,
-            Expr::Literal {
-                lit: ds_parse::Literal::Int { suffix, text },
-                ..
-            },
-        ) if suffix.is_empty() => parse_int_word(text)
+    match (kind, unparen(arg)) {
+        (ScalarKind::Int, arg) => staged_int(arg)
             .map(Value::I64)
             .ok_or_else(|| SHAPE.to_owned()),
-        (
-            ScalarKind::Float,
-            Expr::Literal {
-                lit: ds_parse::Literal::Float { suffix, text },
-                ..
-            },
-        ) if suffix.is_empty() => text
-            .parse::<f64>()
+        (ScalarKind::Float, arg) => staged_float(arg)
             .map(Value::F64)
-            .map_err(|_| SHAPE.to_owned()),
+            .ok_or_else(|| SHAPE.to_owned()),
         (
             ScalarKind::Bool,
             Expr::Literal {
@@ -1292,22 +1477,79 @@ fn stage_literal(vm: &mut Vm, kind: ScalarKind, arg: &Expr) -> Result<Value, Str
             }
             Ok(vm.intern_str(&text))
         },
+        (ScalarKind::Str, Expr::RawStr { text, .. }) => Ok(vm.intern_str(text)),
         _ => Err(SHAPE.to_owned()),
     }
 }
 
+/// One integer argument's word: a directly-spelled literal, or a leading
+/// minus over one with the sign folded into the range read.
+fn staged_int(arg: &Expr) -> Option<i64> {
+    match arg {
+        Expr::Literal {
+            lit: ds_parse::Literal::Int { suffix, text },
+            ..
+        } if suffix.is_empty() => parse_int_word(text, false),
+        Expr::Unary {
+            op: ds_parse::UnaryOp::Neg,
+            expr,
+            ..
+        } => match &**expr {
+            Expr::Literal {
+                lit: ds_parse::Literal::Int { suffix, text },
+                ..
+            } if suffix.is_empty() => parse_int_word(text, true),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// One float argument's word: a directly-spelled literal, or a leading
+/// minus over one.
+fn staged_float(arg: &Expr) -> Option<f64> {
+    match arg {
+        Expr::Literal {
+            lit: ds_parse::Literal::Float { suffix, text },
+            ..
+        } if suffix.is_empty() => text.parse().ok(),
+        Expr::Unary {
+            op: ds_parse::UnaryOp::Neg,
+            expr,
+            ..
+        } => match &**expr {
+            Expr::Literal {
+                lit: ds_parse::Literal::Float { suffix, text },
+                ..
+            } if suffix.is_empty() => text.parse::<f64>().ok().map(|word| -word),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// One integer literal's raw digit text (radix prefix kept, separators
-/// already stripped by the parser) to the integer word it denotes. The
-/// grammar admits the uppercase radix spellings beside the lowercase
-/// ones, so both stage as the same word.
-fn parse_int_word(text: &str) -> Option<i64> {
+/// already stripped by the parser) to the integer word it denotes, with
+/// the written sign folded into the range: a leading minus admits the
+/// `i64::MIN` magnitude the bare spelling refuses. The grammar admits
+/// the uppercase radix spellings beside the lowercase ones, so both
+/// stage as the same word.
+fn parse_int_word(text: &str, negative: bool) -> Option<i64> {
     let (radix, digits) = match text.as_bytes() {
         [b'0', b'x' | b'X', ..] => (16, &text[2..]),
         [b'0', b'b' | b'B', ..] => (2, &text[2..]),
         [b'0', b'o' | b'O', ..] => (8, &text[2..]),
         _ => (10, text),
     };
-    i64::from_str_radix(digits, radix).ok()
+    let magnitude = u64::from_str_radix(digits, radix).ok()?;
+    if negative {
+        // the minimum magnitude alone negates in range
+        if magnitude == 1u64 << 63 {
+            return Some(i64::MIN);
+        }
+        return i64::try_from(magnitude).ok().map(|word| -word);
+    }
+    i64::try_from(magnitude).ok()
 }
 
 /// The embeddable answer vocabulary, one clause for every embed refusal.
@@ -1816,7 +2058,8 @@ mod tests {
     use ds_vm::loader::LoadError;
 
     use crate::{
-        CallSite, ComptimeFn, ConstSite, FenceVoice, admission::row_admits, fence_load_refusal,
+        CallSite, ComptimeFn, ConstSite, FenceVoice, admission::row_admits,
+        const_dependency_levels, fence_load_refusal,
     };
 
     /// The fence's row predicate: a pure row
@@ -1868,6 +2111,43 @@ mod tests {
                 row.name
             );
         }
+    }
+
+    /// The evaluation's read order: one level per read step, so every
+    /// fact a level's initializers read is solved before it lowers, and a
+    /// read ring refuses by its own code naming the ring.
+    #[test]
+    fn the_const_read_order_levels_and_refuses_rings() {
+        let mut files = Files::new();
+        let file = files.add_source("m.ds", "pub const a = 0 pub const b = 0 pub const c = 0");
+        let site = |index: u32, name: &str, reads: Vec<DefId>| ConstSite {
+            def: DefId::from_raw(index),
+            name: name.to_owned(),
+            decl_span: Span::new(file, 1, 2),
+            span: Span::new(file, 3, 4),
+            reads,
+        };
+        let chain = [
+            site(0, "c", Vec::new()),
+            site(1, "b", vec![DefId::from_raw(0)]),
+            site(2, "a", vec![DefId::from_raw(1)]),
+        ];
+        assert_eq!(
+            const_dependency_levels(&chain).expect("an acyclic read chain orders"),
+            vec![vec![0], vec![1], vec![2]],
+            "one level per read step"
+        );
+        let ring = [
+            site(0, "a", vec![DefId::from_raw(1)]),
+            site(1, "b", vec![DefId::from_raw(0)]),
+        ];
+        let refusal = const_dependency_levels(&ring).expect_err("a read ring refuses");
+        assert_eq!(refusal.code.as_str(), "DS2062");
+        assert!(
+            refusal.message.contains("a -> b -> a"),
+            "the refusal names the ring: {}",
+            refusal.message
+        );
     }
 
     /// One install refusal over a package of several owners points at the
@@ -1978,12 +2258,14 @@ mod tests {
                 name: "seed".to_owned(),
                 decl_span: Span::new(file, 50, 54),
                 span: Span::new(file, 57, 58),
+                reads: Vec::new(),
             },
             ConstSite {
                 def: DefId::from_raw(3),
                 name: "step".to_owned(),
                 decl_span: Span::new(file, 60, 64),
                 span: Span::new(file, 67, 68),
+                reads: Vec::new(),
             },
         ];
         let error = LoadError::UnresolvedCallee {

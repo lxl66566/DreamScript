@@ -65,7 +65,8 @@ pub trait Copyable { }
 // The show derive's target: one member answering the
 // construction spelling; `#[derive(show)]` synthesizes the impl.
 /// The text face: one member answering the value's rendered text;
-/// `#[derive(show)]` synthesizes the impl.
+/// `#[derive(show)]` synthesizes the impl, a struct's fields and an
+/// enum's case payloads rendering in declaration order.
 pub trait show {
   /// The value's rendered text.
   fn show(self) -> string
@@ -94,9 +95,12 @@ impl show for char {
   // so the answer spells the UTF-8 text the scalar names
   fn show(self) -> string { "$self" }
 }
-/// Answers the string itself.
+/// Renders the quoted, escaped spelling over the string face's own
+/// seam (`str_show`), so `show` reads back as the construction form and
+/// a derived show never splices raw newlines into its structure; `str`
+/// and the interpolation stay the raw face.
 impl show for string {
-  fn show(self) -> string { "$self" }
+  fn show(self) -> string { str_show(self) }
 }
 // The bytes representation: `show` renders the payload as
 // a byte list — `bytes[1, 2, 255]`, empty printing `bytes[]` — one
@@ -168,15 +172,19 @@ impl ord for bytes {
   fn compare(self, other: Self) -> int { bytes_compare(self, other) }
 }
 
-// The hash derive's target: hash stays consistent with universal
-// structural `==`, one member answering the content
-// hash; `#[derive(hash)]` synthesizes the impl. Every primitive part
-// carries hash itself: int and bool mix their own word, byte through
-// its decimal text (the atom sits outside the int conversion family),
+// The hash derive's target: one member answering the content
+// hash; `#[derive(hash)]` synthesizes the impl. Equality stays
+// bit-structural everywhere (`==` compares raw words, so `-0.0` and
+// `+0.0` differ and NaN payloads compare by their bits), and hash is
+// bucket behavior over it, not a mirror of `==`: equal values hash
+// equal, and unequal values may collide. Every primitive part carries
+// hash itself: int and bool mix their own word, byte through its
+// decimal text (the atom sits outside the int conversion family),
 // string and char through the FNV-1a native over their bytes, and
-// float through the fold native (which normalizes -0.0 to +0.0 and
-// every NaN payload to the one canonical NaN, the bit-structural
-// equality the hash contract requires).
+// float through the fold native, which canonicalizes -0.0 to +0.0 and
+// every NaN payload to the one canonical NaN before folding — a legal
+// collision beside that structural `==` (the words it distinguishes
+// share one bucket), never a broken map.
 /// The hashing face: one member answering the content hash,
 /// consistent with structural equality; `#[derive(hash)]`
 /// synthesizes the impl.
@@ -325,6 +333,18 @@ impl string {
   /// The text with every non-overlapping occurrence swapped for
   /// `with`.
   fn replace (self, needle: string, with: string) -> string
+  /// Whether the text opens with the prefix; the empty prefix always.
+  fn starts_with (self, prefix: string) -> bool
+  /// Whether the text closes with the suffix; the empty suffix always.
+  fn ends_with (self, suffix: string) -> bool
+  /// The stored byte count, O(1) off the object's length word.
+  fn byte_len (self) -> int
+}
+
+/// The char width's member tier: the scalar's encoded width.
+impl char {
+  /// The scalar's UTF-8 width in bytes, 1..4.
+  fn utf8_len (self) -> int
 }
 
 // The format family: the members that render a scalar's text — the
@@ -864,16 +884,19 @@ impl[t] chan[t] {
   fn recv_deadline (self, nanos: int) -> t | io_err::timed_out
 }
 
-// The arena face (the read-side aliasing container): the mutating members
-// take the `mut` window over the arena's own word (the one
-// exclusively-held owner mutates and reads; handles cross calls as
-// plain copyable ints). `insert` answers the packed handle, `remove`
-// the tombstone (the slot's generation bumping at the removal, every
-// handle copy taken before it going stale at once), `at` the element
-// behind a live handle as one counted share, the arena keeping its
-// own — a mutating native on the shared-count answer copies, so
-// building cyclic graphs through `at` answers is dead for reference
-// elements until the read-side aliasing round — and a dangling handle
+// The arena face (the shared object the read-side aliasing rides): the
+// members take plain `self` — the receiver is a shared handle whose
+// single-fiber domain, not a count or a window, makes each named member
+// call exclusive, so `insert`/`remove` write the one slot table in
+// place at every alias count and every copy of the word observes the
+// write (`var b = a; a.insert(x)` is visible at `b.len()`); handles
+// cross calls as plain copyable ints. `insert` answers the packed
+// handle, `remove` the tombstone (the slot's generation bumping at the
+// removal, every handle copy taken before it going stale at once), `at`
+// the element behind a live handle as one counted share, the arena
+// keeping its own — a mutating native on the shared-count answer
+// copies, so a cyclic graph builds through `a.ref(h)` and walks
+// through `deref`, never through `at` answers — and a dangling handle
 // traps deterministically at either member. `ref` mints the checked
 // reference to the element behind a live handle, remembering the slot
 // instead of copying it (the same check `at` runs); see the reference
@@ -881,11 +904,11 @@ impl[t] chan[t] {
 /// The arena's member tier.
 impl[t] arena[t] {
   /// Stores one element, answering its packed handle.
-  fn insert (mut self, x: t) -> int
+  fn insert (self, x: t) -> int
   /// Tombstones the handle's slot, releasing the element.
-  fn remove (mut self, h: int) -> ()
+  fn remove (self, h: int) -> ()
   /// The element behind a live handle; a stale handle traps.
-  fn at (mut self, h: int) -> t
+  fn at (self, h: int) -> t
   /// The checked reference to the element behind a live handle, minted
   /// through the same check `at` runs and copying nothing.
   fn ref (self, h: int) -> ref[t]
@@ -933,6 +956,56 @@ impl[t] box[t] {
 /// Renders `box(<held>)` over the held type's show instance.
 impl[t: show] show for box[t] {
   fn show(self) -> string { "box(${self.get().show()})" }
+}
+
+// The collections' show face: the construction spelling over the parts'
+// own instances, one single-line compact row, every part rendering
+// through its own instance (a string part the quoted, escaped face, a
+// float the dotted form). The list walks its elements in order, the map
+// its rows in entry order with the key's face before the value's, and
+// the tuples their elements in position order; the walk rides the
+// bytes impl's shape (the `join` member over the parts list, never
+// `+`/`+=`, so no show body names a trapping op).
+/// Renders `[e0, e1, ...]`, empty printing `[]`, over the element
+/// type's show instance.
+impl[t: show] show for list[t] {
+  fn show(self) -> string {
+    var parts = list[string]()
+    for x in self {
+      parts.push(x.show())
+    }
+    str_concat("[", str_concat(parts.join(", "), "]"))
+  }
+}
+/// Renders `{k0: v0, k1: v1, ...}` in entry order, empty printing
+/// `{}`, over both the key's and the value's show instances.
+impl[k: show, v: show] show for map[k, v] {
+  fn show(self) -> string {
+    var parts = list[string]()
+    for e in self.entries() {
+      const (key, value) = e
+      parts.push("${key.show()}: ${value.show()}")
+    }
+    str_concat("{", str_concat(parts.join(", "), "}"))
+  }
+}
+/// Renders `(a, b)` over both element types' show instances.
+impl[a: show, b: show] show for (a, b) {
+  fn show(self) -> string {
+    const (x, y) = self
+    "(${x.show()}, ${y.show()})"
+  }
+}
+/// Renders `(a, b, c)` over the three element types' show instances.
+impl[a: show, b: show, c: show] show for (a, b, c) {
+  fn show(self) -> string {
+    const (x, y, z) = self
+    "(${x.show()}, ${y.show()}, ${z.show()})"
+  }
+}
+/// Renders `none`, the reserved absence sentinel's own face.
+impl show for none {
+  fn show(self) -> string { "none" }
 }
 
 // The shared mutable cell's member tier: the read copies the held value
@@ -1006,9 +1079,14 @@ pub struct chan[t]
 
 // The read-side aliasing container: the library
 // shape for cyclic graphs, node trees, ECS, and cross-call cursors —
-// no language change. One opaque word behind one heap object on the
-// owning fiber's store, the payload a slot array of one element word
-// per handle with a per-slot generation counter: `insert` answers a
+// no language change. The word is a shared object (the fourth beside
+// the channel, the mutable-capture closure and the cell): a copy of
+// the word is one more handle onto the one slot table, and the
+// mutating members write that table in place at every alias count, so
+// `var b = a; a.insert(x)` is visible at `b.len()`. One opaque word
+// behind one heap object on the owning fiber's store, the payload a
+// slot array of one element word per handle with a per-slot
+// generation counter: `insert` answers a
 // copyable handle (the index and generation packed into one int word,
 // so the handle keeps scalar provenance through every value position),
 // `remove` tombstones the slot onto the free list with the generation
@@ -1292,9 +1370,9 @@ extern fn chan_recv_deadline[t] (ch: chan[t], nanos: int) -> t | io_err::timed_o
 // and `arena_insert`/`arena_remove`/`arena_at` the private seams
 // behind the member spellings above (the handle a plain int word).
 extern fn arena_new[t] () -> arena[t]
-extern fn arena_insert[t] (a: mut arena[t], x: t) -> int
-extern fn arena_remove[t] (a: mut arena[t], h: int) -> ()
-extern fn arena_at[t] (a: mut arena[t], h: int) -> t
+extern fn arena_insert[t] (a: arena[t], x: t) -> int
+extern fn arena_remove[t] (a: arena[t], h: int) -> ()
+extern fn arena_at[t] (a: arena[t], h: int) -> t
 // The checked reference's native face: `arena_ref` mints through the
 // live-slot check `arena_at` runs (remembering the slot instead of
 // copying the element), and `ref_deref` runs the O(1) check and
@@ -1350,10 +1428,11 @@ extern fn float_ceil (x: float) -> float
 extern fn float_pow (base: float, exp: float) -> float
 extern fn num_abs[t] (x: t) -> t
 // The fixed-point float formatter: exactly `digits` fraction digits
-// (half-to-even at the cut over the value's exact binary expansion),
-// the width riding 0..=767 — the widest exact f64 fraction — clamped
-// at both sides, never trapping. NaN and the infinities answer the
-// `str` spelling's own words.
+// (half-to-even at the cut over the value's exact binary expansion).
+// `2^-1074`, the smallest subnormal, expands to the 1074th fraction
+// place — the widest any f64 reaches — so the width rides 0..=1074,
+// clamped at both sides, never trapping. NaN and the infinities answer
+// the `str` spelling's own words.
 extern fn str_fixed (x: float, digits: int) -> string
 extern fn float_round (x: float) -> float
 extern fn float_trunc (x: float) -> float
@@ -1476,10 +1555,18 @@ extern fn list_join (parts: list[string], sep: char | string) -> string
 extern fn str_substring (s: string, start: int, end: int) -> string | none
 extern fn str_to_upper (s: string) -> string
 extern fn str_to_lower (s: string) -> string
+// The quoted face beside them: the `show` impl's own seat over the
+// string, spelling the escaped form the derived shows splice (the
+// interpolation holes keep the raw face's calls).
+extern fn str_show (s: string) -> string
 extern fn str_char_at (s: string, i: int) -> char | none
 extern fn str_contains (haystack: string, needle: string) -> bool
 extern fn str_index_of (haystack: string, needle: string) -> int | none
 extern fn str_replace (haystack: string, needle: string, with: string) -> string
+extern fn str_starts_with (haystack: string, prefix: string) -> bool
+extern fn str_ends_with (haystack: string, suffix: string) -> bool
+extern fn str_byte_len (s: string) -> int
+extern fn char_utf8_len (c: char) -> int
 // The codepoint pair, the @std json face's one native seam beside the
 // width bridges below: the scalar range and the code point's integer
 // spelling are not expressible in ds source, so the escape decoder
@@ -1669,8 +1756,8 @@ pub extern fn time () -> int
 pub extern fn mono () -> int
 // The parking sleep: parks the calling fiber for at least the given
 // nanoseconds (a negative span answering at once) — the timer-only
-// wait over the deadline wheel; under no
-// installed reactor the blocking twin sleeps the thread.
+// wait over the deadline wheel, which owns the wait on every host, so
+// a sleeping fiber pins no thread.
 /// Parks the calling fiber for at least the given nanoseconds.
 pub extern fn sleep (nanos: int) -> ()
 // The timer race: `timeout(nanos, thunk)` runs the callable as the
@@ -1739,10 +1826,13 @@ pub extern fn net_close (conn: int) -> ()
 // bare body. The status is the payload — a non-2xx answer is data the
 // caller branches on, never a failure — while a transport failure
 // (resolve, connect, timeout, reset, the malformed or over-cap
-// response) rides the net_err union's classes. The fetch speaks
-// HTTP/1.0 close-delimited: the body ends at the peer's close, a
-// Content-Length header truncating the body to its count. Header names
-// answer lowercased, a repeated name keeping its last value.
+// response) rides the net_err union's classes. The body's transfer
+// coding decodes first: a chunked payload loses its framing (the size
+// lines' extensions and the trailer section dropped, the terminating
+// zero chunk ending the body), a coding the tier cannot decode
+// refusing; past that a Content-Length header truncates the body to its
+// count, otherwise it ends at the peer's close. Header names answer
+// lowercased, a repeated name keeping its last value.
 /// One fetched response: the status code, the header map (names
 /// lowercased), and the body text.
 pub struct http_resp {
@@ -1751,8 +1841,9 @@ pub struct http_resp {
   /// The response headers, names lowercased; a repeated name keeps
   /// its last value.
   headers: map[string, string]
-  /// The body text, close-delimited (a Content-Length truncating to
-  /// its count).
+  /// The body text: a chunked transfer coding decoded (the trailer
+  /// section dropped), else truncated to a Content-Length, else
+  /// close-delimited at the peer's close.
   body: string
 }
 /// Fetches the URL over HTTP, answering the response record or its

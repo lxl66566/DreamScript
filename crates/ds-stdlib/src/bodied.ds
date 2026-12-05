@@ -32,13 +32,17 @@
 //
 // The fork-join engine seams: fork_map/fork_reduce are private
 // bodiless generic externs, the natives the engine routes by name (the
-// same engine-identity key the collection externs in the core hold).
-// The user surface carries no pooled member today, so every collection
-// transform keeps the sequential contract; the free generic body's
-// one-word instantiation boundary binds scan's accumulated value to
-// one-word element types through this spelling (a wider accumulator
-// keeps its seam-level coverage until the generic-body staging seam
-// widens, the same generic-body residuals).
+// same engine-identity key the collection externs in the core hold),
+// and the pooled pair is their user surface: `par_map`/`par_reduce`
+// are the public bodied spellings whose bodies enter the seams, so a
+// pooled site is the resolved member's identity, never the spelling.
+// The pooled drive is a host opt-in (`ds run --par`); whatever the
+// admission gate refuses keeps the sequential drive byte-identically,
+// so the pair answers the sequential contract on every host. The free
+// generic body's one-word instantiation boundary binds scan's
+// accumulated value to one-word element types through this spelling (a
+// wider accumulator keeps its seam-level coverage until the
+// generic-body staging seam widens, the same generic-body residuals).
 //
 // The seeded PRNG (splitmix64): the stream state is one int the caller
 // holds — `rand_next` the pure state step (one wrapping add), `rand`
@@ -62,6 +66,20 @@ pub fn scan[t, r] (xs: list[t], init: r, f: fn(r, t) -> r) -> list[r] {
 }
 extern fn fork_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]
 extern fn fork_reduce[t] (xs: list[t], init: t, f: fn(t, t) -> t) -> t
+/// The pooled map: every element's application one fork child under a
+/// fresh nursery, the answers assembling in spawn order. The pooled
+/// drive is the host's opt-in (`ds run --par`); the sequential
+/// interlock is the backend every host keeps.
+pub fn par_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r] {
+  fork_map(xs, f)
+}
+/// The pooled fold: the applications chain in input order — each
+/// step's child entered with the running accumulator and the element —
+/// so the reduction applies strictly in order and replays
+/// byte-identically whatever drive runs it.
+pub fn par_reduce[t] (xs: list[t], init: t, f: fn(t, t) -> t) -> t {
+  fork_reduce(xs, init, f)
+}
 /// The PRNG's pure state step: the next state.
 pub fn rand_next (seed: int) -> int {
   seed +% -7046029254386353131

@@ -417,18 +417,12 @@ fn to_json_parts (v: json, acc: list[string]) -> list[string] {
     json_float { value } => {
       // a non-finite float has no JSON spelling, so it serializes as
       // null (the wider ecosystem's own convention); a finite one keeps
-      // a float spelling (the reader's int-faithful split never narrows
-      // back), appending ".0" to a Display form the grammar would read
-      // back as an integer
+      // its own spelling (the dot always present, the exponent past the
+      // band, so the text reads back as a float literal)
       if value != value || value - value != 0.0 {
         a.push("null")
       } else {
-        const s = str(value)
-        if has_dot_or_exp(s) {
-          a.push(s)
-        } else {
-          a.push(s + ".0")
-        }
+        a.push(str(value))
       }
       a
     }
