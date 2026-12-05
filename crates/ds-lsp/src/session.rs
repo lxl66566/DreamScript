@@ -21,8 +21,9 @@ use crate::{ImportProvider, LinkNamesProvider, Providers, SurfaceProvider, conve
 /// The linked package a session's answers read: the derive-expanded trees
 /// with the import surfaces' link pass run over them, so a name one of the
 /// held documents imports resolves exactly as a run of the same graph
-/// resolves it — diagnostics, hover, references, and rename read this one
-/// resolution instead of the package-free query values.
+/// resolves it — diagnostics, hover, definition, signature help,
+/// references, and rename read this one resolution instead of the
+/// package-free query values.
 pub(super) struct Linking {
     /// The package namespace the link pass registered the linked members'
     /// exported definitions into.
@@ -288,7 +289,7 @@ impl Session {
             // declarations as a package member (the file id stays
             // registered for a later reopen). The emptying runs before
             // the table's rows leave, so a failed emptying returns with
-            // the registration whole instead of half-retired. The
+            // the registration whole instead of half removed. The
             // answer names the URI, since the protocol layer holds the
             // document open until it drops its own entry.
             let file = doc.file;
@@ -420,6 +421,10 @@ impl Session {
     // session cache's shared-handle shape
     #[allow(clippy::arc_with_non_send_sync)]
     pub(super) fn linking(&mut self, file: FileId) -> Result<Arc<Linking>, QueryError> {
+        // the composition root: the manifest's directory when one stands
+        // beside the document — the manifest lives beside it, so this is
+        // the file's parent either way — the key the member walk below
+        // shares
         let root = self
             .path(file)
             .and_then(Path::parent)
@@ -548,7 +553,11 @@ impl Session {
     /// provider answers the unit's whole graph over the session's trees
     /// (the ambient's first, its merged reading what the `@std` band
     /// keys), and the members' spans rebase into a display band that
-    /// re-uses each member's file id across rebuilds.
+    /// re-uses each member's file id across rebuilds. The unit's member
+    /// set is the run's own composition read over the held documents:
+    /// every open document below the root the walk admits, so a nested
+    /// member resolves in the root's link pass exactly as a run of the
+    /// package composes it.
     fn import_graph(&mut self, file: FileId) -> Result<ds_check::ImportGraph, QueryError> {
         let Some(path) = self.path(file).map(Path::to_path_buf) else {
             return Ok(ds_check::ImportGraph::new());
@@ -563,7 +572,10 @@ impl Session {
             .by_file
             .iter()
             .map(|(&file, held)| (file, held.as_path()))
-            .filter(|(_, held)| held.parent() == root.as_deref())
+            .filter(|(_, held)| match root.as_deref() {
+                Some(root) => walked_member(root, held),
+                None => held.parent().is_none(),
+            })
             .collect();
         held.sort_unstable_by_key(|(file, _)| file.as_u32());
         for (file, _) in held {
@@ -624,6 +636,32 @@ fn linked_linearity(analyzed: &ds_check::Analyzed, files: &ds_diag::Files) -> ds
             &analyzed.checked,
         )
     }
+}
+
+/// Whether one held document sits in the package root's member set: a
+/// run composes every source below the root, so the session's
+/// composition admits every held document below it — a nested member
+/// resolves in the root's link pass exactly as a run of the package
+/// composes it. The walk's own refusals keep holding: a dot-prefixed
+/// name is tooling debris at every depth, and the root's `tests/`
+/// directory holds the independent `ds test` entries, so neither joins
+/// the member set.
+fn walked_member(root: &Path, held: &Path) -> bool {
+    let Ok(relative) = held.strip_prefix(root) else {
+        return false;
+    };
+    let mut dot = false;
+    let mut first = None;
+    for component in relative.components() {
+        if component.as_os_str().to_string_lossy().starts_with('.') {
+            dot = true;
+        }
+        first = first.or(Some(component));
+    }
+    if dot {
+        return false;
+    }
+    first.is_none_or(|component| component.as_os_str() != "tests")
 }
 
 /// The reading the document's own run takes, keyed on the same

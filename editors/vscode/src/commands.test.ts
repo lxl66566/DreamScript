@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { quote, terminalLine } from './commands';
+import { devParts, quote, terminalLine } from './commands';
 
 describe('quote', () => {
   it('passes plain words through untouched', () => {
@@ -12,6 +12,19 @@ describe('quote', () => {
     expect(quote('/opt/my ds/ds')).toBe('"/opt/my ds/ds"');
     expect(quote('a"b')).toBe('"a""b"');
     expect(quote('')).toBe('""');
+  });
+});
+
+describe('devParts', () => {
+  it('runs the hot loop over the active file', () => {
+    expect(devParts('/tmp/hello.ds')).toEqual([
+      'dev',
+      '--hot',
+      '/tmp/hello.ds',
+    ]);
+    expect(terminalLine('ds', devParts('/tmp/a b/hello.ds'))).toBe(
+      'ds dev --hot "/tmp/a b/hello.ds"',
+    );
   });
 });
 

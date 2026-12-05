@@ -11,8 +11,9 @@
 //! the declaration's own spelling each.
 
 use ds_check::{DefId, DotRes, MethodId, Res};
+use ds_diag::Span;
 use ds_parse::{Expr, ItemKind};
-use ds_query::{Analyzed, PackageId, ParseFile, QueryError, Resolve};
+use ds_query::{ParseFile, QueryError};
 use tower_lsp::lsp_types as lsp;
 
 use crate::{
@@ -71,29 +72,33 @@ impl Session {
         let Some(use_span) = use_span else {
             return Ok(None);
         };
-        let resolved = self.db.get::<Resolve>(PackageId::new(0))?;
+        let resolved = self.linking(file)?.resolved.clone();
         let Some(index) = resolved.package.file_position(file) else {
             return Ok(None);
         };
         let Some((use_span, res)) = resolved.resolutions[index].covering(use_span) else {
-            return Ok(None);
+            // The callee the session's resolution leaves unnamed — the
+            // import-bound selection the graphless tier cannot bind —
+            // answers the linked tier's served line, the same face the
+            // hover tier renders.
+            return Ok(self.linked_face(file, use_span));
         };
         let mut faces = Vec::new();
         match res {
             Res::Def(id) => {
-                if let Some(face) = self.def_face(*id)? {
+                if let Some(face) = self.def_face(file, *id)? {
                     faces.push(face);
                 }
             },
             Res::TraitMethod(id) => {
-                if let Some(face) = self.member_face(*id)? {
+                if let Some(face) = self.member_face(file, *id)? {
                     faces.push(face);
                 }
             },
             // The free tier won: the receiver feeds the parameter the
             // resolution recorded (always the first today).
             Res::Dot(DotRes::Free { func, fed_param }) => {
-                if let Some(face) = self.def_face(*func)? {
+                if let Some(face) = self.def_face(file, *func)? {
                     faces.push(Face {
                         feed: 1 + *fed_param,
                         ..face
@@ -103,7 +108,7 @@ impl Session {
             // A module alias's qualified call: no value receiver, so
             // the written arguments map from the first parameter.
             Res::Dot(DotRes::Module { func }) => {
-                if let Some(face) = self.def_face(*func)? {
+                if let Some(face) = self.def_face(file, *func)? {
                     faces.push(face);
                 }
             },
@@ -114,7 +119,7 @@ impl Session {
                     Res::Dot(DotRes::Static { .. }) => 0,
                     _ => 1,
                 };
-                let analyzed = self.db.get::<Analyzed>(PackageId::new(0))?.analyzed;
+                let analyzed = self.linking(file)?.analyzed.clone();
                 // The shared seam: the checker's selection when it
                 // settled, the whole union when it did not — the
                 // ambiguous call's failure face is every candidate.
@@ -123,7 +128,7 @@ impl Session {
                     MemberSelection::Union(list) => list,
                 };
                 for id in picked {
-                    if let Some(face) = self.member_face(id)? {
+                    if let Some(face) = self.member_face(file, id)? {
                         faces.push(Face { feed, ..face });
                     }
                 }
@@ -165,8 +170,8 @@ impl Session {
     /// stripped — the callable spelling, the one a call site uses. Only
     /// the callable shapes answer (a fn, an extern, a binding of a
     /// lambda); a call to anything else has no parameter face to show.
-    fn def_face(&mut self, def: DefId) -> Result<Option<Face>, QueryError> {
-        let resolved = self.db.get::<Resolve>(PackageId::new(0))?;
+    fn def_face(&mut self, file: ds_diag::FileId, def: DefId) -> Result<Option<Face>, QueryError> {
+        let resolved = self.linking(file)?.resolved.clone();
         let decl = resolved.package.def(def);
         let parse = self.db.get::<ParseFile>(decl.span.file)?;
         let Some(ast) = &parse.ast else {
@@ -210,8 +215,12 @@ impl Session {
     /// The face of one registered member (a trait's member fn or an
     /// inherent impl function): the `ds info` member line the hover
     /// tier renders, with its own `///` run.
-    fn member_face(&mut self, id: MethodId) -> Result<Option<Face>, QueryError> {
-        let resolved = self.db.get::<Resolve>(PackageId::new(0))?;
+    fn member_face(
+        &mut self,
+        file: ds_diag::FileId,
+        id: MethodId,
+    ) -> Result<Option<Face>, QueryError> {
+        let resolved = self.linking(file)?.resolved.clone();
         let method = resolved.package.method(id);
         let parse = self.db.get::<ParseFile>(method.span.file)?;
         let Some(ast) = &parse.ast else {
@@ -245,6 +254,43 @@ impl Session {
             params: decl.params.len(),
             feed: 0,
         }))
+    }
+}
+
+impl Session {
+    /// The linked tier's face: a callee one of the session's import
+    /// rows binds — the selection the session's resolution names
+    /// nothing for — answers the served surface's signature line and
+    /// its `///` doc run, the same rendering the hover tier answers.
+    /// The `.dsi` carries the rendered line, not the declaration's
+    /// parameter list, so the face carries no parameter entries and no
+    /// active slot; nothing bound, nothing served answers nothing.
+    fn linked_face(&mut self, file: ds_diag::FileId, use_span: Span) -> Option<lsp::SignatureHelp> {
+        let word = self.source_name(use_span);
+        let (link, selected) = self.bound_import(file, &word)?;
+        let doc = self.path(file)?;
+        let surface = (self.linked)(doc, &link)?;
+        let rendered = surface.signatures.get(&selected)?;
+        let label = rendered.strip_prefix("pub ").unwrap_or(rendered);
+        if label.is_empty() {
+            return None;
+        }
+        let run = surface.docs.get(&selected).cloned().unwrap_or_default();
+        Some(lsp::SignatureHelp {
+            signatures: vec![lsp::SignatureInformation {
+                label: label.to_owned(),
+                documentation: (!run.is_empty()).then(|| {
+                    lsp::Documentation::MarkupContent(lsp::MarkupContent {
+                        kind: lsp::MarkupKind::Markdown,
+                        value: run.join("\n"),
+                    })
+                }),
+                parameters: Some(Vec::new()),
+                active_parameter: None,
+            }],
+            active_signature: Some(0),
+            active_parameter: None,
+        })
     }
 }
 

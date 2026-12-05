@@ -209,3 +209,114 @@ async fn an_open_and_a_close_republish_the_other_open_documents() {
     .await
     .expect("the cycle finishes");
 }
+
+/// One document's republish after another document's event carries the
+/// newest version that document reported, not the last version shipped:
+/// a change still inside its debounce window has already applied, so the
+/// diagnostics cover the newer text and their version field names it.
+#[tokio::test]
+async fn a_republish_carries_the_newest_reported_version() {
+    timeout(Duration::from_secs(120), async {
+        let a = document_uri("ds_lsp_republish_version_a");
+        let b = document_uri("ds_lsp_republish_version_b");
+        let (server, mut client) = tokio::io::duplex(16 << 10);
+        let (stdin, stdout) = tokio::io::split(server);
+        tokio::spawn(async move {
+            ds_lsp::serve(stdin, stdout)
+                .await
+                .expect("the server serves");
+        });
+
+        send(
+            &mut client,
+            &request(
+                1,
+                "initialize",
+                &json!({"processId": null, "rootUri": null, "capabilities": {}}),
+            ),
+        )
+        .await;
+        assert!(expect_id(&mut client, 1).await.get("error").is_none());
+        send(&mut client, &notification("initialized", &json!({}))).await;
+
+        send(
+            &mut client,
+            &notification(
+                "textDocument/didOpen",
+                &json!({"textDocument": {
+                    "uri": a,
+                    "languageId": "dreamscript",
+                    "version": 1,
+                    "text": "const one = 1\n",
+                }}),
+            ),
+        )
+        .await;
+        assert_eq!(published(&mut client, &a).await["version"], 1);
+
+        // Opening the second document republishes the first at its own
+        // last reported version: nothing changed, so the tag stays 1.
+        send(
+            &mut client,
+            &notification(
+                "textDocument/didOpen",
+                &json!({"textDocument": {
+                    "uri": b,
+                    "languageId": "dreamscript",
+                    "version": 1,
+                    "text": "const two = 2\n",
+                }}),
+            ),
+        )
+        .await;
+        let mut republished = None;
+        for _ in 0..2 {
+            let message = serde_json::from_str::<Value>(&recv(&mut client).await).expect("JSON");
+            if message["method"] != "textDocument/publishDiagnostics" {
+                continue;
+            }
+            let params = message["params"].clone();
+            if params["uri"] == a {
+                republished = Some(params);
+            }
+        }
+        let republished = republished.expect("the first document republishes");
+        assert_eq!(republished["version"], 1, "{republished}");
+
+        // A change inside the debounce window applies at once; the close
+        // of the second document then republishes the first, before its
+        // own scheduled publish fires. The republish carries version 2.
+        send(
+            &mut client,
+            &notification(
+                "textDocument/didChange",
+                &json!({
+                    "textDocument": {"uri": a, "version": 2},
+                    "contentChanges": [{
+                        "text": "const uno = 1\n",
+                    }],
+                }),
+            ),
+        )
+        .await;
+        send(
+            &mut client,
+            &notification(
+                "textDocument/didClose",
+                &json!({"textDocument": {"uri": b}}),
+            ),
+        )
+        .await;
+        let refreshed = published(&mut client, &a).await;
+        assert_eq!(
+            refreshed["version"], 2,
+            "the republish names the text it covers: {refreshed}"
+        );
+
+        send(&mut client, &request(2, "shutdown", &json!({}))).await;
+        expect_id(&mut client, 2).await;
+        send(&mut client, &notification("exit", &json!({}))).await;
+    })
+    .await
+    .expect("the cycle finishes");
+}

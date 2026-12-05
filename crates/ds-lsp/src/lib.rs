@@ -89,7 +89,8 @@
 //! * One package is all open documents (one shared namespace): a duplicate name across two open
 //!   files is reported in both, which is correct package semantics, not a server defect. An open or
 //!   a close therefore republishes every other open document's diagnostics — the verdicts a name's
-//!   arrival or departure moves — each through its own gate at the version last shipped.
+//!   arrival or departure moves — each through its own gate at the newest version the document
+//!   reported.
 //! * A malformed frame (a non-JSON body, invalid UTF-8 in a frame, a broken header block, a
 //!   `Content-Length` no byte count can hold) answers the JSON-RPC `-32700` parse error and the
 //!   session stays alive; the frame guard's body check mirrors the pinned tower-lsp message shape,

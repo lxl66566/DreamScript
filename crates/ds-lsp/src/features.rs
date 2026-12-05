@@ -344,7 +344,7 @@ impl Session {
     /// and the fallback walks the documents in file-id order so two
     /// members importing one name from different packages answer the same
     /// way every request.
-    fn bound_import(&mut self, file: FileId, word: &str) -> Option<(String, String)> {
+    pub(super) fn bound_import(&mut self, file: FileId, word: &str) -> Option<(String, String)> {
         if let Some(hit) = self.import_selection(file, word) {
             return Some(hit);
         }
@@ -641,11 +641,8 @@ impl Session {
         }))
     }
 
-    /// One served member occurrence turned into an edit: an open
-    /// document's own text verifies the span in place, a member no
-    /// document carries is read from its path — the very text the
-    /// client applies the edit to — and a drifted, unreadable, or
-    /// unaddressable member refuses the whole set.
+    /// One served member occurrence turned into an edit: its verified
+    /// address below, pushed with the URI it lands under.
     fn served_edit(
         &self,
         enc: convert::Encoding,
@@ -655,25 +652,41 @@ impl Session {
         expected: &str,
         edits: &mut Vec<(lsp::Url, lsp::Range)>,
     ) -> Option<()> {
+        let (uri, range) = self.served_location(enc, path, start, end, expected)?;
+        edits.push((uri, range));
+        Some(())
+    }
+
+    /// One served member occurrence's address: the URI and range the
+    /// answer names. An open document's own text verifies the span in
+    /// place, a member no document carries is read from its path — the
+    /// very text the answer addresses — and a drifted, unreadable, or
+    /// unaddressable member answers nothing.
+    fn served_location(
+        &self,
+        enc: convert::Encoding,
+        path: &Path,
+        start: u32,
+        end: u32,
+        expected: &str,
+    ) -> Option<(lsp::Url, lsp::Range)> {
         if let Some(file) = self.docs.get(path).map(|doc| doc.file) {
             let source = self.db.files().source(file);
             source
                 .get(start as usize..end as usize)
                 .filter(|got| *got == expected)?;
-            edits.push((
+            return Some((
                 self.uri(file)?,
                 convert::range(self.db.files(), Span::new(file, start, end), enc),
             ));
-            return Some(());
         }
         let text = std::fs::read_to_string(path).ok()?;
         text.get(start as usize..end as usize)
             .filter(|got| *got == expected)?;
-        edits.push((
+        Some((
             lsp::Url::from_file_path(path).ok()?,
             convert::range_in(&text, start, end, enc)?,
-        ));
-        Some(())
+        ))
     }
 
     /// Every held import row across the open documents binding `word`
@@ -825,8 +838,12 @@ impl Session {
         }))
     }
 
-    /// The definitions of the name use at the position, through the
-    /// resolution side table's covering lookup.
+    /// The definitions of the name use at the position: the linked
+    /// resolution's target — the one resolution the session's other
+    /// position answers read — mapped to the open documents the target
+    /// spans live in; a use the resolution leaves unnamed answers the
+    /// served `.dsi` declaring fact's location instead. A name nothing
+    /// resolves and no served fact declares answers nothing.
     pub(super) fn definition(
         &mut self,
         file: FileId,
@@ -839,14 +856,14 @@ impl Session {
             lsp::Position { line, character },
             self.encoding,
         );
-        let resolved = self.db.get::<Resolve>(PackageId::new(0))?;
+        let resolved = self.linking(file)?.resolved.clone();
         let package = &resolved.package;
         let Some(index) = package.file_position(file) else {
             return Ok(Vec::new());
         };
         let Some(res) = resolved.resolutions[index].enclosing(Span::new(file, offset, offset))
         else {
-            return Ok(Vec::new());
+            return Ok(self.linked_definition(file, offset));
         };
         let targets = match res {
             Res::Def(id) => vec![package.def(*id).span],
@@ -867,7 +884,7 @@ impl Session {
             Res::Dot(DotRes::Field) | Res::Handler | Res::Module(_) => Vec::new(),
         };
         let files = self.db.files();
-        Ok(targets
+        let locations: Vec<lsp::Location> = targets
             .into_iter()
             .filter_map(|span| {
                 self.uri(span.file).map(|uri| lsp::Location {
@@ -875,7 +892,49 @@ impl Session {
                     range: convert::range(files, span, self.encoding),
                 })
             })
-            .collect())
+            .collect();
+        if locations.is_empty() {
+            // every target lives in a file no document carries — a
+            // linked member's display span, the ambient — so the served
+            // declaring fact is the addressable answer, when one serves
+            return Ok(self.linked_definition(file, offset));
+        }
+        Ok(locations)
+    }
+
+    /// The served declaring fact at one unnamed position: the word one
+    /// of the session's import rows selects — the import-bound use the
+    /// resolution names nothing for — answers the `.dsi` declaration's
+    /// member location, the served span verified against the declaring
+    /// file's own text exactly as the rename seam's edits verify. No
+    /// row, no served surface, no served declaration, or a drifted
+    /// member answers nothing: the session fabricates no location.
+    fn linked_definition(&mut self, file: FileId, offset: u32) -> Vec<lsp::Location> {
+        let Some((word, ..)) = word_at(self.db.files().source(file), offset) else {
+            return Vec::new();
+        };
+        let Some((link, selected)) = self.bound_import(file, &word) else {
+            return Vec::new();
+        };
+        let Some(doc) = self.path(file) else {
+            return Vec::new();
+        };
+        let Some(surface) = (self.linked)(doc, &link) else {
+            return Vec::new();
+        };
+        let Some(declaration) = surface.declarations.get(&selected) else {
+            return Vec::new();
+        };
+        let Some((uri, range)) = self.served_location(
+            self.encoding,
+            &declaration.path,
+            declaration.start,
+            declaration.end,
+            &selected,
+        ) else {
+            return Vec::new();
+        };
+        vec![lsp::Location { uri, range }]
     }
 
     /// The completion items at the position, ranked by the typed prefix:
@@ -949,9 +1008,12 @@ impl Session {
         }
         // A member position with a checked receiver answers the members
         // alone; one with no checked receiver falls through to the scope
-        // answer below (never a guess at members).
+        // answer below (never a guess at members). The analysis is the
+        // session's linked bundle, the one hover reads: a receiver whose
+        // annotated type only an import selection binds carries its
+        // members there and nowhere in the package-free query values.
         if let Some(dot) = dot {
-            let analyzed = self.db.get::<Analyzed>(PackageId::new(0))?.analyzed;
+            let analyzed = self.linking(file)?.analyzed.clone();
             let ast = self.db.get::<ParseFile>(file)?.ast;
             if let Some(recv) = completion::receiver_val(&analyzed, ast.as_deref(), file, dot) {
                 return Ok(completion::rank(
@@ -1312,7 +1374,7 @@ impl Session {
     }
 
     /// The source spelling of one span's text.
-    fn source_name(&self, span: Span) -> String {
+    pub(super) fn source_name(&self, span: Span) -> String {
         self.db.files().source(span.file)[span.start as usize..span.end as usize].to_owned()
     }
 

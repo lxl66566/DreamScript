@@ -812,3 +812,85 @@ fn completion_answers_the_edited_member_rows() {
     let after = labels(&mut session);
     assert_eq!(after, ["x", "y", "f"], "the edited rows: {after:?}");
 }
+
+/// A session whose import tier serves one `@lib` data type: `point`, a
+/// flat struct the link pass mints into the document's own tables. The
+/// receiver's annotated type resolves through the document's import
+/// selection alone, so only the linked analysis carries its fields.
+fn struct_import_session() -> Session {
+    let imports: ImportProvider = std::sync::Arc::new(
+        |doc: &Path,
+         asts: &[std::sync::Arc<ds_parse::Ast>],
+         _files: &mut dyn ds_diag::LinkFiles| {
+            if doc.file_name().is_none_or(|name| name != "main.ds") {
+                return None;
+            }
+            let fact = ds_check::TypeFact::Struct {
+                fields: vec![ds_check::import::TypeField {
+                    name: "x".to_owned(),
+                    word: ds_check::import::TypeWord::Scalar(ds_check::import::ScalarWord::Int),
+                }],
+                linear: false,
+                deinit: None,
+            };
+            let surface = ds_check::ImportSurface::Linked(ds_check::MemberSurface {
+                templates: Vec::new(),
+                entries: vec![ds_check::ForeignEntry {
+                    name: "point".to_owned(),
+                    vis: ds_check::Vis::Pub,
+                    kind: ds_check::ForeignKind::Type,
+                    generic: false,
+                    defaulted: false,
+                    decl_span: Span::new(FileId::new(u32::MAX), 0, 5),
+                    sig: None,
+                    row: ds_check::EffectRow::PURE,
+                    caps: 0,
+                    value: None,
+                    ty: Some(std::sync::Arc::new(fact)),
+                    link: 0,
+                    origin: None,
+                    func: None,
+                    std: false,
+                }],
+                impls: Vec::new(),
+                inherent: Vec::new(),
+                tags: Vec::new(),
+            });
+            let mut imports = ImportGraph::new();
+            for ast in asts {
+                for item in ast.blocks.iter().flat_map(|block| block.items.iter()) {
+                    if let ds_parse::ItemKind::Import(import) = &item.kind {
+                        imports.add(import.span, surface.clone());
+                    }
+                }
+            }
+            (!imports.is_empty()).then_some(imports)
+        },
+    );
+    Session::with_providers(Providers {
+        surfaces: no_surface(),
+        imports,
+        link_names: no_link_names(),
+    })
+}
+
+/// A dot receiver whose type only an import selection binds answers its
+/// members: the linked analysis records the parameter's type and the
+/// minted field row, while the package-free query values leave the
+/// annotation unknown. Hover already reads the linked bundle, so the
+/// completion tier reads the same table.
+#[test]
+fn completion_answers_a_linked_types_members() {
+    let mut session = struct_import_session();
+    let file = open(
+        &mut session,
+        "main.ds",
+        "import @lib (point)\n\nfn probe(p: point) -> int {\n  p.x\n}\n",
+    );
+    let items = session.completion(file, 3, 4).expect("the pass runs");
+    let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+    assert!(
+        labels.contains(&"x"),
+        "the imported field answers: {labels:?}"
+    );
+}

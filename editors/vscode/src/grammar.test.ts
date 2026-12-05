@@ -13,10 +13,14 @@ import {
 import { Registry, type IRawGrammar, type StateStack } from 'vscode-textmate';
 
 const SAMPLE = [
+  'struct point {',
+  '  x: int',
+  '}',
   'fn main() -> () {',
-  '  const xs = list[int]()',
+  '  const p = point { x: 1 }',
+  '  const n = p.x',
+  '  var xs = list[int]()',
   '  xs.push(1)',
-  '  const n = xs.count',
   '  const s = "n: ${xs.len()} tail $n end"',
   '}',
   '',
@@ -111,22 +115,24 @@ describe('the dreamscript fallback grammar', () => {
 
   it('colors member calls as functions and bare members as members', () => {
     expectScope(tokens, 'push', 'entity.name.function');
-    expectScope(tokens, 'count', 'variable.other.member');
+    expectScope(tokens, 'x', 'variable.other.member');
   });
 
-  it('colors the comptime and deinit surface forms and the ref and cell heads', () => {
+  it('colors the comptime, deinit, and move surface forms and the ref and cell heads', () => {
     const surface = tokenize(
       [
-        'struct pool {',
+        'struct pool: ~Copyable {',
         '  slot: cell[int],',
         '  deinit { }',
         '}',
-        'fn fill(comptime n: int, r: ref[list[int]]) -> () { }',
+        'fn fill(comptime n: int) -> () { }',
+        'fn lend(r: ref[list[int]], move xs: list[int]) -> () { }',
         '',
       ].join('\n'),
     );
     expectScope(surface, 'comptime', 'keyword.other');
     expectScope(surface, 'deinit', 'keyword.other');
+    expectScope(surface, 'move', 'keyword.other');
     expectScope(surface, 'cell', 'entity.name.type');
     expectScope(surface, 'ref', 'entity.name.type');
   });

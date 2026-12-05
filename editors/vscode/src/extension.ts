@@ -3,11 +3,10 @@ import {
   LanguageClient,
   type LanguageClientOptions,
   type ServerOptions,
-  TransportKind,
 } from 'vscode-languageclient/node';
 
-import { terminalLine } from './commands';
-import { resolveServer } from './server';
+import { devParts, terminalLine } from './commands';
+import { resolveServer, serverLaunch } from './server';
 import { START_TIMEOUT_MS, startClient } from './startup';
 
 let client: LanguageClient | undefined;
@@ -23,11 +22,7 @@ export function activate(context: vscode.ExtensionContext): void {
       log: true,
     });
     context.subscriptions.push(outputChannel);
-    const serverOptions: ServerOptions = {
-      args: [...server.args],
-      command: server.command,
-      transport: TransportKind.stdio,
-    };
+    const serverOptions: ServerOptions = serverLaunch(server);
     const clientOptions: LanguageClientOptions = {
       documentSelector: [{ language: 'dreamscript', scheme: 'file' }],
       outputChannel,
@@ -96,10 +91,10 @@ function registerTerminalCommands(
     terminal.sendText(terminalLine(serverCommand(), parts), true);
   }
 
-  function withActiveFile(subcommand: string): void {
+  function withActiveFile(parts: (file: string) => readonly string[]): void {
     const file = activeDsFile();
     if (file) {
-      send([subcommand, file.fsPath]);
+      send(parts(file.fsPath));
     } else {
       void vscode.window.showInformationMessage(
         'DreamScript: open a saved .ds file in the editor first.',
@@ -109,10 +104,10 @@ function registerTerminalCommands(
 
   context.subscriptions.push(
     vscode.commands.registerCommand('dreamscript.run', () => {
-      withActiveFile('run');
+      withActiveFile(file => ['run', file]);
     }),
     vscode.commands.registerCommand('dreamscript.dev', () => {
-      withActiveFile('dev');
+      withActiveFile(devParts);
     }),
     vscode.commands.registerCommand('dreamscript.repl', () => {
       send(['repl']);

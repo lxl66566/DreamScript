@@ -4,7 +4,12 @@ import { basename, join } from 'node:path';
 
 import { afterAll, describe, expect, it } from 'vitest';
 
-import { configuredServer, findOnPath, resolveServer } from './server';
+import {
+  configuredServer,
+  findOnPath,
+  resolveServer,
+  serverLaunch,
+} from './server';
 
 const dirs: string[] = [];
 
@@ -60,6 +65,16 @@ describe('findOnPath', () => {
     );
     writeFileSync(join(dir, 'ds'), '');
     expect(findOnPath('ds', path, '.com', 'win32')).toBe(join(dir, 'ds'));
+  });
+});
+
+describe('serverLaunch', () => {
+  it('names the command and its arguments alone, with no transport', () => {
+    const server = resolveServer('ds', { PATH: '' }, 'linux');
+    expect(serverLaunch(server)).toStrictEqual({
+      args: ['lsp'],
+      command: 'ds',
+    });
   });
 });
 

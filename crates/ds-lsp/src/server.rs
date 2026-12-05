@@ -66,11 +66,32 @@ struct DocState {
 
 /// The publish gate of one document: the last version tag shipped to
 /// the client (a publish tagged older than it drops, so the client's
-/// markers stay monotonic) and the debounce generation.
+/// markers stay monotonic), the newest version tag the document
+/// reported (a republish carries it: the diagnostics pull the current
+/// text, and the protocol's version field names the text they describe),
+/// and the debounce generation. Version tags are positions on the
+/// protocol's i32 ring, so "newer" and "older" read the ring's forward
+/// distance, never the flat order.
 #[derive(Default)]
 struct Publish {
     last: Option<i32>,
+    reported: Option<i32>,
     generation: u64,
+}
+
+impl Publish {
+    /// Notes one publish request's version tag: the newest tag the
+    /// document reported wins (the ring's forward distance reading, so a
+    /// counter that wrapped past i32::MAX still moves forward), and an
+    /// untagged request (a save, a close) names no version and keeps the
+    /// held one.
+    fn note_reported(&mut self, version: Option<i32>) {
+        if let Some(version) = version {
+            self.reported = Some(self.reported.map_or(version, |held| {
+                if newer(held, version) { version } else { held }
+            }));
+        }
+    }
 }
 
 /// The language server: one command channel into the engine's worker
@@ -221,6 +242,7 @@ impl Backend {
         };
         let mut gate = state.publish.lock().await;
         gate.generation += 1;
+        gate.note_reported(version);
         ship(&self.client, &self.tx, &mut gate, uri, version).await;
     }
 
@@ -228,9 +250,11 @@ impl Backend {
     /// open documents are one package namespace, so an open or a close
     /// moves the verdicts of the documents still open (a name two of them
     /// declare reports in both) and a marker must not outlive the event
-    /// that caused it. Each publish rides its own gate at the version last
-    /// shipped — the shipped content is the current text either way — and
-    /// the generation bump ends a scheduled publish the same text would
+    /// that caused it. Each publish rides its own gate at the newest
+    /// version the document reported — the diagnostics pull the current
+    /// text, which that tag names, so a change still inside its debounce
+    /// window is not re-tagged with the last version shipped — and the
+    /// generation bump ends a scheduled publish the same text would
     /// re-ship.
     async fn republish_open(&self, skip: &lsp::Url) {
         let open: Vec<(lsp::Url, Arc<DocState>)> = {
@@ -243,7 +267,7 @@ impl Backend {
         for (uri, state) in open {
             let mut gate = state.publish.lock().await;
             gate.generation += 1;
-            let version = gate.last;
+            let version = gate.reported;
             ship(&self.client, &self.tx, &mut gate, &uri, version).await;
         }
     }
@@ -262,6 +286,7 @@ impl Backend {
         let generation = {
             let mut gate = state.publish.lock().await;
             gate.generation += 1;
+            gate.note_reported(version);
             gate.generation
         };
         let client = self.client.clone();
@@ -375,9 +400,25 @@ fn retired_refusal(uri: &lsp::Url) -> String {
 /// close's clear, a save's refresh) always goes out.
 fn publishable(last: Option<i32>, version: Option<i32>) -> bool {
     match (last, version) {
-        (Some(last), Some(version)) => version >= last,
+        (Some(last), Some(version)) => at_or_newer(last, version),
         _ => true,
     }
+}
+
+/// Whether `version` is strictly newer than `held` on the protocol's
+/// version ring: the spec lets a document's counter wrap past `i32::MAX`,
+/// so the answer is the forward distance (the wrapping subtraction's
+/// sign), never the flat order. A tag exactly half the ring away reads
+/// as not newer — the one position the ring cannot order.
+fn newer(held: i32, version: i32) -> bool {
+    version.wrapping_sub(held) > 0
+}
+
+/// Whether `version` is `last` itself or newer on the protocol's version
+/// ring: the ring's "at or after", the comparison the gate drops older
+/// tags by.
+fn at_or_newer(last: i32, version: i32) -> bool {
+    version.wrapping_sub(last) >= 0
 }
 
 /// A JSON-RPC internal error carrying `message` (the stock constructor
@@ -882,7 +923,7 @@ mod tests {
         },
     };
 
-    use super::{Backend, DEBOUNCE, publishable, retired_refusal};
+    use super::{Backend, DEBOUNCE, Publish, publishable, retired_refusal};
     use crate::{Providers, session::DOCS_CAP};
 
     /// The version gate drops only older-tagged publishes; a close's
@@ -894,6 +935,58 @@ mod tests {
         assert!(publishable(Some(3), Some(4)), "a newer tag goes out");
         assert!(publishable(Some(3), None), "a close always clears");
         assert!(publishable(None, Some(1)), "a first publish goes out");
+    }
+
+    /// The reported version only moves forward: an untagged request (a
+    /// save, a close) keeps it, and a stale tag never lowers it — the
+    /// republish a later open or close rides would be dropped by the
+    /// gate if it did.
+    #[test]
+    fn the_reported_version_only_moves_forward() {
+        let mut gate = Publish::default();
+        gate.note_reported(None);
+        assert_eq!(gate.reported, None);
+        gate.note_reported(Some(2));
+        assert_eq!(gate.reported, Some(2));
+        gate.note_reported(None);
+        assert_eq!(gate.reported, Some(2));
+        gate.note_reported(Some(1));
+        assert_eq!(gate.reported, Some(2), "a stale tag never lowers it");
+        gate.note_reported(Some(3));
+        assert_eq!(gate.reported, Some(3));
+    }
+
+    /// The version ring reads across the wrap: the spec lets a document's
+    /// counter wrap past i32::MAX, so a tag past the wrap is newer than
+    /// one just under it — neither the gate nor the reported tag may
+    /// freeze on the flat order's comparison, or every change after the
+    /// wrap would read as stale for the document's whole session.
+    #[test]
+    fn the_version_ring_reads_across_the_wrap() {
+        assert!(
+            publishable(Some(i32::MAX), Some(i32::MIN)),
+            "the wrapped tag ships past the last pre-wrap one"
+        );
+        assert!(
+            !publishable(Some(i32::MIN), Some(i32::MAX)),
+            "the pre-wrap tag is stale across the wrap"
+        );
+        let mut gate = Publish::default();
+        gate.note_reported(Some(i32::MAX - 1));
+        gate.note_reported(Some(i32::MAX));
+        assert_eq!(gate.reported, Some(i32::MAX));
+        gate.note_reported(Some(i32::MIN));
+        assert_eq!(
+            gate.reported,
+            Some(i32::MIN),
+            "the wrapped tag moves the reported one forward"
+        );
+        gate.note_reported(Some(i32::MAX));
+        assert_eq!(
+            gate.reported,
+            Some(i32::MIN),
+            "the pre-wrap tag never lowers the reported one across the wrap"
+        );
     }
 
     /// One file:// URI under the system temp dir: the server syncs
@@ -1195,7 +1288,7 @@ mod tests {
     /// an in-flight edit that already passed its re-check finishes its
     /// worker round-trip before the eviction lands, and the entry stays
     /// whole until the section frees (a failed emptying never leaves a
-    /// half-retired row, so the retirement waits the section out).
+    /// row emptied halfway, so the retirement waits the section out).
     #[tokio::test]
     async fn the_cap_retirement_waits_out_an_in_flight_edit() {
         let (service, socket) = LspService::new(|client| Backend::spawn(client, Providers::none()));

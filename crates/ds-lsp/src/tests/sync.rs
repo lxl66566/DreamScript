@@ -17,11 +17,10 @@ fn ambient_resolves_and_stays_filtered() {
     assert!(diags.is_empty(), "{diags:?}");
 }
 
-/// The retired pooled spellings publish the unknown-dot refusal in
-/// the editor like the other classes: the surface answers its
-/// diagnostic in the document.
+/// The pooled pair's spelling resolves through the ambient in the
+/// editor like the other surface members: the document checks clean.
 #[test]
-fn a_retired_pooled_spelling_publishes_in_the_document() {
+fn the_pooled_spelling_resolves_in_the_document() {
     let mut session = Session::new();
     let file = open(
         &mut session,
@@ -29,8 +28,7 @@ fn a_retired_pooled_spelling_publishes_in_the_document() {
         "fn main() -> list[int] {\n  const xs = [1, 2]\n  xs.par_map((x: int) => x * 2)\n}\n",
     );
     let diags = session.diagnostics(file).expect("the pass runs");
-    assert_eq!(diags.len(), 1, "{diags:?}");
-    assert!(diags[0].message.contains("no name"), "{}", diags[0].message);
+    assert!(diags.is_empty(), "{diags:?}");
 }
 
 /// The reserved package's module vocabulary publishes in the editor: an
@@ -426,4 +424,83 @@ fn the_linking_cache_stays_bounded() {
         files.len() + 1,
         "the fresher roots stay held"
     );
+}
+
+/// A session whose import tier answers every open document carrying an
+/// import row: the composition pins' gate, where the row carrier and
+/// the demanding document need not be the same file. The served member
+/// is the plain `take`, whose name no fixture document uses.
+fn nested_member_session() -> Session {
+    member_import_session_where(
+        "fn take(v: int) -> int\n",
+        ds_check::EffectRow::PURE,
+        |_doc| true,
+    )
+}
+
+/// The linked composition admits every held document below the root,
+/// not only the documents beside it: a nested member's import row keys
+/// the root file's unit graph, so the root demand links once — the
+/// same member set a run of the package walks — and references over
+/// the nested member's `pub` name answer its declaring location.
+#[test]
+fn the_linked_composition_admits_nested_members() {
+    let mut session = nested_member_session();
+    open(
+        &mut session,
+        "sub/util.ds",
+        "import @lib (take)\npub fn deep(x: int) -> int { take(x) }\n",
+    );
+    let root = open(&mut session, "main.ds", "const a = deep(3)\n");
+    session.diagnostics(root).expect("the pass runs");
+    assert_eq!(
+        session.link_passes, 1,
+        "the nested member's row keys the root file's unit graph"
+    );
+    // `deep`'s use sits at line 0 chars 10..14. The declaration rides
+    // the answer, sorted ahead of the use by the nested document's
+    // earlier registration: its `pub fn deep` sits at line 1
+    // chars 7..11.
+    let locations = session
+        .references(root, 0, 12, true)
+        .expect("the pass runs");
+    assert_eq!(locations.len(), 2, "{locations:?}");
+    assert_eq!(locations[0].range.start.line, 1);
+    assert_eq!(locations[0].range.start.character, 7);
+    assert_eq!(locations[1].range.start.line, 0);
+}
+
+/// A nested member opened directly composes every held document below
+/// its own directory — the sibling beside it and the member one level
+/// deeper — never the package above it: the deeper sibling's import
+/// row keys the nested document's unit graph, and the beside sibling's
+/// `pub` name answers the nested use's declaration.
+#[test]
+fn a_nested_member_composes_its_siblings() {
+    let mut session = nested_member_session();
+    open(
+        &mut session,
+        "sub/peer.ds",
+        "pub fn deep(x: int) -> int { x }\n",
+    );
+    open(
+        &mut session,
+        "sub/inner/row.ds",
+        "import @lib (take)\nconst r = take(1)\n",
+    );
+    let nested = open(&mut session, "sub/user.ds", "const v = deep(2)\n");
+    session.diagnostics(nested).expect("the pass runs");
+    assert_eq!(
+        session.link_passes, 1,
+        "the deeper sibling's row keys the nested document's unit graph"
+    );
+    // `deep`'s use sits at line 0 chars 10..14. The declaration is the
+    // beside sibling's `pub fn deep` at line 0 chars 7..11.
+    let locations = session
+        .references(nested, 0, 12, true)
+        .expect("the pass runs");
+    assert_eq!(locations.len(), 2, "{locations:?}");
+    assert_eq!(locations[0].range.start.line, 0);
+    assert_eq!(locations[0].range.start.character, 7);
+    assert_eq!(locations[1].range.start.line, 0);
 }

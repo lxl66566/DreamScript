@@ -182,7 +182,7 @@
         },
         {
           "name": "keyword.other.ds",
-          "match": "\\b(?:const|comptime|deinit|enum|extern|fn|impl|import|mut|platform|pub|struct|tag|trait|type|var)\\b"
+          "match": "\\b(?:const|comptime|deinit|enum|extern|fn|impl|import|move|mut|platform|pub|struct|tag|trait|type|var)\\b"
         },
         {
           "name": "variable.language.ds",

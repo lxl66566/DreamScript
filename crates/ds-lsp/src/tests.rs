@@ -15,6 +15,7 @@ mod folding;
 mod hover;
 mod ontype;
 mod rename;
+mod signature;
 mod sync;
 mod tokens;
 
@@ -114,6 +115,19 @@ fn lib_surface() -> std::sync::Arc<LinkedSurface> {
 /// consumer's resolution knows the parameter's type and the affine
 /// layer tracks its moves.
 pub(crate) fn member_import_session(source: &str, row: ds_check::EffectRow) -> Session {
+    member_import_session_where(source, row, |doc: &Path| {
+        doc.file_name().is_some_and(|name| name == "main.ds")
+    })
+}
+
+/// [`member_import_session`] over a chosen document gate: the provider
+/// answers every document `keep` names — the gate the composition pins
+/// tune, where a nested member opened directly runs its own link pass.
+pub(crate) fn member_import_session_where(
+    source: &str,
+    row: ds_check::EffectRow,
+    keep: fn(&Path) -> bool,
+) -> Session {
     // The provider is `'static`: the fixture text and row move in,
     // owned, so every request the session serves reads the same ones.
     let source = source.to_owned();
@@ -121,7 +135,7 @@ pub(crate) fn member_import_session(source: &str, row: ds_check::EffectRow) -> S
         move |doc: &Path,
               asts: &[std::sync::Arc<ds_parse::Ast>],
               _files: &mut dyn ds_diag::LinkFiles| {
-            if doc.file_name().is_none_or(|name| name != "main.ds") {
+            if !keep(doc) {
                 return None;
             }
             let mut fixture = ds_diag::Files::new();

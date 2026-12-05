@@ -32,6 +32,60 @@ fn definition_answers_the_defining_name() {
     assert_eq!(locations[0].range.end.character, 8);
 }
 
+/// Definition answers the served declaring fact of an import-bound
+/// use: the `.dsi` declaration's member location, the served span
+/// verified against the member file's own text — and a name nothing
+/// binds answers nothing, the session fabricates no location.
+#[test]
+fn definition_answers_a_linked_names_declaration() {
+    // The declaring member lives on disk at the path the served fact
+    // addresses: `pick` occupies chars 7..11 of its own line.
+    let member =
+        std::env::temp_dir().join(format!("ds_lsp_linked_decl-{}-lib.ds", std::process::id()));
+    std::fs::write(&member, "pub fn pick(n: int) -> int { n }\n").expect("the member writes");
+    let member_uri = lsp::Url::from_file_path(&member).expect("the member carries a URI");
+    let surface = std::sync::Arc::new(LinkedSurface {
+        signatures: std::collections::HashMap::from([(
+            "pick".to_owned(),
+            "pub fn pick(n: int) -> int".to_owned(),
+        )]),
+        docs: std::collections::HashMap::new(),
+        declarations: std::collections::HashMap::from([("pick".to_owned(), LinkedDeclaration {
+            path: member.clone(),
+            start: 7,
+            end: 11,
+            kind: LinkedKind::Fn,
+            uses: Vec::new(),
+        })]),
+    });
+    let mut session = Session::with_linked(std::sync::Arc::new(move |_doc: &Path, link: &str| {
+        (link == "@lib").then(|| surface.clone())
+    }));
+    let file = open(
+        &mut session,
+        "main.ds",
+        "import @lib (pick)\n\nfn main() -> int {\n  pick(3)\n}\n",
+    );
+    // `pick` in the body sits at line 3 chars 2..6; the cursor lands
+    // on its `i`.
+    let locations = session.definition(file, 3, 4).expect("the pass runs");
+    assert_eq!(locations.len(), 1, "{locations:?}");
+    assert_eq!(locations[0].uri, member_uri);
+    assert_eq!(locations[0].range.start.line, 0);
+    assert_eq!(locations[0].range.start.character, 7);
+    assert_eq!(locations[0].range.end.character, 11);
+    // the selection in the import row answers the same declaration
+    let locations = session.definition(file, 0, 14).expect("the pass runs");
+    assert_eq!(locations.len(), 1, "{locations:?}");
+    assert_eq!(locations[0].uri, member_uri);
+
+    // a name no import row selects and the resolution cannot bind
+    // answers nothing
+    let other = open(&mut session, "other.ds", "const out = wander(1)\n");
+    let locations = session.definition(other, 0, 12).expect("the pass runs");
+    assert!(locations.is_empty(), "{locations:?}");
+}
+
 /// Opens one document under its own URI spelling, so answers
 /// distinguish files: the staged library root's own path, so the
 /// per-document URI names the one namespace the scenarios share.

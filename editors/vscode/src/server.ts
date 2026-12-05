@@ -85,6 +85,18 @@ export function resolveServer(
   return { args: LSP_ARGS, command, found: isRunnable(command, platform) };
 }
 
+/**
+ * The language client's server description: the resolved command and its
+ * launch args. The client spawns an executable on stdio when no transport is
+ * named; naming stdio instead appends a `--stdio` flag `ds lsp` does not take.
+ */
+export function serverLaunch(server: ResolvedServer): {
+  args: string[];
+  command: string;
+} {
+  return { args: [...server.args], command: server.command };
+}
+
 /** A name without separators resolves through `PATH`; anything else is a path. */
 function isPlainName(path: string): boolean {
   const separator = path.includes('/') || path.includes('\\');
