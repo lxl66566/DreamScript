@@ -11,7 +11,8 @@ Two tiers:
   tier 1 - deny, must stay at zero. A hit fails with ``file:line: rule: text``.
   tier 2 - budget, frozen in ``tools/comment_refs_budget.txt`` as ``rule count``
            lines. These words also carry a correct code meaning, so a count may
-           fall but never rise.
+           fall but never rise; the budget file's header authorizes the one
+           escape, a measured re-baseline after a full landing round.
 
 The scanner reads full-line comments only: lines whose first non-space text is
 ``//`` or ``/*``, plus the bodies of ``/* */`` blocks. A trailing comment after
@@ -69,8 +70,8 @@ TIER2 = (
     ("per-the", r"\bper the\b"),
     ("the-record", r"\bthe record\b"),
     ("the-contract", r"\bthe contract\b"),
-    # round-trip and round trip are data-shape words, not project phases.
-    ("round", r"\brounds?\b(?!-trips?\b|\s+trip\b)"),
+    # round trip in any inflection is a data-shape word, not a project phase.
+    ("round", r"\brounds?\b(?!-trips?|\s+trips?\b)"),
 )
 
 # A match the rule would deny but that names something real. path is

@@ -65,7 +65,8 @@ jobs:
       # The tagged tree is the one tree no leg builds before the tag, so this
       # gate reads the release path instead: one version across its sources,
       # the workflow's trigger, scope, packaged binary, feature, packed files,
-      # and target-to-runner pairing, and an order a crates.io publish admits.
+      # and target-to-runner pairing, and the publish policy that leaves zero
+      # members publishable.
       - run: python3 tools/check_release.py --self-test
       - run: python3 tools/check_release.py
 
@@ -213,6 +214,31 @@ jobs:
       # when absent) and exits nonzero on any golden mismatch.
       - run: cargo build --release -p ds-cli
       - run: bash benchmarks/run.sh check
+        env:
+          DS_BIN: ${{ github.workspace }}/target/release/ds
+
+  wallclock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: kunobi-ninja/kache-action@v1
+      # The informational wall-clock gate: one pass over the startup faces
+      # and the mutation kernel's wall on the runner class. The script
+      # times nothing exotic — GNU date, flock, and the release CLI this
+      # job already built — posts its numbers to the job summary, appends
+      # a CSV row under target/ for the future noise band, and annotates a
+      # threshold breach as a warning without failing. Ten green runs fix
+      # the runner noise band; then the thresholds tighten to the band and
+      # a breach starts failing.
+      # The gate's own verdict logic under test first: canned medians and
+      # a forced breach through the threshold overrides, no timing.
+      - run: bash benchmarks/wallclock.sh self-test
+      - run: cargo build --release -p ds-cli
+      # The exclusive lock is the harness discipline the bench scripts
+      # share: one sample, machine otherwise idle.
+      - run: flock -x /tmp/ds-wallclock.lock bash benchmarks/wallclock.sh
         env:
           DS_BIN: ${{ github.workspace }}/target/release/ds
 

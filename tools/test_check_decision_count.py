@@ -46,7 +46,6 @@ RECORD = (
 PROSE = {
     "README.md": "- [docs/en/design-decisions.md] — the record of all 4 language decisions.\n",
     "docs/README.md": "| `design-decisions.md` | The record (4 points, A1-H7, plus rulings). |\n",
-    "AGENTS.md": "- `docs/en/design-decisions.md` 是权威工作记录（全部 4 个决策点）。\n",
 }
 
 
@@ -114,7 +113,7 @@ def test_unstated_letter() -> None:
 
 def test_prose_sites() -> None:
     assert_blames(RECORD, "README.md: states 3 decisions, the record 4", {"README.md": 3})
-    assert_blames(RECORD, "AGENTS.md: states no decision total", {"AGENTS.md": None})
+    assert_blames(RECORD, "docs/README.md: states no decision total", {"docs/README.md": None})
 
 
 def test_status_line() -> None:

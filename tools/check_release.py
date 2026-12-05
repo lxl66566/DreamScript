@@ -8,8 +8,11 @@ creation needs, the packaged binary's crate, its shipped feature, the packed
 files, a target-to-runner pairing its matrix can satisfy, and the version guard
 that refuses a mis-tagged push before the matrix starts. The version the tree
 states must agree across the sources the release reads and the pushed tag must
-name it, and the crate graph must admit the order a crates.io publish needs: a
-crate published ahead of a dependency never recovers.
+name it, and the publish policy: `[workspace.package]` carries
+`publish = false`, every member inherits it, and zero publishable members is
+the expected answer, so a member opting back in refuses; a future
+distribution demand is answered by a thin installer crate, never by a
+publishing order.
 
 Usage:
   python tools/check_release.py [--root DIR]
@@ -35,10 +38,6 @@ STD_IDENTITY = "crates/ds-stdlib/src/std_identity.rs"
 
 # The version the reserved bundle's manifest carries, read off the generated row.
 STD_VERSION_ROW = re.compile(r'^pub const STD_PACKAGE_VERSION: &str = "(?P<version>[^"]+)";', re.MULTILINE)
-
-# A dependency row's crate name, in either spelling: `ds-abi.workspace = true`
-# or `ds-fmt = { path = "../ds-fmt" }`.
-DEP_ROW = re.compile(r"^(?P<name>[A-Za-z0-9_-]+)\s*(?:\.\w+\s*)?=")
 
 # The runner a release target is parented by: the OS whose toolchain the tag
 # build runs under, native for its own triples and cross for the rest.
@@ -204,6 +203,25 @@ def _row(section: str, key: str):
     return match.group("value") if match else None
 
 
+def _flag(section: str, key: str):
+    """The bare value a `key = value` row names (`publish = false`), quoted,
+    boolean, or a flow list; None when the section names no such row."""
+    match = re.search(rf'^{re.escape(key)}\s*=\s*(?P<value>.+)$', section, re.MULTILINE)
+    return _strip_comment(match.group("value")).strip() if match else None
+
+
+def _array(section: str, key: str) -> list[str] | None:
+    """The strings a `key = [...]` row names, on one line or several."""
+    match = re.search(rf"^{re.escape(key)}\s*=\s*\[(?P<list>[^\]]*)\]", section, re.MULTILINE)
+    if match is None:
+        return None
+    items = []
+    for item in (_strip_comment(part).strip() for part in match.group("list").split(",")):
+        if item:
+            items.append(_scalar(item))
+    return items
+
+
 def read_bins(text: str) -> list[str]:
     """The `[[bin]]` names a manifest declares."""
     return [name for body in _tables(text, "bin") if (name := _row(body, "name"))]
@@ -212,22 +230,54 @@ def read_bins(text: str) -> list[str]:
 class Crate:
     """One workspace member's manifest facts the release path reads."""
 
-    def __init__(self, name: str, publishable: bool, version, deps: set[str], dev_deps: set[str]):
+    def __init__(self, name: str, publishable: bool, version, manifest: str):
         self.name = name
         self.publishable = publishable
         # None inherits the workspace version; a string pins its own.
         self.version = version
-        # The deps a published package must find already on the registry.
-        self.deps = deps
-        # Dev-only deps resolve beside them, but a cycle through one is a
-        # publishing deadlock: each side waits for the other on the registry.
-        self.dev_deps = dev_deps
+        # Repository-relative, so a refusal names the file it read.
+        self.manifest = manifest
+
+
+def member_manifests(root: Path) -> list[Path]:
+    """The manifests of the members `[workspace]` names."""
+    workspace = (root / "Cargo.toml").read_text(encoding="utf-8")
+    members = _array(_table(workspace, "workspace"), "members")
+    if members is None:
+        raise WorkflowError("Cargo.toml names no [workspace] members")
+    manifests = []
+    for pattern in members:
+        for directory in sorted(root.glob(pattern)):
+            manifest = directory / "Cargo.toml"
+            if manifest.is_file():
+                manifests.append(manifest)
+    return manifests
+
+
+def workspace_publish_off(root: Path) -> bool:
+    """Whether `[workspace.package]` opts every member out of crates.io."""
+    workspace = (root / "Cargo.toml").read_text(encoding="utf-8")
+    return _flag(_table(workspace, "workspace.package"), "publish") == "false"
+
+
+def _member_publishable(package: str, policy_off: bool) -> bool:
+    """The member's own `publish` row wins: a literal `false` opts out,
+    while every other row opts in — a bare `true`, a registry list, or any
+    other literal — matching cargo's own parse, where only a literal false
+    stops publishing. A member stating no own row (`publish.workspace =
+    true`) inherits the workspace's row, so under the opt-out policy an
+    inheriting member is unpublishable."""
+    row = _flag(package, "publish")
+    if row is None:
+        return not policy_off
+    return row != "false"
 
 
 def read_crates(root: Path) -> dict[str, Crate]:
-    """Every `crates/*` member by name, with the path deps it names."""
+    """Every workspace member by name, publishable under the workspace policy."""
+    policy_off = workspace_publish_off(root)
     crates: dict[str, Crate] = {}
-    for manifest in sorted((root / "crates").glob("*/Cargo.toml")):
+    for manifest in member_manifests(root):
         text = manifest.read_text(encoding="utf-8")
         package = _table(text, "package")
         name = _row(package, "name")
@@ -236,39 +286,9 @@ def read_crates(root: Path) -> dict[str, Crate]:
         version = _row(package, "version")
         if version is None and not re.search(r"^version\.workspace\s*=\s*true\s*$", package, re.MULTILINE):
             version = ""
-        publishable = not re.search(r"^publish\s*=\s*false\s*$", package, re.MULTILINE)
-        deps = _dep_names(text, ("dependencies", "build-dependencies"))
-        dev_deps = _dep_names(text, ("dev-dependencies",)) - deps
-        crates[name] = Crate(name, publishable, version, deps, dev_deps)
+        relative = manifest.relative_to(root).as_posix()
+        crates[name] = Crate(name, _member_publishable(package, policy_off), version, relative)
     return crates
-
-
-# A target-gated table header: the gate spelling up to the last dot, the
-# table kind after it (`[target.'cfg(windows)'.dependencies]` and the
-# triple-spelling form both carry a `dependencies` kind).
-TARGET_TABLE = re.compile(r"^\[target\.(?P<target>[^\]]+)\]\s*$", re.MULTILINE)
-
-
-def _dep_names(text: str, headers: tuple[str, ...]) -> set[str]:
-    """The crate names a manifest's dependency tables spell, the
-    target-gated tables of the same kinds included: a row a single
-    platform builds still orders the publish and answers the
-    publishability check."""
-    names = set()
-    for match in TARGET_TABLE.finditer(text):
-        gate, _, kind = match.group("target").rpartition(".")
-        if not gate or kind not in headers:
-            continue
-        for row in _body(text, match.end()).splitlines():
-            row_match = DEP_ROW.match(row.strip())
-            if row_match:
-                names.add(row_match.group("name"))
-    for header in headers:
-        for row in _table(text, header).splitlines():
-            row_match = DEP_ROW.match(row.strip())
-            if row_match:
-                names.add(row_match.group("name"))
-    return names
 
 
 def workspace_version(root: Path) -> str | None:
@@ -286,11 +306,11 @@ def version_problems(root: Path, crates: dict[str, Crate]) -> tuple[list[str], s
         pinned = crates[name].version
         if pinned and pinned != workspace:
             problems.append(
-                f"crates/{name}/Cargo.toml pins version {pinned} instead of inheriting {workspace};"
+                f"{crates[name].manifest} pins version {pinned} instead of inheriting {workspace};"
                 f" the release reads one version for the workspace"
             )
         if pinned == "":
-            problems.append(f"crates/{name}/Cargo.toml declares no version row at all")
+            problems.append(f"{crates[name].manifest} declares no version row at all")
     identity = (root / STD_IDENTITY).read_text(encoding="utf-8")
     row = STD_VERSION_ROW.search(identity)
     if row is None:
@@ -312,58 +332,29 @@ def tag_problems(tag: str, workspace: str | None) -> list[str]:
     return []
 
 
-def publish_order(crates: dict[str, Crate], edges: dict[str, set[str]]) -> list[str] | None:
-    """Every crate once, dependencies first, ties broken by name; None on a cycle."""
-    pending = {name: set(deps) for name, deps in edges.items()}
-    order: list[str] = []
-    while pending:
-        ready = sorted(name for name, deps in pending.items() if not deps)
-        if not ready:
-            return None
-        for name in ready:
-            del pending[name]
-            order.append(name)
-        for deps in pending.values():
-            deps.difference_update(ready)
-    return order
+def publish_problems(crates: dict[str, Crate], policy_off: bool) -> tuple[list[str], list[str]]:
+    """The members a crates.io publish would take, and what the policy refuses.
 
-
-def _graph(crates: dict[str, Crate], dev: bool) -> dict[str, set[str]]:
-    """Each member's workspace-internal deps, dev-only edges included on ask."""
-    members = set(crates)
-    return {
-        name: (crate.deps | crate.dev_deps if dev else crate.deps) & members
-        for name, crate in crates.items()
-    }
-
-
-def publish_problems(crates: dict[str, Crate]) -> tuple[list[str], list[str] | None, list[str] | None]:
-    """The order a crates.io publish would take, and what refuses one.
-
-    `None` for an order means the graph closes a cycle: no publish sequence
-    satisfies it, and the second list names the members left unordered.
+    The landed policy is the workspace-wide opt-out: `[workspace.package]`
+    carries `publish = false` and every member inherits it, so zero
+    publishable members is the expected answer. The workspace row itself is
+    the gate, and a member opting back in names its own refusal; a future
+    distribution demand is answered by a thin installer crate, never by a
+    publishing order.
     """
     problems: list[str] = []
-    required = _graph(crates, dev=False)
-    order = publish_order(crates, required)
-    stuck = None
-    if order is None:
-        stuck = sorted(name for name, deps in required.items() if deps)
-        problems.append(f"the crate graph carries a dependency cycle among {', '.join(stuck)}")
-    else:
-        whole = _graph(crates, dev=True)
-        if publish_order(crates, whole) is None:
-            stuck = sorted(name for name, deps in whole.items() if deps)
-    for name in sorted(crates):
-        if not crates[name].publishable:
-            continue
-        for dep in sorted((crates[name].deps | crates[name].dev_deps) & crates.keys()):
-            if not crates[dep].publishable:
-                problems.append(
-                    f"crates/{name} is publishable but depends on {dep}, which sets publish = false;"
-                    f" a published {name} cannot resolve it"
-                )
-    return problems, order, stuck
+    if not policy_off:
+        problems.append(
+            "Cargo.toml carries no [workspace.package] publish = false;"
+            " the policy is that no member publishes to crates.io"
+        )
+    publishable = sorted(crate.name for crate in crates.values() if crate.publishable)
+    for name in publishable:
+        problems.append(
+            f"{crates[name].manifest} opts back into crates.io publishing;"
+            f" the policy publishes no member"
+        )
+    return problems, publishable
 
 
 def runner_for(triple: str) -> str | None:
@@ -408,16 +399,16 @@ def workflow_problems(root: Path, workflow: dict, crates: dict[str, Crate]) -> l
     if package not in crates:
         problems.append(f"the release step packs {package!r}, which is not a workspace member")
     else:
-        manifest = (root / "crates" / package / "Cargo.toml").read_text(encoding="utf-8")
+        manifest = (root / crates[package].manifest).read_text(encoding="utf-8")
         if "ds" not in read_bins(manifest):
-            problems.append(f"crates/{package}/Cargo.toml declares no `ds` bin; the archive would carry no binary")
+            problems.append(f"{crates[package].manifest} declares no `ds` bin; the archive would carry no binary")
         features = arguments.get("features")
         names = [features] if isinstance(features, str) else list(features or [])
         declared = re.findall(r"^([A-Za-z0-9_-]+)\s*=", _table(manifest, "features"), re.MULTILINE)
         for name in names:
             if name not in declared:
                 problems.append(
-                    f"crates/{package}/Cargo.toml declares no {name!r} feature; the shipped build keeps its default"
+                    f"{crates[package].manifest} declares no {name!r} feature; the shipped build keeps its default"
                 )
 
     packed = arguments.get("files_to_pack")
@@ -496,7 +487,7 @@ def run(root: Path, tag: str | None = None) -> int:
     problems += faults
     if tag is not None:
         problems += tag_problems(tag, workspace)
-    faults, order, dev_cycle = publish_problems(crates)
+    faults, publishable = publish_problems(crates, workspace_publish_off(root))
     problems += faults
     faults, extension = extension_problems(root)
     problems += faults
@@ -509,15 +500,12 @@ def run(root: Path, tag: str | None = None) -> int:
         problems += workflow_problems(root, workflow, crates)
 
     print(f"versions: workspace {workspace}, extension {extension}")
-    if order is not None:
-        print(f"crates.io order: {', '.join(order)}")
-    if dev_cycle is not None:
-        print(f"dev-only cycle among {', '.join(dev_cycle)}: no crates.io publish order resolves it")
+    print(f"publishable members: {len(publishable)}")
     for line in problems:
         print(f"check_release: {line}", file=sys.stderr)
     if problems:
         return 1
-    print("the release path holds: one version, one artifact, an order a publish admits")
+    print("the release path holds: one version, one artifact, and no member publishing")
     return 0
 
 

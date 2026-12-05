@@ -12,6 +12,7 @@ repository   = "https://github.com/lxl66566/DreamScript"
 license      = "MIT OR Apache-2.0"
 keywords     = ["compiler", "dreamscript", "language"]
 categories   = ["compilers"]
+publish      = false
 
 [workspace.dependencies]
 anyhow         = "1"
@@ -63,6 +64,8 @@ wildcard_imports        = "allow"
 [workspace.lints.rust]
 unsafe_code           = "allow"
 unused_qualifications = "warn"
+# the fuzzing seam's cfg: ds-vm's framing bridge compiles under the fuzzer alone
+unexpected_cfgs       = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
 
 [profile.bench]
 # gungraun's Callgrind pass needs symbols to attribute counts

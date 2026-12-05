@@ -2,7 +2,7 @@
 """Derive the decision-point total from the record's own headings.
 
 `docs/en/design-decisions.md` states its own size twice over: the status line
-carries a total plus one id range per letter, and three reader-facing files
+carries a total plus one id range per letter, and two reader-facing files
 repeat that total as prose. No line ties those numbers to the decisions
 themselves, so a decision landing without its header edit drifts every one of
 them silently.
@@ -40,7 +40,6 @@ RECORD = "docs/en/design-decisions.md"
 PROSE = (
     ("README.md", re.compile(r"all (\d+) language decisions")),
     ("docs/README.md", re.compile(r"\((\d+) points, A1-H7[^)]*\)")),
-    ("AGENTS.md", re.compile(r"全部 (\d+) 个决策点")),
 )
 
 HEADING = re.compile(r"^### ([A-H])(\d+)(?!\d)")

@@ -6,8 +6,8 @@ two crates whose graph the one release step packages, its release workflow, and
 the extension package — and asserts what each check refuses: a version row one
 source states differently, a tag that names no version in the tree, a workflow
 whose trigger, scope, packaged crate, feature, packed files, target pairing, or
-version guard left, a dependency cycle, a publishable crate over a
-`publish = false` one, and an extension package whose engine and battery of
+version guard left, a workspace without the publish opt-out, a member opting
+back into publishing, and an extension package whose engine and battery of
 types disagree or whose entry point the packaging excludes. pytest-free, stdlib
 only, fast; exits nonzero on the first failed assertion.
 """
@@ -36,12 +36,14 @@ ROOT_MANIFEST = (
     "[workspace.package]\n"
     f'version      = "{VERSION}"\n'
     'edition      = "2024"\n'
+    "publish      = false\n"
 )
 
 BINARY_MANIFEST = (
     "[package]\n"
     'name = "one"\n'
     "version.workspace = true\n"
+    "publish.workspace = true\n"
     "\n"
     "[[bin]]\n"
     'name = "ds"\n'
@@ -55,6 +57,7 @@ LIBRARY_MANIFEST = (
     "[package]\n"
     'name = "two"\n'
     "version.workspace = true\n"
+    "publish.workspace = true\n"
     "\n"
     "[dependencies]\n"
     'one = { path = "../one" }\n'
@@ -150,6 +153,14 @@ def problems(root: Path, tag: str | None = None) -> list[str]:
     with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(sink):
         cr.run(root, tag)
     return [line.split("check_release: ", 1)[1] for line in sink.getvalue().splitlines() if line]
+
+
+def report(root: Path, tag: str | None = None) -> str:
+    """The gate's own normal output over `root`."""
+    captured = io.StringIO()
+    with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(io.StringIO()):
+        cr.run(root, tag)
+    return captured.getvalue()
 
 
 def rewrite(root: Path, rel: str, old: str, new: str) -> None:
@@ -284,72 +295,59 @@ def test_workflow_guard(tmp: Path) -> None:
     print("ok: the version guard runs ahead of the matrix")
 
 
-def test_publish_order(tmp: Path) -> None:
+def test_publish_policy(tmp: Path) -> None:
     root = tree(tmp)
     crates = cr.read_crates(root)
-    assert cr.publish_order(crates, cr._graph(crates, dev=False)) == ["one", "two"], crates
-    assert cr.publish_problems(crates)[0] == []
-
-    rewrite(root, "crates/one/Cargo.toml", 'path = "src/main.rs"', 'path = "src/main.rs"\n\n[dependencies]\ntwo = { path = "../two" }')
-    problems, order, _ = cr.publish_problems(cr.read_crates(root))
-    assert order is None, order
-    assert any("dependency cycle among" in line for line in problems), problems
-
-    root = tree(tmp / "unpublished")
-    rewrite(root, "crates/one/Cargo.toml", 'name = "one"', 'name = "one"\npublish = false')
-    problems, _, _ = cr.publish_problems(cr.read_crates(root))
-    assert any("crates/two is publishable but depends on one, which sets publish = false" in line for line in problems), problems
-
-    root = tree(tmp / "devcycle")
-    rewrite(root, "crates/one/Cargo.toml", 'path = "src/main.rs"', 'path = "src/main.rs"\n\n[dev-dependencies]\ntwo = { path = "../two" }')
-    problems, order, dev = cr.publish_problems(cr.read_crates(root))
+    assert crates["one"].publishable is False, crates
+    assert crates["two"].publishable is False, crates
+    problems, publishable = cr.publish_problems(crates, cr.workspace_publish_off(root))
     assert problems == [], problems
-    assert order == ["one", "two"], order
-    assert dev == ["one", "two"], dev
+    assert publishable == [], publishable
 
-    # A target-gated dependency row joins the graph: it orders the
-    # publish and the publishability check reads it, and a gated
-    # dev-dependencies row stays a dev edge.
-    root = tree(tmp / "gated")
-    rewrite(root, "crates/two/Cargo.toml", 'one = { path = "../one" }\n', "")
-    rewrite(
-        root,
-        "crates/one/Cargo.toml",
-        'path = "src/main.rs"',
-        'path = "src/main.rs"\n\n[target.\'cfg(windows)\'.dependencies]\ntwo = { path = "../two" }',
-    )
-    crates = cr.read_crates(root)
-    assert cr.publish_order(crates, cr._graph(crates, dev=False)) == ["two", "one"], crates
-    problems, order, _ = cr.publish_problems(crates)
+    # A member opting back in is the refusal the policy names, in either
+    # cargo spelling: `true`, or a registry list.
+    root = tree(tmp / "optin")
+    rewrite(root, "crates/two/Cargo.toml", "publish.workspace = true", "publish = true")
+    problems, publishable = cr.publish_problems(cr.read_crates(root), cr.workspace_publish_off(root))
+    assert publishable == ["two"], publishable
+    assert any("crates/two/Cargo.toml opts back into crates.io publishing" in line for line in problems), problems
+
+    root = tree(tmp / "registry")
+    rewrite(root, "crates/two/Cargo.toml", "publish.workspace = true", 'publish = ["crates-io", "other"]')
+    problems, publishable = cr.publish_problems(cr.read_crates(root), cr.workspace_publish_off(root))
+    assert publishable == ["two"], publishable
+    assert any("crates/two/Cargo.toml opts back into crates.io publishing" in line for line in problems), problems
+
+    # A member's own `publish = false` stays unpublishable beside the policy.
+    root = tree(tmp / "ownoff")
+    rewrite(root, "crates/two/Cargo.toml", "publish.workspace = true", "publish = false")
+    problems, publishable = cr.publish_problems(cr.read_crates(root), cr.workspace_publish_off(root))
     assert problems == [], problems
-    assert order == ["two", "one"], order
+    assert publishable == [], publishable
 
-    root = tree(tmp / "gated-dev")
-    rewrite(
-        root,
-        "crates/one/Cargo.toml",
-        'path = "src/main.rs"',
-        'path = "src/main.rs"\n\n[target.\'cfg(windows)\'.dev-dependencies]\ntwo = { path = "../two" }',
-    )
-    crates = cr.read_crates(root)
-    assert "two" not in crates["one"].deps, crates["one"].deps
-    assert "two" in crates["one"].dev_deps, crates["one"].dev_deps
+    # The workspace opt-out row itself is the gate: without it the
+    # inheriting members answer publishable and every one refuses.
+    root = tree(tmp / "nopolicy")
+    rewrite(root, "Cargo.toml", "publish      = false\n", "")
+    problems, publishable = cr.publish_problems(cr.read_crates(root), cr.workspace_publish_off(root))
+    assert publishable == ["one", "two"], publishable
+    assert any("carries no [workspace.package] publish = false" in line for line in problems), problems
+    assert any("crates/one/Cargo.toml opts back into" in line for line in problems), problems
+    assert any("crates/two/Cargo.toml opts back into" in line for line in problems), problems
 
-    root = tree(tmp / "gated-unpublished")
-    rewrite(root, "crates/two/Cargo.toml", 'one = { path = "../one" }\n', "")
-    rewrite(root, "crates/two/Cargo.toml", 'name = "two"', 'name = "two"\npublish = false')
-    rewrite(
-        root,
-        "crates/one/Cargo.toml",
-        'path = "src/main.rs"',
-        'path = "src/main.rs"\n\n[target.\'cfg(windows)\'.dependencies]\ntwo = { path = "../two" }',
+    # The member set follows the workspace's own `members` row: a member
+    # outside crates/ is read and its opt-in named.
+    root = tree(tmp / "elsewhere")
+    rewrite(root, "Cargo.toml", 'members  = ["crates/*"]', 'members  = ["crates/*", "tools/helper"]')
+    helper = root / "tools/helper"
+    helper.mkdir(parents=True)
+    (helper / "Cargo.toml").write_text(
+        '[package]\nname = "three"\nversion.workspace = true\npublish = ["crates-io"]\n', encoding="utf-8"
     )
-    problems, _, _ = cr.publish_problems(cr.read_crates(root))
-    assert any(
-        "crates/one is publishable but depends on two, which sets publish = false" in line
-        for line in problems
-    ), problems
-    print("ok: a cycle, an unpublished dependency, a dev-only cycle, and target-gated rows are told apart")
+    problems, publishable = cr.publish_problems(cr.read_crates(root), cr.workspace_publish_off(root))
+    assert publishable == ["three"], publishable
+    assert any("tools/helper/Cargo.toml opts back into" in line for line in problems), problems
+    print("ok: the publish policy answers zero publishable members and names every opt-in")
 
 
 def test_extension(tmp: Path) -> None:
@@ -377,6 +375,8 @@ def test_repository(tmp: Path) -> None:
     assert workspace is not None, "the workspace states no version"
     assert cr.tag_problems(f"v{workspace}", workspace) == []
     assert_clean(root, f"v{workspace}")
+    printed = report(root, f"v{workspace}")
+    assert "publishable members: 0" in printed, printed
     for path in sorted((root / ".github/workflows").glob("*.yml")):
         cr.parse_workflow(path.read_text(encoding="utf-8"))
     tools = cr.parse_workflow((root / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["tools"]["steps"]
@@ -397,7 +397,7 @@ def main() -> int:
             test_workflow_artifact,
             test_workflow_targets,
             test_workflow_guard,
-            test_publish_order,
+            test_publish_policy,
             test_extension,
         ):
             case(base / case.__name__)

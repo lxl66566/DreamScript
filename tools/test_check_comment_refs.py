@@ -105,6 +105,8 @@ def test_budget_hits() -> None:
     assert ccr.budget_hits_in_line("// the next round pumps") == ["round"]
     assert ccr.budget_hits_in_line("// the round-trip encoding") == [], "round-trip is a shape"
     assert ccr.budget_hits_in_line("// round trip through the codec") == []
+    assert ccr.budget_hits_in_line("// fields round-tripping through the writer") == []
+    assert ccr.budget_hits_in_line("// a value round-tripped byte-exact") == []
     assert ccr.budget_hits_in_line("// the half rounds away from zero") == ["round"]
     print("ok: tier-2 budget rules")
 
