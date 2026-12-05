@@ -3,9 +3,17 @@
 
 use std::{io, path::Path};
 
+use ds_diag::FileId;
 use ds_mod::{
-    FORMAT_VERSION, Hash128, LoadError, MAGIC, Module, ReadError, TargetClass, read_file, write,
+    FORMAT_VERSION, Hash128, LoadError, MAGIC, Module, ReadError, TargetClass, read_file,
+    read_file_expecting, write,
 };
+
+fn load_expecting(dir: &Path, bytes: &[u8], expected: &TargetClass) -> Result<Module, LoadError> {
+    let path = dir.join("artifact.dsmod");
+    std::fs::write(&path, bytes).expect("artifact write");
+    read_file_expecting(&path, expected)
+}
 
 fn fixture() -> Vec<u8> {
     write(&Module::new(
@@ -118,4 +126,76 @@ fn a_foreign_version_refuses_before_its_header() {
             found: FORMAT_VERSION + 1
         }
     );
+}
+
+/// A foreign-class artifact under the tier's segment refuses at the load
+/// door (DS4031): the tier spells its expected class, the refusal names
+/// both classes, and the artifact never installs as if it were the tier's
+/// own — the stored source hash pins content, never the class.
+#[test]
+fn a_foreign_class_artifact_refuses_naming_both_classes() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let bytes = write(&Module::new(
+        "loaded",
+        TargetClass::Wasm,
+        Hash128::compute(b"fn main() -> () { }"),
+    ));
+    let error = format(
+        load_expecting(dir.path(), &bytes, &TargetClass::Bytecode).expect_err("foreign class"),
+    );
+    assert_eq!(error, ReadError::TargetClassMismatch {
+        stored: TargetClass::Wasm,
+        expected: TargetClass::Bytecode,
+    });
+    // both classes are named, and the refusal points at the class byte
+    let message = error.to_string();
+    assert!(
+        message.contains("wasm"),
+        "the stored class is named: {message}"
+    );
+    assert!(
+        message.contains("bytecode"),
+        "the expected class is named: {message}"
+    );
+    assert_eq!(error.code().as_str(), "DS4031");
+    let diagnostic = error.diagnostic(FileId::new(0));
+    assert_eq!(diagnostic.code.as_str(), "DS4031");
+}
+
+/// A triple-class artifact answers the same refusal with the stored
+/// triple spelled, so the naming covers every class the format carries.
+#[test]
+fn a_triple_class_artifact_names_the_stored_triple() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let bytes = write(&Module::new(
+        "loaded",
+        TargetClass::Triple("x86_64-unknown-linux-gnu".to_owned()),
+        Hash128::compute(b"fn main() -> () { }"),
+    ));
+    let error = format(
+        load_expecting(dir.path(), &bytes, &TargetClass::Bytecode).expect_err("triple class"),
+    );
+    let ReadError::TargetClassMismatch { stored, .. } = &error else {
+        panic!("expected a class mismatch, got {error:?}");
+    };
+    assert_eq!(
+        stored,
+        &TargetClass::Triple("x86_64-unknown-linux-gnu".to_owned())
+    );
+    assert!(
+        error.to_string().contains("x86_64-unknown-linux-gnu"),
+        "the stored triple is named: {error}"
+    );
+}
+
+/// The matching class stays green: the tier's door loads the artifact it
+/// asked for, byte for byte the plain loader's answer.
+#[test]
+fn the_matching_class_loads_as_the_plain_door_did() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let bytes = fixture();
+    let module = load_expecting(dir.path(), &bytes, &TargetClass::Bytecode)
+        .expect("the bytecode artifact loads for the bytecode tier");
+    assert_eq!(module.target(), &TargetClass::Bytecode);
+    assert_eq!(write(&module), bytes);
 }

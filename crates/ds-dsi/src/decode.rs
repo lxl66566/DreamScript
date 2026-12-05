@@ -157,6 +157,7 @@ pub struct ServedTables {
 /// discriminant) — a cache miss, never a source problem.
 pub fn convert_tables(artifact: &PrefixDsi) -> Result<ServedTables, PrefixDsiError> {
     let package = Arc::new(package_base(artifact)?);
+    checked_tables(artifact)?;
     let resolutions = serve_resolutions(artifact);
     let names: Arc<[String]> = Arc::from(artifact.names.clone());
     let mut structs = IdTable::default();
@@ -268,4 +269,49 @@ pub fn convert_tables(artifact: &PrefixDsi) -> Result<ServedTables, PrefixDsiErr
         effect_methods: effect_methods.into(),
         externs: externs.into(),
     })
+}
+
+/// The payload's structural contract, the extraction's own shape: one
+/// name-use table per file record (the serve path asserts the served
+/// tables fit its leading trees, so a payload carrying more would panic
+/// the analyze), a file's uses ascending by span (the resolver's own
+/// output order, which `Resolutions::get` binary-searches), and the
+/// per-def surface rows ascending by def (the surface conversion's own
+/// order, which its lookups binary-search). A payload carrying another
+/// shape is bit rot past the digest or crafted bytes, so the decode
+/// refuses it rather than answering a row's neighbour.
+fn checked_tables(artifact: &PrefixDsi) -> Result<(), PrefixDsiError> {
+    if artifact.uses.len() != artifact.package.files.len() {
+        return Err(PrefixDsiError::Decode(
+            "the uses tables do not align with the file records",
+        ));
+    }
+    for uses in &artifact.uses {
+        let ordered = uses
+            .iter()
+            .map(|use_| (use_.span.file.as_u32(), use_.span.start, use_.span.end));
+        if !strictly_ascending(ordered) {
+            return Err(PrefixDsiError::Decode("a uses table is not in span order"));
+        }
+    }
+    if !strictly_ascending(artifact.docs.iter().map(|(def, _)| (*def, 0, 0))) {
+        return Err(PrefixDsiError::Decode("the doc rows are not in def order"));
+    }
+    if !strictly_ascending(artifact.lines.iter().map(|(def, _)| (*def, 0, 0))) {
+        return Err(PrefixDsiError::Decode(
+            "the rendered lines are not in def order",
+        ));
+    }
+    Ok(())
+}
+
+fn strictly_ascending(keys: impl Iterator<Item = (u32, u32, u32)>) -> bool {
+    let mut last: Option<(u32, u32, u32)> = None;
+    for key in keys {
+        if last.is_some_and(|prev| prev >= key) {
+            return false;
+        }
+        last = Some(key);
+    }
+    true
 }

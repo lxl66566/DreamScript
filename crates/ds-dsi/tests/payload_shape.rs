@@ -170,7 +170,6 @@ fn fixture() -> PrefixDsi {
         decls: DeclsData {
             atoms: vec![(0, atom(0, 2))],
             defs_of_atoms: vec![(atom(0, 2), 0)],
-            traits: vec![(1, trait_ref(1, 0))],
             structs: vec![(1, StructShapeData {
                 params: vec![GenericParamData {
                     name: "t".to_owned(),
@@ -294,11 +293,11 @@ fn the_payloads_wire_shape_is_pinned() {
 }
 
 /// The fixture's payload length.
-const GOLDEN_LEN: usize = 427;
+const GOLDEN_LEN: usize = 423;
 
 /// The fixture's payload digest.
 const GOLDEN_DIGEST: Hash128 = Hash128::new([
-    52, 76, 123, 147, 85, 227, 95, 230, 46, 131, 113, 85, 229, 0, 170, 186,
+    118, 11, 247, 89, 217, 37, 216, 67, 41, 159, 14, 55, 59, 224, 29, 43,
 ]);
 
 /// The fixture decodes back to the payload that wrote it, and re-encodes

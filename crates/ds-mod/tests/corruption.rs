@@ -478,10 +478,10 @@ fn code_word_count_beyond_u32_rejected() {
     let dir_entries_at = bytes.len();
     bytes.extend_from_slice(&[0u8; 15]); // five 3-byte entries, patched below
     let blocks_at = bytes.len();
-    // blocks payload v5: one function "f" with no params, slots, or
+    // blocks payload v6: one function "f" with no params, slots, or
     // constants, then the over-range code count uleb (2^32) — the count
     // rejects before the trailing tables are reached
-    bytes.extend_from_slice(&[5, 1, 1, b'f', 0, 0, 0, 0]);
+    bytes.extend_from_slice(&[6, 1, 1, b'f', 0, 0, 0, 0]);
     bytes.extend_from_slice(&[0x80, 0x80, 0x80, 0x80, 0x10]);
     let blocks_len = bytes.len() - blocks_at;
     let constants_at = bytes.len();
@@ -558,9 +558,9 @@ fn huge_chain_count_rejected() {
     let dir_entries_at = bytes.len();
     bytes.extend_from_slice(&[0u8; 15]); // five 3-byte entries, patched below
     let blocks_at = bytes.len();
-    // blocks payload v5: zero functions, then the chain count uleb (2^40)
+    // blocks payload v6: zero functions, then the chain count uleb (2^40)
     // — the first chain record is absent, so the stream ends there
-    bytes.extend_from_slice(&[5, 0]);
+    bytes.extend_from_slice(&[6, 0]);
     bytes.extend_from_slice(&[0x80, 0x80, 0x80, 0x80, 0x80, 0x20]);
     let blocks_len = bytes.len() - blocks_at;
     let constants_at = bytes.len();
@@ -784,6 +784,7 @@ fn chain_rows_past_their_tables_rejected() {
         Module::new("m", TargetClass::Bytecode, Hash128::ZERO).with_chain(ds_mod::EvidenceChain {
             func: 0,
             next: Vec::new(),
+            keyed: Vec::new(),
         });
     let error = read(&write(&module)).expect_err("chain past the function table");
     assert!(
@@ -796,6 +797,7 @@ fn chain_rows_past_their_tables_rejected() {
     let module = one_function().with_chain(ds_mod::EvidenceChain {
         func: 0,
         next: vec![2],
+        keyed: Vec::new(),
     });
     let error = read(&write(&module)).expect_err("chain tail past the chain table");
     assert!(
@@ -1058,5 +1060,69 @@ fn fabricated_template_count_refuses_at_the_count() {
     assert_eq!(error, ReadError::UnexpectedEof {
         at: offset + payload.len()
     });
+    assert_diagnostic(&error, ErrorCode::BytecodeMalformed);
+}
+
+/// A bool constant's value byte is the byte at fault: the tag beside it is a
+/// legal one, so the refusal must name the patched byte, not the entry's tag.
+#[test]
+fn an_invalid_bool_constant_byte_refuses_at_its_own_byte() {
+    let module =
+        Module::new("m", TargetClass::Bytecode, Hash128::ZERO).with_constant(Constant::Bool(true));
+    let mut bytes = write(&module);
+    let (offset, _) = section_range(&bytes, SectionKind::Constants);
+    // one constant: the count uleb, the tag byte (2 = bool), then the value
+    bytes[offset + 2] = 2;
+    let error = read(&bytes).expect_err("an invalid bool byte");
+    assert!(
+        matches!(&error, ReadError::Malformed {
+            reason: "invalid bool constant byte",
+            at: value,
+        } if *value == offset + 2),
+        "the refusal lands on the value byte: {error:?}"
+    );
+    assert_eq!(error.offset(), Some(offset + 2));
+    assert_diagnostic(&error, ErrorCode::BytecodeMalformed);
+}
+
+/// A placeholder payload's reserved word is the byte at fault: the version
+/// byte behind its section start is a legal one, so the refusal must name the
+/// reserved word itself.
+#[test]
+fn a_nonzero_reserved_word_refuses_at_its_own_byte() {
+    for kind in [SectionKind::TypeMetadata, SectionKind::EffectRows] {
+        let mut bytes = module_bytes(true);
+        let (offset, _) = section_range(&bytes, kind);
+        // payload version 0 plus the reserved uleb
+        bytes[offset + 1] = 1;
+        let error = read(&bytes).expect_err("a nonzero reserved word");
+        assert!(
+            matches!(&error, ReadError::Malformed {
+                reason: "nonzero reserved field",
+                at: word,
+            } if *word == offset + 1),
+            "{kind}: the refusal lands on the reserved word: {error:?}"
+        );
+        assert_eq!(error.offset(), Some(offset + 1));
+        assert_diagnostic(&error, ErrorCode::BytecodeMalformed);
+    }
+}
+
+/// The debug-spans payload's reserved word is the byte at fault, beside the
+/// placeholder sections' own.
+#[test]
+fn a_nonzero_span_reserved_word_refuses_at_its_own_byte() {
+    let mut bytes = module_bytes(true);
+    let (offset, _) = section_range(&bytes, SectionKind::DebugSpans);
+    bytes[offset + 1] = 1;
+    let error = read(&bytes).expect_err("a nonzero reserved word");
+    assert!(
+        matches!(&error, ReadError::Malformed {
+            reason: "nonzero reserved field",
+            at: word,
+        } if *word == offset + 1),
+        "the refusal lands on the reserved word: {error:?}"
+    );
+    assert_eq!(error.offset(), Some(offset + 1));
     assert_diagnostic(&error, ErrorCode::BytecodeMalformed);
 }

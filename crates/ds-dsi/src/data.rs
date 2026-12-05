@@ -457,8 +457,6 @@ pub struct DeclsData {
     pub atoms: Vec<(u32, AtomRef)>,
     /// Atom identity back to its definition, the atom name-referenced.
     pub defs_of_atoms: Vec<(AtomRef, u32)>,
-    /// Definition to trait identity, the trait name-referenced.
-    pub traits: Vec<(u32, TraitRef)>,
     /// Struct shapes (enum-case payload shapes included).
     pub structs: Vec<(u32, StructShapeData)>,
     /// Enum shapes.

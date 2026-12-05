@@ -132,12 +132,13 @@ pub struct Dep {
 
 /// The six section kinds of the section directory.
 ///
-/// Blocks, type metadata, and effect rows are versioned placeholder
+/// Blocks carries the function records, the evidence-chain table, and the
+/// tag table; type metadata and effect rows are versioned placeholder
 /// payloads completed inside the locked framing; constants and templates
 /// are locked; debug spans are the only strippable section.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum SectionKind {
-    /// Typed register bytecode blocks (placeholder payload).
+    /// Typed register bytecode blocks (function records, chains, and tags).
     Blocks,
     /// Typed constant pool entries (locked payload).
     Constants,

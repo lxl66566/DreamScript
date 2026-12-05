@@ -34,8 +34,10 @@ mod decode;
 /// it; the template section's version stays put, since it treats the
 /// bytes as opaque. Version 2 adds the body's name uses (the
 /// resolutions a replayed body resolves through) and the interpolation
-/// holes' show dispatches.
-pub const RECORDS_VERSION: u8 = 2;
+/// holes' show dispatches; version 3 keys each evidence bound's answer
+/// kind (frame, one-word cover, or the member-keyed table) beside the
+/// types it serves through.
+pub const RECORDS_VERSION: u8 = 3;
 
 /// Why a body's checked-records bundle could not be decoded.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -330,12 +332,22 @@ struct InstanceRefData {
     head: Vec<u32>,
 }
 
+/// One runtime-evidence bound's instance answer: the frame slot, one
+/// baked serving instance, or the member-keyed cover's per-member
+/// table (the receiver's member order).
+#[derive(Serialize, Deserialize, Clone, Debug)]
+enum BoundAnswerData {
+    Frame,
+    One(InstanceRefData),
+    Members(Vec<InstanceRefData>),
+}
+
 /// One runtime-evidence bound.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 struct BoundData {
     variable: u32,
     trait_id: u32,
-    instance: Option<InstanceRefData>,
+    answer: BoundAnswerData,
 }
 
 /// One free generic call's bound, carrying the solved type.
@@ -343,7 +355,7 @@ struct BoundData {
 struct GenericBoundData {
     variable: u32,
     trait_id: u32,
-    instance: Option<InstanceRefData>,
+    answer: BoundAnswerData,
     ty: Vec<u32>,
 }
 
@@ -901,12 +913,33 @@ fn bounds_data(
 ) -> Vec<BoundData> {
     bounds
         .iter()
-        .map(|(variable, trait_id, instance)| BoundData {
+        .map(|(variable, trait_id, answer)| BoundData {
             variable: atom_of(universe, names, *variable),
             trait_id: trait_of(universe, names, *trait_id),
-            instance: instance.map(|id| instance_data(universe, names, env, id)),
+            answer: answer_data(universe, names, env, answer),
         })
         .collect()
+}
+
+/// The record form of one bound's instance answer.
+fn answer_data(
+    universe: &Universe,
+    names: &mut Names,
+    env: &InstanceEnv,
+    answer: &ds_check::BoundAnswer,
+) -> BoundAnswerData {
+    match answer {
+        ds_check::BoundAnswer::Frame => BoundAnswerData::Frame,
+        ds_check::BoundAnswer::One(id) => {
+            BoundAnswerData::One(instance_data(universe, names, env, *id))
+        },
+        ds_check::BoundAnswer::Members(table) => BoundAnswerData::Members(
+            table
+                .iter()
+                .map(|id| instance_data(universe, names, env, *id))
+                .collect(),
+        ),
+    }
 }
 
 fn generic_bounds_data(
@@ -917,10 +950,10 @@ fn generic_bounds_data(
 ) -> Vec<GenericBoundData> {
     bounds
         .iter()
-        .map(|(variable, trait_id, instance, ty)| GenericBoundData {
+        .map(|(variable, trait_id, answer, ty)| GenericBoundData {
             variable: atom_of(universe, names, *variable),
             trait_id: trait_of(universe, names, *trait_id),
-            instance: instance.map(|id| instance_data(universe, names, env, id)),
+            answer: answer_data(universe, names, env, answer),
             ty: set_of(universe, names, *ty),
         })
         .collect()

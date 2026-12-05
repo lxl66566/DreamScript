@@ -72,7 +72,7 @@
 //! checksum) are committed fields with pending values: writers emit 0
 //! until a lowering defines their computation, and the reader accepts and
 //! round-trips non-zero values without validating them. The blocks payload
-//! is version 5 (below); the type-metadata and effect-rows payloads remain
+//! is version 6 (below); the type-metadata and effect-rows payloads remain
 //! versioned minimal placeholders (payload version 0 plus a reserved zero
 //! uleb), completed inside the locked framing by bumping their
 //! per-section payload version. The debug-spans payload is the
@@ -83,10 +83,10 @@
 //! plus a reserved zero uleb, the placeholder sections' framing), so a
 //! later reshape bumps the payload version, not the format version.
 //!
-//! # Blocks payload, version 5
+//! # Blocks payload, version 6
 //!
 //! ```text
-//! u8    payload version = 5
+//! u8    payload version = 6
 //! uleb  function count
 //! per function:
 //!   uleb len + UTF-8   local function name (the qualified module path is
@@ -110,6 +110,9 @@
 //!   uleb               serving body's function-table index
 //!   uleb               tail count, then one uleb chain-table index per
 //!                      the serving body's evidence pairs
+//!   uleb               member-keyed count, then per pair a member tag
+//!                      byte and a uleb chain-table index (version 6's
+//!                      addition)
 //! uleb  tag-table count (the name side of the code's tag ids; version
 //!      3's addition; version 5 adds the declaring declaration name),
 //!      then per row:
@@ -155,7 +158,7 @@ mod write;
 pub use cache::cache_path;
 pub use hash::Hash128;
 pub use header::{CollectorHooks, Dep, Flags, SectionKind, TargetClass};
-pub use load::{LoadError, read_file};
+pub use load::{LoadError, read_file, read_file_expecting};
 pub use module::{
     Constant, EvidenceChain, FuncRefKey, FuncSpans, Function, FunctionError, MemberTag, Module,
     SpanLocation, SpanRegion, SpanTable, Template,

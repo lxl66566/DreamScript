@@ -150,7 +150,7 @@ pub fn extract(
     let universe = universe_log(decls, &foreign, &mut names);
     let tables = decls_data(decls, &mut names);
     let instances = instance_rows_of(decls, &mut names);
-    let docs = doc_runs(analyzed, &def_of_name);
+    let docs = doc_runs(analyzed, package, &def_of_name);
     let lines = surface_text(analyzed, package, &def_of_name);
     PrefixDsi {
         names: names.finish(),
@@ -203,9 +203,11 @@ pub fn extract(
 /// declares, in def order. The attachment rule is the parse layer's own
 /// (a plain `//` run and a run above an unslot comment position never
 /// ride), so the artifact carries exactly what a source rendering
-/// would spell.
+/// would spell. A destructuring binding declares one def per binder and
+/// answers at the first, the seat its rendered line already takes.
 fn doc_runs(
     analyzed: &Analyzed,
+    package: &ds_check::Package,
     def_of_name: &HashMap<(u32, u32), u32>,
 ) -> Vec<(u32, Vec<String>)> {
     let mut out = Vec::new();
@@ -214,10 +216,14 @@ fn doc_runs(
             if !matches!(item.vis, Some(Vis::Pub(_))) {
                 continue;
             }
-            let Some(name) = item_name_span(item) else {
-                continue;
+            let def = match &item.kind {
+                ItemKind::Local(local) if !matches!(local.pat, Pattern::Binding { .. }) => {
+                    first_binder_def(package, local.span)
+                },
+                _ => item_name_span(item)
+                    .and_then(|name| def_of_name.get(&(name.file.as_u32(), name.start)).copied()),
             };
-            let Some(&def) = def_of_name.get(&(name.file.as_u32(), name.start)) else {
+            let Some(def) = def else {
                 continue;
             };
             let src = analyzed.span_files[item.span.file.as_u32() as usize].source();
@@ -625,11 +631,6 @@ pub(super) fn decls_data(decls: &ds_check::Decls, names: &mut Names) -> DeclsDat
             .defs_of_atoms
             .iter()
             .map(|(atom, def)| (names.atom(&decls.universe, *atom), def.index()))
-            .collect(),
-        traits: decls
-            .traits
-            .iter()
-            .map(|(def, trait_id)| (def.index(), names.trait_ref(&decls.universe, *trait_id)))
             .collect(),
         structs,
         enums,

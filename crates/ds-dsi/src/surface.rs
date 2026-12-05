@@ -566,6 +566,27 @@ mod tests {
         }
     }
 
+    /// A destructuring binding's run answers at its first binder, the
+    /// seat its rendered line already takes: the artifact carries the run
+    /// for an export whose declaration binds several names, so the served
+    /// doc tier spells what the source rendering does.
+    #[test]
+    fn a_destructuring_bindings_doc_run_answers_at_its_first_binder() {
+        const SRC: &str = concat!(
+            "pub tag unit\n",
+            "/// The pair the identity answers.\n",
+            "pub const (left, right) = (unit, unit)\n",
+        );
+        let prefix = served(&[("lib.ds", SRC)]);
+        assert_eq!(
+            surface_docs(&prefix, SurfaceBand::default()),
+            vec![("left".to_owned(), vec![
+                "The pair the identity answers.".to_owned()
+            ])],
+            "the run rides the first binder's def"
+        );
+    }
+
     /// A nominal type tree for the crafted rows: the conversion renders
     /// written types as trees, so the rows need no resolution.
     fn ty(name: &str) -> ds_parse::Type {
@@ -605,7 +626,6 @@ mod tests {
         DeclsData {
             atoms: Vec::new(),
             defs_of_atoms: Vec::new(),
-            traits: Vec::new(),
             structs: Vec::new(),
             enums: Vec::new(),
             cases: Vec::new(),

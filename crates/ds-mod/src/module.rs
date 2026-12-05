@@ -146,9 +146,18 @@ impl core::hash::Hash for Constant {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct EvidenceChain {
     /// The serving body's function-table index within this module.
+    /// Unused by a member-keyed entry (the dispatch resolves `keyed`
+    /// first and reads the picked entry's `func`).
     pub func: u32,
     /// One chain-table index per the serving body's evidence pairs.
     pub next: Vec<u32>,
+    /// The member-keyed dispatch table: one `(member tag id, chain
+    /// table index)` pair per covered union member. Empty for a direct
+    /// chain (`func` names the serving body); non-empty entries carry
+    /// no body of their own — the runtime dispatch reads the receiver's
+    /// live tag word and continues at the picked entry's chain, whose
+    /// own `func` and `next` serve the call.
+    pub keyed: Vec<(u8, u32)>,
 }
 
 /// One row of the module's tag table: a declared union member atom's

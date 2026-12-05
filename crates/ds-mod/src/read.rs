@@ -17,7 +17,8 @@ use crate::{
     write::{BLOCKS_PAYLOAD_VERSION, SPANS_PAYLOAD_VERSION, TEMPLATES_PAYLOAD_VERSION},
 };
 
-/// Everything that can be wrong with a dsmod byte stream.
+/// Everything that can be wrong with a dsmod byte stream, or with a
+/// load's demand on one.
 ///
 /// Each variant maps to one stable error code ([`ReadError::code`]) and one
 /// structured diagnostic ([`ReadError::diagnostic`]).
@@ -80,6 +81,18 @@ pub enum ReadError {
         /// The hash computed from the presented source bytes.
         computed: Hash128,
     },
+    /// The artifact's target class is not the class the loading tier
+    /// expects (DS4031): the bytes are a valid dsmod file of another
+    /// class, so the load door refusing them names both classes.
+    #[error(
+        "stored target class {stored} does not match the loading tier's expected class {expected}"
+    )]
+    TargetClassMismatch {
+        /// The class the artifact's header carries.
+        stored: TargetClass,
+        /// The class the loading tier demanded.
+        expected: TargetClass,
+    },
     /// A directory entry names a kind no format-version-1 reader knows (DS4008).
     #[error("unknown section kind {tag} at byte {at}")]
     UnknownSectionKind {
@@ -137,6 +150,7 @@ impl ReadError {
             Self::UnsupportedVersion { .. } => ErrorCode::ModuleVersionUnsupported,
             Self::BadTargetClass { .. } => ErrorCode::ModuleBadTargetClass,
             Self::HashMismatch { .. } => ErrorCode::ModuleHashMismatch,
+            Self::TargetClassMismatch { .. } => ErrorCode::ModuleTargetClassMismatch,
             Self::UnknownSectionKind { .. }
             | Self::DuplicateSection { .. }
             | Self::MissingSection { .. }
@@ -156,7 +170,7 @@ impl ReadError {
         match self {
             Self::BadMagic => Some(0),
             Self::UnsupportedVersion { .. } => Some(4),
-            Self::BadTargetClass { .. } => Some(5),
+            Self::BadTargetClass { .. } | Self::TargetClassMismatch { .. } => Some(5),
             Self::UnknownFlags { .. } => Some(6),
             Self::UnexpectedEof { at }
             | Self::MalformedUleb { at }
@@ -432,10 +446,13 @@ fn parse_constant(p: &mut Cursor<'_>, dep_count: usize) -> Result<Constant, Read
         1 => Ok(Constant::F64(f64::from_bits(u64::from_le_bytes(
             p.array::<8>()?,
         )))),
-        2 => match p.u8()? {
-            0 => Ok(Constant::Bool(false)),
-            1 => Ok(Constant::Bool(true)),
-            _ => Err(malformed(at, "invalid bool constant byte")),
+        2 => {
+            let value_at = p.abs();
+            match p.u8()? {
+                0 => Ok(Constant::Bool(false)),
+                1 => Ok(Constant::Bool(true)),
+                _ => Err(malformed(value_at, "invalid bool constant byte")),
+            }
         },
         3 => Ok(Constant::Str(p.utf8()?.to_owned())),
         4 => {
@@ -515,10 +532,11 @@ fn parse_funcref_key(
 /// evidence chains, and the tag table.
 type BlocksTables = (Vec<Function>, Vec<EvidenceChain>, Vec<MemberTag>);
 
-/// Parses the blocks payload, version 5: per-function records, then the
-/// module-level evidence-chain table and the tag table (each row the
-/// declaring declaration name, the label, and the id). Each body word
-/// is decoded once — every word must decode canonically at its pc, and
+/// Parses the blocks payload, version 6: per-function records, then the
+/// module-level evidence-chain table (each chain's serving body, its tail
+/// indices, and its member-keyed dispatch pairs) and the tag table (each
+/// row the declaring declaration name, the label, and the id). Each body
+/// word is decoded once — every word must decode canonically at its pc, and
 /// every jump must land inside the function's own body — and the stored
 /// words are what the loader takes. Every chain's function index must
 /// address the function list and every tail index the chain table
@@ -623,7 +641,23 @@ fn parse_blocks(
             }
             next.push(tail);
         }
-        chains.push(EvidenceChain { func, next });
+        let keyed_count = p.count()?;
+        let mut keyed = Vec::with_capacity(keyed_count.min(p.remaining()));
+        for _ in 0..keyed_count {
+            let pair_at = p.abs();
+            let tag = p.u8()?;
+            let tail = p.uleb()?;
+            let tail = u32::try_from(tail)
+                .map_err(|_| malformed(pair_at, "keyed chain index exceeds u32"))?;
+            if !usize::try_from(tail).is_ok_and(|tail| tail < chain_count) {
+                return Err(malformed(
+                    pair_at,
+                    "keyed chain index escapes the chain table",
+                ));
+            }
+            keyed.push((tag, tail));
+        }
+        chains.push(EvidenceChain { func, next, keyed });
     }
     let tag_count = p.count()?;
     let mut tags = Vec::with_capacity(p.capacity_for(tag_count, 2));
@@ -655,8 +689,9 @@ fn parse_placeholder(bytes: &[u8], offset: usize, len: usize) -> Result<(), Read
     if p.u8()? != 0 {
         return Err(malformed(at, "unsupported section payload version"));
     }
+    let reserved_at = p.abs();
     if p.uleb()? != 0 {
-        return Err(malformed(at, "nonzero reserved field"));
+        return Err(malformed(reserved_at, "nonzero reserved field"));
     }
     p.exhausted("trailing bytes in placeholder section")
 }
@@ -675,8 +710,9 @@ fn parse_debug_spans(
     if p.u8()? != SPANS_PAYLOAD_VERSION {
         return Err(malformed(offset, "unsupported section payload version"));
     }
+    let reserved_at = p.abs();
     if p.uleb()? != 0 {
-        return Err(malformed(offset, "nonzero reserved field"));
+        return Err(malformed(reserved_at, "nonzero reserved field"));
     }
     let file_count = p.count()?;
     let mut files = Vec::with_capacity(file_count.min(4096));

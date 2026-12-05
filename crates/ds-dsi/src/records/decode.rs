@@ -304,18 +304,33 @@ fn resolve_binder(ctx: &mut Ctx, row: &BinderData) -> Result<BinderFact, Records
 fn resolve_bounds(ctx: &mut Ctx, rows: &[BoundData]) -> Result<InherentCallBounds, RecordsError> {
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
-        let instance = row
-            .instance
-            .as_ref()
-            .map(|instance| resolve_instance(ctx, instance))
-            .transpose()?;
+        let answer = resolve_answer(ctx, &row.answer)?;
         out.push((
             resolve_atom(ctx, row.variable)?,
             resolve_trait(ctx, row.trait_id)?,
-            instance,
+            answer,
         ));
     }
     Ok(out)
+}
+
+/// The checked form of one record bound's instance answer.
+fn resolve_answer(
+    ctx: &mut Ctx,
+    row: &BoundAnswerData,
+) -> Result<ds_check::BoundAnswer, RecordsError> {
+    Ok(match row {
+        BoundAnswerData::Frame => ds_check::BoundAnswer::Frame,
+        BoundAnswerData::One(instance) => {
+            ds_check::BoundAnswer::One(resolve_instance(ctx, instance)?)
+        },
+        BoundAnswerData::Members(table) => ds_check::BoundAnswer::Members(
+            table
+                .iter()
+                .map(|instance| resolve_instance(ctx, instance))
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+    })
 }
 
 fn resolve_generic_bounds(
@@ -324,15 +339,11 @@ fn resolve_generic_bounds(
 ) -> Result<GenericCallBounds, RecordsError> {
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
-        let instance = row
-            .instance
-            .as_ref()
-            .map(|instance| resolve_instance(ctx, instance))
-            .transpose()?;
+        let answer = resolve_answer(ctx, &row.answer)?;
         out.push((
             resolve_atom(ctx, row.variable)?,
             resolve_trait(ctx, row.trait_id)?,
-            instance,
+            answer,
             resolve_set(ctx, &row.ty)?,
         ));
     }
@@ -347,6 +358,10 @@ fn resolve_trait_call(ctx: &mut Ctx, row: &TraitCallData) -> Result<TraitCall, R
         impl_site: row.impl_site,
         recv: resolve_set(ctx, &row.recv)?,
         bounds: resolve_bounds(ctx, &row.bounds)?,
+        // the member-keyed cover answers the checking compile's own walk
+        // alone; a decoded bundle carries the representative row and no
+        // table, so a linked body's cover keeps the lowering refusal
+        member_table: None,
     })
 }
 

@@ -71,7 +71,10 @@ const HEADER: usize = 32;
 /// bumps it; the decode refuses a mismatch by name, and a payload an
 /// unversioned format wrote reads a garbage byte there and refuses the
 /// same way. Version 3 added the surface's rendered declaration lines.
-pub const PAYLOAD_VERSION: u8 = 3;
+/// Version 4 drops the declaration tables' def-to-trait rows, dead
+/// bytes since the reserve pass re-derives every row from the declaring
+/// trees.
+pub const PAYLOAD_VERSION: u8 = 4;
 
 /// The drift gates' comparable views: one run's facts rendered to
 /// plain data, so a served run and a fresh run deep-compare without
@@ -366,13 +369,13 @@ pub mod gates {
 #[cfg(test)]
 mod tests {
     use ds_check::{Decls, ServedDrift};
-    use ds_diag::FileId;
+    use ds_diag::{FileId, Span};
 
     use super::{
         AtomRef, DeclsData, FileRecord, HEADER, InstanceRowData, MintData, MintEntry,
-        PAYLOAD_VERSION, PackageData, PrefixDsi, PrefixDsiError, ServedRows, TraitRef,
-        TypeExprData, UniverseLog, artifact_bytes, decode_dsi, decode_prefix, header_serves,
-        resolve_rows,
+        PAYLOAD_VERSION, PackageData, PrefixDsi, PrefixDsiError, ResData, ServedRows, TraitRef,
+        TypeExprData, UniverseLog, UseData, artifact_bytes, decode_dsi, decode_prefix,
+        header_serves, resolve_rows,
     };
 
     /// A one-file, otherwise-empty artifact with `instances`/`mints` the
@@ -382,7 +385,6 @@ mod tests {
         let empty_decls = DeclsData {
             atoms: Vec::new(),
             defs_of_atoms: Vec::new(),
-            traits: Vec::new(),
             structs: Vec::new(),
             enums: Vec::new(),
             cases: Vec::new(),
@@ -512,6 +514,68 @@ mod tests {
             why == "an unsupported payload version" || why == "postcard refused",
             "{why}"
         );
+    }
+
+    /// A row table the extraction writes in ascending order is a row
+    /// table its readers binary-search: a payload carrying another
+    /// order is refused by name like every other corrupt table, never
+    /// served as a neighbouring row (the resolver table's own sorted
+    /// contract is a debug assertion, so an unchecked table would panic
+    /// a debug build and silently mis-answer a release one).
+    #[test]
+    fn an_unsorted_uses_table_refuses_the_serve() {
+        let mut artifact = artifact();
+        artifact.uses = vec![vec![
+            UseData {
+                span: Span::new(FileId::new(0), 9, 10),
+                res: ResData::Handler,
+            },
+            UseData {
+                span: Span::new(FileId::new(0), 2, 3),
+                res: ResData::Handler,
+            },
+        ]];
+        let Err(PrefixDsiError::Decode(why)) = decode(&artifact) else {
+            panic!("a misordered uses table must be a decode refusal");
+        };
+        assert_eq!(why, "a uses table is not in span order");
+    }
+
+    /// The per-def surface rows carry the same contract: `surface_docs`
+    /// and the rendered-line lookup binary-search them, so a payload
+    /// whose rows land out of def order refuses instead of answering a
+    /// neighbour's doc or line.
+    #[test]
+    fn a_misordered_surface_table_refuses_the_serve() {
+        let mut artifact = artifact();
+        artifact.docs = vec![(7, vec!["late".to_owned()]), (2, vec!["early".to_owned()])];
+        let Err(PrefixDsiError::Decode(why)) = decode(&artifact) else {
+            panic!("misordered doc rows must be a decode refusal");
+        };
+        assert_eq!(why, "the doc rows are not in def order");
+        artifact.docs = Vec::new();
+        artifact.lines = vec![
+            (7, "pub const late = 1".to_owned()),
+            (2, "pub const early = 2".to_owned()),
+        ];
+        let Err(PrefixDsiError::Decode(why)) = decode(&artifact) else {
+            panic!("misordered rendered lines must be a decode refusal");
+        };
+        assert_eq!(why, "the rendered lines are not in def order");
+    }
+
+    /// One name-use table per file record: the served half hands every
+    /// table to one leading tree, so a payload whose count runs past the
+    /// file records trips the analyze's own served-table assert. The
+    /// decode refuses it here, a cache miss like every other drift.
+    #[test]
+    fn a_uses_table_past_the_file_records_refuses_the_serve() {
+        let mut artifact = artifact();
+        artifact.uses.push(Vec::new());
+        let Err(PrefixDsiError::Decode(why)) = decode(&artifact) else {
+            panic!("a uses table past the file records must be a decode refusal");
+        };
+        assert_eq!(why, "the uses tables do not align with the file records");
     }
 
     /// The presence probe reads the header alone: the artifact's own
