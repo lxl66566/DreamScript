@@ -1,13 +1,14 @@
 ---
 id: corpus-coverage-residuals
 description: "Corpus coverage audit: the lowered-subset families no conformance file exercises, with the exact missing fixture each one wants"
-status: open
+status: done
 priority: 3
 type: task
 tags: [M7, conformance, audit]
-assignee: lane-corpuscov
+assignee: lane-r1-corpus
 created_at: 2026-12-04T14:09:32.844556593Z
-updated_at: 2026-12-04T14:09:32.844556593Z
+updated_at: 2026-12-04T22:05:16.718028804Z
+done_at: 2026-12-04T22:05:16.718028804Z
 ---
 Corpus coverage audit of the families named in `docs/en/status.md`'s "The lowered subset", landed fixtures for the three corpus-amenable gaps (`conformance/member_clause_surface.ds`, `conformance/chan_deadline_surface.ds`, `conformance/collection_value_semantics.ds`). The rest, family -> missing file:
 
@@ -16,3 +17,7 @@ Corpus coverage audit of the families named in `docs/en/status.md`'s "The lowere
 - the `is` narrow onto a multi-case generic application -> `conformance/applied_union_narrow.ds`: the general `is` narrow runs in `types_hybrid.ds` and `box_surface.ds`, but the 2026-12-04 re-based binder slice has only the tutorial fence and `crates/ds-lower/tests/applied_union_read_e2e.rs`; no corpus file narrows a wider union holding a multi-case application.
 - the error box's `?` containment and payload extraction -> `conformance/error_box_surface.ds`: `box_surface.ds` exercises `box_err.of`, the `is box_err` narrow, and the message read, but no corpus file routes a boxed member out through `?` or extracts the payload through the member arms; the dedicated fixture stays in `crates/ds-cli/tests/fixtures/error_box_face.ds`.
 - the world faces' net and tls legs -> `conformance/net_face.ds`: the corpus runs the console, path, process, and time legs (`io_fallible.ds`, `real_cli_tool.ds`, `real_dir_sync.ds`, `timeout_surface.ds`), but `net_connect`/`net_listen`/`accept`/`http_get` and the tls hand-off need live sockets and stay in the ds-cli net_connect_run/net_server_run/io_sched_run suites.
+
+Investigated (2026-12-05, lane r1-corpus, machine): the audit re-verified against main 78a8912c. The three non-corpus-amenable families stand confirmed — `Vm::enable_tier2` still has no CLI surface (`crates/ds-vm/src/vm.rs` is its only call site), so block parameters and the native answer span stay ds-jit/ds-lower suite pins, and the net/tls legs keep their live-socket ds-cli suites — no fixture is faked for them and they need no further card. One new gap surfaced past the card's write date: the arena's shared-object plain-self face (78a8912c) pinned its aliasing legs only in the ds-cli fixture e2e (`crates/ds-cli/tests/fixtures/value_semantics.ds`), while the value-semantics ruling's own corpus file `conformance/collection_value_semantics.ds` predates the fourth member's landing and stops at list/map/box; the fixture it wants is the arena legs inside that same file (a var alias observing the insert, the const receiver's own insert landing), not a new file. Both corpus-amenable fixtures from the list above are mechanical and land in this slice; the gap list is otherwise exhausted, so no split.
+
+Landed (2026-12-05, lane r1-corpus, machine): `conformance/applied_union_narrow.ds` — the `is` narrow onto a multi-case generic application held beside a foreign member re-basing the binder at the member's region word (the narrowed match reading scalar and struct payloads, the wrong-case arm sliding to the matching one, the else branch answering the foreign member, the single-case narrow keeping its tagless layout), run-gated beside `crates/ds-cli/tests/conformance.rs`'s `the_is_narrow_rebases_the_multi_case_application_member`. `conformance/error_box_surface.ds` — the open error box routed end to end over the fs-free taxonomy legs (the explicit `map_err` conversion entering from `utf8_decode`'s utf8_err and `parse_json`'s parse_err, the `box_err.of` spelling minting a boxed answer, `?` carrying the boxed member out across frames beside a disjoint success type, the boundary's `is box_err` field reads and the member arms reading the payload per class), run-gated beside `the_error_box_routes_the_boxed_member_out_and_extracts_the_payload`. `conformance/collection_value_semantics.ds` gains the arena's shared-object legs (the alias observing the insert, the const receiver's own insert landing), its golden extended in place. The checker's mid-block `?` split rule (the ok part is the operand minus the return union, `crates/ds-check/src/type_of/place/propagate.rs`) shaped the decode_pair leg — a `string | box_err` operand inside a same-shaped return can only split at a tail `?`, so the cross-frame leg carries a `(string, string)` success type; the ds-cli fixture's identical-looking mid-block shapes work because their success types stay disjoint. README file-list rows and the header-alignment gate follow. Tests: nextest over ds-cli conformance, ds-check conformance_gate + corpus, ds-parse conformance, ds-fmt corpus, ds-corpus-path resolution — 104 passed, 0 failed.

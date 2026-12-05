@@ -1,12 +1,14 @@
 ---
 id: pkg-registry-client-policy
 description: "The registry client and store leave five policy calls unmade: a failed clone's retry, the per-resolution re-clone, cache eviction, and two install edges"
-status: open
+status: done
 priority: 2
 type: decision
 tags: [M7, pkg]
+assignee: lane-r1-pkg
 created_at: 2026-12-04T11:12:38.847018812Z
-updated_at: 2026-12-04T11:12:38.847018812Z
+updated_at: 2026-12-04T21:49:46.94684075Z
+done_at: 2026-12-04T21:49:46.94684075Z
 ---
 The fetch/registry audit leaves five policy calls unmade; every other seam of `GitRegistry::fetch`/`fetch_artifact`, `Registry::fetch`/`fetch_artifact`, and the store's install answered either a landed fix or verified clean (the clean list sits below).
 
@@ -25,3 +27,18 @@ The fetch/registry audit leaves five policy calls unmade; every other seam of `G
 - A reader never sees a half-written artifact: the write is temp-file-plus-rename, so a reader sees the identity absent or whole.
 - Offline behaviour: a remote nothing clones refuses in git's own words (missing path, unreachable host, absent git binary), never a taxonomy answer; the 120s budget bounds the wait and `GIT_TERMINAL_PROMPT=0` refuses a credential demand instead of parking.
 - The local index door refuses a root that is not a directory, a root carrying no index segment, and a name outside the grammar; the git door answers the same grammar refusal before it clones, names the remote (never its temp snapshot) for a clone that is not a registry, and serves the artifact storage by content hash.
+
+## Investigated (2026-12-05, lane-r1-sweep2)
+
+Ground truth. `ensure_snapshot` (`crates/ds-pkg/src/remote.rs:94`) fills the slot only on success (`remote.rs:109`), so every demand of a client whose clone failed re-runs `git clone` under `GIT_BUDGET` (`remote.rs:120`, 120s); a client is born per resolution (`resolve_front`, `crates/ds-cli/src/package.rs:271`) and the dev watch re-resolves per reload round (`reload_package` → `package::open`, `crates/ds-cli/src/dev.rs:416`), so a hot git-registry session shallow-clones per reload. The store has no collector: installs are content-addressed writes (`crates/ds-pkg/src/store.rs:203`, 255) and no prune/evict code exists anywhere in ds-pkg or the CLI verbs. `write_atomic` (`store.rs:303`, 307) temp-plus-persists, so only a kill between creation and persist leaves a temp, which `rows` skips (store.rs:338) and no read ever serves. `persist` (store.rs:307) replaces through `MOVEFILE_REPLACE_EXISTING`, so a Windows sharing violation under a concurrent reader turns the install into `StoreError::Io`; `serve_fetched` degrades to serving without caching (`crates/ds-pkg/src/provider.rs:203`, 285).
+
+Options. (1) Memoize the failed clone in the client's slot (one attempt per client lifetime) versus a bounded retry count. (2) Session-scoped client reuse in the dev watch versus a process-global snapshot cache keyed by URL. (3) An explicit prune verb over the two segments versus an age/count collector at install time. (4) Accept crash-only temp debris versus a sweep beside install. (5) Leave the Windows persist collision versus a bounded retry on the transient kinds.
+
+Recommendation. (1) One attempt per client — the client already lives one resolution, so the first failure is that resolution's answer and a retry multiplies wall-clock wait without adding information. Landing: `crates/ds-pkg/src/remote.rs` (the slot holds the failure). (2) The dev session holds one `RegistryClient` for its lifetime — it kills the per-reload clone without a cross-process staleness contract, a moved row still cannot serve wrong content (pins re-verify by hash), and the CLI's one-clone-per-run rule stays the honest default. Landing: `crates/ds-cli/src/dev.rs` (session field), `crates/ds-cli/src/package.rs` (thread the client in). (3) The explicit prune verb owns both segments plus the temp debris of (4) in one walk — one collector, no cross-run coordination risk (an automatic collector can delete content a concurrent resolution serves), landed when measured growth demands it. Landing: a cache verb in `crates/ds-cli`, a prune walk in `crates/ds-pkg/src/store.rs`. (4) Accept today; the debris is unserved and self-limiting, and the prune verb is its collector. (5) Leave until a Windows host measures the failure; the degrade path answers correctly today.
+
+## Ruled (2026-12-05, machine, coordinator)
+
+The failed clone memoizes in the client slot and the dev session holds one RegistryClient for its lifetime, no process-global cache; collection is an explicit prune verb over both segments, ruled now and built when measured growth demands it, never an automatic collector; crash-only temp debris stays unserved and skipped; the Windows persist sharing violation waits on a measurement. Pins still re-verify by hash.
+## Landed (2026-12-05, lane-r1-pkg)
+
+Both code pieces landed on lane/r1-pkg. `GitRegistry::ensure_snapshot`'s slot holds `Result<TempDir, String>`: a failed clone memoizes its refusal, the first failure is the client's answer for its lifetime, and the 120s budget stays per attempt (so one unreachable host costs one budget per client, not per demanded name). The dev session holds one `RegistryClient` born at session creation; `reload_package` resolves through `package::open_with_registry` with it, killing the per-reload shallow clone, while every command resolution still births its own client (the one-clone-per-run rule) — pins still re-verify by hash. The prune-verb, temp-debris, and Windows persist parts of the ruling stay policy-only, recorded here. Pins: `a_failed_clone_memoizes_for_the_client_s_lifetime` (the remote lands mid-test and the same client keeps its refusal verbatim; a fresh client serves), `a_dev_reload_serves_through_the_session_s_registry_client` (the remote repo is deleted after round 1; the repin to a version the store never held still serves through the session's snapshot). Suites: ds-pkg 126 passed, ds-cli dev_hot 22 passed, package_remote 11 passed.

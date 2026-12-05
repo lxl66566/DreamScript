@@ -1,12 +1,13 @@
 ---
 id: word1-stencil-degrade
 description: A verified target whose stencil build fails degrades to the empty table and a green suite; decide fail-the-build, an opt-in, or a gate pin
-status: open
+status: done
 priority: 2
 type: decision
 tags: [M8, word-1, jit]
 created_at: 2026-12-04T08:49:47.084044552Z
-updated_at: 2026-12-04T08:49:47.084044552Z
+updated_at: 2026-12-05T14:04:30.549312797Z
+done_at: 2026-12-05T14:04:30.549312797Z
 ---
 The stencil build's verification is whole-failure: any row whose emitted bytes disagree with the paste contract answers `Err`, and the build ships `AVAILABLE = false` with an empty `TABLE` behind one `cargo:warning`, so every function stays interpreted. H1.5 rules only the target class ("a target without a verified stencil build ships tier-1 only (windows-msvc degrades rather than fails CI)") and is silent on a verified target (x86-64 Linux) whose compiler stops satisfying the contract, which is a build-host regression rather than an unsupported target.
 
@@ -21,3 +22,5 @@ Options:
 Decision points: whether a verified target's compiler change is a build failure (1) or a gate red (3); whether an opt-in spelling (2) is enough for a lane that wants to verify locally; and whether the remaining channel needs a louder one than `cargo:warning`, which is printed once per build-script run.
 
 Cheapest evidence: re-run the injection above (one row empties the table, the suite stays green, the warning prints once); option 3 costs one test, option 1 one branch in `main`.
+
+2026-12-05: landed option 1 on lane/r2-stencil. The arch/os predicate that owns the extraction is unchanged; `main` panics on any extraction or shape refusal with the row's message and asserts one extracted row per manifest row, so only the verified target fails while every other target keeps the empty-table degradation. The failure probe: removing `ALT` from the `jmpif` row and running `timeout 900 flock -s /tmp/myflock.lock cargo build -p ds-jit` answers exit 101 with `the stencil build failed on the verified target: an unknown hole immediate in jmpif`; the reverted build answers 0 and emits `AVAILABLE = true` over 49 rows. Pin: `only_the_verified_target_ships_the_stencil_table` (`crates/ds-jit/tests/word1.rs`) plus the build's row-count assert; the coordination board's gated lesson is replaced. Gates: `cargo build -p ds-jit` after `touch crates/ds-jit/build.rs` clean, `cargo nextest run -p ds-jit -j 4` 71 passed, `cargo fmt` clean.

@@ -80,7 +80,8 @@ pub trait ord { fn compare(self, other: Self) -> int }
 #### `show`
 
 The text face: one member answering the value's rendered text;
-`#[derive(show)]` synthesizes the impl.
+`#[derive(show)]` synthesizes the impl, a struct's fields and an
+enum's case payloads rendering in declaration order.
 
 ```ds
 pub trait show { fn show(self) -> string }
@@ -170,7 +171,7 @@ pub struct http_resp {
 
 - `headers`: The response headers, names lowercased; a repeated name keeps its last value.
 
-- `body`: The body text, close-delimited (a Content-Length truncating to its count).
+- `body`: The body text: a chunked transfer coding decoded (the trailer section dropped), else truncated to a Content-Length, else close-delimited at the peer's close.
 
 #### `list`
 
@@ -1307,6 +1308,14 @@ The char type's `default` member: the NUL code point.
 impl char { fn default() -> char }
 ```
 
+The char width's member tier: the scalar's encoded width.
+
+```ds
+impl char { fn utf8_len(self) -> int }
+```
+
+- `utf8_len`: The scalar's UTF-8 width in bytes, 1..4.
+
 Duplicates by answering the word itself.
 
 ```ds
@@ -1591,7 +1600,16 @@ Carries show through `str`.
 impl show for int { fn show(self) -> string }
 ```
 
-Answers the string itself.
+Renders `none`, the reserved absence sentinel's own face.
+
+```ds
+impl show for none { fn show(self) -> string }
+```
+
+Renders the quoted, escaped spelling over the string face's own
+seam (`str_show`), so `show` reads back as the construction form and
+a derived show never splices raw newlines into its structure; `str`
+and the interpolation stay the raw face.
 
 ```ds
 impl show for string { fn show(self) -> string }
@@ -1612,6 +1630,9 @@ impl string {
   fn contains(self, needle: string) -> bool
   fn index_of(self, needle: string) -> int | none
   fn replace(self, needle: string, with: string) -> string
+  fn starts_with(self, prefix: string) -> bool
+  fn ends_with(self, suffix: string) -> bool
+  fn byte_len(self) -> int
 }
 ```
 
@@ -1636,6 +1657,12 @@ impl string {
 - `index_of`: The first occurrence's char index, none on a miss.
 
 - `replace`: The text with every non-overlapping occurrence swapped for `with`.
+
+- `starts_with`: Whether the text opens with the prefix; the empty prefix always.
+
+- `ends_with`: Whether the text closes with the suffix; the empty suffix always.
+
+- `byte_len`: The stored byte count, O(1) off the object's length word.
 
 The concatenation member over the seam the `+` spelling lowers
 through.
@@ -1704,6 +1731,18 @@ impl u32 { fn of(n: int) -> u32 }
 
 - `of`: The in-range word for the int, trapping out of range.
 
+Renders `(a, b, c)` over the three element types' show instances.
+
+```ds
+impl[a: show, b: show, c: show] show for (a, b, c) { fn show(self) -> string }
+```
+
+Renders `(a, b)` over both element types' show instances.
+
+```ds
+impl[a: show, b: show] show for (a, b) { fn show(self) -> string }
+```
+
 The map's member tier.
 
 ```ds
@@ -1735,6 +1774,13 @@ impl[k, v] map[k, v] {
 
 - `len`: The row count.
 
+Renders `{k0: v0, k1: v1, ...}` in entry order, empty printing
+`{}`, over both the key's and the value's show instances.
+
+```ds
+impl[k: show, v: show] show for map[k, v] { fn show(self) -> string }
+```
+
 The nested-list splice.
 
 ```ds
@@ -1758,13 +1804,20 @@ Renders `box(<held>)` over the held type's show instance.
 impl[t: show] show for box[t] { fn show(self) -> string }
 ```
 
+Renders `[e0, e1, ...]`, empty printing `[]`, over the element
+type's show instance.
+
+```ds
+impl[t: show] show for list[t] { fn show(self) -> string }
+```
+
 The arena's member tier.
 
 ```ds
 impl[t] arena[t] {
-  fn insert(mut self, x: t) -> int
-  fn remove(mut self, h: int) -> ()
-  fn at(mut self, h: int) -> t
+  fn insert(self, x: t) -> int
+  fn remove(self, h: int) -> ()
+  fn at(self, h: int) -> t
   fn ref(self, h: int) -> ref[t]
   fn len(self) -> int
 }
@@ -2239,6 +2292,28 @@ the host's UTC offset.
 
 ```ds
 pub fn local_datetime(unix_seconds: int) -> datetime
+```
+
+#### `par_map`
+
+The pooled map: every element's application one fork child under a
+fresh nursery, the answers assembling in spawn order. The pooled
+drive is the host's opt-in (`ds run --par`); the sequential
+interlock is the backend every host keeps.
+
+```ds
+pub fn par_map[t, r](xs: list[t], f: fn(t) -> r) -> list[r]
+```
+
+#### `par_reduce`
+
+The pooled fold: the applications chain in input order — each
+step's child entered with the running accumulator and the element —
+so the reduction applies strictly in order and replays
+byte-identically whatever drive runs it.
+
+```ds
+pub fn par_reduce[t](xs: list[t], init: t, f: fn(t, t) -> t) -> t
 ```
 
 #### `parse_json`

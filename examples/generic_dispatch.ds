@@ -41,5 +41,7 @@ fn main() -> () {
   println("${[1, 2].tell()}")
   println("${["a", "b"].tell()}")
   println("${[[3]].tell()}")
-  println("${[4].show()}")
+  // the bare dot-call now reads ambiguous beside the ambient's own
+  // list show row, so the last leg qualifies the local trait's member
+  println("${shows::show([4])}")
 }

@@ -1,12 +1,14 @@
 ---
 id: string-face-additive
 description: "Land the additive string face: the for-over-string arm yielding char, starts_with/ends_with, s.byte_len(), c.utf8_len(); scalar positions stay"
-status: open
+status: done
 priority: 3
 type: task
 deps: [str-grapheme-index]
 tags: [S, surface, plumbing]
 created_at: 2026-12-04T18:00:51.871588834Z
-updated_at: 2026-12-04T18:00:51.871588834Z
+updated_at: 2026-12-05T14:18:09.387369121Z
+done_at: 2026-12-05T14:18:09.387369121Z
 ---
 Lands the author's 2026-12-05 ruling (card str-grapheme-index). Additive, zero re-key: the for-over-string arm yields `char` (the checker's not-iterable diagnostic loses its "a string walks its char_at positions" clause); `starts_with(prefix)`/`ends_with(suffix)` answer bool over the byte-prefix facts; `s.byte_len()` answers the O(1) stored length; `c.utf8_len()` answers 1..4 for the byte-tier cursor. Pins: a for-walk over multi-byte text yields the right chars in order; `byte_len` equals the stored length; `starts_with`/`ends_with` over CJK and empty operands; `substring` never cutting a code point stays pinned. The tutorial's walk sentences move to the for form; grapheme/width members stay @std territory on measured pain.
+Landed 2026-12-05 (additive, zero re-key). The for-over-string arm binds one `char` per code point: the checker's not-iterable diagnostic drops the "walk its `char_at` positions" clause and names the string arm beside lists and ranges, and the lowering stages a byte-offset induction over the stored UTF-8 bytes (`str_char_step` answers the char at the boundary and the offset past its encoding; the O(1) `str_byte_len` freezes the bound at entry), so positional `char_at` stays the explicit access. New spellings: `s.starts_with(prefix)`/`s.ends_with(suffix)` answering bool over the byte-prefix facts, `s.byte_len()` answering the O(1) stored byte count, and `c.utf8_len()` answering 1..4. All four public members land as ambient bodiless members over new builtin rows (VM bodies + table pins, ambient declarations, the `AMBIENT_MEMBER_SEAMS` routing rows, the ds-lower native lookup by name); `str_char_step` is internal (no ambient spelling). Artifacts regenerated in the documented order (`gen-ambient`, `gen-ambient-dsi`, `gen-std-identity`, `gen-std-blob`, `gen-std-dsi`, `gen-ambient-dsmod`, `gen-std-dsmod`) and `tools/regen_docs.py` swept the new surface into `reference.md`. Pins: ds-cli `string_walk` (for-walk order over `aé世😀` and the ZWJ family, byte widths summing to `byte_len`, CJK/empty prefix operands, the multi-byte slice still on code-point boundaries, served and fresh), ds-check `string_walk` (the char binder and the retired diagnostic clause), ds-vm `strings` (native byte facts, widths 1..4, the byte step order), and the types_hybrid table-length pin. Tutorial's walk sentences moved to the `for` form and the new members documented beside them; `status.md`'s string-face row carries exactly this landing. Residual: grapheme segmentation and display width stay @std territory by the ruling; no width member lands here.

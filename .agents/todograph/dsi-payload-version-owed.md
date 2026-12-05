@@ -1,13 +1,14 @@
 ---
 id: dsi-payload-version-owed
 description: "The payload version byte is the only reshape gate and nothing enforces the bump: bump to 3 with the regenerated artifacts"
-status: open
+status: done
 priority: 2
 type: decision
 tags: [ds-dsi, format]
-assignee: lane-dsiencode
+assignee: lane-r1-dsi
 created_at: 2026-12-04T10:56:53.577491475Z
-updated_at: 2026-12-04T13:13:25.708254Z
+updated_at: 2026-12-04T20:40:01.680451891Z
+done_at: 2026-12-04T20:40:01.680451891Z
 ---
 Fresh audit of the checked-prefix artifact's writer (lane/dsiencode).
 
@@ -22,3 +23,6 @@ Decision wanted: bump `PAYLOAD_VERSION` to 3 and regenerate `crates/ds-stdlib/sr
 Retire candidate: `DeclsData.traits` (the def-to-trait rows) is written by `extract` and installed by no decoder — the declaration build's reserve pass re-derives every def-to-trait row from the declaring trees of both served and fresh files, so the payload's copy is dead bytes in every artifact.
 
 Landed (2026-12-04, lane-dsidoc): the bump rode the surface reshape — `PAYLOAD_VERSION` is 3, with `crates/ds-stdlib/src/ambient.dsi` and `std.dsi` regenerated in the row order and the build-id-folding `ambient.dsmod`/`std.dsmod` last, in the same commit. The retire question below (`DeclsData.traits` riding every artifact as dead bytes) stays open for this card's owner.
+Ruling (machine decision, 2026-12-05, coordinator on behalf of the author per standing policy): retire the dead bytes; long-term payload minimality beats keeping an unused row in the format.
+
+Landed (2026-12-05, lane-r1-dsi): `DeclsData.traits` retired — the DTO field, the `extract` writer, and the fixture rows are gone, `PAYLOAD_VERSION` is 4, and the wire-shape golden re-pinned (the fixture shrank by exactly the retired row's 4 bytes, 427 -> 423). `ambient.dsi`/`std.dsi` regenerated (32 bytes smaller each, version byte 4) with the build-id-folding `ambient.dsmod`/`std.dsmod` reseated last (header re-key, payload byte-identical); the `.ast` blobs untouched, no std source moved under this lane. ds-dsi (25), ds-stdlib (38), and the ds-cli serve gates (26) green.

@@ -1,12 +1,14 @@
 ---
 id: showaudit-container-show
 description: No show impl for list/map/tuple/optionals; a derived part of such a type refuses at the attribute and every part renders single-line
-status: open
+status: done
 priority: 2
 type: task
 tags: [audit, display, derive]
+assignee: lane-r1-contshow
 created_at: 2026-12-04T11:24:27.853254925Z
-updated_at: 2026-12-04T17:24:20.358005042Z
+updated_at: 2026-12-04T21:53:11.193035736Z
+done_at: 2026-12-04T21:53:11.193035736Z
 ---
 Container and indentation coverage, measured on the lane's base (2026-12-04):
 
@@ -18,3 +20,7 @@ Container and indentation coverage, measured on the lane's base (2026-12-04):
 Next slice: decide whether list/map/tuple show impls land (spelling and indentation), report a missing part at the field/case span instead of the attribute (`crates/ds-meta/src/derive/show.rs`, `crates/ds-check`), and record the field-order guarantee beside `ord`'s.
 
 Ruled (2026-12-05, the author in person): land the show impls for list, map, tuple, and the optional/union tier in Rust-Debug style spellings (single-line compact). Fields and case payloads render in declaration order, recorded as a guarantee beside ord's. The missing-part diagnostic fires at the field's or case payload's own span, never at the attribute. The concrete spellings key on the showaudit-show-spelling ruling (string quoting, float form) and land after it.
+
+Ruled (2026-12-05, machine ruling under the round coordinator's authorization — not the author's own words): the compact spellings land as the audit ruled — list `[e0, e1, ...]`, empty `[]`; map `{k0: v0, k1: v1, ...}` in entry order, empty `{}`, the key's face before the value's (string keys quoted through their own `show`, the Rust-Debug map shape); tuples `(a, b)` and `(a, b, c)` (one impl per written arity, the element faces position-ordered); `none` answering `none` — all composing with the show-spelling ruling's faces inside containers. Where the card left the str face open: no raw container face exists — `str(v)` and the interpolation answer the container's show face, because the str conversion's operand rule already routes every non-primitive through the solved `show` dispatch and refusing there would strand the operand rule's own suggestion; a container whose element carries no `show` keeps refusing at the operand. The generic optional/anonymous-union tier parks on its own card (`union-show-covered-dispatch`): a blanket `t | none` instance refuses at coherence (the variable branch intersects the members' impls), the covered-branch resolution needs one written head behind one dispatchable body, and a runtime member-keyed dispatch is a ruling-sized step — this lane lands `show for none` (the absence face) and moves the optional part's refusal to the part's own span with the whole-union-impl guidance intact. The multi-word-element belt (DS4009 through the evidence-dispatched ONE body) is the envelope's recorded boundary, card `a2-demanded-one-body-union` gaining the measured demand.
+
+Landed (2026-12-05, lane-r1-contshow): the ambient gained the show impls for `list[t]`, `map[k, v]`, the 2- and 3-tuples, and `none` over the parts' own instances (the bytes impl's join-over-parts body shape, no trapping op in any show body), the show trait's doc recording the declaration-order guarantee beside ord's; the derive templates present each part's `show` dispatch at the part's own written extent (a minted first-byte span inside the field or case payload, reserved in the shared mint's skip list), retiring the attribute-pointing refusal — a container part now derives clean and a part without an instance refuses at its field (`crates/ds-meta/src/derive/mint.rs`, `crates/ds-meta/src/derive/show.rs`); the derive's declaration-order guarantee recorded in the module and body docs. The std artifacts reseated (ambient ast/dsi/dsmod, bundle blob/dsi/dsmod, std_identity where the composition folds the ambient) and `docs/en/reference.md` regenerated over the show trait's widened doc. Pins: the `container_show.ds` corpus golden (derived record and enum payload rendering through nested lists, maps in entry order, tuples, floats dotted, strings quoted, empty containers, `none`, `str` and the interpolation answering the show face, the rendered list spelling re-shown as the literal it parses back from), the `ds2013_derive_part_span` negative golden (both parts presenting at their own spans under `--no-ambient`), and the expansion-span unit pin (the part dispatch inside the field name's bytes, outside the written uses, unclaimed by any sibling). Tests green: ds-vm, ds-check, ds-meta, ds-lower, ds-cli suites (the ambient-artifact drift gates failing until the regen, then byte-identical), clippy `-D warnings` over the touched crates.

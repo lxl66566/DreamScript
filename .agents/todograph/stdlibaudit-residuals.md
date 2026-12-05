@@ -7,7 +7,7 @@ type: task
 tags: [audit, stdlib]
 assignee: lane-stdlibaudit
 created_at: 2026-12-04T08:20:13.485548083Z
-updated_at: 2026-12-04T16:29:10Z
+updated_at: 2026-12-05T15:40:00Z
 ---
 Fresh audit of the stdlib surface as a library (lane stdlibaudit, 2026-12-04), the items this round did not land. The landed half: the clock face's missing `world` rows (`mono`, `sleep`) with the load-bearing pin, the ambient's duplicated `send_deadline` doc line, and the bodied file's prose trimmed of the members that moved to the ambient's tiers (the race pair's facts now sit on the ambient's race comment).
 
@@ -18,6 +18,8 @@ Fresh audit of the stdlib surface as a library (lane stdlibaudit, 2026-12-04), t
 3. The four handle faces spell one concept — an opaque table key, never the OS identifier the ambient's comments deny — four ways: `file_handle.fd`, `proc_handle.id`, `net_handle.conn`, `net_listener.lid`, and the raw externs take `fd: int` / `pid: int` / `conn: int` / `lid: int` beside them. The words are public surface (named arguments, hover, `ds doc`), so a uniform spelling is a rename ruling rather than an edit.
 
 4. Landed 2026-12-04 (lane anyerr): `any_err` admits `race_err` — the payload set is `io_err | net_err | parse_err | utf8_err | race_err`, so `box_err.of(e, msg)` boxes the bounded race's failure while the box stays the whole failure taxonomy's union. The union-widening ruling stands: the set is the taxonomy's membership, and the race's expiry is an application failure like the classed members. Pinned end to end in `crates/ds-cli/tests/error_box_e2e.rs` (`the_box_takes_the_bounded_races_failure`): a past deadline's `race_err` enters through `map_err`, `?` routes the box out to the boundary's return union, the payload extracts through the field read and the member arms, and an `any_err` annotation admits the member. The box's own comment, the tutorial's exact enumeration, the status row's containment note, and the design record's payload-set run follow; the ambient, bundle, and dsmod artifacts plus `reference.md` are regenerated.
+
+5. Landed 2026-12-05 (lane r9-stdaudit): the net server half (`net_listen`, `net_accept`, `net_listener_close`, `net_local_addr`, `net_accept_tls`) and the proc capture face (`proc_spawn`, `proc_write`, `proc_read`, `proc_wait`, `proc_close`, `proc_close_in`, `proc_read_err`, `proc_try_wait`) carry their capability attributions, so a narrowed platform refuses them at the subset check instead of licensing them as unattributed world touches. Pinned in `crates/ds-stdlib/src/lib.rs` (`the_net_server_and_proc_capture_faces_need_their_capabilities`: the table's bit per row, the console-only refusal, and the `<net, proc>` licence); pre-fix the same pin reports `net_listen` at bit 0 and no refusal. The attribution table's doc run already listed both faces — only the rows were missing.
 
 Read-only verdicts that need no card: every ambient extern resolves a callee (the `cancel`/`str`/`map_err`/`ok_or`/`unwrap_or`/`unwrap_or_else`/`panic` family are rule-routed, the rest name ds-abi rows), the documented error classes match the VM's `io_class`/net mapping on every fallible row checked (`file_exists`, `mkdir`, `remove`, `fs_size`, `open_write`'s read floor, the net argument guards' `*_other` floor), and the json/datetime/codec/error-box faces' refusals match the checker (the `json` number split, the typed readers' `parse_err`, `datetime`'s ISO weekday walk, `box_err.of`'s containment).
 

@@ -53,7 +53,7 @@ fn main() -> () {
   println("first ${rows.first().unwrap_or(row { name: "?", hits: 0 })}")
 }
 // rows 3, hits 9
-// first row { name: ada, hits: 3 }
+// first row { name: "ada", hits: 3 }
 ```
 
 Concurrency is stackful fibers in mandatory nurseries: `spawn` exists only inside a `nursery` block, scope exit joins the children, the block's value is the children's answers collected in spawn order, and any function can block — no async/await, no function coloring:
@@ -97,18 +97,23 @@ The pipeline runs end to end through M7: front end and checker, Perceus memory, 
 
 ## The `ds` CLI
 
-| Command          | Purpose                                                                                               |
-| ---------------- | ----------------------------------------------------------------------------------------------------- |
-| `ds run file.ds` | parse, check, lower, and execute on the tier-1 VM                                                     |
-| `ds build`       | compile to a dsmod module (blake3-checked); `ds run` loads it back with identical output              |
-| `ds check`       | static checks alone                                                                                   |
-| `ds fmt`         | formatter with zero style options                                                                     |
-| `ds save`        | install a package into the content-addressed store                                                    |
-| `ds bind`        | bind an installed artifact's native library and report its exported C symbols                         |
-| `ds info`        | render a `.dsi` API surface                                                                           |
-| `ds dev`         | run with hot reload                                                                                   |
-| `ds repl`        | interactive session                                                                                   |
-| `ds lsp`         | language server                                                                                       |
+| Command            | Purpose                                                                                                 |
+| ------------------ | ------------------------------------------------------------------------------------------------------- |
+| `ds run file.ds`   | parse, check, lower, and execute on the tier-1 VM                                                       |
+| `ds test .`        | run a package root's `tests/` scripts                                                                   |
+| `ds build`         | compile to a dsmod module (blake3-checked); `ds run` loads it back with identical output                |
+| `ds check`         | static checks alone                                                                                     |
+| `ds fmt`           | formatter with zero style options                                                                       |
+| `ds save`          | install a package into the content-addressed store                                                      |
+| `ds init`          | write a `ds.pkg` manifest for the current directory                                                     |
+| `ds new`           | create a new package directory with a `ds.pkg` manifest                                                 |
+| `ds link`          | link a local package directory as this package's path dep                                               |
+| `ds bind`          | bind an installed artifact's native library and report its exported C symbols                           |
+| `ds info`          | render a `.dsi` API surface                                                                             |
+| `ds doc`           | render the language and @std reference, a target's documented surface, or the error-code table          |
+| `ds dev`           | run with hot reload                                                                                     |
+| `ds repl`          | interactive session                                                                                     |
+| `ds lsp`           | language server                                                                                         |
 
 `--error-format=human|json` renders diagnostics and refusals for `ds run`, `ds build`, `ds save`, `ds bind`, `ds info`, `ds doc`, and `ds check`; JSON prints one object per line on stderr. `ds test`, `ds repl`, `ds fmt`, and `ds dev` own their output.
 

@@ -1,12 +1,13 @@
 ---
 id: save-path-dep-unservable
 description: "`ds save` installs a path-dep bundle every consumer refuses; decide the conversion point and whether save rewrites the manifest"
-status: open
+status: done
 priority: 1
 type: decision
 tags: [M7, package, cli]
 created_at: 2026-12-04T09:40:50.278696633Z
-updated_at: 2026-12-04T09:40:50.278696633Z
+updated_at: 2026-12-04T20:57:58.669174236Z
+done_at: 2026-12-04T20:57:58.669174236Z
 ---
 `ds save` installs a bundle whose manifest declares a `[deps.<name>] path` row. The store serves bundles, and resolution refuses a store-served package that declares a path dep, so the installed artifact is unservable by construction: no consumer that pins the identity `ds save` printed can link it.
 
@@ -34,3 +35,17 @@ Three options:
 - Move the conversion to a publish/push step of its own and keep `ds save` local-only: today no such verb exists, so a locally linked package can still be installed and then never consumed.
 
 Until one lands, the current behavior stands and is pinned.
+## Investigated (2026-12-05, lane-r1-sweep)
+
+**Ground truth.** `save` (crates/ds-cli/src/save.rs:58) reads the manifest and never rewrites `deps`; the verb's only manifest write is the script-mode generation (save.rs:140), whose rows are only the reserved `@std` pin. The save-time compile gate (`compile_for_save`, crates/ds-cli/src/package.rs:654) resolves the path dep against the live tree, which is why save exits 0, and the installed bundle keeps the `[deps.<name>] path` row; the consumer-side refusal is `ResolveError::OrphanPath`, raised in the settled pass at crates/ds-pkg/src/resolve.rs:1108-1117 and rendered at :364. No publish verb exists (the sibling card `crates-publish-policy` records the same hole from the release side), so the design record's "publishing converts path deps to pins" has no owner today.
+
+**Options.**
+1. Convert inside save: save the dep's own bundle first, then rewrite the row to a pin. The printed identity becomes servable, but save turns into a transitive install that mutates the tree it was pointed at — a verb otherwise read-only over the tree gains a write side effect.
+2. Refuse inside save, naming the conversion: a manifest carrying any `DepBound::Path` row refuses right after `read_manifest`. The store keeps its invariant (everything installed is servable), the user's escape is mechanical (`ds save` the dep, then edit the row to the printed pin), and conversion ownership stays where the design record already places it — the future publish verb.
+3. Conversion at a publish verb of its own, save stays local-only: the endgame shape, but the verb does not exist, so the hole stays open until it lands.
+
+**Recommendation.** Option 2: it makes the unservable artifact unrepresentable at the boundary instead of unrepresentable in the store, and keeps save's contract read-only over the tree while leaving conversion with the publish verb the design record already names. Cost to land: one dep scan plus a bail in crates/ds-cli/src/save.rs (after it, `compile_for_save` never sees a path row, so package.rs needs no change), a reseat of crates/ds-cli/tests/scaffold.rs:276 (`link_writes_the_row_and_the_graph_picks_it_up`, which pins the current link-then-save flow), and a refusal test; ds-pkg untouched.
+
+## Ruled (2026-12-05, machine, coordinator)
+
+ds save refuses a manifest carrying any path dep row, naming the publish verb as the conversion point. Save stays read-only and the store's servability invariant keeps one owner. Revisit only when the publish verb exists.

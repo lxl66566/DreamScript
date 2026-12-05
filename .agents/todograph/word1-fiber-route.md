@@ -6,7 +6,7 @@ priority: 1
 type: decision
 tags: [M8, word-1, jit]
 created_at: 2026-12-04T07:44:01.522431986Z
-updated_at: 2026-12-04T07:44:01.522431986Z
+updated_at: 2026-12-05T14:10:00.000000000Z
 ---
 A compiled page holds no fiber, so the word-1 heap consumers (a string load's interning, the RC pair's count moves) have no runtime route. H1.5 rules only the shape — "a stencil's KSTR hole patches to the owning fiber's `intern_borrow` call, never a cross-heap constant pointer" — and stays silent on how a page finds the owning fiber, on the callback ABI, and on that call's host-stack budget.
 
@@ -24,3 +24,9 @@ Options:
 Decision points: which route; the callback ABI (a single dispatcher with an op kind and operands through the record, versus one function pointer per operation); the host-stack budget of a stencil that calls (the shared `SCRATCH_SLOTS` frame bound does not cover a callee that pushes); and whether a context route settles the intern patch contract at all or only moves it.
 
 Cheapest evidence: prototype (1) behind the tier switch over a hand-assembled body that loads one pool string and answers a scalar, then measure its scratch words, the per-hop copy, and Ir against the tier-1 shape; the same body without the string pins the degradation path. (2) and (3) need no build to price their allocation and flip costs against that measurement.
+
+## Load-form note (2026-12-05, lane r2-kstr, machine)
+
+The load's shape is settled and reaches the writer as data: `Ins::LoadStr { dst, pool, claim }` carries the placement pass's per-word rule truthfully (`claim` set for `KSTR`, cleared for `KSTR_BORROW`), pinned by `crates/ds-jit/tests/coverage.rs`'s `the_load_claim_rides_the_instruction` and `crates/ds-jit/tests/differential.rs`'s `the_two_load_shapes_agree`. Nothing consumes the flag yet: the writer's slot-kind gate refuses the `Ref` destination before any instruction, so no load of either shape is compiled today.
+
+On this card: the stencil's KSTR hole must patch to `intern` or `intern_borrow` off that flag, which is a call through whichever route wins below. Open with the count scope: a borrowing page load needs only the context's intern face, while a claiming one takes a count into a slot the page cannot later drop without a count route — so a route that carries the intern face alone may still refuse `claim: true` bodies.

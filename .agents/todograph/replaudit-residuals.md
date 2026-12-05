@@ -1,12 +1,14 @@
 ---
 id: replaudit-residuals
-description: "REPL audit residuals: the stdout/stderr transcript split, in-memory history, the swapped-out fn row, the interrupt, and the non-interactive exit code"
-status: open
+description: "REPL audit residuals landed: the transcript split, the persisted history, and the non-interactive exit status (the fn row closed by replswap-identity-rename)"
+status: done
 priority: 2
 type: task
 tags: [audit, repl, cli]
+assignee: lane-r1-repl
 created_at: 2026-12-04T09:10:00Z
-updated_at: 2026-12-04T10:43:34.495651813Z
+updated_at: 2026-12-04T21:05:54.82322768Z
+done_at: 2026-12-04T21:05:54.82322768Z
 ---
 Lane replaudit, worktree wt/replaudit, branch lane/replaudit. Residuals closed by lane replresidual, worktree wt/replresidual, branch lane/replresidual.
 
@@ -25,3 +27,11 @@ Residuals, each with its site:
 - History is in-memory only (rustyline's store, 100 entries, consecutive duplicates dropped): every session starts empty, so up/down recall never crosses an exit. Persisting needs a directory policy — the resolvable cache root as the home, a session that resolves none keeping the in-memory store — plus `load_history` at the editor's construction and `append_history` at the session end.
 - Ctrl-C while a submission computes kills the process: the VM holds no step budget to observe an interrupt at (the module doc's own boundary), so a runaway loop in a session is unrecoverable and the prompt's interrupt event never arrives.
 - A piped session exits 0 whatever its submissions answered — a rejected line, a trap, a refused `:drop` all leave the status clean, where `ds check` exits 1 on any diagnostic. Decide whether a non-interactive session reports its rounds' failures.
+
+Landed (lane r1-repl, 2026-12-05):
+
+- The transcript splits: stdout carries the session's own output (the answers, the program's prints, the `:`-command replies), stderr the banner and every failure report — the rendered diagnostics (`check_clean`), a lowering refusal (`Failure::lower`), the splice/install refusals, the trap reports, and the refusal text of a drop or a command (`cannot drop`, `no binding`, `usage:`, `unknown command`) — so a piped `ds repl` reads the answer stream alone, the way `ds check` renders its diagnostics and `ds run` its trap report. The trap tests' cross-stream ordering pins (the report ahead of the trapped round's own deinit prints, the hook-fires-once-at-the-rollback proof) re-spoke as single-stream snapshots: the e2e `session` helper captures both pipes into one append-mode file, every write joining at the shared end in the child's own order, so `in_order` reads the same ordering across the split.
+- History persists (machine ruling, non-human, 2026-12-05: the smallest option the body offered — the resolvable cache root as the home, `ds_pkg::store::cache_root()/repl_history`): `load_history` at the editor's construction and `append_history` at the session end (`:quit`, end of input), both best-effort — a missing or unreadable store starts the session's recall empty and never fails it, and a session whose root resolves none keeps the in-memory store. The rustyline defaults stay (100 entries, consecutive duplicates dropped).
+- A piped session reports its rounds' failures in the exit status (machine ruling, non-human, 2026-12-05: yes — the `ds check` rule, the CLI-first reading; an interactive session's failures were answered in the transcript and its status stays clean): a rejected submission (diagnostics, a lowering/splice/install refusal), a trap, a refused or trapped `:drop`, a refused wait-state line, and an unknown or malformed `:` command each exit 1; end of input dropping an unfinished submission is not a round and never fails.
+- The swapped-out fn row closed by the ruled decision `replswap-identity-rename` (2026-12-05, the author in person: keep the refusal, option 2, permanent) — no code here.
+- The interrupt residual is larger than this slice and lives in the VM's execute loop (a step budget or interrupt flag the drive observes; the REPL side has nothing to land): split to `repl-interrupt-step-budget`.

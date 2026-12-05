@@ -1,13 +1,14 @@
 ---
 id: query-audit-invalidation
 description: "Query-engine invalidation residuals: the effects renewal identity's name/expression rows, same_diags' text-free compare, the display-file empty answer"
-status: open
+status: done
 priority: 3
 type: task
 tags: [M7, query, ds-query]
 assignee: lane-queryrefusal
 created_at: 2026-12-04T07:54:51.795661212Z
-updated_at: 2026-12-04T21:44:51+08:00
+updated_at: 2026-12-05T14:42:00.000000000Z
+done_at: 2026-12-04T22:12:08.861282612Z
 ---
 Lane queryaudit2 residuals (the memoized query library's invalidation audit). Landed this round: a package-grain key naming a package id the engine does not hold refuses (`QueryError::UnknownPackage`, pinned in `crates/ds-query/tests/package_grain.rs`), `ScopeIndex` refuses an unregistered file instead of answering empty frames, and two prose contracts gained pins (`engine.rs`: a compute swap re-derives a four-deep chain once; a registration elsewhere renews, never re-derives, an unrelated parse).
 
@@ -20,3 +21,8 @@ Open items, none blocking:
 5. `PackageLinearity` records a `FileContent` dependency through its ambient-shape probe, so it re-derives on every edit even when everything renews — recorded as residual (b) on r2-perf-run-layer; reopen through that card if the keystroke path needs it.
 
 Landed 2026-12-04 (lane queryrefusal), item 4: a registered non-member file (a display file, the editor's span-carrier band) now refuses `QueryError::NonMember { file, grain }` from `ScopeIndex` (file grain) and `TypeOf`/`LinearityCheck` (definition grain) instead of answering empty facts; the member door is one helper over `Ctx::is_member`, a registered member file's answers are unchanged, and no current caller (ds-cli's block loops, the LSP's open-document paths) asks a display file — the display band is published by the link pass, which the query docs now state. Pinned by `crates/ds-query/tests/non_member.rs` and the front-end pitfall on file-grain refusals.
+
+Ruled 2026-12-05 (machine, non-human): the effects renewal identity widens as whole-`Effects` equality — the computed definitions, the `DefId` index `of` reads, and the per-expression row table; the name map is a projection of the compared definitions (first-wins over the declaration-order list; the query engine carries no parked base tier), so `of_name` moves only when they do and takes no separate walk.
+Ruled 2026-12-05 (machine, non-human): same_diags widens now, without the timed fixture the 2026-12-04 note awaited — the compare already walks every diagnostic's labels on every renewal candidate, so message and note texts join a walk that was already paid (a constant factor), and the derived-eq neighbors (`TypeOfOutput`, `PlatformCheckOutput`, `PooledCheckOutput`) already compare full diagnostics; the recorded stale-text class closes on that structure, the unmeasured-cost position kept a correctness hole without a number.
+Landed 2026-12-05 (lane r1-modq): `PartialEq`/`Eq`/`Debug` for `Effects` (defs + index + expr_rows; the parked base tier stays out as process state) in `crates/ds-check/src/effects.rs`, and `PackageEffectsOutput::eq` compares through it (`same_arc` first); `same_diags`' signature carries code, message, label signatures, and note texts. Pins: `eq_answers_over_the_whole_product`, `an_expression_row_move_moves_the_identity`, `a_def_row_or_index_move_moves_the_identity` (ds-check), `the_package_effects_identity_covers_the_whole_product` (`crates/ds-query/tests/effects.rs`), `a_moved_message_differs` and `a_moved_note_differs_and_equal_texts_stay_green` (`crates/ds-query/src/value.rs`).
+6. `same_diags`' signature still ignores `Diagnostic::suggestions`: a moved suggestion renews the memo. Closed 2026-12-05 (lane r4-queryaudit): the projection is gone — `LinearityOutput`/`PackageLinearityOutput` compare their whole fact lists — so those payloads spell the identity the way the derived-eq neighbors (`TypeOfOutput`, `PlatformCheckOutput`, `PooledCheckOutput`) already did, and the trigger (a consumer reading a suggestion off a query value) is met by the shared render and publish paths: `render::human` appends `= help:` lines and the JSON `suggestions` array, and `convert::diagnostic` (`crates/ds-lsp/src/convert.rs:266-313`) publishes every query-value diagnostic to the editor, reading `severity` as the marker's `DiagnosticSeverity` and each label's text as related information, so the compare also joins label texts and severity. Pins: `a_moved_suggestion_differs`, `a_moved_label_text_differs`, and `a_flipped_severity_differs` (`crates/ds-query/src/value.rs`), each green only against whole-list equality.

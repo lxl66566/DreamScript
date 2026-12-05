@@ -1,0 +1,17 @@
+---
+id: pkg-two-pin-mismatch-names-one-declarer
+description: "The same-(name, version) two-pin refusal names the first pinner and never the manifest that carried the disagreeing pin"
+status: open
+priority: 3
+type: task
+tags: [M7, pkg, resolve]
+created_at: 2026-12-05T22:50:00Z
+updated_at: 2026-12-05T22:50:00Z
+---
+Found 2026-12-05 in the r3 pkg-audit lane reading the settle's pin bookkeeping.
+
+`Settled::pins` keeps one `(Hash128, String)` per `(name, version)`, so when a second declarer pins the same pair at another hash the refusal carries the *first* pinner as `dependent` and the second declarer's hash as `found`, but not the second declarer's name: `crates/ds-pkg/src/resolve.rs:1078-1085` raises `HashMismatch { dependent: first.clone(), found: *hash, .. }` where the current declarer (`record`'s `dependent` argument) is discarded, and the rendering (`resolve.rs:296-305`) spells "`{name}` at {version}: `{dependent}` pinned content {pinned}, but {found} arrived" — "arrived" has no subject. In a graph with several packages pinning one dep, the user reads which manifest owns one side of the conflict only.
+
+The variant is shared with the fetch-side disagreement (`fetch_row`, `resolve.rs:733-742`), where no second declarer exists (the fetched content is the `found` side), so a field naming the declarer has to be optional and the rendering has to keep the fetch wording. That is a public-enum change (`ResolveError::HashMismatch` gains a field; ds-cli matches the variant with `..` so only the constructor and the display move), hence a card rather than a driver-side patch.
+
+Suggested shape: `HashMismatch { .., declarer: Option<String> }`, `None` at the fetch door and `Some(dependent)` at the settle door, rendered as "`{declarer}` declares {found}" beside the existing clause when present. Pin: two packages pinning one `(name, version)` at two hashes, asserting both declarers are named; `crates/ds-pkg/tests/resolve.rs`'s existing hash-pin pins keep their `matches!` shape.
