@@ -13,9 +13,10 @@
 //! never written, so a found answer would mean a malformed row parsed),
 //! and every known-malformed class the manifest and row grammars' own
 //! tests pin — reordered inline fields, duplicate rows and keys, both
-//! dep shapes for one name, uppercase hex, zero-prefixed components,
-//! non-canonical row versions, missing trailing newline, descending
-//! rows — refuses with its diagnostic instead of accepting.
+//! dep shapes for one name, a colon in a dep path segment, uppercase
+//! hex, zero-prefixed components, non-canonical row versions, missing
+//! trailing newline, descending rows — refuses with its diagnostic
+//! instead of accepting.
 
 use std::{
     path::PathBuf,
@@ -133,6 +134,11 @@ const MANIFEST_MUTATIONS: &[Mutation] = &[
     ("one dep declares both shapes", |t| {
         let mut t = t.to_owned();
         t.push_str("[deps.acme/core]\npath = \"../acme-core\"\n");
+        t
+    }),
+    ("the dep path spells a colon segment", |t| {
+        let mut t = t.to_owned();
+        t.push_str("[deps.acme/extra]\npath = \"C:/shared/lib\"\n");
         t
     }),
 ];

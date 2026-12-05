@@ -29,6 +29,15 @@ name  = "gen_dsmod_seeds"
 path  = "tools/gen_dsmod_seeds.rs"
 test  = false
 
+# Not a fuzz target: regenerates the .dsmod seeds of the fuzz_lower corpus
+# (see the file's header comment).
+[[bin]]
+bench = false
+doc   = false
+name  = "gen_lower_seeds"
+path  = "tools/gen_lower_seeds.rs"
+test  = false
+
 [[bin]]
 bench = false
 doc   = false
@@ -106,10 +115,25 @@ name  = "fuzz_lsp_frame"
 path  = "fuzz_targets/fuzz_lsp_frame.rs"
 test  = false
 
+[[bin]]
+bench = false
+doc   = false
+name  = "fuzz_net_frame"
+path  = "fuzz_targets/fuzz_net_frame.rs"
+test  = false
+
+[[bin]]
+bench = false
+doc   = false
+name  = "fuzz_dsi_prefix"
+path  = "fuzz_targets/fuzz_dsi_prefix.rs"
+test  = false
+
 [dependencies]
 ds-abi        = { path = "../crates/ds-abi" }
 ds-check      = { path = "../crates/ds-check" }
 ds-diag       = { path = "../crates/ds-diag", features = ["json"] }
+ds-dsi        = { path = "../crates/ds-dsi" }
 ds-fmt        = { path = "../crates/ds-fmt" }
 ds-jit        = { path = "../crates/ds-jit" }
 ds-lower      = { path = "../crates/ds-lower" }

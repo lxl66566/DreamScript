@@ -41,7 +41,7 @@ fn type_of_block(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, QueryEr
     };
     let text = ctx.get::<BlockSource>(BlockId {
         file: FileId::new(0),
-        index: def.as_u32(),
+        index: u32::try_from(def.as_u64()).expect("keys stay in the block field"),
     })?;
     Ok(QueryValue::BlockSource(text))
 }
@@ -93,8 +93,8 @@ fn compare_with_replay(db: &mut Db, replay: &mut Db, model: &Model) {
             );
             if f == 0 {
                 assert_eq!(
-                    db.get::<TypeOf>(DefId::new(i)).unwrap(),
-                    replay.get::<TypeOf>(DefId::new(i)).unwrap()
+                    db.get::<TypeOf>(DefId::new(u64::from(i))).unwrap(),
+                    replay.get::<TypeOf>(DefId::new(u64::from(i))).unwrap()
                 );
             }
         }

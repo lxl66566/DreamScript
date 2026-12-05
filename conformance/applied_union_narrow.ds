@@ -1,0 +1,83 @@
+// source: the 2026-12-04 re-based binder slice (the multi-case application's is narrow)
+// purpose: the is narrow onto a multi-case generic application held as one member of a wider union re-bases the binder at the member's region word: the narrowed match dispatches the application's own tag there and reads the payload per case, a wrong-case arm slides to the matching one, the foreign member answers the else branch, and the single-case application's narrow keeps its tagless layout
+// items:
+// outer: stage: run
+// point: stage: run
+// other: stage: run
+// narrow-scalar: stage: run
+// narrow-struct: stage: run
+// narrow-slide: stage: run
+// single: stage: run
+// narrow-single: stage: run
+// main: stage: run
+
+enum outer[t] {
+  got(t)
+  empty
+}
+
+struct point {
+  x: int
+  y: int
+}
+
+tag other
+
+fn narrow_scalar(u: outer[int] | other) -> int {
+  if u is outer[int] {
+    match u {
+      got(n) => n
+      empty => 0
+    }
+  } else {
+    7
+  }
+}
+
+fn narrow_struct(u: outer[point] | other) -> int {
+  if u is outer[point] {
+    match u {
+      got(p) => p.x * 10 + p.y
+      empty => 0
+    }
+  } else {
+    9
+  }
+}
+
+// the wrong-case arm slides to the matching one: the narrowed binder's
+// region word decides both tests
+fn narrow_slide(u: outer[int] | other) -> int {
+  if u is outer[int] {
+    match u {
+      empty => 5
+      got(n) => n
+    }
+  } else {
+    7
+  }
+}
+
+// the single-case application carries no tag of its own, so the narrow
+// keeps the binder reading the member's region words directly
+enum single[t] {
+  only(t)
+}
+
+fn narrow_single(u: single[int] | other) -> int {
+  if u is single[int] {
+    match u {
+      only(n) => n
+    }
+  } else {
+    3
+  }
+}
+
+fn main() -> int {
+  println("scalar ${narrow_scalar(got(1))} ${narrow_scalar(empty)} ${narrow_scalar(other)}")
+  println("struct ${narrow_struct(got(point { x: 2, y: 3 }))} ${narrow_struct(other)}")
+  println("slide ${narrow_slide(got(5))} ${narrow_slide(empty)} ${narrow_slide(other)}")
+  println("single ${narrow_single(only(4))} ${narrow_single(other)}")
+  0
+}

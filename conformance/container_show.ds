@@ -1,0 +1,38 @@
+// source: the container show face round 2026-12-05 (card showaudit-container-show)
+// purpose: the ambient's show impls over list, map, tuples, and none render the single-line compact construction spelling through the parts' own instances — strings quoted and escaped, floats dotted, nesting composing — while str and the interpolation answer the same face over a container (no raw container face exists); a derived record's fields and an enum's payloads render in declaration order
+// items:
+// rec: stage: run
+// shape: stage: run
+// main: stage: run
+
+#[derive(show)]
+struct rec { name: string, xs: list[int] }
+
+#[derive(show)]
+enum shape { dot, line { pts: list[int] } }
+
+fn main() -> int {
+  const r = rec { name: "ada", xs: [1, 2, 3] }
+  println(r.show())
+  println("${r}")
+  println(str(r))
+  const nested = [[1, 2], [3], list[int]()]
+  println(nested.show())
+  println([[1, 2], [3], []].show())
+  var m = map[string, int]()
+  const _ = m.set("k", 5)
+  const _ = m.set("a", 1)
+  println(m.show())
+  println(map[string, int]().show())
+  var ml = map[string, list[string]]()
+  const _ = ml.set("row", ["x", "y"])
+  println(ml.show())
+  println(list[int]().show())
+  println((7, "hi", 2.5).show())
+  println(none.show())
+  const s = line(pts: [1, 2])
+  println(s.show())
+  println(dot.show())
+  println(["x", "y"].show())
+  0
+}

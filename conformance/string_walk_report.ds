@@ -1,0 +1,124 @@
+// source: the 2026-12-05 string walk / byte-tier face and the direct covered-union seat
+// purpose: a margin-note report over an embedded multilingual note: the code-point walk measures each line's scalars and UTF-8 widths beside the stored byte length, the prefix and suffix facts classify each line's marker, and a member-keyed covered union renders the note's callout per runtime member on a direct binding and through a list element
+// items:
+// line_metrics: stage: run
+// measure: stage: run
+// emphasis: stage: run
+// placement: stage: run
+// mark: stage: run
+// callout_for: stage: run
+// callout_word: stage: run
+// report: stage: run
+// note_text: stage: run
+// main: stage: run
+
+## the measured line
+
+struct line_metrics {
+  scalars: int
+  bytes: int
+  widths: int
+}
+
+// the walk's answer beside the stored byte length: the scalar count, the
+// O(1) byte length, and the fold of the scalars' UTF-8 widths
+fn measure(text: string) -> line_metrics {
+  var scalars = 0
+  var widths = 0
+  for c in text {
+    scalars += 1
+    widths += c.utf8_len()
+  }
+  line_metrics { scalars: scalars, bytes: text.byte_len(), widths: widths }
+}
+
+## the callout vocabulary
+
+#[derive(show)]
+enum emphasis { loud, quiet }
+
+#[derive(show)]
+enum placement { margin, inline }
+
+## the line grammar
+
+// a line's marker: the leading `!` and `>` narrow to their kinds, a
+// trailing `?` to the question kind, and an unmarked line stays plain
+fn mark(line: string) -> string {
+  if line.starts_with("!") { return "heading" }
+  if line.ends_with("?") { return "question" }
+  if line.starts_with(">") { return "quote" }
+  "plain"
+}
+
+// the marker's callout: a heading is loud, every other line sits in the margin
+fn callout_for(marker: string) -> emphasis | placement {
+  if marker == "heading" { return emphasis::loud }
+  placement::margin
+}
+
+// the direct seat over a member-keyed covered union: the serving body is
+// picked by the receiver's live member tag
+fn callout_word(style: emphasis | placement) -> string {
+  style.show()
+}
+
+## the report
+
+fn report(note: string) -> () {
+  const lines = note.split("\n")
+  var scalars = 0
+  var bytes = 0
+  var widths = 0
+  var headings = 0
+  var questions = 0
+  for line in lines {
+    const m = measure(line)
+    const marker = mark(line)
+    scalars += m.scalars
+    bytes += m.bytes
+    widths += m.widths
+    if marker == "heading" {
+      headings += 1
+    }
+    if marker == "question" {
+      questions += 1
+    }
+    println("${marker} scalars ${m.scalars} bytes ${m.bytes} widths ${m.widths} ${line}")
+  }
+  println("lines ${lines.len()} scalars ${scalars} bytes ${bytes} line-widths ${widths}")
+  var note_scalars = 0
+  var note_widths = 0
+  var wide = 0
+  for c in note {
+    const width = c.utf8_len()
+    note_scalars += 1
+    note_widths += width
+    if width > 1 {
+      wide += 1
+    }
+  }
+  println("byte_len ${note.byte_len()} widths ${note_widths} stable ${note_widths == note.byte_len()}")
+  println("note scalars ${note_scalars} wide ${wide} ascii ${note_scalars - wide}")
+  const head = note.starts_with("!")
+  const tail = note.ends_with("𐌰")
+  println("head ${head} tail ${tail} headings ${headings} questions ${questions}")
+  const first: emphasis | placement = callout_for("heading")
+  const second: emphasis | placement = callout_for("plain")
+  println("callout ${callout_word(first)} ${callout_word(second)}")
+  const styles: list[emphasis | placement] = [first, second]
+  println("styles ${styles.show()}")
+  for style in styles {
+    println("style ${callout_word(style)}")
+  }
+}
+
+## the embedded note
+
+fn note_text() -> string {
+  "! Déployer l'API\n> 世界 watch\nplain twist?\nplain twist 𐌰"
+}
+
+fn main() -> () {
+  report(note_text())
+}

@@ -1,5 +1,5 @@
-// source: item 170, the collection value semantics ruling 2026-11-27 (provisional)
-// purpose: list, map and box are values: a mutating member at a shared count copies before writing, so an alias's mutation stays invisible at the other name, an aliased for-loop mutation leaves the iterated collection intact, and a box store copies at its alias
+// source: item 170, the collection value semantics ruling 2026-11-27 (provisional); the arena's shared-object legs (2026-12-05)
+// purpose: list, map and box are values: a mutating member at a shared count copies before writing, so an alias's mutation stays invisible at the other name, an aliased for-loop mutation leaves the iterated collection intact, and a box store copies at its alias; the arena is the roster's shared-object fourth member, so an alias observes the insert in place and the const receiver's own insert lands with no window
 // items:
 // main: stage: run
 
@@ -27,5 +27,16 @@ fn main() -> int {
   var held = b
   b.set(6)
   println("box ${b.get()} ${held.get()}")
+
+  // the arena's word is a shared handle: the alias sees the write in
+  // place, and the const receiver's own insert lands with no window
+  var ar = arena[int]()
+  var al = ar
+  ar.insert(41)
+  println("arena ${al.len()} ${ar.len()}")
+
+  const ac = arena[int]()
+  ac.insert(42)
+  println("arena const ${ac.len()}")
   0
 }
