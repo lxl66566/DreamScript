@@ -283,7 +283,7 @@ jobs:
         if: steps.changes.outputs.vscode == 'true'
         with:
           version: 12.23.0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         if: steps.changes.outputs.vscode == 'true'
         with:
           node-version: "24"
