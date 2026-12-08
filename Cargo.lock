@@ -433,11 +433,11 @@ dependencies = [
 
 [[package]]
 name = "ds-abi"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "ds-check"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ds-corpus-path",
  "ds-diag",
@@ -451,7 +451,7 @@ dependencies = [
 
 [[package]]
 name = "ds-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -481,7 +481,7 @@ dependencies = [
 
 [[package]]
 name = "ds-comptime"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ds-check",
  "ds-diag",
@@ -493,11 +493,11 @@ dependencies = [
 
 [[package]]
 name = "ds-corpus-path"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "ds-diag"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "sonic-rs",
@@ -506,7 +506,7 @@ dependencies = [
 
 [[package]]
 name = "ds-dsi"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ds-check",
  "ds-diag",
@@ -519,7 +519,7 @@ dependencies = [
 
 [[package]]
 name = "ds-ffi"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libffi",
  "thiserror",
@@ -527,7 +527,7 @@ dependencies = [
 
 [[package]]
 name = "ds-fmt"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ds-corpus-path",
  "ds-diag",
@@ -537,7 +537,7 @@ dependencies = [
 
 [[package]]
 name = "ds-jit"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cc",
  "ds-abi",
@@ -550,7 +550,7 @@ dependencies = [
 
 [[package]]
 name = "ds-lower"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ds-abi",
  "ds-check",
@@ -570,7 +570,7 @@ dependencies = [
 
 [[package]]
 name = "ds-lsp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -593,7 +593,7 @@ dependencies = [
 
 [[package]]
 name = "ds-meta"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ds-check",
  "ds-corpus-path",
@@ -603,7 +603,7 @@ dependencies = [
 
 [[package]]
 name = "ds-mod"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "arbitrary",
  "blake3",
@@ -616,7 +616,7 @@ dependencies = [
 
 [[package]]
 name = "ds-parse"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ds-corpus-path",
  "ds-diag",
@@ -629,7 +629,7 @@ dependencies = [
 
 [[package]]
 name = "ds-pins"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ds-abi",
  "ds-check",
@@ -646,7 +646,7 @@ dependencies = [
 
 [[package]]
 name = "ds-pkg"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "blake3",
  "ds-diag",
@@ -659,7 +659,7 @@ dependencies = [
 
 [[package]]
 name = "ds-query"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ds-check",
  "ds-diag",
@@ -672,11 +672,11 @@ dependencies = [
 
 [[package]]
 name = "ds-rt"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "ds-stdlib"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ds-check",
  "ds-diag",
@@ -694,7 +694,7 @@ dependencies = [
 
 [[package]]
 name = "ds-vm"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ds-abi",
  "ds-ffi",
