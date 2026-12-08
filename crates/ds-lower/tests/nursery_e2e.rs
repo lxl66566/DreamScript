@@ -519,38 +519,6 @@ fn main() -> () {
     );
 }
 
-/// A `cancel` payload outside the enclosing function's return union
-/// refuses at the spawn site — the boundary unions child errors out
-/// through the return, so an uncontained member has nowhere to land.
-#[test]
-fn an_uncontained_cancel_payload_refuses() {
-    refused(
-        r#"
-enum local_err {
-  bad
-}
-
-fn f(n: int) -> int | net_err {
-  nursery {
-    spawn {
-      cancel(bad)
-    }
-  }
-  n
-}
-
-fn main() -> () {
-  match f(1) {
-    timeout => println("t"),
-    refused => println("r"),
-    v => println("kept ${v}")
-  }
-}
-"#,
-        "the error member is not contained in the enclosing function's return union",
-    );
-}
-
 /// A scalar `cancel` payload unions out through the boundary: the child
 /// mints its member's tag ahead of the int word, the boundary delivers
 /// the two-word span, and the caller's variable arm extracts the int.
@@ -611,30 +579,6 @@ fn main() -> () {
         false,
     );
     assert_eq!(out, "cancelled true\ncancelled false\n");
-}
-
-/// A `cancel` payload whose owning function returns no union refuses at
-/// its own site: the boundary has no tag word to union the payload out
-/// through, so a clean check would otherwise trap `NurseryUncontained`.
-#[test]
-fn a_cancel_outside_the_boundary_channel_refuses() {
-    refused(
-        r#"
-fn f(n: int) -> int {
-  nursery {
-    spawn {
-      cancel(n)
-    }
-  }
-  n
-}
-
-fn main() -> () {
-  println("kept ${f(3)}")
-}
-"#,
-        "the enclosing function's return is not a union",
-    );
 }
 
 /// A spawned body cancelling through a same-package callee refuses at

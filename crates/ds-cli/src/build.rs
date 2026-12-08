@@ -51,6 +51,7 @@ pub struct BuildArgs {
 /// module value in debug builds instead.
 pub fn build(args: &BuildArgs) -> Result<()> {
     package::apply_target_override(args.target.as_deref());
+    source_file(&args.file)?;
     let (module, identities) =
         match package::open(&args.file, args.no_ambient, args.format.error_format)? {
             Some(graph) => {
@@ -88,6 +89,31 @@ pub fn build(args: &BuildArgs) -> Result<()> {
     verify_written(&bytes, &module);
     std::fs::write(&args.out, &bytes).with_context(|| format!("writing {}", args.out.display()))?;
     Ok(())
+}
+
+/// The input shape gate, `ds run`'s file-shape refusal in the build
+/// verb's own words: a wrong-shaped target refuses naming the one-file
+/// convention before the compile's read turns it into the raw OS error
+/// (a directory carries no extension, so the extension arms refuse it
+/// with the same fact `ds run` states for the identical input; a
+/// `.ds`-named directory slips past the extension arm, so the directory
+/// arm catches it with the fact itself).
+fn source_file(path: &std::path::Path) -> Result<()> {
+    match path.extension().and_then(|ext| ext.to_str()) {
+        Some("ds") if !path.is_dir() => Ok(()),
+        Some("ds") => anyhow::bail!(
+            "`{}` is a directory; ds build compiles .ds sources",
+            path.display()
+        ),
+        Some(other) => anyhow::bail!(
+            "`{}` has extension `{other}`; ds build compiles .ds sources",
+            path.display()
+        ),
+        None => anyhow::bail!(
+            "`{}` has no extension; ds build compiles .ds sources",
+            path.display()
+        ),
+    }
 }
 
 /// One root compile over a resolved graph: the same dep identities,
