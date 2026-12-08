@@ -386,7 +386,6 @@ fn checked_tables(artifact: &PrefixDsi) -> Result<(), PrefixDsiError> {
 fn keyed_in_space(keys: impl Iterator<Item = u32>, space: u32) -> Result<(), PrefixDsiError> {
     for key in keys {
         if key >= space {
-            if cfg!(debug_assertions) {}
             return Err(PrefixDsiError::Decode(
                 "a table row is keyed past the artifact's own id space",
             ));

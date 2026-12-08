@@ -151,11 +151,11 @@ fn member_lists_keep_the_statement_blank_rule() {
 #[test]
 fn a_statement_leading_comment_keeps_its_blank_line() {
     let src = "fn f() {\n  // note\n\n  g(a)\n}\n";
-    common::check("statement_lead_blank", src);
+    check("statement_lead_blank", src);
     assert_eq!(fmt_once("t.ds", src), src);
     // The item-grain sibling keeps the same gap.
     let item = "tag a\n// note\n\ntag b\n";
-    common::check("item_lead_blank", item);
+    check("item_lead_blank", item);
     assert_eq!(fmt_once("t.ds", item), item);
     // A comment on the previous line keeps no blank line.
     assert_eq!(
@@ -207,7 +207,7 @@ fn block_local_fn_and_lambda_parameter_docs_open_the_signature() {
         "  g(1, 2)\n",
         "}\n",
     );
-    common::check("block_local_param_docs", src);
+    check("block_local_param_docs", src);
     assert_eq!(fmt_once("t.ds", src), src);
     // A docless block-local signature and lambda stay folded.
     assert_eq!(
@@ -401,7 +401,7 @@ fn default_case_docs_print_on_their_cases() {
         "  quiet\n",
         "}\n",
     );
-    common::check("default_case_docs", canonical);
+    check("default_case_docs", canonical);
     assert_eq!(fmt_once("t.ds", canonical), canonical);
     // The split spelling recovers the same placement: the run under the
     // attribute travels to the case it belongs to.
@@ -542,7 +542,7 @@ fn tag_payload_field_docs_open_the_payload() {
         "  b: int\n",
         "}\n",
     );
-    common::check("tag_payload_field_docs", src);
+    check("tag_payload_field_docs", src);
     assert_eq!(fmt_once("t.ds", src), src);
     // The odd-indent source recovers the same canonical placement.
     assert_eq!(
@@ -624,7 +624,7 @@ fn fn_parameter_docs_open_the_signature() {
         "  ) -> string { name }\n",
         "}\n",
     );
-    common::check("fn_parameter_docs", src);
+    check("fn_parameter_docs", src);
     assert_eq!(fmt_once("t.ds", src), src);
     // The odd-indent source recovers the same canonical placement.
     assert_eq!(
@@ -719,7 +719,7 @@ fn docs_between_an_attribute_and_its_item_print_on_the_declaration() {
         "/// The import.\n",
         "import a/b (c as d)\n",
     );
-    common::check("attr_head_doc", src);
+    check("attr_head_doc", src);
     assert_eq!(fmt_once("t.ds", src), src);
     // A run a blank line cut loose is not adjacent to the declaration: it
     // keeps the deep-trivia migration to the item's tail.
@@ -1066,6 +1066,6 @@ fn a_literal_folds_its_multi_line_value_from_its_own_line() {
         "    .x }\n",
         "}\n",
     );
-    common::check("literal_multi_line_value", src);
+    check("literal_multi_line_value", src);
     assert_eq!(fmt_once("t.ds", src), src);
 }

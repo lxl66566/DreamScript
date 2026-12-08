@@ -6,7 +6,7 @@ priority: 2
 type: task
 tags: [solver, audit]
 created_at: 2026-12-06T05:23:05.506569134Z
-updated_at: 2026-12-06T05:23:05.506569134Z
+updated_at: 2026-12-06T06:16:36.538627345Z
 ---
 ## Facts
 
@@ -27,3 +27,6 @@ updated_at: 2026-12-06T05:23:05.506569134Z
 
 - Branch lane/audit-solve (worktree audit-solve), main tip c0a2fb28, binary built `cargo build -p ds-cli`; `ds check` / `ds run` transcripts as above.
 - Root seam: crates/ds-check/src/type_of/call/select/member.rs — `refine_ambiguous` only under `open`; the ret unit fallback; `trait_generic_bindings` / `substituted_trait_args` dropping receiver-unbound generics.
+
+
+Audit residuals for the fix round (from the lane summary, 2026-12-06): after the member.rs fix lands, retest the free-generic fn instance key `(def, solved_args)` (plan/table.rs instance_target) for per-site evidence words — the member side keys with the clause segment and the two must stay distinguishable; the unread pin faces (ds-check solve_refusals.rs, method_selections.rs, linearity.rs, trait_calls.rs past line 1400, ds-lower dispatch_e2e.rs, derive_show_cover_e2e.rs) get their pass in the fix round; the structural exclusion of the default-slot/evidence-row divergence (b) needs one explicit fixture if it is to be sealed empirically. Probe lessons: exclusive probe names (a std-clashing name floods the ambient with DS2001), `while true {}` no longer diverges by itself (write `fn spin() -> never { spin() }`), param-carrying probes beat divergence helpers, `list[t]()` constructs while `list[int].of` does not exist.

@@ -64,7 +64,7 @@ impl ElemStream {
     pub(crate) fn begin_member(&mut self, ctx: &Ctx, out: &mut String, start: u32) {
         match self.prev_end {
             Some(p) => {
-                out.push_str(if member_blank_between(ctx, p, start) { "\n\n" } else { "\n" })
+                out.push_str(if member_blank_between(ctx, p, start) { "\n\n" } else { "\n" });
             },
             None if self.leading => out.push('\n'),
             None => {},

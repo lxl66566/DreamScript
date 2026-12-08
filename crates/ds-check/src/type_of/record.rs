@@ -16,39 +16,6 @@ fn push_site_row(rows: &mut Vec<(InstanceBody, Vec<Ty>)>, body: InstanceBody, ar
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn span(n: u32) -> Span {
-        Span::new(ds_diag::FileId::new(0), n, n)
-    }
-
-    fn member_body(at: Span, name: &str) -> InstanceBody {
-        InstanceBody::Member {
-            impl_site: at,
-            member: name.to_owned(),
-        }
-    }
-
-    #[test]
-    fn a_site_row_dedups_its_shapes() {
-        let mut rows: Vec<(InstanceBody, Vec<Ty>)> = Vec::new();
-        let body = member_body(span(1), "show");
-        // The same shape re-recorded at one span enqueues once.
-        push_site_row(&mut rows, body.clone(), Vec::new());
-        push_site_row(&mut rows, body.clone(), Vec::new());
-        assert_eq!(rows.len(), 1);
-        // A different shape at the same span appends in record order.
-        let other = member_body(span(2), "show");
-        push_site_row(&mut rows, other.clone(), Vec::new());
-        push_site_row(&mut rows, body.clone(), Vec::new());
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].0, body);
-        assert_eq!(rows[1].0, other);
-    }
-}
-
 /// Routes one fact write by the scope: the body-wide `table` at
 /// `span`, or the `slot` of the written copy / the per-instance copy.
 macro_rules! record_fact {
@@ -157,5 +124,38 @@ impl Bodies<'_> {
 
     pub(super) fn record_place_store(&mut self, span: Span, store: PlaceStore) {
         record_fact!(self, span, place_stores, place_store, store);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn span(n: u32) -> Span {
+        Span::new(FileId::new(0), n, n)
+    }
+
+    fn member_body(at: Span, name: &str) -> InstanceBody {
+        InstanceBody::Member {
+            impl_site: at,
+            member: name.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_site_row_dedups_its_shapes() {
+        let mut rows: Vec<(InstanceBody, Vec<Ty>)> = Vec::new();
+        let body = member_body(span(1), "show");
+        // The same shape re-recorded at one span enqueues once.
+        push_site_row(&mut rows, body.clone(), Vec::new());
+        push_site_row(&mut rows, body.clone(), Vec::new());
+        assert_eq!(rows.len(), 1);
+        // A different shape at the same span appends in record order.
+        let other = member_body(span(2), "show");
+        push_site_row(&mut rows, other.clone(), Vec::new());
+        push_site_row(&mut rows, body.clone(), Vec::new());
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].0, body);
+        assert_eq!(rows[1].0, other);
     }
 }

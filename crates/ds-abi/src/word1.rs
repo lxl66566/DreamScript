@@ -138,12 +138,19 @@ mod tests {
     /// the writer's baked offsets and the VM's table stay one spelling.
     #[test]
     fn a_shim_round_trips_at_its_index() {
+        /// A no-op probe: the body answers code zero without touching any
+        /// word (all parameters ignored), so the round-trip pins only the
+        /// table's index arithmetic.
+        ///
+        /// # Safety
+        ///
+        /// The body dereferences nothing, so every contract holds.
         unsafe extern "C" fn probe(_ctx: *const Ctx, _out: *mut u64, _a: u64, _b: u64) -> u64 {
             0
         }
         let shim: Shim = probe;
         let built = Ctx::zeroed().with_shim(ctx::EQ_STR, shim);
-        assert_eq!(built.word(ctx::EQ_STR), probe as usize as u64);
+        assert_eq!(built.word(ctx::EQ_STR), probe as *const () as usize as u64);
         assert_eq!(
             built.word(ctx::INTERN_BORROW),
             0,
@@ -151,7 +158,10 @@ mod tests {
         );
         let word_ctx = built.with_word(ctx::CURRENT, 7);
         assert_eq!(word_ctx.word(ctx::CURRENT), 7);
-        assert_eq!(word_ctx.word(ctx::EQ_STR), probe as usize as u64);
+        assert_eq!(
+            word_ctx.word(ctx::EQ_STR),
+            probe as *const () as usize as u64
+        );
     }
 
     /// The RC pair appends past the string table: indices 0-2 are the
