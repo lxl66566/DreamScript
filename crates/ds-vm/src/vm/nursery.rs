@@ -413,6 +413,11 @@ impl Vm {
             fiber.nursery = Some(nursery);
             self.pool[child.index()] = fiber;
             self.claims[child.index()] = ret.claims;
+            // the cargo's queued fires join the host's loss queue now:
+            // every fiber is (or was just) reinserted before any pass can
+            // resolve their words through the pool, and the tails below
+            // drain them under a homed store
+            self.chan_fires.extend(ret.chan_fires);
             ledger.push((child, ret.outcome));
         }
         // the sequential drive's own tails, in spawn order: the death
@@ -524,20 +529,28 @@ impl Vm {
             shutdown_probe,
         );
         self.last_worker_thread = returns.last().map(|ret| ret.worker_thread);
-        // the homecoming in spawn order: every fiber back in its own
-        // slot with its ledger and its nursery link restored, then the
-        // dead ones through the fork-pool tails — the death walk for
+        // the homecoming in spawn order, two passes like the fork pool's:
+        // every fiber back in its own slot with its ledger and its
+        // nursery link restored (the cargo's queued fires joining the
+        // host's loss queue only once every slot stands reinserted, so
+        // no drain resolves a fire's words through a vacated slot), then
+        // the dead ones through the fork-pool tails — the death walk for
         // the kept frames (a trapped child's hooks fire host-side, its
         // payload words held back), the ledger write, the
         // first-failure flag
         let mut trapped = false;
+        let mut ledger = Vec::with_capacity(returns.len());
         for ret in returns {
             let child = ret.child;
             let mut fiber = ret.fiber;
             fiber.nursery = Some(nursery);
             self.pool[child.index()] = fiber;
             self.claims[child.index()] = ret.claims;
-            if let Some(outcome) = ret.outcome {
+            self.chan_fires.extend(ret.chan_fires);
+            ledger.push((child, ret.outcome));
+        }
+        for (child, outcome) in ledger {
+            if let Some(outcome) = outcome {
                 if self.pool[child.index()].state != FiberState::Dead {
                     let held = Self::payload_words(&outcome);
                     self.child_death_walk(child, &held, joiner);

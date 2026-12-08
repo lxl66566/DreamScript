@@ -670,7 +670,17 @@ impl Vm {
             let target = &self.registry.pinned(version).functions()[func_id as usize];
             debug_assert_eq!(target.entry.tier1_prologue(), func_id as usize);
             if usize::from(nargs) != target.layout.params_len() {
-                self.refuse_call_arity(entry, caller_layout, fp, nargs, caller.row);
+                // a worker-owned drive bounces the whole resolution to the
+                // host (the shadow door answers the resolution's own Err),
+                // and the host redo mints the refusal's hook fact from the
+                // same staged span — minting here would strand a duplicate
+                // in the cached worker VM, firing twice or gating out
+                // against a replaced slot. The skip keeps the dispatch
+                // boundaries' "a worker-owned drive queues no hook fire"
+                // invariant true.
+                if !self.shadow_dispatch {
+                    self.refuse_call_arity(entry, caller_layout, fp, nargs, caller.row);
+                }
                 return Err(Trap::ArityMismatch {
                     expected: target.layout.params_len(),
                     given: usize::from(nargs),
@@ -727,7 +737,12 @@ impl Vm {
         let arity_ok =
             if variadic { usize::from(nargs) >= named } else { usize::from(nargs) == named };
         if !arity_ok {
-            self.refuse_call_arity(entry, caller_layout, fp, nargs, caller.row);
+            // the shadow door's mint skip: the bounce hands this refusal
+            // to the host, whose redo mints the fact once (see the uop
+            // arm's note)
+            if !self.shadow_dispatch {
+                self.refuse_call_arity(entry, caller_layout, fp, nargs, caller.row);
+            }
             return Err(Trap::ArityMismatch {
                 expected: named,
                 given: usize::from(nargs),
@@ -1467,5 +1482,132 @@ mod tests {
         let (fresh, row) = rows.open((0x2000, 1), 2);
         assert_ne!(fresh.0, slot.0, "the foreign key opens its own row");
         assert_eq!(row.ids, vec![None, None], "the fresh row carries no ids");
+    }
+
+    /// The shadow door's mint skip at the resolution refusal: a
+    /// sequential resolution queues the refused call's hook fact (the
+    /// trap's teardown owns it), and the same refusal under a
+    /// worker-owned drive queues nothing — the bounce hands the whole
+    /// resolution to the host, whose redo mints the fact from the same
+    /// staged span and whose trap teardown fires it once. Without the
+    /// skip the worker-side duplicate strands in the cached worker VM,
+    /// firing twice or gating out against a replaced slot.
+    #[test]
+    fn a_shadow_refused_resolution_mints_no_fact_the_host_redo_mints() {
+        let registry = |shadow_params: usize| {
+            let mut reg = ModuleRegistry::new();
+            // the shadow uop module: its function's parameter count is
+            // what the four-word staged call refuses against
+            reg.install(
+                ModuleVersion::new(
+                    "sd",
+                    vec![def(
+                        "shadow",
+                        &[
+                            SlotType::Raw,
+                            SlotType::Raw,
+                            SlotType::Raw,
+                            SlotType::Raw,
+                            SlotType::Raw,
+                        ],
+                        shadow_params,
+                        shadow_params,
+                        vec![Const::I64(0)],
+                        &[
+                            Uop::Funcf { frame_slots: 5 }.into(),
+                            Uop::Kimm { dst: 1, kidx: k(0) }.into(),
+                            Uop::Ret { src: 1 }.into(),
+                        ],
+                    )],
+                )
+                .expect("valid fixture module"),
+            );
+            // the native table under the same name: row 0 is the box
+            // store's, whose prefix names the payload boundary the
+            // refusal's fact strip reads
+            let mut table = crate::native::builtin_module();
+            table.swap(0, crate::native::BUILTIN_BOX_SET as usize);
+            reg.install_native("sd", table);
+            reg
+        };
+        let staged = |vm: &mut Vm| {
+            vm.stack.push(Word::Meta(FrameMetadata {
+                return_pc: CodePc(u32::MAX),
+                frame_size: 8,
+                tail: TailChain::default(),
+            }));
+            vm.stack.grow_to(8);
+            // the staged span at the overlay slots: the prefix word, the
+            // payload, the hook's function-table index, the stamp
+            vm.stack[4] = Word::Slot(Value::I64(9));
+            vm.stack[5] = Word::Slot(Value::I64(7));
+            vm.stack[6] = Word::Slot(Value::I64(1));
+            vm.stack[7] = Word::Slot(Value::Tag(ds_abi::native::HOOK_STAMP));
+        };
+        let pool = vec![Const::FuncRef(ConstFuncRef::Named {
+            module: "sd".into(),
+            func: 0,
+        })];
+        let layout = FrameLayout::new(vec![SlotType::Raw; 6], 0, 4).expect("valid layout");
+
+        // sequential: the refusal queues the fact once
+        let mut vm = Vm::new(registry(2));
+        let version = vm.registry.resolve("sd", "shadow").expect("the entry").0;
+        staged(&mut vm);
+        let err = vm.resolve_site_full(
+            &pool,
+            CallerAt { func: 1, row: version },
+            &layout,
+            0,
+            0,
+            k(0),
+            4,
+            vm.registry.generation(),
+        );
+        assert!(
+            matches!(
+                err,
+                Err(Trap::ArityMismatch {
+                    expected: 2,
+                    given: 4
+                })
+            ),
+            "the refusal itself is unchanged"
+        );
+        assert_eq!(vm.chan_fires.len(), 1, "the sequential refusal mints once");
+        assert_eq!(vm.chan_fires[0].hook.func, 1, "the fact's hook index");
+        assert_eq!(vm.chan_fires[0].hook.width, 1, "the payload span's width");
+        assert_eq!(vm.chan_fires[0].words, vec![Value::I64(7)]);
+
+        // worker-owned: the same refusal queues nothing — the bounce
+        // hands the resolution (and its fact minting) to the host
+        let mut vm = Vm::new(registry(2));
+        let version = vm.registry.resolve("sd", "shadow").expect("the entry").0;
+        staged(&mut vm);
+        vm.shadow_dispatch = true;
+        let err = vm.resolve_site_full(
+            &pool,
+            CallerAt { func: 1, row: version },
+            &layout,
+            0,
+            0,
+            k(0),
+            4,
+            vm.registry.generation(),
+        );
+        assert!(
+            matches!(
+                err,
+                Err(Trap::ArityMismatch {
+                    expected: 2,
+                    given: 4
+                })
+            ),
+            "the refusal itself is unchanged"
+        );
+        assert!(
+            vm.chan_fires.is_empty(),
+            "a worker-owned drive queues no hook fire: the host redo mints the fact"
+        );
     }
 }

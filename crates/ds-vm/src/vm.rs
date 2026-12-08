@@ -485,7 +485,7 @@ pub struct Vm {
     /// deaths not yet drained. Each fire runs the hook under a hosted
     /// drive — a hook must return to its fire door — then releases the
     /// fire's held edge counts.
-    chan_fires: Vec<ChanFire>,
+    pub(crate) chan_fires: Vec<ChanFire>,
     /// The channel-sender fact leases: which channels hold which parked
     /// senders' facts (the cut door's sweep input; the install sweep's
     /// judge set). Rows drop when the entry leaves its queue (delivery,

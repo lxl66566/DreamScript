@@ -477,6 +477,17 @@ impl Vm {
         // may deliver past the scope exit
         self.cancel_wait(FIBER_ROOT);
         self.teardown_fiber(FIBER_ROOT, &[]);
+        // the drain's release ran before the pass's second half, so the
+        // hooks it fired after it re-pinned canonical copies the frames
+        // never load again: the completion door's own idempotent second
+        // release reclaims them here, on whichever store holds the
+        // root's context now
+        if self.ctx_live && self.current == FIBER_ROOT {
+            self.objects.release_pins();
+        } else {
+            self.pool[FIBER_ROOT.index()].objects.release_pins();
+        }
+        self.reclaim_fiber_kstr_rows(FIBER_ROOT);
         let root = &mut self.pool[FIBER_ROOT.index()];
         root.segment.clear();
         root.callinfo.clear();

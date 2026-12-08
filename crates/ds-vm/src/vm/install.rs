@@ -443,7 +443,7 @@ impl Vm {
     /// content, so a dropped row costs its next load one intern hit, and
     /// the VM-global table tracks live loads, not every fiber that ever
     /// loaded.
-    pub(super) fn reclaim_fiber_kstr_rows(&mut self, fiber: FiberId) {
+    pub(crate) fn reclaim_fiber_kstr_rows(&mut self, fiber: FiberId) {
         self.kstr_cache.reclaim(|row| row.fiber != fiber.0);
     }
 

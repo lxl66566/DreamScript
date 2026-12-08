@@ -41,13 +41,15 @@ use ds_vm::{
     abi::{
         BuiltinInstance, ConstIdx, FrameLayout, SlotType,
         SlotType::{Bool, I64, Raw, Ref},
+        native::HOOK_STAMP,
         uop::Uop,
     },
     assemble,
     native::{
         BUILTIN_ARENA_INSERT, BUILTIN_ARENA_NEW, BUILTIN_BOX_GET, BUILTIN_BOX_NEW,
-        BUILTIN_CHAN_NEW, BUILTIN_CHAN_RECV, BUILTIN_CHAN_SEND, BUILTIN_LIST_NEW,
-        BUILTIN_LIST_PUSH, BUILTIN_MAP, BUILTIN_MAP_NEW, BUILTIN_MAP_SET,
+        BUILTIN_BOX_SET, BUILTIN_CHAN_NEW, BUILTIN_CHAN_RECV, BUILTIN_CHAN_SEND,
+        BUILTIN_LIST_NEW, BUILTIN_LIST_PUSH, BUILTIN_MAP, BUILTIN_MAP_NEW, BUILTIN_MAP_SET,
+        builtin_module,
     },
     platform::OP_UTC_OFFSET,
 };
@@ -1599,4 +1601,126 @@ fn a_bound_call_through_the_value_bounces_home_whole() {
     assert_eq!(on.worker_owned_drives(), 1, "the child rode once");
     let worker = on.last_worker_thread().expect("a worker drove");
     assert_ne!(worker, thread::current().id(), "a worker thread drove");
+}
+
+/// The resolution refusal under the opt-in: a scalar-entry child calls
+/// its own module name shadowed by a native table's row (the box store's
+/// staging prefix) with an arity the module's own function refuses, the
+/// staged span carrying a deinit stamp — the call site mints the hook
+/// fact a refusal owes. A worker-owned drive bounces the whole
+/// resolution to the host without minting (the shadow door's mint skip),
+/// so the host redo mints the fact once and the trap's teardown fires it
+/// once; a stranded worker-side duplicate would fire twice or gate out
+/// against a replaced slot. The opt-in-off run answers byte-identically.
+#[test]
+fn a_refused_stamped_call_fires_its_fact_once_across_the_opt_in() {
+    fn refused_call_child_def() -> FunctionDef {
+        def(
+            "refused_call",
+            &[I64, Raw, Raw, Raw, Raw, Raw],
+            1,
+            4,
+            vec![
+                Const::FuncRef(ConstFuncRef::Named {
+                    module: "mxb".into(),
+                    func: 0,
+                }),
+                Const::Str("payload".into()),
+                Const::I64(1),
+                Const::I64(9),
+            ],
+            &[
+                Uop::Funcf { frame_slots: 6 },
+                // the staged span: the prefix word, the payload, the
+                // hook's function-table index, the stamp
+                Uop::Kimm { dst: 2, kidx: k(3) },
+                Uop::KstrBorrow { dst: 3, kidx: k(1) },
+                Uop::Kimm { dst: 4, kidx: k(2) },
+                Uop::TagNew {
+                    dst: 5,
+                    tag: HOOK_STAMP,
+                },
+                // four words against the module's own one-parameter
+                // entry: the resolution refuses, the staged stamp minting
+                // the refusal's hook fact
+                Uop::Call { callee: k(0), nargs: 4 },
+                Uop::Ret { src: 0 },
+            ],
+        )
+    }
+
+    fn refused_call_hook_def() -> FunctionDef {
+        def(
+            "res$deinit",
+            &[Ref, Bool, Raw],
+            1,
+            1,
+            vec![
+                Const::FuncRef(ConstFuncRef::Named {
+                    module: "std".into(),
+                    func: 0,
+                }),
+                Const::Str("fired".into()),
+                Const::Bool(false),
+            ],
+            &[
+                Uop::Funcf { frame_slots: 3 },
+                Uop::KstrBorrow { dst: 2, kidx: k(1) },
+                Uop::Call { callee: k(0), nargs: 1 },
+                Uop::Kconst { dst: 1, kidx: k(2) },
+                Uop::Ret { src: 1 },
+            ],
+        )
+    }
+
+    let refused_registry = || {
+        let mut reg = ModuleRegistry::new();
+        reg.install_native("builtin", builtin_module());
+        reg.install_platform(Platform::std());
+        reg.install(
+            ModuleVersion::new(
+                "mxb",
+                vec![refused_call_child_def(), refused_call_hook_def()],
+            )
+            .expect("valid fixture module"),
+        );
+        // the module's own name shadowed by a native table: row 0 is the
+        // box store's, whose prefix names the payload boundary the
+        // refusal's fact strip reads
+        let mut table = builtin_module();
+        table.swap(0, BUILTIN_BOX_SET as usize);
+        reg.install_native("mxb", table);
+        reg
+    };
+
+    let program = |vm: &mut Vm| -> Vec<ChildOutcome> {
+        let nursery = vm.open_root_nursery();
+        vm.spawn_fiber_in(nursery, "mxb", "refused_call", &[Value::I64(1)])
+            .expect("spawn the refusing child");
+        match vm.join_nursery(nursery) {
+            Ok(JoinOutcome::Failed(outcomes)) => outcomes,
+            outcome => panic!("the refused call fails the join: {outcome:?}"),
+        }
+    };
+
+    let mut off = Vm::new(refused_registry());
+    off.capture_output();
+    let off_outcomes = program(&mut off);
+    assert_eq!(off.worker_owned_drives(), 0);
+    assert_eq!(off.captured_output(), b"fired\n", "the refusal's fact fires once");
+
+    let mut on = Vm::new(refused_registry());
+    on.capture_output();
+    on.enable_multithread_executor();
+    let on_outcomes = program(&mut on);
+    assert_eq!(on.worker_owned_drives(), 1, "the child rode once");
+    assert_eq!(
+        on_outcomes, off_outcomes,
+        "the bounce and the host redo answer the sequential trap"
+    );
+    assert_eq!(
+        on.captured_output(),
+        b"fired\n",
+        "the fact fires exactly once: no worker-side duplicate rides the bounce"
+    );
 }

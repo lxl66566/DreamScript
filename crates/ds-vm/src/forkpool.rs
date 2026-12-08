@@ -50,7 +50,7 @@ use crate::{
     fiber::{Fiber, FiberId, FiberState, Segment},
     module::CodeSnapshot,
     nursery::{ChildOutcome, Nursery, NurseryId},
-    object::{Objects, PayloadSnapshot, span_holds_ref},
+    object::{ChanFire, Objects, PayloadSnapshot, span_holds_ref},
     reactor::Reactor,
     value::{RefId, Value, Word},
     vm::{DriveOutcome, Vm},
@@ -101,12 +101,17 @@ pub(crate) struct ForkCargo {
 /// The cargo's homecoming: the fiber as the worker left it (Dead for a
 /// completed run, frames kept for a trapped one — the host runs the
 /// death walk, a Preempted one resumes at its parked instruction), the
-/// ledger, the outcome the worker's stub recorded, and the identity of
-/// the thread that drove the fiber (the ran-on-a-worker witness).
+/// ledger, the outcome the worker's stub recorded, the queued channel
+/// fires the worker VM still held (a refusal that queued between
+/// dispatch boundaries rides home instead of stranding in the cached
+/// worker context, where a same-drive cargo would gate it out against a
+/// replaced slot), and the identity of the thread that drove the fiber
+/// (the ran-on-a-worker witness).
 pub(crate) struct ForkReturn {
     pub(crate) fiber: Fiber,
     pub(crate) claims: ClaimTable,
     pub(crate) child: FiberId,
+    pub(crate) chan_fires: Vec<ChanFire>,
     pub(crate) outcome: Option<ChildOutcome>,
     pub(crate) worker_thread: std::thread::ThreadId,
 }
@@ -665,6 +670,11 @@ fn run_on_worker(
     vm.host_release();
     let fiber = std::mem::replace(&mut vm.pool[child.index()], Fiber::empty(child));
     let claims = std::mem::replace(&mut vm.claims[child.index()], ClaimTable::new(child));
+    // the loss queue rides home with the cargo: the fires its words name
+    // resolve through stores that are back on the host by the time the
+    // homecoming drains them, never through this cached context's
+    // replaced slots
+    let chan_fires = std::mem::take(&mut vm.chan_fires);
     vm.shadow_dispatch = false;
     vm.cargo_door = None;
     if let Some((flags, _)) = &door {
@@ -673,6 +683,7 @@ fn run_on_worker(
     ForkReturn {
         fiber,
         claims,
+        chan_fires,
         child,
         outcome,
         worker_thread: std::thread::current().id(),
@@ -727,6 +738,42 @@ mod tests {
             1,
             "the second drive's own context stands"
         );
-        assert_eq!(builds.get(), 2, "the second drive's key stands");
+         assert_eq!(builds.get(), 2, "the second drive's key stands");
+    }
+
+    /// The homecoming's fires lane: the extraction takes the worker VM's
+    /// loss queue with the cargo, so a refusal that queued between
+    /// dispatch boundaries rides home instead of stranding in the cached
+    /// worker context — where a same-drive cargo would gate it out
+    /// against a replaced slot instead of releasing anything.
+    #[test]
+    fn the_worker_return_carries_the_queued_fires() {
+        let mut vm = Vm::new(crate::module::ModuleRegistry::new());
+        vm.chan_fires.push(ChanFire::count_free(
+            crate::object::ChanHook {
+                version: crate::module::VersionIdx(0),
+                module: 0,
+                func: 3,
+                width: 1,
+                guard: None,
+            },
+            vec![Value::I64(7)],
+            false,
+        ));
+        let cargo = ForkCargo {
+            fiber: Fiber::empty(FiberId(0)),
+            claims: ClaimTable::new(FiberId(0)),
+            child: FiberId(0),
+        };
+        let ret = run_on_worker(&mut vm, cargo, false, None);
+        assert_eq!(
+            ret.chan_fires.len(),
+            1,
+            "the queued fire rode home with the cargo"
+        );
+        assert!(
+            vm.chan_fires.is_empty(),
+            "the worker VM's loss queue drained with the cargo"
+        );
     }
 }
