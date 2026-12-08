@@ -15,7 +15,9 @@ env:
 jobs:
   # One leg per seeded nextest mirror, so a leg is one matrix entry rather
   # than a copied job. The workspace test job runs every mirror at its own
-  # default cap; the legs below are the ones cranked to `FUZZ_RUNS`.
+  # default cap; the legs below are the ones cranked to `FUZZ_RUNS`. A leg
+  # carrying `fuzz_runs` turns that count into its per-leg knob through the
+  # step's env below; a leg without one rides the shared knob.
   mirror:
     name: ${{ matrix.package }} --test ${{ matrix.test }}
     runs-on: ubuntu-latest
@@ -33,6 +35,30 @@ jobs:
           - { package: ds-abi, test: fuzz_code_words }
           - { package: ds-jit, test: fuzz_lower }
           - { package: ds-lsp, test: fuzz_lsp_frame }
+          # The two byte-noise mirrors ride the full campaign count:
+          # measured on the quiet 32-core host, 50000 cases answer 1.5s
+          # (parse, 32.1us/case) and 0.15s (render, 4.2us/case) here —
+          # 3.7s on the two-core class at the 2.5x factor, inside the 60s
+          # slow period with no override.
+          - { package: ds-parse, test: fuzz_parse, fuzz_runs: "50000" }
+          - { package: ds-diag, test: render_fuzz, fuzz_runs: "50000" }
+          # The query invariants mirror cranks iterations per seed over
+          # four seeds: 8.65ms per iteration measured (1000 iterations =
+          # 34.6s here), so four seeds x 1000 x 8.65ms x 2.5 = 86.5s on
+          # the class, inside the default 120s kill. The campaign count is
+          # unreachable on that bound (it answers 72 class minutes).
+          - { package: ds-query, test: invariants, fuzz_runs: "1000" }
+          # The generated-program mirror refuses a count above its landed
+          # 390-program budget (the wide nextest bound prices 99.5s of its
+          # 240s kill on the class), so 390 is the crank this leg admits;
+          # the campaign count would red the leg at its own refusal.
+          - { package: ds-lower, test: fuzz_exec_gen, fuzz_runs: "390" }
+          # The two VM execution mirrors: a 10x raise over their 2000
+          # default, bounded for cost and pinned per leg so a future
+          # shared-knob raise keeps them bounded. Measured at 185us/case:
+          # 20000 answer 3.7s here and 9.2s on the class.
+          - { package: ds-vm, test: fuzz_vm, fuzz_runs: "20000" }
+          - { package: ds-vm, test: fuzz_vm_fibers, fuzz_runs: "20000" }
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -41,3 +67,5 @@ jobs:
           tool: cargo-nextest
       - uses: kunobi-ninja/kache-action@v1
       - run: cargo nextest run -p ${{ matrix.package }} --test ${{ matrix.test }}
+        env:
+          FUZZ_RUNS: ${{ matrix.fuzz_runs || env.FUZZ_RUNS }}

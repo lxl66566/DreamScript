@@ -61,6 +61,7 @@
 
 pub mod lower;
 pub mod ssa;
+pub mod stencil_target;
 pub mod word1;
 
 pub use lower::{LowerError, LoweredModule, PoolKind};

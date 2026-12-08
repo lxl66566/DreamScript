@@ -15,6 +15,12 @@ use std::{env, fmt::Write as _, fs, path::Path};
 
 use object::read::{Object, ObjectSection, ObjectSymbol};
 
+// the gate's decision lives beside the crate's sources so its faces stay
+// unit-pinned by the workspace test suite; the build script compiles the
+// same module
+#[path = "src/stencil_target.rs"]
+mod stencil_target;
+
 /// One stencil's extraction contract. `ops` lists the operand roles the C
 /// body references, in declaration order; the generated ids and magic
 /// constants derive from the same manifest, so the C source and this table
@@ -728,7 +734,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(ds_jit_stencil_target)");
     let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
-    let attempt = arch == "x86_64" && os == "linux";
+    let attempt = stencil_target::is_verified_target(&arch, &os);
     if attempt {
         println!("cargo:rustc-cfg=ds_jit_stencil_target");
     }
@@ -752,8 +758,8 @@ fn main() {
         Some(Err(reason)) => {
             let host = env::var("HOST").unwrap_or_default();
             let target = env::var("TARGET").unwrap_or_default();
-            assert_ne!(
-                host, target,
+            assert!(
+                stencil_target::failure_is_regression(&host, &target),
                 "the stencil build failed on the verified target: {reason}"
             );
             println!(
