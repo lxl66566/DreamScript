@@ -101,7 +101,7 @@
         "dreamscript.serverPath": {
           "type": "string",
           "default": "ds",
-          "markdownDescription": "Path to the `ds` binary that serves the language server and runs the commands. A plain name resolves through `PATH`; an absolute or relative path is used as-is."
+          "markdownDescription": "Path to the `ds` binary that serves the language server and runs the commands. A plain name resolves through `PATH`; an absolute path is used as-is; a relative path resolves against the first workspace folder."
         }
       }
     },

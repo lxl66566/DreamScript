@@ -5,7 +5,12 @@ import {
   type ServerOptions,
 } from 'vscode-languageclient/node';
 
-import { devParts, terminalLine } from './commands';
+import {
+  devParts,
+  terminalLine,
+  terminalName,
+  type TerminalKind,
+} from './commands';
 import { resolveServer, serverLaunch } from './server';
 import { START_TIMEOUT_MS, startClient } from './startup';
 
@@ -16,6 +21,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.workspace.getConfiguration('dreamscript').get('serverPath'),
     process.env,
     process.platform,
+    vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
   );
   if (server.found) {
     const outputChannel = vscode.window.createOutputChannel('DreamScript', {
@@ -70,31 +76,41 @@ function registerTerminalCommands(
   context: vscode.ExtensionContext,
   serverCommand: () => string,
 ): void {
-  let terminal: undefined | vscode.Terminal;
+  // One terminal per kind: the two foreground commands keep their process
+  // on dedicated terminals, so a later command line can never land in a
+  // running repl's or watch's stdin; run and test share one.
+  const terminals = new Map<TerminalKind, vscode.Terminal>();
   context.subscriptions.push(
     vscode.window.onDidCloseTerminal(closed => {
-      if (closed === terminal) {
-        terminal = undefined;
+      for (const [kind, terminal] of terminals) {
+        if (closed === terminal) {
+          terminals.delete(kind);
+        }
       }
     }),
   );
 
-  function send(parts: readonly string[]): void {
+  function send(kind: TerminalKind, parts: readonly string[]): void {
+    let terminal = terminals.get(kind);
     if (!terminal) {
       terminal = vscode.window.createTerminal({
         cwd: vscode.workspace.workspaceFolders?.[0]?.uri,
-        name: 'DreamScript',
+        name: terminalName(kind),
       });
+      terminals.set(kind, terminal);
       context.subscriptions.push(terminal);
     }
     terminal.show(true);
     terminal.sendText(terminalLine(serverCommand(), parts), true);
   }
 
-  function withActiveFile(parts: (file: string) => readonly string[]): void {
+  function withActiveFile(
+    kind: TerminalKind,
+    parts: (file: string) => readonly string[],
+  ): void {
     const file = activeDsFile();
     if (file) {
-      send(parts(file.fsPath));
+      send(kind, parts(file.fsPath));
     } else {
       void vscode.window.showInformationMessage(
         'DreamScript: open a saved .ds file in the editor first.',
@@ -104,16 +120,16 @@ function registerTerminalCommands(
 
   context.subscriptions.push(
     vscode.commands.registerCommand('dreamscript.run', () => {
-      withActiveFile(file => ['run', file]);
+      withActiveFile('shared', file => ['run', file]);
     }),
     vscode.commands.registerCommand('dreamscript.dev', () => {
-      withActiveFile(devParts);
+      withActiveFile('dev', devParts);
     }),
     vscode.commands.registerCommand('dreamscript.repl', () => {
-      send(['repl']);
+      send('repl', ['repl']);
     }),
     vscode.commands.registerCommand('dreamscript.test', () => {
-      send(['test', '.']);
+      send('shared', ['test', '.']);
     }),
   );
 }

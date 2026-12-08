@@ -63,13 +63,18 @@ export function findOnPath(
 /**
  * Resolves the configured server spelling: a plain name stays a command
  * (the OS resolves it on spawn) and its existence is checked on `PATH`; an
- * explicit path is used as-is and checked in place. The launch arguments
- * ride the answer, so a caller cannot spawn the binary bare.
+ * explicit path is checked where it lands — an absolute path in place, a
+ * relative path joined onto `workspaceFolder`, the directory the language
+ * client's spawn falls back to for its working directory, so the check and
+ * the eventual spawn read one file. A `~` spelling has no workspace-relative
+ * meaning and is still used as-is. The launch arguments ride the answer, so
+ * a caller cannot spawn the binary bare.
  */
 export function resolveServer(
   configured: string | undefined,
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
+  workspaceFolder: string | undefined,
 ): ResolvedServer {
   const command = configuredServer(configured);
   if (isPlainName(command)) {
@@ -82,7 +87,13 @@ export function resolveServer(
       ) !== undefined;
     return { args: LSP_ARGS, command, found };
   }
-  return { args: LSP_ARGS, command, found: isRunnable(command, platform) };
+  const path =
+    workspaceFolder === undefined ||
+    isAbsolute(command) ||
+    command.startsWith('~')
+      ? command
+      : join(workspaceFolder, command);
+  return { args: LSP_ARGS, command: path, found: isRunnable(path, platform) };
 }
 
 /**

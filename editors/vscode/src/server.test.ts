@@ -1,4 +1,10 @@
-import { mkdtempSync, rmSync, chmodSync, writeFileSync } from 'node:fs';
+import {
+  mkdtempSync,
+  mkdirSync,
+  rmSync,
+  chmodSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 
@@ -27,6 +33,7 @@ afterAll(() => {
 
 function executable(name: string, dir: string): string {
   const file = join(dir, name);
+  mkdirSync(dir, { recursive: true });
   writeFileSync(file, '');
   chmodSync(file, 0o755);
   return file;
@@ -69,12 +76,35 @@ describe('findOnPath', () => {
 });
 
 describe('serverLaunch', () => {
+  // The description the extension hands the language client, built from the
+  // default plain-name resolution.
+  const description = serverLaunch(
+    resolveServer('ds', { PATH: '' }, 'linux', undefined),
+  );
+
   it('names the command and its arguments alone, with no transport', () => {
-    const server = resolveServer('ds', { PATH: '' }, 'linux');
-    expect(serverLaunch(server)).toStrictEqual({
+    expect(description).toStrictEqual({
       args: ['lsp'],
       command: 'ds',
     });
+  });
+
+  it('carries no transport field, so the client appends no flag', () => {
+    // The language client appends `--stdio` exactly when the description
+    // names the stdio transport; `ds lsp` refuses that flag, so the
+    // field's absence is load-bearing and pinned as such.
+    expect('transport' in description).toBe(false);
+    expect(Object.keys(description).toSorted()).toStrictEqual([
+      'args',
+      'command',
+    ]);
+  });
+
+  it('spawns the bare argv, command then arguments, nothing appended', () => {
+    expect([description.command, ...description.args]).toStrictEqual([
+      'ds',
+      'lsp',
+    ]);
   });
 });
 
@@ -82,14 +112,16 @@ describe('resolveServer', () => {
   it('keeps a plain name and reports whether PATH holds it', () => {
     const hit = tempDir();
     const empty = tempDir();
-    expect(resolveServer('ds', { PATH: empty }, 'linux')).toEqual({
+    expect(resolveServer('ds', { PATH: empty }, 'linux', undefined)).toEqual({
       args: ['lsp'],
       command: 'ds',
       found: false,
     });
-    expect(resolveServer('my-ds', { PATH: hit }, 'linux').found).toBe(false);
+    expect(
+      resolveServer('my-ds', { PATH: hit }, 'linux', undefined).found,
+    ).toBe(false);
     executable('my-ds', hit);
-    expect(resolveServer('my-ds', { PATH: hit }, 'linux')).toEqual({
+    expect(resolveServer('my-ds', { PATH: hit }, 'linux', undefined)).toEqual({
       args: ['lsp'],
       command: 'my-ds',
       found: true,
@@ -99,16 +131,46 @@ describe('resolveServer', () => {
   it('uses an explicit path as-is and checks it in place', () => {
     const dir = tempDir();
     const file = executable('ds', dir);
-    expect(resolveServer(file, {}, 'linux')).toEqual({
+    expect(resolveServer(file, {}, 'linux', undefined)).toEqual({
       args: ['lsp'],
       command: file,
       found: true,
     });
     const missing = join(dir, 'missing-ds');
-    expect(resolveServer(missing, {}, 'linux')).toEqual({
+    expect(resolveServer(missing, {}, 'linux', undefined)).toEqual({
       args: ['lsp'],
       command: missing,
       found: false,
     });
+  });
+
+  it('joins a relative path onto the workspace folder it will spawn in', () => {
+    const dir = tempDir();
+    const missing = resolveServer('./bin/ds', {}, 'linux', dir);
+    expect(missing.command).toBe(join(dir, 'bin/ds'));
+    expect(missing.found).toBe(false);
+    executable('ds', join(dir, 'bin'));
+    expect(resolveServer('./bin/ds', {}, 'linux', dir)).toEqual({
+      args: ['lsp'],
+      command: join(dir, 'bin/ds'),
+      found: true,
+    });
+  });
+
+  it('leaves a relative spelling alone when no workspace folder is open', () => {
+    expect(resolveServer('bin/ds', {}, 'linux', undefined)).toEqual({
+      args: ['lsp'],
+      command: 'bin/ds',
+      found: false,
+    });
+  });
+
+  it('does not fold an absolute path or a tilde spelling into the folder', () => {
+    const dir = tempDir();
+    const absolute = join(dir, 'elsewhere', 'ds');
+    expect(resolveServer(absolute, {}, 'linux', dir).command).toBe(absolute);
+    expect(resolveServer('~/bin/ds', {}, 'linux', dir).command).toBe(
+      '~/bin/ds',
+    );
   });
 });

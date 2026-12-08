@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { devParts, quote, terminalLine } from './commands';
+import { devParts, quote, terminalLine, terminalName } from './commands';
 
 describe('quote', () => {
   it('passes plain words through untouched', () => {
@@ -25,6 +25,17 @@ describe('devParts', () => {
     expect(terminalLine('ds', devParts('/tmp/a b/hello.ds'))).toBe(
       'ds dev --hot "/tmp/a b/hello.ds"',
     );
+  });
+});
+
+describe('terminalName', () => {
+  it('names the two foreground commands their own terminal', () => {
+    expect(terminalName('repl')).toBe('DreamScript REPL');
+    expect(terminalName('dev')).toBe('DreamScript Dev');
+  });
+
+  it('keeps run and test on the shared terminal', () => {
+    expect(terminalName('shared')).toBe('DreamScript');
   });
 });
 

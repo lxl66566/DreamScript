@@ -6,14 +6,18 @@ No webview: the extension's surface is the language client plus four terminal co
 
 ## Requirements
 
-The `ds` binary (from the DreamScript repository) on `PATH`, or the `dreamscript.serverPath` setting pointing at it. The path is resolved once at activation; after changing the setting, reload the window. The first start is bounded at ten seconds: a server that spawns but never answers `initialize` raises an error naming the configured command and the `DreamScript` output channel, while the client stays pending.
+The `ds` binary (from the DreamScript repository) on `PATH`, or the `dreamscript.serverPath` setting pointing at it. A plain name resolves through `PATH`; an absolute path is used as-is; a relative path resolves against the first workspace folder — the same directory the server spawns in. The path is resolved once at activation; after changing the setting, reload the window. The first start is bounded at ten seconds: a server that spawns but never answers `initialize` raises an error naming the configured command and the `DreamScript` output channel, while the client stays pending.
 
 ## Commands
 
-- `DreamScript: Run File` — `ds run <active .ds file>` in a shared terminal.
-- `DreamScript: Dev File` — `ds dev --hot <active .ds file>` (watch, recompile, swap).
-- `DreamScript: Start REPL` — `ds repl` in the first workspace folder.
-- `DreamScript: Run Package Tests` — `ds test .` in the first workspace folder.
+Each command writes to its own named integrated terminal, created with the first workspace folder as its working directory and reused until it closes.
+
+- `DreamScript: Run File` — `ds run <active .ds file>` in the shared `DreamScript` terminal.
+- `DreamScript: Dev File` — `ds dev --hot <active .ds file>` (watch, recompile, swap) in a dedicated `DreamScript Dev` terminal.
+- `DreamScript: Start REPL` — `ds repl` in a dedicated `DreamScript REPL` terminal.
+- `DreamScript: Run Package Tests` — `ds test .` in the shared `DreamScript` terminal.
+
+The two foreground processes (a running REPL or dev watch) never see another command's line: Run File and Run Package Tests write to the shared terminal, which no foreground command occupies.
 
 ## Development
 
