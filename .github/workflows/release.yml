@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "build every release triple and upload the archives as workflow artifacts, skipping release creation and publication"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -17,7 +23,8 @@ concurrency:
 jobs:
   # The tag must name the version the tree states before the target matrix (most
   # of it cross-compiled) runs: a mis-tagged push otherwise ships archives no
-  # version row matches.
+  # version row matches. A dispatch names no tag, so it runs the same gates
+  # without the tag row.
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -25,8 +32,20 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
-      - run: python3 tools/check_release.py --tag "$GITHUB_REF_NAME"
+      - run: |
+          if test "$GITHUB_REF_TYPE" = tag; then
+            python3 tools/check_release.py --tag "$GITHUB_REF_NAME"
+          else
+            python3 tools/check_release.py
+          fi
 
+  # A dispatch is the pre-tag rehearsal: the same build matrix compiles every
+  # release triple (the cross builds no other CI leg touches) and the archives
+  # land as workflow artifacts, while release creation and publication stay a
+  # tag-push fact and an explicit dry_run keeps even a tagged dispatch
+  # build-only. The action step must stay this job's first step carrying a
+  # `with` block: the release gate reads the packed crate, its shipped feature,
+  # the packed files, and the target list off it.
   release:
     needs: verify
     runs-on: ${{ matrix.os }}
@@ -37,6 +56,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: release rust project
+        if: "github.ref_type == 'tag' && inputs.dry_run != true"
         uses: lxl66566/rust-simple-release@main
         with:
           # unset, the action builds the first workspace package, which is
@@ -56,3 +76,107 @@ jobs:
             x86_64-unknown-linux-gnu
             aarch64-apple-darwin
             x86_64-apple-darwin
+      # The dispatch build mirrors the release action's own pipeline per
+      # runner: zigbuild for every linux triple but x86_64-gnu (zigbuild bugs
+      # keep it off windows, macos, and that one gnu target), plain cargo
+      # elsewhere, the shipped feature, and the tag push's archive layout
+      # (packed files first, then the target's binary, under the same
+      # ds-cli-<target> name and tar.gz/zip split). The triples below restate
+      # the action's `targets` block per runner; the gate pins that block, and
+      # a drift here shows up as an archive missing from the artifacts.
+      - name: install the rust toolchain
+        if: "github.ref_type != 'tag' || inputs.dry_run == true"
+        uses: dtolnay/rust-toolchain@stable
+      - name: install zig for the linux cross builds
+        if: "(github.ref_type != 'tag' || inputs.dry_run == true) && runner.os == 'Linux'"
+        uses: mlugg/setup-zig@v2
+      - name: install cargo-binstall
+        if: "(github.ref_type != 'tag' || inputs.dry_run == true) && runner.os != 'Windows'"
+        uses: cargo-bins/cargo-binstall@main
+      - name: install cargo-zigbuild and the musl linker
+        if: "(github.ref_type != 'tag' || inputs.dry_run == true) && runner.os == 'Linux'"
+        run: |
+          cargo binstall -y --no-symlinks cargo-zigbuild
+          sudo apt install -y -q musl-tools
+      - name: build and pack the linux triples
+        if: "(github.ref_type != 'tag' || inputs.dry_run == true) && runner.os == 'Linux'"
+        run: |
+          mkdir -p dist
+          for t in aarch64-unknown-linux-gnu aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
+            rustup target add "$t"
+            cargo zigbuild --release --target "$t" --package ds-cli --features relaxed-slots
+            tar -czf "dist/ds-cli-$t.tar.gz" README.md LICENSE-MIT LICENSE-APACHE -C "target/$t/release" ds
+          done
+          rustup target add x86_64-unknown-linux-gnu
+          cargo build --release --target x86_64-unknown-linux-gnu --package ds-cli --features relaxed-slots
+          tar -czf "dist/ds-cli-x86_64-unknown-linux-gnu.tar.gz" README.md LICENSE-MIT LICENSE-APACHE -C "target/x86_64-unknown-linux-gnu/release" ds
+      - name: build the windows triples
+        if: "(github.ref_type != 'tag' || inputs.dry_run == true) && runner.os == 'Windows'"
+        run: |
+          mkdir -p dist
+          for t in aarch64-pc-windows-msvc x86_64-pc-windows-msvc; do
+            rustup target add "$t"
+            cargo build --release --target "$t" --package ds-cli --features relaxed-slots
+          done
+      - name: pack the windows triples
+        if: "(github.ref_type != 'tag' || inputs.dry_run == true) && runner.os == 'Windows'"
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          foreach ($t in 'aarch64-pc-windows-msvc', 'x86_64-pc-windows-msvc') {
+            Compress-Archive -Path README.md, LICENSE-MIT, LICENSE-APACHE, "target/$t/release/ds.exe" -DestinationPath "dist/ds-cli-$t.zip" -Force
+          }
+      - name: build and pack the macos triples
+        if: "(github.ref_type != 'tag' || inputs.dry_run == true) && runner.os == 'macOS'"
+        run: |
+          mkdir -p dist
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            rustup target add "$t"
+            cargo build --release --target "$t" --package ds-cli --features relaxed-slots
+            tar -czf "dist/ds-cli-$t.tar.gz" README.md LICENSE-MIT LICENSE-APACHE -C "target/$t/release" ds
+          done
+      - name: upload the archives
+        if: "github.ref_type != 'tag' || inputs.dry_run == true"
+        uses: actions/upload-artifact@v4
+        with:
+          name: ds-cli-archives-${{ matrix.os }}
+          path: dist/
+          if-no-files-found: error
+
+  # One checksum file covers everything the release carries, assembled after
+  # the whole matrix finishes, because each runner only ever holds its own
+  # archives. The tag path hashes the published assets themselves, so the sums
+  # describe the shipped bytes; the dispatch path hashes the workflow
+  # artifacts. Entries carry the bare file name, so a download verifies from
+  # any directory.
+  checksums:
+    name: SHA256SUMS over the archives
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: gather the dispatch artifacts
+        if: "github.ref_type != 'tag' || inputs.dry_run == true"
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ds-cli-archives-*
+          merge-multiple: true
+          path: dist
+      - name: gather the published assets
+        if: "github.ref_type == 'tag' && inputs.dry_run != true"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$GITHUB_REF_NAME" --pattern 'ds-cli-*' --dir dist
+      - run: cd dist && sha256sum ds-cli-* > SHA256SUMS
+      - name: attach the sums to the release
+        if: "github.ref_type == 'tag' && inputs.dry_run != true"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" dist/SHA256SUMS --clobber
+      - name: upload the sums
+        if: "github.ref_type != 'tag' || inputs.dry_run == true"
+        uses: actions/upload-artifact@v4
+        with:
+          name: SHA256SUMS
+          path: dist/SHA256SUMS
+          if-no-files-found: error
