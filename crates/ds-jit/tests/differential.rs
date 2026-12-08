@@ -4885,6 +4885,51 @@ fn tier_pair_an_owned_element_push_moves_its_count_through_the_page() {
     );
 }
 
+/// The RC pair's death face, observable where a balanced pair hides: the
+/// page's own flush dec drives the fresh row's only count to zero (the
+/// row dies inside the page), and the inc that follows refuses on both
+/// tiers — the same unknown-object trap over the same id and the same
+/// report. A skipped compiled count move leaves the row alive and the
+/// inc answering, so the parity pins the compiled shims' movement, not
+/// just their silence.
+#[test]
+fn tier_pair_a_pages_dec_to_death_refuses_the_late_inc() {
+    let deather = fix_insts(
+        "deather",
+        &[
+            SlotType::Ref, // 0: the first borrow
+            SlotType::Ref, // 1: the second borrow
+            SlotType::Ref, // 2: the fresh row
+        ],
+        0,
+        0,
+        vec![Pool::Str("ab"), Pool::Str("cd")],
+        vec![
+            Uop::Funcf { frame_slots: 3 }.into(), // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }
+            .into(), // 1
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(1),
+            }
+            .into(), // 2
+            Uop::StrCat {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }
+            .into(), // 3: the fresh row, its one count
+            Inst::Rc(RcOp::Dec { src: 2 }),       // 4: the death inside the page
+            Inst::Rc(RcOp::Inc { src: 2 }),       // 5: the late inc, refused
+            ret(0).into(),                        // 6 (dead: the inc trapped)
+        ],
+    );
+    assert_tier_trap_pair(MODULE, &[deather], "deather", &[], &["deather"]);
+}
+
 /// The hook fact mint through the compiled span call-out: the push stages
 /// the flat stamp trailing the element span, the shim mints against the
 /// context's version and module faces (the calling frame's own context

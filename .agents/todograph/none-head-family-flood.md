@@ -1,12 +1,13 @@
 ---
 id: none-head-family-flood
 description: Declaration heads spelling none (struct, enum head, alias, fn, trait) claim the reserved label and flood the ambient like the tag did
-status: open
+status: in_progress
 priority: 2
 type: task
 tags: [check, diag]
+assignee: lane-none-head
 created_at: 2026-12-07T20:37:04.553237315Z
-updated_at: 2026-12-07T20:37:04.553237315Z
+updated_at: 2026-12-07T20:38:17.360019378Z
 ---
 Found 2026-12-08 by lane/nonecase's sibling probe after the tag gate landed (e4086443).
 

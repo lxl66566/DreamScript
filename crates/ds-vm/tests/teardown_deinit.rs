@@ -259,6 +259,224 @@ fn a_cancel_cut_child_fires_its_kept_deinit_at_the_cut() {
     );
 }
 
+/// The directory's span face: a two-word deinit value's drop shape is one
+/// staging run of two consecutive `MOV`s into the argument area (`MOV
+/// arg(i) <- body(base+i)`, the base the first source) plus the two-arg
+/// hook call, and the fire hands the hook the staged span whole — the
+/// captured output naming both words in order pins the derived base and
+/// width against a hook that observes each word. A mis-derived run (a
+/// wrong base, a broken source run, a width off by one) prints the wrong
+/// span or fires nothing.
+#[test]
+fn a_two_word_deinit_fires_with_the_whole_staged_span() {
+    use native::{
+        BUILTIN_NURSERY_BOUNDARY, BUILTIN_NURSERY_CANCEL, BUILTIN_NURSERY_OPEN,
+        BUILTIN_NURSERY_SPAWN,
+    };
+
+    // the observer `pair$deinit`: two borrowed `Ref` parameters (the dying
+    // value's two words), each printed through the platform console in
+    // order — the fire door spends the drive's hand-off, the body decs
+    // nothing — answering a scalar word
+    let mut pair_observer = def(
+        "pair$deinit",
+        &[
+            SlotType::Ref,
+            SlotType::Ref,
+            SlotType::Bool,
+            SlotType::Raw,
+            SlotType::Raw,
+        ],
+        2,
+        2,
+        &[
+            Uop::Funcf { frame_slots: 5 }.into(),
+            Uop::Mov { dst: 3, src: 0 }.into(),
+            Uop::Call {
+                callee: k(0),
+                nargs: 1,
+            }
+            .into(),
+            Uop::Mov { dst: 3, src: 1 }.into(),
+            Uop::Call {
+                callee: k(0),
+                nargs: 1,
+            }
+            .into(),
+            Uop::Kconst { dst: 2, kidx: k(1) }.into(),
+            Uop::Ret { src: 2 }.into(),
+        ],
+    );
+    pair_observer.pool = vec![
+        Const::FuncRef(ConstFuncRef::Named {
+            module: "std".into(),
+            func: 0,
+        }),
+        Const::Bool(false),
+    ];
+
+    // parent and flag raiser: the cancel-cut door exactly the one-word
+    // test's cut harness
+    let parent = def(
+        "cut_parent",
+        &[
+            SlotType::Raw,
+            SlotType::Raw,
+            SlotType::Raw,
+            SlotType::Raw,
+            SlotType::Raw,
+        ],
+        0,
+        2,
+        &[
+            Uop::Funcf { frame_slots: 5 }.into(),
+            Uop::Call {
+                callee: k(0),
+                nargs: 0,
+            }
+            .into(),
+            Uop::Mov { dst: 1, src: 3 }.into(),
+            Uop::Mov { dst: 3, src: 1 }.into(),
+            Uop::Kconst { dst: 4, kidx: k(4) }.into(),
+            Uop::Call {
+                callee: k(1),
+                nargs: 2,
+            }
+            .into(),
+            Uop::Mov { dst: 3, src: 1 }.into(),
+            Uop::Kconst { dst: 4, kidx: k(5) }.into(),
+            Uop::Call {
+                callee: k(1),
+                nargs: 2,
+            }
+            .into(),
+            Uop::Mov { dst: 3, src: 1 }.into(),
+            Uop::Kimm { dst: 4, kidx: k(7) }.into(),
+            Uop::Call {
+                callee: k(2),
+                nargs: 2,
+            }
+            .into(),
+            Uop::Kimm { dst: 4, kidx: k(6) }.into(),
+            Uop::Ret { src: 4 }.into(),
+        ],
+    );
+    let mut parent = parent;
+    // [0] open, [1] spawn, [2] boundary, [4] the flag raiser, [5] the cut
+    // child, [6] the landing answer, [7] the mask
+    parent.pool = vec![
+        builtin(BUILTIN_NURSERY_OPEN),
+        builtin(BUILTIN_NURSERY_SPAWN),
+        builtin(BUILTIN_NURSERY_BOUNDARY),
+        Const::I64(0),
+        Const::FuncRef(ConstFuncRef::Named {
+            module: "dwh".into(),
+            func: 1,
+        }),
+        Const::FuncRef(ConstFuncRef::Named {
+            module: "dwh".into(),
+            func: 2,
+        }),
+        Const::I64(0),
+        Const::I64(1),
+    ];
+
+    let flag_child = def(
+        "flag_child",
+        &[SlotType::Tag, SlotType::Raw, SlotType::Raw],
+        0,
+        1,
+        &[
+            Uop::Funcf { frame_slots: 3 }.into(),
+            Uop::TagNew { dst: 0, tag: 0 }.into(),
+            Uop::Mov { dst: 2, src: 0 }.into(),
+            Uop::Call {
+                callee: k(0),
+                nargs: 1,
+            }
+            .into(),
+            Uop::Ret { src: 2 }.into(),
+        ],
+    );
+    let mut flag_child = flag_child;
+    flag_child.pool = vec![builtin(BUILTIN_NURSERY_CANCEL), Const::I64(0)];
+
+    // pair_cut_child: establish the two deinit words (body slots 1 and 2),
+    // then loop on a taken backward branch; the drop shape rides
+    // unreachable past the RET — the two-`MOV` staging run plus the
+    // two-arg hook call is exactly the directory's drop shape
+    let mut pair_cut_child = def(
+        "pair_cut_child",
+        &[
+            SlotType::Ref,
+            SlotType::Ref,
+            SlotType::Ref,
+            SlotType::Bool,
+            SlotType::I64,
+            SlotType::Raw,
+            SlotType::Raw,
+        ],
+        0,
+        2,
+        &[
+            Uop::Funcf { frame_slots: 7 }.into(),
+            Uop::Kstr { dst: 1, kidx: k(0) }.into(),
+            Uop::Kstr { dst: 2, kidx: k(1) }.into(),
+            Uop::Kconst { dst: 3, kidx: k(2) }.into(),
+            Uop::Jmpif { cond: 3, target: 4 }.into(),
+            Uop::Ret { src: 4 }.into(),
+            Uop::Mov { dst: 5, src: 1 }.into(),
+            Uop::Mov { dst: 6, src: 2 }.into(),
+            Uop::Call {
+                callee: k(3),
+                nargs: 2,
+            }
+            .into(),
+            RcOp::Dec { src: 1 }.into(),
+            RcOp::Dec { src: 2 }.into(),
+        ],
+    );
+    // [0] the first word, [1] the second, [2] the loop condition, [3] the
+    // hook, [4] the unreachable answer
+    pair_cut_child.pool = vec![
+        Const::Str("first word".into()),
+        Const::Str("second word".into()),
+        Const::Bool(true),
+        Const::FuncRef(ConstFuncRef::Named {
+            module: "dwh".into(),
+            func: 3,
+        }),
+        Const::I64(0),
+    ];
+
+    let version = ModuleVersion::new("dwh", vec![
+        parent,
+        flag_child,
+        pair_cut_child,
+        pair_observer,
+    ])
+    .expect("valid module");
+    let mut vm = registry(version);
+    assert_eq!(
+        vm.run("dwh", "cut_parent", &[]),
+        Ok(FrameAnswer::one(Value::I64(0))),
+        "the boundary unions the cancel out and the parent lands"
+    );
+    assert_eq!(
+        vm.captured_output(),
+        b"first word\nsecond word\n",
+        "the cut fired the two-word deinit once, the staged span whole and in order"
+    );
+    assert!(
+        vm.objects_at(FIBER_ROOT).is_empty(),
+        "the parent's heap drains"
+    );
+    assert!(
+        vm.objects_at(FiberId(2)).is_empty(),
+        "the two-word hand-off balanced and the cut drained the value — the child heap drains"
+    );
+}
+
 /// The interrupt door: a child dying trapped mid-drive (frames kept) is
 /// walked dead by the nursery join, and the walk fires its kept frames'
 /// deinit at the marking — the hosted drive takes over the parked
