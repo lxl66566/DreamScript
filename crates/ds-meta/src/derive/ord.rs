@@ -18,7 +18,7 @@ use super::{mint::*, *};
 pub(super) fn ord_impl(
     item: &Item,
     attr: &Attribute,
-    mint: &mut Mint,
+    mint: &mut Mint<'_>,
     linear: &[String],
     diags: &mut Vec<Diagnostic>,
 ) -> Option<Item> {
@@ -93,7 +93,7 @@ pub(super) fn ord_impl(
 
 /// `ord`'s member, spelled as its trait member spells it: the receiver,
 /// then `other: Self`, both borrowed.
-fn ord_member(mint: &mut Mint) -> Member {
+fn ord_member(mint: &mut Mint<'_>) -> Member {
     let other = Param {
         span: mint.span(),
         mode: ParamMode::Borrow,
@@ -115,7 +115,7 @@ fn ord_member(mint: &mut Mint) -> Member {
 
 /// The compare member's struct body: the fields pair up in declaration
 /// order, the first difference deciding.
-fn struct_compare_body(fields: &[&FieldDecl], mint: &mut Mint) -> Vec<Stmt> {
+fn struct_compare_body(fields: &[&FieldDecl], mint: &mut Mint<'_>) -> Vec<Stmt> {
     let pairs = fields
         .iter()
         .map(|field| {
@@ -134,7 +134,7 @@ fn struct_compare_body(fields: &[&FieldDecl], mint: &mut Mint) -> Vec<Stmt> {
 /// receiver's case (binding its payload), and each arm matches the
 /// other operand — the same case compares the payload pairs
 /// lexicographically, any other case answers the case order's sign.
-fn enum_compare_body(decl: &EnumDecl, mint: &mut Mint) -> Expr {
+fn enum_compare_body(decl: &EnumDecl, mint: &mut Mint<'_>) -> Expr {
     if decl.cases.is_empty() {
         return zero_expr(mint);
     }
@@ -195,7 +195,7 @@ fn enum_compare_body(decl: &EnumDecl, mint: &mut Mint) -> Expr {
 /// `const` per pair (a `compare` dispatch over the pair), then an
 /// if-chain answering the first non-zero result, the last pair's result
 /// the tail.
-fn compare_fold(pairs: Vec<(Expr, Expr, Span)>, mint: &mut Mint) -> Vec<Stmt> {
+fn compare_fold(pairs: Vec<(Expr, Expr, Span)>, mint: &mut Mint<'_>) -> Vec<Stmt> {
     if pairs.is_empty() {
         return vec![expr_stmt(zero_expr(mint))];
     }
@@ -252,7 +252,7 @@ fn compare_fold(pairs: Vec<(Expr, Expr, Span)>, mint: &mut Mint) -> Vec<Stmt> {
 /// One part pair's compare: `lhs.compare(rhs)`, the uniform dispatch
 /// presenting at `present` (a byte inside the part's own written
 /// extent), so a missing impl names the part.
-fn pair_compare(lhs: Expr, rhs: Expr, present: Span, mint: &mut Mint) -> Expr {
+fn pair_compare(lhs: Expr, rhs: Expr, present: Span, mint: &mut Mint<'_>) -> Expr {
     let callee = Expr::Field {
         span: mint.span(),
         recv: Box::new(lhs),
@@ -275,13 +275,13 @@ fn pair_compare(lhs: Expr, rhs: Expr, present: Span, mint: &mut Mint) -> Expr {
 }
 
 /// The equal answer of a part-less shape.
-fn zero_expr(mint: &mut Mint) -> Expr {
+fn zero_expr(mint: &mut Mint<'_>) -> Expr {
     int_answer(mint, "0")
 }
 
 /// The case-order sign between the receiver's case and the other
 /// operand's: the later case compares greater.
-fn sign_expr(mint: &mut Mint, index: usize, other_index: usize) -> Expr {
+fn sign_expr(mint: &mut Mint<'_>, index: usize, other_index: usize) -> Expr {
     if index > other_index {
         int_answer(mint, "1")
     } else {

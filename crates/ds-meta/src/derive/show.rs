@@ -14,7 +14,7 @@ use super::{mint::*, *};
 pub(super) fn show_impl(
     item: &Item,
     attr: &Attribute,
-    mint: &mut Mint,
+    mint: &mut Mint<'_>,
     linear: &[String],
     diags: &mut Vec<Diagnostic>,
 ) -> Option<Item> {
@@ -76,7 +76,7 @@ pub(super) fn show_impl(
 }
 
 /// `show`'s member: the receiver, no other parameter, `string` back.
-fn show_member(span: Span, mint: &mut Mint) -> Member {
+fn show_member(span: Span, mint: &mut Mint<'_>) -> Member {
     Member {
         trait_name: Some("show"),
         trait_args: Vec::new(),
@@ -92,7 +92,7 @@ fn show_impl_item(
     name: &Ident,
     generics: &[TypeParam],
     body: Expr,
-    mint: &mut Mint,
+    mint: &mut Mint<'_>,
 ) -> Item {
     let stmts = vec![expr_stmt(body)];
     impl_item(
@@ -110,7 +110,7 @@ fn show_impl_item(
 /// fields rendering in declaration order. Every
 /// part mints its own span: the separators spell structure, and the
 /// written field spans stay the declaration's uses.
-fn struct_body(name: &str, fields: &[&FieldDecl], mint: &mut Mint) -> Expr {
+fn struct_body(name: &str, fields: &[&FieldDecl], mint: &mut Mint<'_>) -> Expr {
     if fields.is_empty() {
         return name_body(name, mint);
     }
@@ -129,7 +129,7 @@ fn struct_body(name: &str, fields: &[&FieldDecl], mint: &mut Mint) -> Expr {
 /// The member body of an enum derive: one arm per case printing the
 /// construction spelling of its payload, the cases walking in
 /// declaration order and a payload's parts in their own order.
-fn enum_body(decl: &EnumDecl, mint: &mut Mint) -> Expr {
+fn enum_body(decl: &EnumDecl, mint: &mut Mint<'_>) -> Expr {
     if decl.cases.is_empty() {
         return name_body(&decl.name.name, mint);
     }
@@ -152,7 +152,7 @@ fn enum_body(decl: &EnumDecl, mint: &mut Mint) -> Expr {
 /// records, and the arm, its pattern, and the string parts spell
 /// structure of their own, so the written case and field spans stay the
 /// declaration's uses.
-fn arm(case: &EnumCase, mint: &mut Mint) -> MatchArm {
+fn arm(case: &EnumCase, mint: &mut Mint<'_>) -> MatchArm {
     let pat_span = mint.span();
     let path = Path {
         span: pat_span,
@@ -222,7 +222,7 @@ fn arm(case: &EnumCase, mint: &mut Mint) -> MatchArm {
 }
 
 /// The body of a derive whose declaration has no parts: the bare name.
-fn name_body(name: &str, mint: &mut Mint) -> Expr {
+fn name_body(name: &str, mint: &mut Mint<'_>) -> Expr {
     str_expr(mint.span(), vec![text(mint.span(), name)])
 }
 
@@ -236,7 +236,7 @@ fn name_body(name: &str, mint: &mut Mint) -> Expr {
 /// written extent). Every name the hole carries
 /// gets its own minted span, because resolution records name uses by
 /// span.
-fn part_hole(part: Expr, ty: &Type, mint: &mut Mint, present: Span) -> StrPart {
+fn part_hole(part: Expr, ty: &Type, mint: &mut Mint<'_>, present: Span) -> StrPart {
     let expr = if printable(ty) {
         part
     } else {
@@ -263,7 +263,7 @@ fn part_hole(part: Expr, ty: &Type, mint: &mut Mint, present: Span) -> StrPart {
 
 /// The struct-body hole: the part is a field of the receiver, the
 /// dispatch presenting inside the field node's own bytes.
-fn field_hole(field: &FieldDecl, mint: &mut Mint) -> StrPart {
+fn field_hole(field: &FieldDecl, mint: &mut Mint<'_>) -> StrPart {
     let part = Expr::Field {
         span: mint.span(),
         recv: Box::new(self_expr(mint)),
@@ -279,7 +279,7 @@ fn field_hole(field: &FieldDecl, mint: &mut Mint) -> StrPart {
 /// The enum-arm hole: the part is the arm's bound binder, one minted
 /// span shared by the path expression and its identifier, the dispatch
 /// presenting at `present`.
-fn binder_hole(binder: &Ident, ty: &Type, mint: &mut Mint, present: Span) -> StrPart {
+fn binder_hole(binder: &Ident, ty: &Type, mint: &mut Mint<'_>, present: Span) -> StrPart {
     let part = path_expr(&binder.name, mint.span());
     part_hole(part, ty, mint, present)
 }

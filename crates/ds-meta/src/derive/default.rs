@@ -323,7 +323,7 @@ fn unread_annotation(span: Span, union: &str, case: &str) -> Diagnostic {
 pub(super) fn default_impl(
     item: &Item,
     attr: &Attribute,
-    mint: &mut Mint,
+    mint: &mut Mint<'_>,
     unions: &UnionDefaults,
     linear: &[String],
     diags: &mut Vec<Diagnostic>,
@@ -488,7 +488,7 @@ struct RefusedField {
 
 /// `default`'s member: receiverless, `Self` back — the type-keyed
 /// surface's own shape.
-fn default_member(mint: &mut Mint) -> Member {
+fn default_member(mint: &mut Mint<'_>) -> Member {
     Member {
         trait_name: None,
         trait_args: Vec::new(),
@@ -507,15 +507,19 @@ fn default_member(mint: &mut Mint) -> Member {
 /// receiverless call; a parenthesized type keys by its inner shape; the
 /// unit type answers the unit value. Every other shape refuses — a
 /// union naming no annotated member, anything else the unkeyed shape.
+/// The type-keyed dispatches present inside `extent` (the part's own
+/// written extent the caller threads), so a type carrying no `default`
+/// member names the part's written source.
 fn default_value(
     ty: &Type,
-    mint: &mut Mint,
+    mint: &mut Mint<'_>,
     unions: &UnionDefaults,
     params: &[String],
     visiting: &mut Vec<String>,
+    extent: Span,
 ) -> Result<Expr, NoDefault> {
     match ty {
-        Type::Paren { inner, .. } => default_value(inner, mint, unions, params, visiting),
+        Type::Paren { inner, .. } => default_value(inner, mint, unions, params, visiting, extent),
         Type::Path { path, args, .. } => {
             let [only] = path.segments.as_slice() else {
                 return Err(NoDefault::Unkeyed);
@@ -527,7 +531,12 @@ fn default_value(
                     // the member's construction answers over the
                     // dispatch.
                     Err(_) => Err(NoDefault::AlreadyRefused),
-                    Ok(None) => Ok(type_keyed_call(&only.name, "default", mint)),
+                    Ok(None) => Ok(type_keyed_call(
+                        &only.name,
+                        "default",
+                        presenting_span(ty.span(), extent, mint),
+                        mint,
+                    )),
                     Ok(Some(case)) => case_default(
                         &only.name,
                         &case.name,
@@ -585,14 +594,18 @@ fn default_value(
                 // carrying no member refuses at the synthesized call
                 // with the standard missing-member diagnostic, the
                 // bare-name precedent.
-                _ => Ok(applied_default(ty, mint)),
+                _ => Ok(applied_default(
+                    ty,
+                    presenting_span(ty.span(), extent, mint),
+                    mint,
+                )),
             }
         },
         Type::Tuple { items, .. } => {
             let span = mint.span();
             let elements = items
                 .iter()
-                .map(|item| default_value(item, mint, unions, params, visiting))
+                .map(|item| default_value(item, mint, unions, params, visiting, item.span()))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(Expr::Tuple {
                 span,
@@ -643,7 +656,7 @@ fn case_default(
     name: &str,
     payload: &EnumPayload,
     unions: &UnionDefaults,
-    mint: &mut Mint,
+    mint: &mut Mint<'_>,
     params: &[String],
     visiting: &mut Vec<String>,
 ) -> Result<Expr, NoDefault> {
@@ -664,7 +677,7 @@ fn case_default_parts(
     name: &str,
     payload: &EnumPayload,
     unions: &UnionDefaults,
-    mint: &mut Mint,
+    mint: &mut Mint<'_>,
     params: &[String],
     visiting: &mut Vec<String>,
 ) -> Result<Expr, NoDefault> {
@@ -685,7 +698,7 @@ fn case_default_parts(
             let args = items
                 .iter()
                 .map(|ty| {
-                    let value = default_value(ty, mint, unions, params, visiting)?;
+                    let value = default_value(ty, mint, unions, params, visiting, ty.span())?;
                     Ok(CallArg {
                         span: mint.span(),
                         name: None,
@@ -709,7 +722,8 @@ fn case_default_parts(
                         span: mint.span(),
                         name: field.name.name.clone(),
                     };
-                    let value = default_value(&field.ty, mint, unions, params, visiting)?;
+                    let value =
+                        default_value(&field.ty, mint, unions, params, visiting, field.span)?;
                     Ok(CallArg {
                         span: mint.span(),
                         name: Some(name),
@@ -735,7 +749,7 @@ fn case_default_parts(
 fn struct_default_body(
     name: &Ident,
     fields: &[&FieldDecl],
-    mint: &mut Mint,
+    mint: &mut Mint<'_>,
     unions: &UnionDefaults,
     params: &[String],
     visiting: &mut Vec<String>,
@@ -755,13 +769,11 @@ fn struct_default_body(
                 span: mint.span(),
                 name: field.name.name.clone(),
             };
-            let value =
-                default_value(&field.ty, mint, unions, params, visiting).map_err(|why| {
-                    RefusedField {
-                        span: field.span,
-                        name: field.name.name.clone(),
-                        because: why.refusal(),
-                    }
+            let value = default_value(&field.ty, mint, unions, params, visiting, field.span)
+                .map_err(|why| RefusedField {
+                    span: field.span,
+                    name: field.name.name.clone(),
+                    because: why.refusal(),
                 })?;
             Ok((field_name, Some(value)))
         })
@@ -780,14 +792,16 @@ fn struct_default_body(
 /// applied type's own `default` member. The carried type is the
 /// structure-only minted copy (resolution records name uses by span,
 /// and the written declaration already used the original's spans); the
-/// member name and call mint their own.
-fn applied_default(ty: &Type, mint: &mut Mint) -> Expr {
+/// member name presents at `present` (the type-keyed member refusal
+/// labels it, so the part's written source carries the diagnostic) and
+/// the call mints its own.
+fn applied_default(ty: &Type, present: Span, mint: &mut Mint<'_>) -> Expr {
     let recv = Expr::FnType {
         span: mint.span(),
         ty: Box::new(minted_type(ty, mint)),
     };
     let name = Ident {
-        span: mint.span(),
+        span: present,
         name: "default".to_owned(),
     };
     Expr::Call {
@@ -806,11 +820,12 @@ fn applied_default(ty: &Type, mint: &mut Mint) -> Expr {
 /// One type-keyed member call `<type>.<member>()`: the receiver is the
 /// bare type name at one minted span shared by the expression, the
 /// path, and the identifier (the use records key by the identifier's),
-/// and the call's own span mints after it.
-fn type_keyed_call(type_name: &str, member: &str, mint: &mut Mint) -> Expr {
+/// the member name presenting at `present` for the same reason, and
+/// the call's own span mints after it.
+fn type_keyed_call(type_name: &str, member: &str, present: Span, mint: &mut Mint<'_>) -> Expr {
     let recv = path_expr(type_name, mint.span());
     let name = Ident {
-        span: mint.span(),
+        span: present,
         name: member.to_owned(),
     };
     Expr::Call {

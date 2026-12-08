@@ -26,7 +26,7 @@ use super::{mint::*, *};
 pub(super) fn clone_impl(
     item: &Item,
     attr: &Attribute,
-    mint: &mut Mint,
+    mint: &mut Mint<'_>,
     linear: &[String],
     diags: &mut Vec<Diagnostic>,
 ) -> Option<Item> {
@@ -99,7 +99,7 @@ pub(super) fn clone_impl(
 
 /// `clone`'s member, spelled as its trait member spells it: the borrowed
 /// receiver alone, `Self` back.
-fn clone_member(mint: &mut Mint) -> Member {
+fn clone_member(mint: &mut Mint<'_>) -> Member {
     Member {
         trait_name: Some("clone"),
         trait_args: Vec::new(),
@@ -117,7 +117,7 @@ fn clone_member(mint: &mut Mint) -> Member {
 /// field name), because resolution records name uses by span; a part's
 /// dispatch presents inside the field's own written extent, so a
 /// missing impl names the field.
-fn struct_clone_body(name: &Ident, fields: &[&FieldDecl], mint: &mut Mint) -> Expr {
+fn struct_clone_body(name: &Ident, fields: &[&FieldDecl], mint: &mut Mint<'_>) -> Expr {
     let path_span = mint.span();
     let path = Path {
         span: path_span,
@@ -151,7 +151,7 @@ fn struct_clone_body(name: &Ident, fields: &[&FieldDecl], mint: &mut Mint) -> Ex
 /// case calls with named arguments over them. An empty enum never
 /// inhabits a value, so its arms never run and the body is the
 /// receiver (the checker refuses the impl head itself).
-fn enum_clone_body(decl: &EnumDecl, mint: &mut Mint) -> Expr {
+fn enum_clone_body(decl: &EnumDecl, mint: &mut Mint<'_>) -> Expr {
     if decl.cases.is_empty() {
         return self_expr(mint);
     }

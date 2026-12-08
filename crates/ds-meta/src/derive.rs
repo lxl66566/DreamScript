@@ -159,13 +159,20 @@ fn expand_tree_in_place(ast: &mut Ast, linear: &[String], diags: &mut Vec<Diagno
             .collect::<Vec<_>>(),
         diags,
     );
+    // The file's claim ledger, shared by every item's mint: a minted
+    // span, a presenting claim, and a written span are unique across
+    // the whole tree, and the minted space never covers a presenting
+    // claim's byte, so the checker's span-keyed tables, the resolver's
+    // use records, and the already-reported suppression never tie two
+    // nodes to one byte.
+    let mut claimed = mint::Claims::default();
     for block in &mut ast.blocks {
         // Drain and rebuild: synthesized impls insert beside their
         // attributed item without index arithmetic, so a derive late
         // in the block is never shifted past the walk.
         let mut rebuilt = Vec::with_capacity(block.items.len());
         for item in block.items.drain(..) {
-            let (extra, attrs) = expand_item(&item, &unions, linear, diags);
+            let (extra, attrs) = expand_item(&item, &mut claimed, &unions, linear, diags);
             let mut item = item;
             item.attrs = attrs;
             rebuilt.push(item);
@@ -215,17 +222,21 @@ fn linear_heads(asts: &[&Ast]) -> Vec<String> {
 /// nothing.
 fn expand_item(
     item: &Item,
+    claimed: &mut mint::Claims,
     unions: &UnionDefaults,
     linear: &[String],
     diags: &mut Vec<Diagnostic>,
 ) -> (Vec<Item>, Vec<Attribute>) {
     let mut extra = Vec::new();
-    // One mint per attributed item, shared by every family expanding
-    // it: two families minting from scratch would hand the same byte
+    // One mint per attributed item over the tree's shared claim set:
+    // every family expanding the item mints through the one allocator
+    // (two families minting from scratch would hand the same byte
     // range's spans to two different name uses, and the member fn
     // declarations mint here too, so two families' fns never share one
-    // span.
-    let mut mint = Mint::new(item);
+    // span), and a presentation reaching outside the item — a union
+    // default inlining the annotated enum's payload fields — claims
+    // bytes no sibling mint will reuse.
+    let mut mint = Mint::new(item, claimed);
     let mut attrs = Vec::with_capacity(item.attrs.len());
     for attr in &item.attrs {
         // The annotation belongs to an enum case: the item-level

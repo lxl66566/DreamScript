@@ -1,13 +1,14 @@
 ---
 id: abi-invoke-native-fn-slot-pairing
 description: invoke_native's staged-word kind check lacks the callable-defaulted Ref-against-Fn exemption slide_plan and generic_kind_check implement
-status: in_progress
+status: done
 priority: 3
 type: task
 tags: [abi, vm, calls]
 assignee: lane-abi
 created_at: 2026-12-07T00:00:00Z
-updated_at: 2026-12-06T19:17:17.532166275Z
+updated_at: 2026-12-06T19:26:45.16687348Z
+done_at: 2026-12-06T19:26:45.16687348Z
 ---
 ## Current state
 
@@ -18,3 +19,8 @@ The gap is latent today: the only rows naming a `Fn` parameter are `nursery_spaw
 ## Next slice
 
 Add the same `staged == SlotType::Ref && want == SlotType::Fn` exemption to `invoke_native`'s kind loop, so all three staged-word checks read the ABI's pairing rule alike; pin it with a call site staging a closure `Ref` against a table row declaring `[Fn]` (the check itself is the unit under test, so a synthetic `NativeFunction` table is enough — no lowering change).
+
+
+## Landed 2026-12-07 (machine: lane-abi)
+
+invoke_native's per-word kind loop now admits the same `staged == Ref && want == Fn` pairing `slide_plan` and `generic_kind_check` admit (`crates/ds-vm/src/vm/call.rs`); a non-callable word against a `Fn` row still refuses. Pinned by `a_closure_ref_stages_against_a_fn_native_row` and `a_non_callable_word_against_a_fn_native_row_traps` (`crates/ds-vm/tests/calls.rs`, synthetic `[Fn]` table row, no lowering change). The two intercepted rows (`nursery_spawn`, `timeout`) keep the tail-position `none` bounce as documented (`fiber_control_bounce_fn`) — no residual in the check itself. Green: clippy -D warnings on ds-vm, nextest over the calls/types_hybrid/slot_check_profiles/overlay_refusal/native_store_arity/generic_natives/strcat_arena suites.

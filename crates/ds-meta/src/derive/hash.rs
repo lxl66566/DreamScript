@@ -20,7 +20,7 @@ use super::{mint::*, *};
 pub(super) fn hash_impl(
     item: &Item,
     attr: &Attribute,
-    mint: &mut Mint,
+    mint: &mut Mint<'_>,
     linear: &[String],
     diags: &mut Vec<Diagnostic>,
 ) -> Option<Item> {
@@ -97,7 +97,7 @@ pub(super) fn hash_impl(
 
 /// `hash`'s member, spelled as its trait member spells it: the borrowed
 /// receiver alone.
-fn hash_member(mint: &mut Mint) -> Member {
+fn hash_member(mint: &mut Mint<'_>) -> Member {
     Member {
         trait_name: Some("hash"),
         trait_args: Vec::new(),
@@ -111,7 +111,7 @@ fn hash_member(mint: &mut Mint) -> Member {
 /// fold step, then the accumulator's answer. A part's dispatch presents
 /// inside the field's own written extent, so a missing impl names the
 /// field.
-fn struct_hash_body(fields: &[&FieldDecl], mint: &mut Mint) -> Vec<Stmt> {
+fn struct_hash_body(fields: &[&FieldDecl], mint: &mut Mint<'_>) -> Vec<Stmt> {
     let mut stmts = vec![seed_local(mint)];
     for field in fields {
         let part = field_read("self", &field.name, mint);
@@ -125,7 +125,7 @@ fn struct_hash_body(fields: &[&FieldDecl], mint: &mut Mint) -> Vec<Stmt> {
 /// The hash member's enum body: the seed binding, one match over the
 /// receiver folding each case's index then its payload parts, then the
 /// accumulator's answer.
-fn enum_hash_body(decl: &EnumDecl, mint: &mut Mint) -> Vec<Stmt> {
+fn enum_hash_body(decl: &EnumDecl, mint: &mut Mint<'_>) -> Vec<Stmt> {
     if decl.cases.is_empty() {
         return vec![expr_stmt(seed_answer(mint))];
     }
@@ -185,7 +185,7 @@ fn enum_hash_body(decl: &EnumDecl, mint: &mut Mint) -> Vec<Stmt> {
 }
 
 /// The seed binding every fold accumulates through: `var h = <seed>`.
-fn seed_local(mint: &mut Mint) -> Stmt {
+fn seed_local(mint: &mut Mint<'_>) -> Stmt {
     let span = mint.span();
     Stmt {
         span,
@@ -208,7 +208,7 @@ fn seed_local(mint: &mut Mint) -> Stmt {
 }
 
 /// The part-less answer: the seed constant itself, the fold of no parts.
-fn seed_answer(mint: &mut Mint) -> Expr {
+fn seed_answer(mint: &mut Mint<'_>) -> Expr {
     Expr::Unary {
         span: mint.span(),
         op: UnaryOp::Neg,
@@ -217,14 +217,14 @@ fn seed_answer(mint: &mut Mint) -> Expr {
 }
 
 /// The accumulator's one use: `h`, at a fresh minted span.
-fn h_use(mint: &mut Mint) -> Expr {
+fn h_use(mint: &mut Mint<'_>) -> Expr {
     path_expr("h", mint.span())
 }
 
 /// One part's fold step: `h = h *% <mix> +% part.hash()`, both operators
 /// wrapping, the part through the uniform `hash` dispatch presenting at
 /// `present`.
-fn mix_stmt(part: Expr, present: Span, mint: &mut Mint) -> Stmt {
+fn mix_stmt(part: Expr, present: Span, mint: &mut Mint<'_>) -> Stmt {
     let value = Expr::Binary {
         span: mint.span(),
         op: BinaryOp::WrapAdd,

@@ -24,33 +24,71 @@ use super::*;
 /// the budget better than two spans per span spent on every reachable
 /// declaration: the wrap never runs out, its cycle start-over degrading
 /// a diagnostic's span only.
-pub(super) struct Mint {
+pub(super) struct Mint<'a> {
     pub(super) file: ds_diag::FileId,
     pub(super) start: u32,
     pub(super) next: u32,
     pub(super) end: u32,
     pub(super) len: u32,
-    /// The item's span, its attributes' spans, and the declaration's
-    /// written identifier and type spans: the anchor and the uses no
-    /// mint may repeat.
-    pub(super) forbidden: std::collections::HashSet<Span>,
+    /// The file's claim ledger, shared with every sibling mint of the
+    /// same tree.
+    pub(super) claims: &'a mut Claims,
 }
 
-impl Mint {
-    pub(super) fn new(item: &Item) -> Self {
-        let mut forbidden = std::collections::HashSet::new();
-        forbidden.insert(item.span);
+/// One file's claim ledger, shared by every family's mint of the tree:
+/// a byte is claimed at most once file-wide, and the minted-span space
+/// and the presenting space stay disjoint at containment granularity —
+/// a minted span never contains a presenting claim's byte and a
+/// presenting claim never sits inside a minted span — so a diagnostic
+/// labeling a presented dispatch can never read as speaking about a
+/// synthesized node whose minted span covers the byte (the checker's
+/// already-reported suppression works at containment granularity, the
+/// exact-span tables at equality).
+#[derive(Default)]
+pub(super) struct Claims {
+    /// The item's span, its attributes' spans, and the declaration's
+    /// written identifier and type spans — the anchor and the uses no
+    /// mint may repeat — plus every spent minted span and every
+    /// presenting claim, this item's and a sibling family's. A
+    /// presenting claim may reach outside the minting item's own range
+    /// (a union default inlines the annotated enum's payload fields,
+    /// whose written extents belong to the enum's item), so byte
+    /// uniqueness holds only file-wide.
+    forbidden: std::collections::HashSet<Span>,
+    /// The presenting claims' bytes: the mint never allocates a span
+    /// covering one.
+    presented: std::collections::BTreeSet<u32>,
+    /// Every spent minted span: a presentation never claims a byte
+    /// inside one.
+    minted: Vec<Span>,
+}
+
+impl Claims {
+    fn is_presented_free(&self, span: Span) -> bool {
+        self.presented.range(span.start..span.end).next().is_none()
+    }
+
+    fn is_minted_free(&self, at: u32, file: ds_diag::FileId) -> bool {
+        self.minted
+            .iter()
+            .all(|s| s.file != file || at < s.start || at >= s.end)
+    }
+}
+
+impl<'a> Mint<'a> {
+    pub(super) fn new(item: &Item, claims: &'a mut Claims) -> Self {
+        claims.forbidden.insert(item.span);
         for attr in &item.attrs {
-            forbidden.insert(attr.span);
+            claims.forbidden.insert(attr.span);
         }
-        written_spans(item, &mut forbidden);
+        written_spans(item, &mut claims.forbidden);
         Self {
             file: item.span.file,
             start: item.span.start,
             next: item.span.start,
             end: item.span.end.saturating_sub(1),
             len: 1,
-            forbidden,
+            claims,
         }
     }
 
@@ -61,6 +99,8 @@ impl Mint {
         // (a length-1 declaration, unreachable from real derives). The
         // fallback spends the item's first byte, colliding with a written
         // span -- the degradation the header names -- rather than looping.
+        // The set is the file's shared claim set, so a sibling item's
+        // presenting claim inside this range skips the same way.
         let span_budget = u64::from(self.end.saturating_sub(self.start));
         let candidates = span_budget * (span_budget + 1) / 2 + 1;
         for _ in 0..candidates {
@@ -71,12 +111,17 @@ impl Mint {
             }
             let span = Span::new(self.file, self.next, self.next + self.len);
             self.next += 1;
-            if !self.forbidden.contains(&span) {
-                // A presentation span takes the first byte its part's extent
-                // holds outside this set, so a minted span must reserve
-                // itself: the increment keeps minted spans distinct among
-                // themselves, not from a later family's presentation.
-                self.forbidden.insert(span);
+            if !self.claims.forbidden.contains(&span)
+                // A minted span never covers a presenting claim's byte:
+                // the checker's already-reported suppression reads a
+                // reported label inside a node's span as speaking about
+                // that node's spelling, and a presented dispatch's label
+                // is about the dispatch, not a synthesized type whose
+                // minted bytes merely cover the claim.
+                && self.claims.is_presented_free(span)
+            {
+                self.claims.forbidden.insert(span);
+                self.claims.minted.push(span);
                 return span;
             }
         }
@@ -92,7 +137,7 @@ pub(super) fn impl_item(
     generics: &[TypeParam],
     member: Member,
     body: Vec<Stmt>,
-    mint: &mut Mint,
+    mint: &mut Mint<'_>,
 ) -> Item {
     let span = attr.span;
     // A generic declaration derives per instantiation: the impl declares
@@ -244,7 +289,7 @@ pub(super) fn self_param(span: Span) -> Param {
 
 /// A one-name written type at fresh minted spans: a name use, so the
 /// type, the path, and the identifier each mint their own.
-pub(super) fn name_type(mint: &mut Mint, name: &str) -> Type {
+pub(super) fn name_type(mint: &mut Mint<'_>, name: &str) -> Type {
     let span = mint.span();
     let path = Path {
         span: mint.span(),
@@ -272,7 +317,7 @@ pub(super) fn expr_stmt(expr: Expr) -> Stmt {
 }
 
 /// A binding statement at minted spans.
-pub(super) fn local(mint: &mut Mint, name: &str, init: Expr, mutable: bool) -> Stmt {
+pub(super) fn local(mint: &mut Mint<'_>, name: &str, init: Expr, mutable: bool) -> Stmt {
     let span = mint.span();
     Stmt {
         span,
@@ -297,7 +342,7 @@ pub(super) fn local(mint: &mut Mint, name: &str, init: Expr, mutable: bool) -> S
 /// A typed mutable binding statement at minted spans: the var's slot
 /// span is sized by its declared type, so a union-typed var stores
 /// whichever member a later assignment widens into it.
-pub(super) fn local_typed(mint: &mut Mint, name: &str, ty: Type, init: Expr) -> Stmt {
+pub(super) fn local_typed(mint: &mut Mint<'_>, name: &str, ty: Type, init: Expr) -> Stmt {
     let span = mint.span();
     Stmt {
         span,
@@ -320,7 +365,7 @@ pub(super) fn local_typed(mint: &mut Mint, name: &str, ty: Type, init: Expr) -> 
 }
 
 /// `name = value` at minted spans.
-pub(super) fn assign(mint: &mut Mint, name: &str, value: Expr) -> Stmt {
+pub(super) fn assign(mint: &mut Mint<'_>, name: &str, value: Expr) -> Stmt {
     expr_stmt(Expr::Assign {
         span: mint.span(),
         op: AssignOp::Plain,
@@ -330,7 +375,7 @@ pub(super) fn assign(mint: &mut Mint, name: &str, value: Expr) -> Stmt {
 }
 
 /// `name += 1` at minted spans.
-pub(super) fn assign_add(mint: &mut Mint, name: &str) -> Stmt {
+pub(super) fn assign_add(mint: &mut Mint<'_>, name: &str) -> Stmt {
     expr_stmt(Expr::Assign {
         span: mint.span(),
         op: AssignOp::Add,
@@ -340,7 +385,7 @@ pub(super) fn assign_add(mint: &mut Mint, name: &str) -> Stmt {
 }
 
 /// A block expression over one value statement.
-pub(super) fn block_of(mint: &mut Mint, value: Expr) -> BlockExpr {
+pub(super) fn block_of(mint: &mut Mint<'_>, value: Expr) -> BlockExpr {
     BlockExpr {
         span: mint.span(),
         stmts: vec![expr_stmt(value)],
@@ -351,7 +396,7 @@ pub(super) fn block_of(mint: &mut Mint, value: Expr) -> BlockExpr {
 /// A minted one-segment path over a declaration name, the path and its
 /// identifier sharing one span (resolution records the name use at the
 /// identifier's span and lowering looks it up by the path's).
-pub(super) fn minted_path(name: &str, mint: &mut Mint) -> Path {
+pub(super) fn minted_path(name: &str, mint: &mut Mint<'_>) -> Path {
     let span = mint.span();
     Path {
         span,
@@ -377,7 +422,7 @@ pub(super) fn str_expr(span: Span, parts: Vec<StrPart>) -> Expr {
 /// expression, the path, and the identifier — resolution records the
 /// use at the identifier's span and lowering looks it up by the
 /// expression's, which coincide for a one-segment path.
-pub(super) fn self_expr(mint: &mut Mint) -> Expr {
+pub(super) fn self_expr(mint: &mut Mint<'_>) -> Expr {
     path_expr("self", mint.span())
 }
 
@@ -397,7 +442,7 @@ pub(super) fn path_expr(name: &str, span: Span) -> Expr {
 
 /// The derived trait as a written bound, at one fresh minted span
 /// shared by the type, the path, and the identifier.
-pub(super) fn trait_type(mint: &mut Mint, name: &str) -> Type {
+pub(super) fn trait_type(mint: &mut Mint<'_>, name: &str) -> Type {
     let span = mint.span();
     Type::Path {
         span,
@@ -415,7 +460,7 @@ pub(super) fn trait_type(mint: &mut Mint, name: &str) -> Type {
 
 /// A `parse_err` construction at its zero position: the decode walks
 /// read already-decoded values, so no source position exists to name.
-pub(super) fn parse_err_expr(mint: &mut Mint) -> Expr {
+pub(super) fn parse_err_expr(mint: &mut Mint<'_>) -> Expr {
     Expr::Call {
         span: mint.span(),
         callee: Box::new(path_expr("parse_err", mint.span())),
@@ -433,7 +478,7 @@ pub(super) fn parse_err_expr(mint: &mut Mint) -> Expr {
 }
 
 /// A string literal at a minted span.
-pub(super) fn key_literal(mint: &mut Mint, key: &str) -> Expr {
+pub(super) fn key_literal(mint: &mut Mint<'_>, key: &str) -> Expr {
     str_expr(mint.span(), vec![text(mint.span(), key)])
 }
 
@@ -662,7 +707,7 @@ pub(super) fn mentions_param(ty: &Type, params: &[String]) -> bool {
 pub(super) fn case_pattern(
     case: &EnumCase,
     prefix: &str,
-    mint: &mut Mint,
+    mint: &mut Mint<'_>,
 ) -> (Pattern, Vec<Ident>) {
     // The case path is a name use, so each pattern occurrence mints
     // its own span (one compare names every case path several times:
@@ -723,7 +768,7 @@ pub(super) fn case_pattern(
     }
 }
 
-fn mint_binder(mint: &mut Mint, prefix: &str, index: usize) -> Ident {
+fn mint_binder(mint: &mut Mint<'_>, prefix: &str, index: usize) -> Ident {
     Ident {
         span: mint.span(),
         name: format!("{prefix}{index}"),
@@ -731,10 +776,30 @@ fn mint_binder(mint: &mut Mint, prefix: &str, index: usize) -> Ident {
 }
 
 /// One inherent-member call over a receiver expression:
-/// `recv.name(args)` — the collection face's member spellings.
-pub(super) fn member_call(recv: Expr, name: &str, args: Vec<Expr>, mint: &mut Mint) -> Expr {
+/// `recv.name(args)` — the collection face's member spellings. The
+/// whole-shape callers keep the minted span; a per-part row presents
+/// through [`member_call_at`].
+pub(super) fn member_call(recv: Expr, name: &str, args: Vec<Expr>, mint: &mut Mint<'_>) -> Expr {
+    let span = mint.span();
+    member_call_at(recv, name, span, args, mint)
+}
+
+/// One inherent-member call presenting at `present` (a byte inside the
+/// part's own written extent, claimed through the file's claim set by
+/// the caller for exactly this one node — two presented calls never
+/// share a span, the checker's span-keyed expression types holding one
+/// row per node): the value-tier member refusal labels the call's
+/// span, so a missing face member over a part names the part's written
+/// source instead of a minted slice of the attribute.
+pub(super) fn member_call_at(
+    recv: Expr,
+    name: &str,
+    present: Span,
+    args: Vec<Expr>,
+    mint: &mut Mint<'_>,
+) -> Expr {
     Expr::Call {
-        span: mint.span(),
+        span: present,
         callee: Box::new(Expr::Field {
             span: mint.span(),
             recv: Box::new(recv),
@@ -757,7 +822,7 @@ pub(super) fn member_call(recv: Expr, name: &str, args: Vec<Expr>, mint: &mut Mi
 }
 
 /// A field read of the receiver or the other operand: `base.name`.
-pub(super) fn field_read(base: &str, field: &Ident, mint: &mut Mint) -> Expr {
+pub(super) fn field_read(base: &str, field: &Ident, mint: &mut Mint<'_>) -> Expr {
     let recv = path_expr(base, mint.span());
     Expr::Field {
         span: mint.span(),
@@ -770,12 +835,12 @@ pub(super) fn field_read(base: &str, field: &Ident, mint: &mut Mint) -> Expr {
 }
 
 /// One use of a payload binder or a fold const.
-pub(super) fn binder_use(binder: &Ident, mint: &mut Mint) -> Expr {
+pub(super) fn binder_use(binder: &Ident, mint: &mut Mint<'_>) -> Expr {
     path_expr(&binder.name, mint.span())
 }
 
 /// An integer-literal answer.
-pub(super) fn int_answer(mint: &mut Mint, text: &str) -> Expr {
+pub(super) fn int_answer(mint: &mut Mint<'_>, text: &str) -> Expr {
     Expr::Literal {
         span: mint.span(),
         lit: Literal::Int {
@@ -793,16 +858,24 @@ pub(super) fn int_answer(mint: &mut Mint, text: &str) -> Expr {
 /// already claims (a one-character name's own span is forbidden, so a
 /// two-byte field keeps its name's first byte while a one-byte one
 /// presents at its separator), falls back to the wider extent, and
-/// finally to a plain minted span; the answer joins the mint's skip
-/// list, so no later allocation — this family's or a sibling family's,
-/// the mint being one per attributed item — hands the same slice out
-/// again.
-pub(super) fn presenting_span(extent: Span, fallback: Span, mint: &mut Mint) -> Span {
+/// finally to a plain minted span. Every claim is spent on exactly one
+/// presented node — the checker's span-keyed tables hold one row per
+/// node — and joins the file's shared claim set, so no later
+/// allocation hands the same slice out again: not this family's mint,
+/// not a sibling item's, not a presentation reaching into another
+/// declaration's extent (a union default inlines the annotated enum's
+/// payload fields, and two families over one tree claim its bytes
+/// through their own mints). The scan also skips every byte a spent
+/// minted span covers, keeping the presenting space out of the minted
+/// space at containment granularity.
+pub(super) fn presenting_span(extent: Span, fallback: Span, mint: &mut Mint<'_>) -> Span {
     for at in [extent, fallback] {
         for offset in at.start..at.end {
             let span = Span::new(at.file, offset, offset + 1);
-            if !mint.forbidden.contains(&span) {
-                mint.forbidden.insert(span);
+            if !mint.claims.forbidden.contains(&span) && mint.claims.is_minted_free(offset, at.file)
+            {
+                mint.claims.forbidden.insert(span);
+                mint.claims.presented.insert(offset);
                 return span;
             }
         }
@@ -813,7 +886,7 @@ pub(super) fn presenting_span(extent: Span, fallback: Span, mint: &mut Mint) -> 
 /// One part's trait-member dispatch: `part.<member>()`, the uniform call
 /// every part takes, presenting at `present` (a byte inside the part's
 /// own written extent), so a missing impl names the part's own span.
-pub(super) fn trait_call(part: Expr, member: &str, present: Span, mint: &mut Mint) -> Expr {
+pub(super) fn trait_call(part: Expr, member: &str, present: Span, mint: &mut Mint<'_>) -> Expr {
     let callee = Expr::Field {
         span: mint.span(),
         recv: Box::new(part),
@@ -897,7 +970,7 @@ impl NoDefault {
 /// parenthesized or tuple type, or a fn type — the checker's
 /// `ctor_type_arg` acceptance mirrored, so an empty construction the
 /// language cannot spell refuses here naming the argument.
-pub(super) fn bracket_arg(ty: &Type, mint: &mut Mint) -> Result<Expr, NoDefault> {
+pub(super) fn bracket_arg(ty: &Type, mint: &mut Mint<'_>) -> Result<Expr, NoDefault> {
     match ty {
         Type::Path { path, args, .. } => {
             let [only] = path.segments.as_slice() else {
@@ -970,7 +1043,7 @@ pub(super) fn bracket_arg(ty: &Type, mint: &mut Mint) -> Result<Expr, NoDefault>
 /// written declaration never used (resolution records one name use per
 /// span). A fn type's parameter defaults drop on the copy — a type
 /// spelling's parameter carries none.
-pub(super) fn minted_type(ty: &Type, mint: &mut Mint) -> Type {
+pub(super) fn minted_type(ty: &Type, mint: &mut Mint<'_>) -> Type {
     let span = mint.span();
     match ty {
         Type::Path {
@@ -1035,7 +1108,12 @@ pub(super) fn minted_type(ty: &Type, mint: &mut Mint) -> Type {
 /// narrowed read of the optional's own word has no lowering), the
 /// empty none arm contributing nothing, so absence leaves the member
 /// out.
-pub(super) fn presence_narrow(mint: &mut Mint, name: &str, inner: &str, rows: Vec<Stmt>) -> Stmt {
+pub(super) fn presence_narrow(
+    mint: &mut Mint<'_>,
+    name: &str,
+    inner: &str,
+    rows: Vec<Stmt>,
+) -> Stmt {
     // The pattern, its path, and its identifier share one span (the
     // use records key by the identifier's); the arm's own span mints
     // separately, since the arm's facts key by theirs.
@@ -1109,14 +1187,14 @@ pub(super) fn fresh_binder(fresh: &mut usize, prefix: &str) -> String {
 /// convention — a driver's document type answers `default()` with its
 /// empty document; the obligation discharges at the check through the
 /// driver's own declaration).
-pub(super) fn doc_seed(mint: &mut Mint, driver: &str) -> Expr {
+pub(super) fn doc_seed(mint: &mut Mint<'_>, driver: &str) -> Expr {
     static_call(mint, driver, "default", Vec::new())
 }
 
 /// One type-keyed static call over a declaration name:
 /// `<owner>.<member>(args)` — the driver seed and the codec
 /// delegations' spellings.
-pub(super) fn static_call(mint: &mut Mint, owner: &str, member: &str, args: Vec<Expr>) -> Expr {
+pub(super) fn static_call(mint: &mut Mint<'_>, owner: &str, member: &str, args: Vec<Expr>) -> Expr {
     let field_span = mint.span();
     let recv = path_expr(owner, mint.span());
     let callee = Expr::Field {
@@ -1147,7 +1225,7 @@ pub(super) fn static_call(mint: &mut Mint, owner: &str, member: &str, args: Vec<
 /// `const d0 = json.default()` every construction site borrows.
 pub(super) const SEED: &str = "d0";
 
-pub(super) fn doc_seed_local(mint: &mut Mint, driver: &str) -> Stmt {
+pub(super) fn doc_seed_local(mint: &mut Mint<'_>, driver: &str) -> Stmt {
     let init = doc_seed(mint, driver);
     local(mint, SEED, init, false)
 }
@@ -1157,7 +1235,7 @@ mod tests {
     use ds_diag::{FileId, Files};
     use ds_parse::parse;
 
-    use super::{Mint, Span, presenting_span};
+    use super::{Claims, Mint, Span, presenting_span};
 
     /// A length-1 item span is fully forbidden (the whole-span row
     /// `Mint::new` inserts), so the candidate space holds nothing: the
@@ -1167,13 +1245,15 @@ mod tests {
     /// this hand-built mint reaches the bound.
     #[test]
     fn a_fully_covered_item_span_degrades_instead_of_looping() {
+        let mut claimed = Claims::default();
+        claimed.forbidden.insert(Span::new(FileId::new(0), 7, 8));
         let mut mint = Mint {
             file: FileId::new(0),
             start: 7,
             next: 7,
             end: 7,
             len: 1,
-            forbidden: [Span::new(FileId::new(0), 7, 8)].into_iter().collect(),
+            claims: &mut claimed,
         };
         assert_eq!(mint.span(), Span::new(FileId::new(0), 7, 8));
         // a follow-up mint answers the same fallback, never a later byte
@@ -1192,11 +1272,12 @@ mod tests {
         let ast = parse(&files, id).unwrap_or_else(|diags| panic!("parses: {diags:?}"));
         let item = &ast.blocks[0].items[0];
         assert_eq!(item.attrs.len(), 2, "the source's attributes parse");
-        let mint = Mint::new(item);
-        assert!(mint.forbidden.contains(&item.span));
+        let mut claimed = Claims::default();
+        let mint = Mint::new(item, &mut claimed);
+        assert!(mint.claims.forbidden.contains(&item.span));
         for attr in &item.attrs {
             assert!(
-                mint.forbidden.contains(&attr.span),
+                mint.claims.forbidden.contains(&attr.span),
                 "the skip list covers the attribute at {:?}",
                 attr.span
             );
@@ -1211,22 +1292,91 @@ mod tests {
     fn a_minted_span_is_reserved_for_a_presentation() {
         let file = FileId::new(0);
         let extent = Span::new(file, 3, 6);
+        let mut claimed = Claims::default();
         let mut mint = Mint {
             file,
             start: 3,
             next: 3,
             end: 9,
             len: 1,
-            forbidden: std::collections::HashSet::new(),
+            claims: &mut claimed,
         };
         let minted = mint.span();
         assert_eq!(minted, Span::new(file, 3, 4));
         assert!(
-            mint.forbidden.contains(&minted),
+            mint.claims.forbidden.contains(&minted),
             "the mint reserves the span it spends"
         );
         let presented = presenting_span(extent, extent, &mut mint);
         assert_ne!(presented, minted, "the presentation skips the minted byte");
+    }
+
+    /// A presenting claim reaches outside the minting item's own range
+    /// (a union default inlines the annotated enum's payload fields),
+    /// and the sibling enum's mint must not mint or present over the
+    /// claimed byte: the ledger is the file's, so a byte is spent at
+    /// most once across every family and every item, and the minted
+    /// space never covers a presenting claim's byte.
+    #[test]
+    fn a_presentation_claims_the_byte_file_wide() {
+        let file = FileId::new(0);
+        let extent = Span::new(file, 3, 8);
+        let mut claimed = Claims::default();
+        let presented;
+        {
+            let mut first = Mint {
+                file,
+                start: 20,
+                next: 20,
+                end: 30,
+                len: 1,
+                claims: &mut claimed,
+            };
+            presented = presenting_span(extent, extent, &mut first);
+        }
+        let again;
+        let sibling_minted;
+        {
+            let mut second = Mint {
+                file,
+                start: 40,
+                next: 40,
+                end: 50,
+                len: 1,
+                claims: &mut claimed,
+            };
+            again = presenting_span(extent, extent, &mut second);
+            sibling_minted = second.span();
+        }
+        assert_ne!(presented, again, "two mints never present over one byte");
+        assert_eq!(
+            sibling_minted,
+            Span::new(file, 40, 41),
+            "the sibling mint walks its own free range"
+        );
+        // a mint whose range covers the presented byte skips the covered
+        // candidates: a synthesized node's span never contains another
+        // family's presenting claim
+        let mut covering = Mint {
+            file,
+            start: presented.start,
+            next: presented.start,
+            end: presented.end + 2,
+            len: 2,
+            claims: &mut claimed,
+        };
+        let minted = covering.span();
+        assert!(
+            minted.start > presented.start || minted.end <= presented.start,
+            "the mint never covers the presented byte"
+        );
+        // and the presentation never claims a byte inside a spent minted
+        // span, the mirror direction of the same discipline
+        let inside = presenting_span(minted, minted, &mut covering);
+        assert!(
+            inside.end <= minted.start || inside.start >= minted.end,
+            "the presentation never sits inside the minted span"
+        );
     }
 
     /// The ordinary mint walks the item's bytes in order, skipping the
@@ -1235,15 +1385,20 @@ mod tests {
     #[test]
     fn the_mint_spends_free_spans_in_order() {
         let file = FileId::new(0);
+        let forbidden = [Span::new(file, 5, 6), Span::new(file, 7, 8)]
+            .into_iter()
+            .collect();
+        let mut claimed = Claims {
+            forbidden,
+            ..Claims::default()
+        };
         let mut mint = Mint {
             file,
             start: 3,
             next: 3,
             end: 9,
             len: 1,
-            forbidden: [Span::new(file, 5, 6), Span::new(file, 7, 8)]
-                .into_iter()
-                .collect(),
+            claims: &mut claimed,
         };
         assert_eq!(mint.span(), Span::new(file, 3, 4));
         assert_eq!(mint.span(), Span::new(file, 4, 5));
