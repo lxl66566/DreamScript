@@ -124,6 +124,24 @@ pub enum SlotType {
     Raw,
 }
 
+impl SlotType {
+    /// The answer kinds a compiled page's leaf boundary may spell: the
+    /// scalar words the re-entry seam decodes. The boundary answers raw
+    /// bits, so the kind spelling them is one static derivation — the
+    /// writer's answer register kind — and a register whose kind is the
+    /// `Raw` wildcard (a `TotalByInstance` row's runtime-kind answer, or
+    /// any word the lowering left untyped) or a callable word spells
+    /// nothing the seam can decode: the writer refuses the function, the
+    /// interpreter keeps answering words that carry their own kind.
+    #[must_use]
+    pub const fn is_word1_answer(self) -> bool {
+        matches!(
+            self,
+            Self::I64 | Self::F64 | Self::Bool | Self::Tag | Self::Ref
+        )
+    }
+}
+
 /// One bound extern's return encoding: the marshaling slice's scalar
 /// words, the `string`/`bytes` (pointer, length) pair, or the absent
 /// word a unit return rides — the pool `Constant::Bound` return

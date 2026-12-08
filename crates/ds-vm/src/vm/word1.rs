@@ -44,12 +44,12 @@
 
 use ds_abi::{
     native::{
-        BUILTIN_ATAN2, BUILTIN_BOX_EQ, BUILTIN_BOX_READ, BUILTIN_CELL_EQ, BUILTIN_COLLECT,
-        BUILTIN_CONCAT, BUILTIN_CONS, BUILTIN_FLOOR, BUILTIN_LEN, BUILTIN_LIST_CONCAT,
-        BUILTIN_LIST_EQ, BUILTIN_LIST_LEN, BUILTIN_LIST_NEW, BUILTIN_LIST_PUSH,
-        BUILTIN_LIST_PUSH_UNIQUE, BUILTIN_MAP_KEYS, BUILTIN_MAP_LEN, BUILTIN_SQRT,
-        BUILTIN_STR_BYTE_LEN, BUILTIN_STR_ENDS_WITH, BUILTIN_STR_STARTS_WITH, BUILTIN_TAIL,
-        BUILTIN_TO_FLOAT,
+        BUILTIN_ABS, BUILTIN_ATAN2, BUILTIN_BOX_EQ, BUILTIN_BOX_READ, BUILTIN_CELL_EQ,
+        BUILTIN_COLLECT, BUILTIN_CONCAT, BUILTIN_CONS, BUILTIN_FLOOR, BUILTIN_LEN,
+        BUILTIN_LIST_CONCAT, BUILTIN_LIST_EQ, BUILTIN_LIST_LEN, BUILTIN_LIST_NEW,
+        BUILTIN_LIST_PUSH, BUILTIN_LIST_PUSH_UNIQUE, BUILTIN_MAP_KEYS, BUILTIN_MAP_LEN,
+        BUILTIN_SQRT, BUILTIN_STR_BYTE_LEN, BUILTIN_STR_ENDS_WITH, BUILTIN_STR_STARTS_WITH,
+        BUILTIN_TAIL, BUILTIN_TO_FLOAT,
     },
     word1::{self, Ctx},
 };
@@ -346,10 +346,14 @@ fn raw_of(index: usize, word: Value, want: SlotType) -> Result<u64, Trap> {
     }
 }
 
-/// The answer word's value spelling by its kind. A `Ref` answer is the
-/// owner-stamped word tier 1's `Ref` slots carry: the intern map's pinned
-/// canonical object for a borrowing load, a fresh owned row for a native
-/// call's answer — both decode through [`RefId`] with no translation.
+/// The answer word's value spelling by its kind — the one decode of the
+/// boundary's raw answer word, gated to the same kinds the writer's
+/// answer derivation admits ([`SlotType::is_word1_answer`], pinned below):
+/// a kind outside the set never reaches here, the writer refusing the
+/// function. A `Ref` answer is the owner-stamped word tier 1's `Ref`
+/// slots carry: the intern map's pinned canonical object for a borrowing
+/// load, a fresh owned row for a native call's answer — both decode
+/// through [`RefId`] with no translation.
 #[allow(clippy::cast_possible_truncation)]
 fn value_of(word: u64, kind: SlotType) -> Value {
     match kind {
@@ -975,7 +979,8 @@ pub(super) fn word1_ctx(
         BUILTIN_TAIL,
         BUILTIN_COLLECT,
         BUILTIN_MAP_KEYS,
-        BUILTIN_CONS
+        BUILTIN_CONS,
+        BUILTIN_ABS
     );
     ctx
 }
@@ -1372,9 +1377,10 @@ unsafe extern "C" fn shim_native_call_span<const ROW: u32>(
 
 /// The generic body's honest trap surfaces, mapped onto the record: the
 /// payloads are one word each (the object id, the evidence word), riding
-/// the answer word the trap arm forwards. Any other variant is the
-/// corrupted-row class the covered list's audit excludes, named by the
-/// zero-payload tripwire, never a silent answer.
+/// the answer word the trap arm forwards, and the numeric family's own
+/// `IntegerOverflow` rides its zero-payload record kind. Any other
+/// variant is the corrupted-row class the covered list's audit excludes,
+/// named by the zero-payload tripwire, never a silent answer.
 ///
 /// # Safety
 ///
@@ -1397,6 +1403,9 @@ unsafe fn generic_trap(trap: &Trap, out: *mut u64) -> u64 {
             unsafe { *out = evidence.cast_unsigned() };
             TrapKind::UnknownInstance as u64
         },
+        // the numeric family's own overflow: `num_abs` at the word's
+        // floor, zero payload, the record kind tier 1's arith traps ride
+        Trap::IntegerOverflow => TrapKind::IntegerOverflow as u64,
         _ => unsafe { native_tripwire(out) },
     }
 }
@@ -1663,5 +1672,33 @@ mod native_call_pins {
             None,
             "the callable combinator is not page-covered"
         );
+    }
+
+    /// The seam's answer decode and the writer's answer gate name one
+    /// kind set: the gate admits exactly the kinds `value_of` decodes, so
+    /// a new kind cannot grow one spelling without the other — the
+    /// predicate is the writer's authority and this pin holds the decode
+    /// to it (the decode of a gated-out kind is the seam's unreachable,
+    /// so the refusals assert the gate, not the panic).
+    #[test]
+    fn the_answer_decode_names_exactly_the_gated_kinds() {
+        assert_eq!(value_of(7, SlotType::I64), Value::I64(7));
+        assert_eq!(
+            value_of(f64::to_bits(2.5), SlotType::F64).slot_type(),
+            SlotType::F64
+        );
+        assert_eq!(value_of(1, SlotType::Bool), Value::Bool(true));
+        assert_eq!(value_of(5, SlotType::Tag), Value::Tag(5));
+        let id = RefId::new(FiberId(3), 4);
+        assert_eq!(
+            value_of(ref_word(id.fiber(), id.id()), SlotType::Ref),
+            Value::Ref(id)
+        );
+        for kind in [SlotType::I32, SlotType::Fn, SlotType::Raw] {
+            assert!(
+                !kind.is_word1_answer(),
+                "{kind:?}: an undecodable kind gates in"
+            );
+        }
     }
 }

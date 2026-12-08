@@ -276,6 +276,12 @@ pub enum Refused {
     AnswerShape,
     /// The return paths disagree about the answer's word kind.
     AnswerKindConflict,
+    /// The answer register's kind is one the seam cannot decode: the
+    /// `Raw` wildcard (a runtime-kind answer, e.g. a `TotalByInstance`
+    /// row's) or a callable word. The boundary answers raw bits and one
+    /// static kind spells them, so the function stays interpreted, where
+    /// words carry their own kind.
+    AnswerKindUnspelled,
     /// An instruction form outside the covered subset.
     Instruction,
     /// A call site names a callee with no compiled entry: the callee
@@ -305,7 +311,9 @@ pub enum Refused {
 pub struct Facts {
     /// The scratch word count the entry reads (the seam's buffer width).
     pub scratch: usize,
-    /// The answer word's kind.
+    /// The answer word's kind: the one static spelling of the boundary's
+    /// raw answer word, derived once from the answer register and gated
+    /// to the kinds the seam decodes.
     pub answer: ds_abi::SlotType,
 }
 
@@ -718,6 +726,7 @@ fn stop_door_pc(term: &Term, block_id: u32) -> Option<u32> {
     }
 }
 
+#[cfg(ds_jit_stencil_target)]
 fn compile_x64(
     f: &SsaFunction,
     links: &[Option<Link>],
@@ -779,13 +788,22 @@ fn compile_x64(
             }
         }
     }
-    // the answer kind: every return path agrees, or the function refuses
+    // the answer kind: every return path agrees, or the function refuses;
+    // and the seam spells a compiled answer by this one derivation, so a
+    // register whose kind the seam cannot decode refuses here — the page
+    // boundary answers raw bits, the interpreter answers words that carry
+    // their own kind, and a runtime-kind answer (a `TotalByInstance`
+    // row's) lives only inside a page, in the `Raw` wildcard register
     let mut answer: Option<SlotType> = None;
     for block in &f.blocks {
         if let Term::Ret { word } = &block.term {
+            let kind = f.ty(*word);
+            if !kind.is_word1_answer() {
+                return Err(Refused::AnswerKindUnspelled);
+            }
             match answer {
-                None => answer = Some(f.ty(*word)),
-                Some(kind) if kind == f.ty(*word) => {},
+                None => answer = Some(kind),
+                Some(same) if same == kind => {},
                 Some(_) => return Err(Refused::AnswerKindConflict),
             }
         }

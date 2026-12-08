@@ -34,6 +34,7 @@ const TRAPS: &str = "jitdiff_traps";
 const LIST_INSTANCE: i64 = ds_abi::BuiltinInstance::List as i64;
 const MAP_INSTANCE: i64 = ds_abi::BuiltinInstance::Map as i64;
 const INT_INSTANCE: i64 = ds_abi::BuiltinInstance::Int as i64;
+const FLOAT_INSTANCE: i64 = ds_abi::BuiltinInstance::Float as i64;
 
 /// The ok/none discriminants the checked reads answer.
 const IO_OK: u8 = ds_abi::native::PLATFORM_IO_OK;
@@ -51,6 +52,8 @@ mod rows {
     pub const MAP_CONTAINS: u32 = ds_abi::native::BUILTIN_MAP_CONTAINS;
     /// `coll_len`, the one body per instance the evidence word selects.
     pub const COLL_LEN: u32 = ds_abi::native::BUILTIN_LEN;
+    /// The numeric magnitude row: the one body per int/float instance.
+    pub const NUM_ABS: u32 = ds_abi::native::BUILTIN_ABS;
     /// The generic re-entry legs' rows: the producers, the map face, and
     /// the callable combinator that stays the interpreter's.
     pub const MAP_KEYS: u32 = ds_abi::native::BUILTIN_MAP_KEYS;
@@ -2417,9 +2420,16 @@ fn tier_pair_a_string_chain_rides_one_context_through_the_page_hop() {
             Uop::Call {
                 callee: ConstIdx(0),
                 nargs: 0,
-            }, // 1
-            mov(0, 1),                     // 2
-            ret(0),                        // 3
+            }, /* 1: the callee's empty overlay floors its answer
+                                            * kind to Raw */
+            mov(0, 1), // 2
+            // the bool re-types the answer register (the answer-kind gate)
+            Uop::EqBool {
+                dst: 0,
+                lhs: 0,
+                rhs: 0,
+            }, // 3
+            ret(0), // 4
         ],
     );
     let defs = vec![leaf, entry];
@@ -4078,9 +4088,18 @@ fn tier_pair_an_rc_failure_traps_identically_across_the_hop() {
             Uop::Call {
                 callee: ConstIdx(0),
                 nargs: 0,
-            }, // 1
-            mov(0, 1),                     // 2
-            ret(0),                        // 3
+            }, /* 1: the callee's empty overlay floors its answer
+                                            * kind to Raw */
+            mov(0, 1), // 2
+            // the dead fold re-types the answer register (the answer-kind
+            // gate), and the trap fires inside the call, so tier 1 never
+            // runs it
+            Uop::AddI64 {
+                dst: 0,
+                lhs: 0,
+                rhs: 0,
+            }, // 3
+            ret(0), // 4
         ],
     );
     let defs = vec![leaf, entry];
@@ -4301,9 +4320,18 @@ fn tier_pair_a_concat_failure_traps_identically_across_the_hop() {
             Uop::Call {
                 callee: ConstIdx(0),
                 nargs: 0,
-            }, // 1
-            mov(0, 1),                     // 2
-            ret(0),                        // 3
+            }, /* 1: the callee's empty overlay floors its answer
+                                            * kind to Raw */
+            mov(0, 1), // 2
+            // the dead fold retypes the answer register: a return naming
+            // the raw word refuses at the writer (the answer-kind gate),
+            // and the trap fires inside the call, so tier 1 never runs it
+            Uop::AddI64 {
+                dst: 0,
+                lhs: 0,
+                rhs: 0,
+            }, // 3
+            ret(0), // 4
         ],
     );
     let defs = vec![leaf, entry];
@@ -4381,25 +4409,38 @@ fn native_scalar_defs() -> Vec<FnFix> {
     // concatenation's owned row rides the ledger
     let str_pair = fix(
         "strpair",
-        &[SlotType::Ref, SlotType::Raw],
+        &[
+            SlotType::Ref, // 0: the borrowed word
+            SlotType::I64, // 1: the answer
+            SlotType::Raw, // 2: overlay head
+        ],
         0,
         1,
         vec![
             Pool::Str("abcde"),   // 0
             Pool::Callee("blen"), // 1
+            Pool::Int(0),         // 2
         ],
         vec![
-            Uop::Funcf { frame_slots: 2 }, // 0
+            Uop::Funcf { frame_slots: 3 }, // 0
             Uop::KstrBorrow {
                 dst: 0,
                 kidx: ConstIdx(0),
             }, // 1: the pinned canonical word
-            mov(1, 0),                     // 2: stage the word
+            mov(2, 0),                     // 2: stage the word
             Uop::Call {
                 callee: ConstIdx(1),
                 nargs: 1,
-            }, // 3: blen over the page hop
-            ret(1),                        // 4
+            }, /* 3: blen over the page hop, the answer over the Raw
+                                            * head */
+            mov(1, 2),  // 4: the typed local takes the word
+            kimm(2, 2), // 5: the zero word
+            Uop::AddI64 {
+                dst: 1,
+                lhs: 1,
+                rhs: 2,
+            }, // 6: the fold re-types the answer register (the gate)
+            ret(1),     // 7
         ],
     );
     vec![float_leaf, to_float, byte_len, str_pair]
@@ -4761,10 +4802,19 @@ fn tier_pair_a_member_push_loop_compiles_end_to_end() {
                 callee: ConstIdx(1),
                 nargs: 2,
             }
-            .into(), // 5: the loop
-            mov(1, 2).into(),                     // 6
-            Inst::Rc(RcOp::Dec { src: 0 }),       // 7: the entry's receiver dies
-            ret(1).into(),                        // 8
+            .into(), /* 5: the loop, the answer over a Raw overlay
+                                                   * head */
+            mov(1, 2).into(), // 6
+            // the bool re-types the answer register: a return naming the
+            // raw word refuses at the writer (the answer-kind gate)
+            Uop::EqBool {
+                dst: 1,
+                lhs: 1,
+                rhs: 1,
+            }
+            .into(), // 7
+            Inst::Rc(RcOp::Dec { src: 0 }), // 8: the entry's receiver dies
+            ret(1).into(),                  // 9
         ],
     );
     let defs = vec![push_loop, entry];
@@ -5467,6 +5517,7 @@ fn tier_pair_the_member_pushs_count_door_lives_in_the_shim_body() {
             Pool::Builtin(rows::LIST_NEW), // 0
             Pool::Callee("push_loop"),     // 1
             Pool::Int(N),                  // 2
+            Pool::Int(0),                  // 3
         ],
         vec![
             Uop::Funcf { frame_slots: 4 }.into(), // 0
@@ -5482,10 +5533,20 @@ fn tier_pair_the_member_pushs_count_door_lives_in_the_shim_body() {
                 callee: ConstIdx(1),
                 nargs: 2,
             }
-            .into(), // 5: the loop, the answer i
-            mov(1, 2).into(),                     // 6
-            Inst::Rc(RcOp::Dec { src: 0 }),       // 7: xs dies
-            ret(1).into(),                        // 8
+            .into(), /* 5: the loop, the answer i over the Raw
+                                                   * overlay head */
+            mov(1, 2).into(), // 6
+            // the +0 fold re-types the answer register (the answer-kind
+            // gate) without moving the answer
+            kimm(2, 3).into(), // 7: the zero word
+            Uop::AddI64 {
+                dst: 1,
+                lhs: 1,
+                rhs: 2,
+            }
+            .into(), // 8
+            Inst::Rc(RcOp::Dec { src: 0 }), // 9: xs dies
+            ret(1).into(),     // 10
         ],
     );
     let defs = vec![push_loop, entry];
@@ -5868,12 +5929,17 @@ fn tier_pair_a_generic_evidence_mismatch_traps_identically() {
     );
     let maker = fix(
         "maker",
-        &[SlotType::Ref, SlotType::Raw, SlotType::Raw],
+        &[
+            SlotType::Ref, // 0: xs
+            SlotType::I64, // 1: the folded answer
+            SlotType::Raw, // 2: overlay head
+            SlotType::Raw, // 3
+        ],
         0,
         2,
         vec![Pool::Builtin(rows::LIST_NEW), Pool::Callee("liar")],
         vec![
-            Uop::Funcf { frame_slots: 3 }, // 0
+            Uop::Funcf { frame_slots: 4 }, // 0
             Uop::Call {
                 callee: ConstIdx(0),
                 nargs: 0,
@@ -5882,7 +5948,16 @@ fn tier_pair_a_generic_evidence_mismatch_traps_identically() {
                 callee: ConstIdx(1),
                 nargs: 1,
             }, // 2: the liar's page traps
-            ret(1),                        // 3
+            // the dead fold retypes the answer register: a return naming
+            // the raw overlay word refuses at the writer (the answer-kind
+            // gate), and the trap fires inside the call, so tier 1 never
+            // runs the fold
+            Uop::AddI64 {
+                dst: 1,
+                lhs: 1,
+                rhs: 1,
+            }, // 3
+            ret(1), // 4
         ],
     );
     assert_tier_trap_pair(MODULE, &[maker, liar], "maker", &[], &["maker", "liar"]);
@@ -6034,4 +6109,219 @@ fn tier_pair_the_generic_tail_site_stays_interpreted() {
         ],
     );
     assert_tier_pair(MODULE, &[tailer], "tailer", &[], Some(&[NWord::I(1)]), &[]);
+}
+
+// ---- the answer-kind ruling's row and pin ----
+//
+// `num_abs` is the first covered row whose answer word's kind is a
+// runtime fact: the `TotalByInstance` shape answers the instance's own
+// word. The shim marshals it by the word's own spelling and the page
+// carries it in the `Raw` wildcard register exactly as tier 1 does —
+// the boundary has no kind agreement to check — while a function whose
+// whole answer is that register refuses at the writer, the seam
+// spelling the boundary's raw answer word by one static derivation.
+
+/// The magnitude row over both instances in one page: the int words
+/// answer through the `Raw` register into typed folds, the float word
+/// converts through the covered cvt, and both tiers fold the same
+/// scalar (9 + 12 + 2).
+#[test]
+fn tier_pair_num_abs_answers_identically() {
+    let mix = fix(
+        "absmix",
+        &[
+            SlotType::I64, // 0: r
+            SlotType::Raw, // 1: overlay head: stages the argument, answers
+            SlotType::Raw, // 2: the evidence word
+        ],
+        0,
+        2,
+        vec![
+            Pool::Builtin(rows::NUM_ABS), // 0
+            Pool::Int(-9),                // 1
+            Pool::Int(INT_INSTANCE),      // 2
+            Pool::Int(-12),               // 3
+            Pool::Float(-2.5),            // 4
+            Pool::Int(FLOAT_INSTANCE),    // 5
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            kimm(1, 1),                    // 1: stage -9
+            kimm(2, 2),                    // 2: evidence = Int
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 3: abs(-9) = 9
+            mov(0, 1),                     // 4: r = 9
+            kimm(1, 3),                    // 5: stage -12
+            kimm(2, 2),                    // 6: evidence = Int
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 7: abs(-12) = 12
+            Uop::AddI64 {
+                dst: 0,
+                lhs: 0,
+                rhs: 1,
+            }, // 8: r = 21
+            kconst(1, 4),                  // 9: stage -2.5
+            kimm(2, 5),                    // 10: evidence = Float
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 11: abs(-2.5) = 2.5
+            Uop::CvtF2I { dst: 1, src: 1 }, // 12: the float face folds through cvt
+            Uop::AddI64 {
+                dst: 0,
+                lhs: 0,
+                rhs: 1,
+            }, // 13: r = 23
+            ret(0),                        // 14
+        ],
+    );
+    assert_tier_pair(MODULE, &[mix], "absmix", &[], Some(&[NWord::I(23)]), &[
+        "absmix",
+    ]);
+}
+
+/// The numeric family's own overflow: the magnitude row at the word's
+/// floor traps `IntegerOverflow` through the record's zero-payload kind,
+/// both tiers naming the call site.
+#[test]
+fn tier_pair_num_abs_overflow_traps_identically() {
+    let floor = fix(
+        "absfloor",
+        &[
+            SlotType::I64, // 0: the int argument
+            SlotType::Raw, // 1: overlay head: stages the argument, answers
+            SlotType::Raw, // 2: the evidence word
+        ],
+        1,
+        2,
+        vec![
+            Pool::Builtin(rows::NUM_ABS), // 0
+            Pool::Int(INT_INSTANCE),      // 1
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            mov(1, 0),                     // 1: stage the floor word
+            kimm(2, 1),                    // 2: evidence = Int
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 3: no in-range magnitude exists
+            ret(0),                        // 4 (dead: the frame traps)
+        ],
+    );
+    assert_tier_trap_pair(MODULE, &[floor], "absfloor", &[Value::I64(i64::MIN)], &[
+        "absfloor",
+    ]);
+}
+
+/// The ruling's tier face: the function whose whole answer is the
+/// runtime-kind register stays interpreted in both tier states — the
+/// writer refusing it, the seam's unreachable decode never reached —
+/// while the sibling folding the same row's answer compiles, and both
+/// drives answer the same.
+#[test]
+fn tier_pair_the_unspelled_answer_stays_interpreted() {
+    let absret = fix(
+        "absret",
+        &[
+            SlotType::I64, // 0: the int argument; takes the answer word
+            SlotType::Raw, // 1: overlay head: stages the argument, answers
+            SlotType::Raw, // 2: the evidence word
+        ],
+        1,
+        2,
+        vec![
+            Pool::Builtin(rows::NUM_ABS), // 0
+            Pool::Int(INT_INSTANCE),      // 1
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            mov(1, 0),                     // 1: stage the argument
+            kimm(2, 1),                    // 2: evidence = Int
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 3: the runtime-kind answer overlays the head
+            mov(0, 1),                     // 4: the typed slot takes the word
+            ret(0),                        // 5: the register the return names is Raw
+        ],
+    );
+    let absfold = fix(
+        "absfold",
+        &[
+            SlotType::I64, // 0: the int argument / the folded answer
+            SlotType::Raw, // 1: overlay head
+            SlotType::Raw, // 2: the evidence word
+        ],
+        1,
+        2,
+        vec![
+            Pool::Builtin(rows::NUM_ABS), // 0
+            Pool::Int(INT_INSTANCE),      // 1
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            mov(1, 0),                     // 1: stage the argument
+            kimm(2, 1),                    // 2: evidence = Int
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 3: 7
+            mov(0, 1),                     // 4: the typed slot takes the word
+            Uop::AddI64 {
+                dst: 0,
+                lhs: 0,
+                rhs: 1,
+            }, // 5: 14, its own I64 register
+            ret(0),                        // 6
+        ],
+    );
+    let driver = fix(
+        "absdriver",
+        &[
+            SlotType::I64, // 0: r
+            SlotType::Raw, // 1: overlay head: stages the argument, answers
+            SlotType::Raw, // 2
+            SlotType::Raw, // 3
+        ],
+        0,
+        3,
+        vec![
+            Pool::Callee("absret"),  // 0
+            Pool::Callee("absfold"), // 1
+            Pool::Int(-7),           // 2
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            kimm(1, 2),                    // 1: stage -7
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 2: the refused twin answers interpreted: 7
+            mov(0, 1),                     // 3: r = 7
+            kimm(1, 2),                    // 4: stage -7
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }, // 5: the folded twin's page answers: 14
+            Uop::AddI64 {
+                dst: 0,
+                lhs: 0,
+                rhs: 1,
+            }, // 6: r = 21
+            ret(0),                        // 7
+        ],
+    );
+    assert_tier_pair(
+        MODULE,
+        &[absret, absfold, driver],
+        "absdriver",
+        &[],
+        Some(&[NWord::I(21)]),
+        &["absfold"],
+    );
 }

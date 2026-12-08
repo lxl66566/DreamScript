@@ -220,13 +220,18 @@ pub mod native_call {
 /// The rows whose honest answers can exceed the site's overlay floor
 /// (`list_first`'s whole-element hit, `map_get`'s wider value) or carry
 /// structured miss payloads (`list_get`'s index) stay off until the
-/// record's payload spelling grows; `num_abs` stays off because its
-/// `TotalByInstance` answer word's kind follows the instance, and the
-/// seam spells a compiled answer by the frame's overlay slot kind, not
-/// the raw register's — the answer-kind ruling is its own face; the
-/// callable rows (`max`, `min`, every combinator and sort) stay off until
-/// a hosted-drive face exists, and the fork-join pair parks its site —
-/// those classes refuse before their call shape matters.
+/// record's payload spelling grows. `num_abs` is covered under the
+/// answer-kind ruling: its `TotalByInstance` answer word's kind follows
+/// the instance, so the shim marshals it by the word's own spelling and
+/// the page carries it in the `Raw` wildcard register exactly as tier 1
+/// does — no kind agreement exists to check at the boundary — while a
+/// function whose answer register is that wildcard refuses at the writer
+/// (the boundary answers raw bits and no static kind spells them), and
+/// its honest trap surface adds the zero-payload `IntegerOverflow` beside
+/// the audit's three. The callable rows (`max`, `min`, every combinator
+/// and sort) stay off until a hosted-drive face exists, and the fork-join
+/// pair parks its site — those classes refuse before their call shape
+/// matters.
 pub mod generic_call {
     use crate::native;
 
@@ -243,6 +248,7 @@ pub mod generic_call {
         native::BUILTIN_COLLECT,
         native::BUILTIN_MAP_KEYS,
         native::BUILTIN_CONS,
+        native::BUILTIN_ABS,
     ];
 
     /// The covered rows' builtin-table indices, the list the VM's shim

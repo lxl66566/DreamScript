@@ -1253,14 +1253,17 @@ mod ctx_probe {
     fn borrow_leaf() -> Module {
         let leaf = Function::new(
             "leaf",
-            FrameLayout::new(vec![SlotType::Ref], 0, 0).expect("fixture layout"),
+            // the one overlay word carries the answer's own kind: an
+            // untyped overlay head floors a caller's answer register to
+            // the Raw wildcard, which the answer-kind gate refuses
+            FrameLayout::new(vec![SlotType::Ref, SlotType::Ref], 0, 1).expect("fixture layout"),
             vec![
                 Constant::Str("abc".to_owned()),
                 Constant::Str("abc".to_owned()),
                 Constant::Str("xyz".to_owned()),
             ],
             vec![
-                Uop::Funcf { frame_slots: 1 }, // 0
+                Uop::Funcf { frame_slots: 2 }, // 0
                 Uop::KstrBorrow {
                     dst: 0,
                     kidx: ConstIdx(0),
@@ -1838,15 +1841,21 @@ mod ctx_probe {
     fn concat_leaf() -> Module {
         let leaf = Function::new(
             "cat",
-            FrameLayout::new(vec![SlotType::Ref, SlotType::Ref, SlotType::Ref], 0, 0)
-                .expect("fixture layout"),
+            // the one overlay word carries the answer's own kind (the
+            // answer-kind gate floors a caller over an untyped overlay)
+            FrameLayout::new(
+                vec![SlotType::Ref, SlotType::Ref, SlotType::Ref, SlotType::Ref],
+                0,
+                1,
+            )
+            .expect("fixture layout"),
             vec![
                 Constant::Str("ab".to_owned()),
                 Constant::Str("cd".to_owned()),
                 Constant::Str("xy".to_owned()),
             ],
             vec![
-                Uop::Funcf { frame_slots: 3 }, // 0
+                Uop::Funcf { frame_slots: 4 }, // 0
                 Uop::KstrBorrow {
                     dst: 0,
                     kidx: ConstIdx(0),
@@ -2076,5 +2085,104 @@ fn a_covered_native_call_compiles_and_an_uncovered_one_refuses() {
         word1::compile(&lowered.functions[0], 0).err(),
         Some(word1::Refused::Instruction),
         "an uncovered native row refuses"
+    );
+}
+
+/// The answer-kind gate: a function whose answer register is the `Raw`
+/// wildcard — a `TotalByInstance` row's runtime-kind answer returned
+/// directly — refuses by name, the seam spelling the boundary's raw
+/// answer word by this one derivation and decoding only the scalar
+/// kinds; the same site folding the answer through a typed op compiles
+/// with the op's own kind. The ret slot's declared kind is irrelevant to
+/// the gate: the register the return names is what the boundary spells.
+#[test]
+fn an_unspelled_answer_register_refuses_and_the_folded_shape_compiles() {
+    if !stencils() {
+        return;
+    }
+    let record = |name: &str, fold: bool| {
+        let slots = vec![
+            SlotType::I64, // 0: the int argument / the folded answer
+            SlotType::Raw, // 1: overlay head: stages the argument, answers
+            SlotType::Raw, // 2: the evidence word
+        ];
+        let mut body = vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            Uop::Mov { dst: 1, src: 0 },   // 1: stage the argument
+            Uop::Kimm {
+                dst: 2,
+                kidx: ConstIdx(1),
+            }, // 2: evidence = Int
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 3: the runtime-kind answer overlays the head
+        ];
+        if fold {
+            body.push(Uop::Kimm {
+                dst: 0,
+                kidx: ConstIdx(2),
+            }); // 4: the 1 word
+            body.push(Uop::AddI64 {
+                dst: 0,
+                lhs: 1,
+                rhs: 0,
+            }); // 5: the folded word, its own I64 register
+            body.push(Uop::Ret { src: 0 }); // 6
+        } else {
+            // the answer register is the whole answer: the typed argument
+            // slot takes the word (the lowering admits the wildcard), and
+            // the return still names the Raw register
+            body.push(Uop::Mov { dst: 0, src: 1 }); // 4
+            body.push(Uop::Ret { src: 0 }); // 5
+        }
+        Function::new(
+            name,
+            FrameLayout::new(slots, 1, 2).expect("fixture layout"),
+            vec![
+                Constant::FuncRef {
+                    key: FuncRefKey::Native("builtin".to_owned()),
+                    func: ds_abi::native::BUILTIN_ABS,
+                },
+                Constant::I64(ds_abi::BuiltinInstance::Int as i64),
+                Constant::I64(1),
+            ],
+            body,
+        )
+        .expect("fixture function")
+    };
+    // the returned wildcard refuses: the seam would have no kind to
+    // decode the boundary's answer word with
+    let lowered = lower(
+        &Module::new("w1absret", TargetClass::Bytecode, Hash128::ZERO)
+            .with_function(record("absret", false)),
+    )
+    .expect("the raw-answer body lowers");
+    assert_eq!(
+        word1::compile(&lowered.functions[0], 0).err(),
+        Some(word1::Refused::AnswerKindUnspelled),
+        "the returned runtime-kind register refuses"
+    );
+    assert!(
+        word1::compile_module(&lowered).iter().all(Option::is_none),
+        "the refusal flips nothing"
+    );
+    // the same site folding the answer through a typed op compiles: the
+    // facts name the op's own kind, the only spelling the seam decodes
+    let lowered = lower(
+        &Module::new("w1absfold", TargetClass::Bytecode, Hash128::ZERO)
+            .with_function(record("absfold", true)),
+    )
+    .expect("the folded body lowers");
+    let compiled = word1::compile(&lowered.functions[0], 0);
+    assert!(
+        compiled.is_ok(),
+        "the folded shape compiles: {:?}",
+        compiled.err()
+    );
+    assert_eq!(
+        compiled.expect("covered").1.answer,
+        SlotType::I64,
+        "the folded answer's kind is the fold's own"
     );
 }
