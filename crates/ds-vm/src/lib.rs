@@ -134,7 +134,7 @@ pub mod proc;
 pub mod program;
 pub mod reactor;
 pub mod repl;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod resolver;
 pub mod sched;
 mod tls;

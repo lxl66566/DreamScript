@@ -181,7 +181,10 @@ const PROC_WAIT_POLL: Duration = Duration::from_millis(10);
 /// OS-own-symbols precedent (`crate::net`'s raw_sock the same
 /// discipline). The parked twins are the linux reactor's own; a
 /// non-linux host keeps the blocking twins under any reactor, its
-/// read twins sharing the non-blocking flip for their poll cycles.
+/// read twins sharing the non-blocking flip for their poll cycles —
+/// macOS's exit interest stays the blocking twin here, EVFILT_PROC
+/// NOTE_EXIT (the kqueue process filter standing where pidfd_open
+/// stands) the later slice that lifts it.
 #[cfg(unix)]
 mod raw_proc {
     // the fd row is linux's own: its only user, pidfd_open, sits behind

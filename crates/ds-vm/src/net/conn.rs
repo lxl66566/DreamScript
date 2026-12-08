@@ -1,4 +1,4 @@
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::net::SocketAddr;
 use std::{
     io::{self, ErrorKind, Read, Write},
@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use super::raw::{fd_into_stream, raw_sock};
 use super::*;
 
@@ -49,36 +49,36 @@ pub(crate) struct Connections {
     /// The in-progress raw connects, keyed by the pre-minted handle ids
     /// their completion registers under (the fd and the address it
     /// dials closing with the row — the parked connect's own storage,
-    /// the linux driver's machine; the wake's completion probe dials
+    /// the unix drivers' machine; the wake's completion probe dials
     /// the address a second time).
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     connecting: Vec<(i64, std::os::fd::OwnedFd, SocketAddr)>,
     /// The parked plain-http exchanges, keyed by their own minted ids
     /// (the staged connect plus the request/response buffers).
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fetches: Vec<(i64, Fetch)>,
     /// The parked TLS exchanges, keyed by their own minted ids (the
     /// staged connect plus the rustls session machine of
     /// [`crate::tls`], the transport this table owns).
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     tls_fetches: Vec<(i64, crate::tls::TlsFetch)>,
     /// The parked DNS twin's pending rows:
     /// one per resolving connect, keyed by the pre-minted ids the
     /// resolved connect stage registers under — the job cell shared
     /// with the resolver helper thread that posts it
     /// ([`crate::resolver`], the machine's step 0).
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     resolving: Vec<(i64, Arc<crate::resolver::ResolveCell>)>,
     /// The resolver helper thread, started by the first resolving
     /// connect under the parking discipline and joined by this
     /// table's drop — the thread never outlives the VM it serves.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) resolver: Option<crate::resolver::Resolver>,
     /// The parked accept-tls machines, keyed by the pre-minted handle
     /// ids their completion registers under (the accepted stream and
     /// its rustls session closing with the row — [`crate::tls`]'s
     /// server machine, the transport this table owns).
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     tls_accepts: Vec<(i64, crate::tls::TlsAccept)>,
 }
 
@@ -92,17 +92,17 @@ impl Default for Connections {
             tls_server: None,
             tls_servers: Vec::new(),
             parking: false,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             connecting: Vec::new(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             fetches: Vec::new(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             tls_fetches: Vec::new(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             resolving: Vec::new(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             resolver: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             tls_accepts: Vec::new(),
         }
     }
@@ -347,7 +347,7 @@ impl Connections {
     /// names the resolving or connecting row the park's completion
     /// reads — the id pre-minted, so the wake registers the stream
     /// under the very id the parked caller saw.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn start_connect(&mut self, host: &str, port: u16) -> NetConnectStart {
         let conn = self.next_id;
         self.next_id = conn + 1;
@@ -387,7 +387,7 @@ impl Connections {
     /// `pending` names the id the in-progress row registers under,
     /// pre-minted by the caller so the wake registers under the very
     /// id the parked caller saw.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn connect_stage(&mut self, addrs: Vec<SocketAddr>, pending: i64) -> NetConnectStart {
         let mut last = io::Error::new(ErrorKind::NotFound, "no address resolved");
         for addr in addrs {
@@ -426,10 +426,10 @@ impl Connections {
     /// resolved addresses — then the completion probe, a second
     /// connect reading the attempt's own state. `Pending` answers the
     /// direction the row's current stage still watches. The linux
-    /// driver's own machine; a non-linux host never mints the wait, so
+    /// driver's own machine; a host without a unix driver never mints the wait, so
     /// its branch answers the same refusal the unknown row would.
     pub(crate) fn connect_wake(&mut self, conn: i64) -> ConnectWake {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             // the resolve stage: the eventfd's readable wake
             // takes the worker's answer, a failed lookup answering its
@@ -502,7 +502,7 @@ impl Connections {
     /// Registers `stream` under the pre-minted id the pending connect
     /// parked with (the mint advanced past the id at park time, so the
     /// slot is fresh by construction).
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn adopt(&mut self, conn: i64, stream: TcpStream) {
         if self.parking {
             let _ = stream.set_nonblocking(true);
@@ -517,7 +517,7 @@ impl Connections {
     /// cell's Arc keeps the eventfd open until the helper's own post
     /// lands, so a canceled row's late posting writes a live fd.
     pub(crate) fn cancel_connect(&mut self, conn: i64) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             self.connecting.retain(|(id, ..)| *id != conn);
             self.resolving.retain(|(id, _)| *id != conn);
@@ -534,7 +534,7 @@ impl Connections {
     /// the hosts that keep the blocking twin — no row ever stands
     /// there).
     pub(crate) fn raw_connect_handle(&mut self, conn: i64) -> Option<crate::reactor::IoHandle> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             use std::os::fd::AsRawFd as _;
             if let Some((_, cell)) = self.resolving.iter().find(|(id, _)| *id == conn) {
@@ -560,9 +560,9 @@ impl Connections {
     /// watches (the park's initial registration): the resolve stage's eventfd
     /// readability, the connect stage's raw
     /// writability. An unknown row answers the connect's own — the
-    /// rows only stand under the linux driver, where the connect
+    /// rows only stand under a unix driver, where the connect
     /// stage is the machine a row cannot be past.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn connect_interest(&mut self, conn: i64) -> crate::reactor::Direction {
         if self.resolving.iter().any(|(id, _)| *id == conn) {
             crate::reactor::Direction::Read
@@ -574,7 +574,7 @@ impl Connections {
     /// The interest direction one parked plain exchange's current
     /// stage watches: its transport row's own ([`Connections::connect_interest`],
     /// the machine's step 0 the same resolve stage).
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn fetch_interest(&mut self, fetch: i64) -> crate::reactor::Direction {
         self.fetches
             .iter()
@@ -587,7 +587,7 @@ impl Connections {
 
     /// The interest direction one parked TLS exchange's current stage
     /// watches: its transport row's own, the plain machine's.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn tls_fetch_interest(&mut self, fetch: i64) -> crate::reactor::Direction {
         self.tls_fetches
             .iter()
@@ -602,7 +602,7 @@ impl Connections {
     /// the request bytes, answering the fetch row's id. The machine
     /// rides the same connect discipline `net_connect` parks on; every
     /// later step advances at the wakes.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn start_fetch(
         &mut self,
         host: &str,
@@ -630,10 +630,10 @@ impl Connections {
     /// advisory, the probes the truth): the connect probe first, then
     /// the request drain, then the response reads to the peer's close
     /// — the same close-delimited round the blocking exchange runs.
-    /// The linux driver's own machine; the other hosts never mint the
+    /// The unix drivers' own machine; the other hosts never mint the
     /// wait.
     pub(crate) fn fetch_wake(&mut self, fetch: i64) -> FetchWake {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             let Some(at) = self.fetches.iter().position(|(id, _)| *id == fetch) else {
                 return FetchWake::Done(Err(unknown_fetch(fetch)));
@@ -708,7 +708,7 @@ impl Connections {
     /// Drops one parked exchange (a cancel, a deadline — the row's
     /// transport closing with it), total over an unknown id.
     pub(crate) fn cancel_fetch(&mut self, fetch: i64) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(at) = self.fetches.iter().position(|(id, _)| *id == fetch) {
             let (_, machine) = self.fetches.remove(at);
             if machine.connected {
@@ -727,7 +727,7 @@ impl Connections {
     /// registered stream's fd once connected, the pending connect's raw
     /// fd first — the park's registration key.
     pub(crate) fn raw_fetch_handle(&mut self, fetch: i64) -> Option<crate::reactor::IoHandle> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             let (_, machine) = self.fetches.iter().find(|(id, _)| *id == fetch)?;
             if machine.connected {
@@ -748,7 +748,7 @@ impl Connections {
     /// request bytes pre-staged into the machine. The connect
     /// discipline is the plain fetch's own; the session advances at
     /// the wakes ([`crate::tls`]'s machine).
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn start_tls_fetch(
         &mut self,
         host: &str,
@@ -777,7 +777,7 @@ impl Connections {
     /// direction the next wake watches; a finished exchange releases
     /// the transport either way.
     pub(crate) fn tls_fetch_wake(&mut self, fetch: i64) -> FetchWake {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             let Some(at) = self.tls_fetches.iter().position(|(id, _)| *id == fetch) else {
                 return FetchWake::Done(Err(unknown_fetch(fetch)));
@@ -807,7 +807,7 @@ impl Connections {
     /// Drops one parked TLS exchange (a cancel, a deadline — the row's
     /// transport and session closing with it), total over an unknown id.
     pub(crate) fn cancel_tls_fetch(&mut self, fetch: i64) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(at) = self.tls_fetches.iter().position(|(id, _)| *id == fetch) {
             let (_, machine) = self.tls_fetches.remove(at);
             if machine.connected {
@@ -826,7 +826,7 @@ impl Connections {
     /// the registered stream's fd once connected, the pending connect's
     /// raw fd first — the park's registration key.
     pub(crate) fn raw_tls_fetch_handle(&mut self, fetch: i64) -> Option<crate::reactor::IoHandle> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             let (_, machine) = self.tls_fetches.iter().find(|(id, _)| *id == fetch)?;
             if machine.connected {
@@ -849,7 +849,7 @@ impl Connections {
     /// registration key when the accept itself still stands. Answers
     /// the machine row's id — the pre-minted connection id its
     /// completion registers under.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn start_tls_accept(
         &mut self,
         listener: i64,
@@ -879,7 +879,7 @@ impl Connections {
     /// machine's end registers the stream with its session under the
     /// pre-minted id, or closes the stream with the failure.
     pub(crate) fn tls_accept_wake(&mut self, accept: i64, listeners: &mut Listeners) -> AcceptWake {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             let Some(at) = self.tls_accepts.iter().position(|(id, _)| *id == accept) else {
                 return AcceptWake::Done(Err(unknown_accept(accept)));
@@ -915,7 +915,7 @@ impl Connections {
     /// accepted stream and session closing with the row), total over
     /// an unknown id.
     pub(crate) fn cancel_tls_accept(&mut self, accept: i64) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.tls_accepts.retain(|(id, _)| *id != accept);
         #[cfg(not(target_os = "linux"))]
         {
@@ -930,7 +930,7 @@ impl Connections {
         &mut self,
         accept: i64,
     ) -> Option<crate::reactor::IoHandle> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             self.tls_accepts
                 .iter()
@@ -947,7 +947,7 @@ impl Connections {
     /// Registers the handshake-completed stream and its session under
     /// the pre-minted id the parked caller saw (the accept machine's
     /// own completion).
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn adopt_tls(&mut self, conn: i64, stream: TcpStream, session: rustls::ServerConnection) {
         if self.parking {
             let _ = stream.set_nonblocking(true);

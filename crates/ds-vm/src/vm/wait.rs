@@ -56,14 +56,14 @@ impl Vm {
         // interest is the posted eventfd's readability rather than
         // the connect's writability — the tables answer the stage's
         // own direction
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let direction = match &wait {
             WorldWait::Connect { conn, .. } => Some(self.out.net().connect_interest(*conn)),
             WorldWait::Fetch { fetch, .. } => Some(self.out.net().fetch_interest(*fetch)),
             WorldWait::TlsFetch { fetch, .. } => Some(self.out.net().tls_fetch_interest(*fetch)),
             _ => wait.direction(),
         };
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let direction = wait.direction();
         if let (Some(handle), Some(direction)) = (handle, direction) {
             let registered = match self.reactor.as_mut() {

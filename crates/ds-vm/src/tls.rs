@@ -99,7 +99,7 @@ pub(crate) fn http_get_tls_fn(
     // both legs ride their parked machines under a reactor (the staged
     // connect `net_connect` parks on): the plain exchange its own, the
     // rustls session the tls tier's readiness-driven twin
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let (scheme, rest) = net::scheme_of(&url);
         if out.net().parking() {
@@ -142,7 +142,7 @@ pub(crate) fn https_get_fn(
             true,
         )));
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let (scheme, rest) = net::scheme_of(&url);
         if out.net().parking() && matches!(scheme, Scheme::Https) {
@@ -247,9 +247,10 @@ impl Write for CloseTolerant {
 /// plaintext drains through the reader between the ciphertext reads,
 /// and the peer's TCP close ends the exchange the blocking twin's
 /// close-tolerant way — the finish reading the body after the header
-/// terminator, never an error. The linux driver's own machine; no
+/// terminator, never an error. The unix drivers' machine — Linux's
+/// epoll, macOS's kqueue alike; no
 /// other host mints the wait.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Debug)]
 pub(crate) struct TlsFetch {
     /// The transport: the pending connect's row first, the registered
@@ -265,7 +266,7 @@ pub(crate) struct TlsFetch {
     seen: Vec<u8>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl TlsFetch {
     /// The machine's construction (the row's storage the connection
     /// table owns, `net::start_tls_fetch`).
@@ -286,8 +287,9 @@ impl TlsFetch {
 /// request, drain the plaintext — until the OS answers would-block
 /// (the interest named) or the exchange answers. Every terminal runs
 /// the same finish the plain machine and the blocking twin share. The
-/// linux driver's own machine; no other host mints the wait.
-#[cfg(target_os = "linux")]
+/// unix drivers' machine — Linux's epoll, macOS's kqueue alike; no
+/// other host mints the wait.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn step(machine: &mut TlsFetch, net: &mut Connections) -> net::FetchWake {
     use crate::reactor::Direction;
     // the connect stage: the plain machine's own probe (the resolve
@@ -409,7 +411,7 @@ pub(crate) fn step(machine: &mut TlsFetch, net: &mut Connections) -> net::FetchW
 /// carries the InvalidData wrap rustls's own `complete_io` gives it
 /// (the net class mapping folds it into the `net_other` floor). The
 /// parked machine's own; the blocking twin never calls it.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn read_once(machine: &mut TlsFetch, net: &mut Connections) -> Option<net::FetchWake> {
     use crate::reactor::Direction;
     let sock = match net.stream(machine.conn) {
@@ -440,7 +442,7 @@ fn read_once(machine: &mut TlsFetch, net: &mut Connections) -> Option<net::Fetch
 /// machine — the wakes (or the deadline) answering, an immediate
 /// failure here answered as its own error span exactly the blocking
 /// body's message.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[allow(clippy::unnecessary_wraps)]
 fn parked_tls_fetch(
     heaps: &mut Heaps,
@@ -537,9 +539,9 @@ pub(crate) fn net_accept_tls_fn(
     // readable door (`net_accept`'s own), the rustls handshake
     // advancing one step per readiness wake over the accepted stream
     // — the client tier's own discipline, the session's wants naming
-    // the interest each wake watches. The linux driver's own; any
+    // the interest each wake watches. The unix drivers' own; any
     // other host keeps the blocking twin under any reactor.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         if out.listeners().parking() {
             let deadline = std::time::Instant::now() + out.listeners().timeout();
@@ -671,9 +673,10 @@ fn blocking_handshake(
 /// (a pending connection stands), the accepted stream's flights after.
 /// The completion registers the stream with its session under the
 /// pre-minted id the parked caller saw; every failure closes the
-/// stream with the row's drop. The linux driver's own machine; no
+/// stream with the row's drop. The unix drivers' machine — Linux's
+/// epoll, macOS's kqueue alike; no
 /// other host mints the wait.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Debug)]
 pub(crate) struct TlsAccept {
     /// The pre-minted connection id the machine registers under — the
@@ -690,7 +693,7 @@ pub(crate) struct TlsAccept {
     pub(crate) session: ServerConnection,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl TlsAccept {
     /// The machine's construction (the row's storage the connection
     /// table owns, `net::start_tls_accept`): the pre-minted id it
@@ -734,7 +737,7 @@ impl TlsAccept {
 /// answers would-block (the interest named) or the handshake
 /// answers. The completion registers; every failure closes the
 /// stream with the machine's row.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn accept_step(
     machine: &mut TlsAccept,
     listeners: &mut net::Listeners,

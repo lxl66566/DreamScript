@@ -524,6 +524,14 @@ fn a_parked_recv_wakes_at_its_deadline_with_the_timeout_span() {
     drop(peer);
 }
 
+// The staged machines lifted unix-generic already — macOS's kqueue
+// driver, the per-ABI socket constants, the resolver's self-pipe wake
+// — and the unit-level pins (the mapping tables, the sockaddr layouts,
+// the errno classification) run on both legs. These e2e pins keep the
+// linux gate this slice: the shapes' macOS verifier is the CI macos
+// leg, which carries them the day the gate lifts, its socket-timing
+// flakiness the risk that first real run answers.
+
 /// The force-close that turns a close into an RST: the zero linger
 /// discards the orderly FIN shutdown, the kernel sending the reset
 /// instead. Linux's own ABI (the parked twins are the linux driver's

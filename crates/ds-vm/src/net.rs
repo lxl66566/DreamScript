@@ -125,7 +125,7 @@
 //! ([`crate::Vm::set_tls_server_config`], no default), and
 //! `net_accept_tls` upgrades the accepted connection over it — the
 //! staged handshake parking a step per wake under the reactor (the
-//! linux driver's own, the blocking twin anywhere else), the
+//! unix drivers' own, the blocking twin anywhere else), the
 //! completion registering the stream with its session so the
 //! connection's `net_send`/`net_recv` ride the tls records.
 
@@ -154,7 +154,7 @@ mod conn;
 mod raw;
 
 pub(crate) use conn::Connections;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use raw::stream_handle;
 
 /// The default bound on every blocking net wait.
@@ -263,7 +263,7 @@ pub(crate) fn os_call<T>(call: impl FnOnce() -> io::Result<T>) -> io::Result<T> 
 /// One started connect's outcome: the attempt that ran to an immediate
 /// completion (loopback often connects at once), or the row that stands
 /// in progress — the park's registration key.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Debug)]
 pub(crate) enum NetConnectStart {
     /// The connect ran: the registered handle on success, the failure
@@ -284,7 +284,7 @@ pub(crate) enum ConnectWake {
     /// The row's stage still waits: `watch` names the direction the
     /// next wake watches (the resolve stage's eventfd readability,
     /// the connect stage's writability).
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     Pending { watch: crate::reactor::Direction },
     /// The connect answered: the registered handle on success, the
     /// failure otherwise.
@@ -299,7 +299,7 @@ pub(crate) enum ConnectWake {
 pub(crate) enum FetchWake {
     /// The machine advanced as far as the readiness took it; `watch`
     /// names the direction the next step waits on.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     Pending { watch: crate::reactor::Direction },
     /// The exchange answered: the parsed response, or the failure (the
     /// transport closed either way).
@@ -316,7 +316,7 @@ pub(crate) enum FetchWake {
 pub(crate) enum AcceptWake {
     /// The machine advanced as far as the readiness took it; `watch`
     /// names the direction the next step waits on.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     Pending { watch: crate::reactor::Direction },
     /// The handshake answered: the registered connection on success,
     /// the failure otherwise.
@@ -329,7 +329,7 @@ pub(crate) enum AcceptWake {
 /// is the machine's own — a connection id no binding owns, closed when
 /// the exchange answers and closed by the table's drop if the VM goes
 /// away first.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Debug)]
 struct Fetch {
     /// The transport: the pending connect's row first, the registered
@@ -576,14 +576,14 @@ fn unknown_listener(lid: i64) -> io::Error {
 
 /// The "unknown fetch" error: a parked exchange's row is gone (its
 /// wait already ended through another door).
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn unknown_fetch(fetch: i64) -> io::Error {
     io::Error::other(format!("unknown fetch {fetch}"))
 }
 
 /// The "unknown accept" error: a parked accept-tls machine's row is
 /// gone (its wait already ended through another door).
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn unknown_accept(accept: i64) -> io::Error {
     io::Error::other(format!("unknown accept {accept}"))
 }
@@ -1053,10 +1053,10 @@ pub(crate) fn net_connect_fn(
     // the parked twin: a reactor owns
     // readiness, so the connect rides the raw OS socket —
     // non-blocking, EINPROGRESS parked on the writability the
-    // completion reports, SO_ERROR the wake's probe. The linux
-    // driver's own; a non-linux host keeps the blocking twin under any
-    // reactor until its driver round owns the raw seam.
-    #[cfg(target_os = "linux")]
+    // completion reports, the completion probe the socket's own
+    // state. The unix drivers' own (Linux's epoll, macOS's kqueue);
+    // any other host keeps the blocking twin under any reactor.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         if out.net().parking() {
             return match out.net().start_connect(&host, port) {
@@ -1445,7 +1445,7 @@ pub(crate) fn http_get_fn(
     // the plain exchange rides the parked machine under a reactor (the
     // staged connect `net_connect` parks on); https keeps the tls
     // tier's own body
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let (scheme, rest) = scheme_of(&url);
         if out.net().parking() && matches!(scheme, Scheme::Http) {
@@ -1522,7 +1522,7 @@ pub(crate) fn parked_plain_fetch(
 
 #[cfg(test)]
 mod tests {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     use std::net::SocketAddr;
 
     use ds_abi::SlotType;
@@ -2544,7 +2544,7 @@ mod tests {
     /// attempt, and a host signal keeps it pending rather than refusing a
     /// connection the kernel still completes.
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn the_connect_errno_sides_name_the_attempt() {
         use raw::raw_sock::{ConnectState, EALREADY, EINPROGRESS, EISCONN, connect_state};
         let side = |errno: i32| connect_state(&io::Error::from_raw_os_error(errno));

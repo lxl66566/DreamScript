@@ -21,6 +21,12 @@ use std::{
     time::Duration,
 };
 
+// The staged machines lifted unix-generic already — macOS's kqueue
+// driver, the per-ABI socket constants, the resolver's self-pipe wake
+// — and the unit-level pins run on both legs. These e2e pins keep the
+// linux gate this slice: the shapes' macOS verifier is the CI macos
+// leg, which carries them the day the gate lifts, its socket-timing
+// flakiness the risk that first real run answers.
 #[cfg(target_os = "linux")]
 use ds_vm::platform::OP_HTTPS_GET;
 use ds_vm::{
