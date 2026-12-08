@@ -573,4 +573,13 @@ pub enum Trap {
         /// The entry the session state refused.
         entry: crate::repl::ReplEntry,
     },
+    /// An owning container's construction routed through the parked
+    /// drive form: the walk router's context store is the scratch, so
+    /// the construction span's cross-heap ops would strand there while
+    /// the drain probes the owner's pool slot, and the fresh container
+    /// would adopt a foreign word's edge without ever taking its count.
+    /// A parked fiber's construction swaps its store into the context
+    /// first, so this names an engine-side caller bug, never a source
+    /// program.
+    ParkedConstruction,
 }

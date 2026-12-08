@@ -31,6 +31,97 @@ fn a_cross_heaps_death_drains_the_queued_release() {
     );
 }
 
+/// The construction span's settle: a fresh cell over a foreign word
+/// queues the span's inc on the store the construction allocates on,
+/// and the same settle drains it onto the word's own heap — the edge
+/// count lands on the foreign store, the queues end quiet, and the
+/// cell births with its one birth count on the running store.
+#[test]
+fn a_construction_span_settles_the_store_it_queued_on() {
+    let other = FiberId(1);
+    let mut current = Objects::new(FIBER_ROOT);
+    let mut pool = vec![Fiber::empty(FIBER_ROOT), Fiber::empty(other)];
+    let mut claims = vec![ClaimTable::new(FIBER_ROOT), ClaimTable::new(other)];
+    let foreign = pool[other.index()].objects.alloc_str("held".to_owned());
+    let mut heaps = Heaps::new(FIBER_ROOT, &mut current, &mut pool, &mut claims, true);
+    let word = Value::Ref(RefId::new(other, foreign));
+    let cell = heaps
+        .alloc_cell(&[word], None)
+        .expect("the live context constructs over the foreign word");
+    let Value::Ref(cell_word) = cell else {
+        panic!("a fresh cell answers its reference word");
+    };
+    assert_eq!(
+        cell_word.fiber(),
+        FIBER_ROOT,
+        "the cell births on the runner"
+    );
+    assert_eq!(
+        pool[other.index()].objects.rc_at(foreign),
+        Ok(2),
+        "the foreign store took the span's edge count"
+    );
+    assert_eq!(
+        current.rc_at(cell_word.id()),
+        Ok(1),
+        "the cell's birth count is the caller's claim"
+    );
+    assert_eq!(current.queued(), 0, "the queued inc drained");
+    assert_eq!(
+        pool[other.index()].objects.queued(),
+        0,
+        "the foreign store's queue stayed quiet"
+    );
+}
+
+/// The parked form refuses a construction: the walk router's context
+/// store is the scratch, so a span over a foreign word would strand its
+/// inc there while the settle probes the owner's pool slot — the fast
+/// path would answer quiet and the fresh cell would adopt the foreign
+/// edge without ever taking its count. The door refuses instead, in
+/// release too (debug builds panic at the contract assert first), and
+/// no store holds a stranded op, a taken count, or a born container.
+#[test]
+fn a_parked_form_refuses_a_construction() {
+    let other = FiberId(1);
+    let mut scratch = Objects::new(FIBER_ROOT);
+    let mut pool = vec![Fiber::empty(FIBER_ROOT), Fiber::empty(other)];
+    let mut claims = vec![ClaimTable::new(FIBER_ROOT), ClaimTable::new(other)];
+    let foreign = pool[other.index()].objects.alloc_str("held".to_owned());
+    let mut heaps = Heaps::new(FIBER_ROOT, &mut scratch, &mut pool, &mut claims, false);
+    let word = Value::Ref(RefId::new(other, foreign));
+    #[cfg(debug_assertions)]
+    {
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = heaps.alloc_cell(&[word], None);
+        }))
+        .is_err();
+        assert!(
+            refused,
+            "the parked form's contract assert pins the misuse in debug"
+        );
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        assert_eq!(
+            heaps.alloc_cell(&[word], None),
+            Err(Trap::ParkedConstruction)
+        );
+    }
+    assert_eq!(scratch.queued(), 0, "no op stranded on the scratch");
+    assert_eq!(
+        pool[other.index()].objects.queued(),
+        0,
+        "the foreign store's queue stayed quiet"
+    );
+    assert_eq!(
+        pool[other.index()].objects.rc_at(foreign),
+        Ok(1),
+        "no edge count moved"
+    );
+    assert!(scratch.is_empty(), "no container born on the scratch");
+}
+
 /// The structural content compare: equal content answers true
 /// behind distinct objects — nested lists, a map's rows through the
 /// lookup face (string keys by content), strings and bytes by payload

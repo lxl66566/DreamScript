@@ -1535,6 +1535,11 @@ fn describe_trap(trap: &Trap) -> String {
                                     deadline, and no live fiber answers — a channel every fiber \
                                     waits on is the honest deadlock)"
             .to_owned(),
+        Trap::ParkedConstruction => "a container construction routed through the parked drive \
+                                     form; a parked fiber's allocation swaps its store into the \
+                                     context first (an engine-side caller bug, never a source \
+                                     program)"
+            .to_owned(),
     }
 }
 

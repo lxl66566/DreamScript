@@ -791,7 +791,25 @@ impl<'a> Heaps<'a> {
     /// the running store's own span door takes them, a refused span's
     /// earlier counts release, and the routed posts drain before the
     /// answer.
+    ///
+    /// The span's operations queue on the store the construction
+    /// allocates on, so the drain settles that same store — under a
+    /// live context `current` is the owner's store and
+    /// [`Heaps::settle`] reads exactly the queue the ops landed on.
+    /// The parked walk form breaks the pairing: its context store is
+    /// the scratch, so a foreign word's inc would strand there while
+    /// the settle probes the owner's pool slot — the fast path would
+    /// answer quiet and the fresh container would adopt the foreign
+    /// edge without ever taking its count, and the container itself
+    /// would birth on the scratch. A construction never routes through
+    /// the parked form (a parked fiber's allocation swaps its store
+    /// into the context first), so the door refuses loud in release
+    /// too; the debug assert pins the contract where the engine runs.
     fn acquire_construction_span(&mut self, words: &[Value]) -> Result<(), Trap> {
+        debug_assert!(self.live, "a construction routed through the parked form");
+        if !self.live {
+            return Err(Trap::ParkedConstruction);
+        }
         let refused = self.current.acquire_span(words);
         let drained = self.settle(self.owner);
         refused?;
