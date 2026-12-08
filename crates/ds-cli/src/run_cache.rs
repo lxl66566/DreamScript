@@ -22,7 +22,7 @@ use std::{
     ffi::{OsStr, OsString},
     io::Write,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, PoisonError},
     time::{Duration, SystemTime},
 };
 
@@ -62,6 +62,12 @@ const CACHE_SEGMENTS: [&str; 2] = ["ir", "dsi"];
 /// and a checked prefix beside it (or the prefix tier's lone `.dsi`).
 const ENTRY_EXTENSIONS: [&str; 3] = ["dsmod", "dsi", "verdict"];
 
+/// The temp-file prefix the persist path writes under: a kill between
+/// create and persist strands one beside its target carrying no counted
+/// extension, so no entry counts or evicts it and the sweep pass names
+/// the stale ones by this spelling instead.
+const TEMP_PREFIX: &str = ".tmp";
+
 /// The process's running byte tally per cache root, so a write decides
 /// whether the store crossed the budget without walking it every time.
 /// The first write to a root seeds the tally with one walk; a sweep reseeds
@@ -75,10 +81,18 @@ static CACHE_BYTES: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
 /// caller just landed, which the sweep never removes.
 pub(crate) fn note_store_write(root: &Path, just_written: &Path) {
     let budget = cache_budget();
-    let written = std::fs::metadata(just_written).map_or(0, |meta| meta.len());
-    let Ok(mut tally) = CACHE_BYTES.lock() else {
-        return;
-    };
+    // The note counts the whole entry the write lands in -- the named
+    // artifact plus the verdict sidecar beside it when one exists -- so
+    // the tally's unit is the sweep's entry and no counted-tier write
+    // rides uncounted between sweeps.
+    let written = entry_bytes(just_written);
+    // Recovered, never skipped: the tally is a plain count map and every
+    // crossing sweep reseeds it from a fresh walk, so a panic under the
+    // lock can leave at worst a stale count, while an early return here
+    // would leave accounting and eviction silently off for the rest of
+    // the process. `PoisonError::into_inner` is the workspace's recovery
+    // style for a poisoned lock.
+    let mut tally = CACHE_BYTES.lock().unwrap_or_else(PoisonError::into_inner);
     match tally.get(root).copied() {
         Some(used) if used.saturating_add(written) <= budget => {
             tally.insert(root.to_path_buf(), used.saturating_add(written));
@@ -104,11 +118,14 @@ struct CacheEntry {
 
 /// Sweeps the owned segments down to `budget`, oldest entry first, and
 /// answers the bytes left. Entries outside the owned segments and files
-/// inside them that are not cached artifacts are never touched; a fresh
-/// entry or the one being written is skipped.
+/// inside them that are not cached artifacts are never touched -- a
+/// fresh entry, the one being written, and a live writer's temp are
+/// skipped; a stale write-temp remnant is the one unnamed file the
+/// sweep deletes, since no budget crossing would ever evict it.
 fn sweep_store(root: &Path, just_written: Option<&Path>, budget: u64, grace: Duration) -> u64 {
     let now = SystemTime::now();
     let mut entries = collect_entries(root, now, grace);
+    remove_orphaned_temps(root, now, grace);
     let mut used = entries.iter().map(|entry| entry.bytes).sum::<u64>();
     if used <= budget {
         return used;
@@ -131,6 +148,48 @@ fn sweep_store(root: &Path, just_written: Option<&Path>, budget: u64, grace: Dur
         used = used.saturating_sub(removed);
     }
     used
+}
+
+/// Deletes the write-temp remnants stranded under the owned segments: a
+/// kill between create and persist leaves a temp file that carries no
+/// counted extension, so no entry ever counts or evicts it and it
+/// accumulates outside the budget forever. A remnant younger than the
+/// grace may be a live writer's temp and stays, the same window the
+/// entry sweep reads.
+fn remove_orphaned_temps(root: &Path, now: SystemTime, grace: Duration) {
+    let mut dirs: Vec<PathBuf> = CACHE_SEGMENTS
+        .iter()
+        .map(|segment| root.join(segment))
+        .filter(|dir| std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.file_type().is_dir()))
+        .collect();
+    while let Some(dir) = dirs.pop() {
+        let Ok(rows) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for row in rows.flatten() {
+            let path = row.path();
+            let Ok(kind) = row.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            if !kind.is_file() || !row.file_name().to_string_lossy().starts_with(TEMP_PREFIX) {
+                continue;
+            }
+            let fresh = row
+                .metadata()
+                .ok()
+                .and_then(|meta| meta.modified().ok())
+                .is_none_or(|modified| {
+                    now.duration_since(modified).map_or(true, |age| age < grace)
+                });
+            if !fresh {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
 }
 
 /// Collects every cache entry under the owned segments, grouped by
@@ -820,6 +879,16 @@ impl RunCache {
         note_store_write(root, &artifact);
     }
 
+    /// Notes one write this tier landed outside its own store methods --
+    /// the checked-in `@std` prefix back-fill is the one -- so a counted
+    /// tier holds no unnoted write. Silent when the cache is off, the
+    /// store methods' own discipline.
+    pub(crate) fn note_write(&self, artifact: &Path) {
+        if let Some(root) = &self.root {
+            note_store_write(root, artifact);
+        }
+    }
+
     /// The blake3-128 fold over every input that changes the produced
     /// bytecode for one source text, each component framed so none can
     /// prefix another:
@@ -1062,6 +1131,19 @@ fn artifact_validates(path: &Path, name: &str, hash: Hash128) -> bool {
     read_artifact(path).is_ok_and(|module| module.name() == name && module.source_hash() == hash)
 }
 
+/// The bytes one landed write occupies in its counted tier: the named
+/// file plus the verdict sidecar beside it when one exists, the whole
+/// entry the write lands in.
+fn entry_bytes(artifact: &Path) -> u64 {
+    let sidecar = verdict_path(artifact);
+    file_bytes(artifact).saturating_add(file_bytes(&sidecar))
+}
+
+/// One file's byte length, `0` when the stat fails.
+fn file_bytes(path: &Path) -> u64 {
+    std::fs::metadata(path).map_or(0, |meta| meta.len())
+}
+
 /// The verdict sidecar's path: the artifact's own name with the verdict
 /// extension, so the two share the keyed directory entry.
 fn verdict_path(artifact: &Path) -> PathBuf {
@@ -1090,7 +1172,10 @@ pub(crate) fn write_atomic(artifact: &Path, bytes: &[u8]) {
     if std::fs::create_dir_all(dir).is_err() {
         return;
     }
-    let Ok(mut temp) = tempfile::NamedTempFile::new_in(dir) else {
+    let Ok(mut temp) = tempfile::Builder::new()
+        .prefix(TEMP_PREFIX)
+        .tempfile_in(dir)
+    else {
         return;
     };
     if temp.write_all(bytes).is_err() {
@@ -1129,8 +1214,8 @@ mod tests {
     use ds_mod::Hash128;
 
     use super::{
-        AmbientFold, AmbientMode, BUILD_ID, CACHE_BUDGET, CacheKeys, RunCache, cache_budget_from,
-        parse_cache_limit, sweep_store,
+        AmbientFold, AmbientMode, BUILD_ID, CACHE_BUDGET, CACHE_BYTES, CacheKeys, RunCache,
+        cache_budget_from, note_store_write, parse_cache_limit, sweep_store,
     };
 
     /// One written cache file under a synthetic store, stamped with the
@@ -1736,6 +1821,96 @@ mod tests {
         assert!(!stale.exists(), "the old entry still evicts");
         assert!(fresh.exists(), "the grace window keeps a fresh entry");
         assert!(writing.exists(), "the entry being written is never evicted");
+    }
+
+    /// A note counts the whole entry the write lands in: the named
+    /// artifact plus the verdict sidecar beside it, so a sidecar can
+    /// never ride uncounted while its dsmod sits inside the tally.
+    #[test]
+    fn a_note_counts_the_sidecar_beside_its_artifact() {
+        let store = tempfile::tempdir().expect("the synthetic store creates");
+        let root = store.path();
+        let artifact = write_cache_file(root, "ir/bytecode/side.dsmod", 100, SystemTime::now());
+        write_cache_file(root, "ir/bytecode/side.verdict", 40, SystemTime::now());
+        note_store_write(root, &artifact);
+        let seeded = CACHE_BYTES
+            .lock()
+            .expect("the tally locks")
+            .get(root)
+            .copied();
+        assert_eq!(seeded, Some(140), "the first write seeds the whole entry");
+        let other = write_cache_file(root, "ir/bytecode/more.dsmod", 60, SystemTime::now());
+        write_cache_file(root, "ir/bytecode/more.verdict", 30, SystemTime::now());
+        note_store_write(root, &other);
+        let grown = CACHE_BYTES
+            .lock()
+            .expect("the tally locks")
+            .get(root)
+            .copied();
+        assert_eq!(
+            grown,
+            Some(230),
+            "the second note adds its entry's sidecar too"
+        );
+        CACHE_BYTES.lock().expect("the tally locks").remove(root);
+    }
+
+    /// A crash-orphaned write temp carries no counted extension, so no
+    /// entry counts or evicts it: the sweep pass deletes the stale
+    /// remnant, a fresh one being a live writer's and staying.
+    #[test]
+    fn a_sweep_deletes_orphaned_temp_remnants() {
+        let store = tempfile::tempdir().expect("the synthetic store creates");
+        let root = store.path();
+        let old = SystemTime::now() - Duration::from_secs(120);
+        let orphan = write_cache_file(root, "ir/bytecode/.tmpstrand1", 500, old);
+        let live = write_cache_file(root, "ir/bytecode/.tmpstrand2", 500, SystemTime::now());
+        let entry = write_cache_file(root, "ir/bytecode/keep.dsmod", 100, old);
+
+        let left = sweep_store(root, None, CACHE_BUDGET, Duration::from_secs(60));
+        assert_eq!(left, 100, "the temp remnants ride no entry's count");
+        assert!(!orphan.exists(), "the stale temp remnant is swept");
+        assert!(
+            live.exists(),
+            "a fresh temp may be a live writer's and stays"
+        );
+        assert!(
+            entry.exists(),
+            "the under-budget sweep keeps the counted entry"
+        );
+    }
+
+    /// A poisoned tally lock no longer disables accounting: the note
+    /// recovers the guard and still counts, the plain count map
+    /// surviving a panic under the lock with at worst a stale count.
+    /// The test clears the poison it planted.
+    #[test]
+    fn a_poisoned_tally_lock_still_accounts() {
+        let store = tempfile::tempdir().expect("the synthetic store creates");
+        let root = store.path();
+        // the poison has no setter: a real panic while holding the guard
+        // plants it, caught so the test survives its own crash -- the
+        // guard is the panicking frame's local, so the unwind drops it
+        // into the poisoned state
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = CACHE_BYTES.lock().expect("the tally locks");
+            panic!("the panic that poisons the tally lock");
+        }));
+        assert!(
+            CACHE_BYTES.is_poisoned(),
+            "the caught panic poisoned the tally lock"
+        );
+        let artifact = write_cache_file(root, "ir/bytecode/hardened.dsmod", 100, SystemTime::now());
+        note_store_write(root, &artifact);
+        // the recovered lock stays poisoned by flag -- every later note
+        // recovers it the same way -- so the read mirrors the recovery
+        let used = CACHE_BYTES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(root)
+            .copied();
+        assert_eq!(used, Some(100), "a poisoned lock recovers and still counts");
+        CACHE_BYTES.clear_poison();
     }
 
     /// `DS_CACHE_LIMIT` parses as bytes or MiB/GiB and falls back to the

@@ -17,6 +17,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Command,
+    time::{Duration, SystemTime},
 };
 
 use ds_mod::Hash128;
@@ -916,6 +917,141 @@ fn a_warm_walk_backfills_a_lost_dep_prefix() {
         fs::read(&dep_dsi).expect("the prefix still reads"),
         relanded,
         "the served prefix stays byte-identical"
+    );
+
+    let _ = fs::remove_dir_all(&cache);
+    let _ = fs::remove_dir_all(source.parent().expect("the source dir"));
+}
+
+/// One stale counted-tier file under the root, stamped old so the sweep
+/// reads it as the oldest entry.
+fn write_stale_file(root: &Path, relative: &str, bytes: usize) -> PathBuf {
+    let path = root.join(relative);
+    fs::create_dir_all(path.parent().expect("the cache file has a parent"))
+        .expect("the cache segment creates");
+    fs::write(&path, vec![0u8; bytes]).expect("the cache file writes");
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("the cache file opens");
+    file.set_times(fs::FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(60)))
+        .expect("the cache file mtime stamps");
+    path
+}
+
+/// Every counted byte under the root's owned segments, the walk the
+/// store's own budget check reads.
+fn counted_bytes(root: &Path) -> u64 {
+    let mut total = 0;
+    let mut stack: Vec<PathBuf> = ["ir", "dsi"].iter().map(|s| root.join(s)).collect();
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path
+                .extension()
+                .is_some_and(|ext| ext == "dsmod" || ext == "dsi" || ext == "verdict")
+            {
+                total += entry.metadata().map_or(0, |meta| meta.len());
+            }
+        }
+    }
+    total
+}
+
+/// A crash-orphaned write temp sits outside every count: it carries no
+/// counted extension, so no budget crossing would ever evict it and it
+/// would strand uncounted bytes forever. The next run's first write
+/// seeds the tally with a store walk whose sweep pass deletes the stale
+/// remnant, and the run answers as before.
+#[test]
+fn an_orphaned_write_temp_is_swept_by_the_next_run() {
+    let cache = cache_dir("orphan");
+    let source = source_file("orphan", WRITTEN_MAIN);
+    let orphan = write_stale_file(&cache, "ir/bytecode/.tmpstrand1", 500);
+
+    let (ok, out, err) = ds_run(&cache, &["run", &run_path(&source)]);
+    assert!(ok, "the run over an orphaned temp succeeds (stderr: {err})");
+    assert_eq!(out, "warm as toast\n");
+    assert!(!orphan.exists(), "the sweep pass deleted the stale remnant");
+    assert_eq!(
+        artifacts(&cache).len(),
+        1,
+        "the run still lands its own entry"
+    );
+    let _ = fs::remove_dir_all(&cache);
+}
+
+/// The `@std` prefix back-fill rides the tally like any counted-tier
+/// write: a store at the budget edge gains the back-filled prefix, the
+/// note crosses the budget, and the sweep evicts the planted filler --
+/// the observable the unnoted write never produced, since nothing else
+/// in a warm run touches the budget.
+#[test]
+fn the_std_prefix_backfill_counts_toward_the_budget() {
+    const IMPORT_MAIN: &str =
+        "import @std (println)\nimport @std (datetime)\n\nfn main() -> () {\n  println(\"7\")\n}\n";
+    let cache = cache_dir("backfill-budget");
+    let source = source_file("backfill-budget", IMPORT_MAIN);
+
+    let (ok, out, err) = ds_run(&cache, &["run", "--print-result", &run_path(&source)]);
+    assert!(ok, "the cold run succeeds (stderr: {err})");
+    assert_eq!(out, "7\n");
+    let dep_dsi = artifacts(&cache)
+        .into_iter()
+        .map(|path| path.with_extension("dsi"))
+        .find(|path| path.is_file())
+        .expect("the cold compile writes the @std dep member's prefix");
+    let prefix_bytes = fs::metadata(&dep_dsi).expect("the prefix stats").len();
+    fs::remove_file(&dep_dsi).expect("the dep prefix removes for the probe");
+
+    // the filler is the oldest entry; the budget sits exactly at the
+    // store the back-fill fills (measured without the filler), so the
+    // prefix's own bytes are the crossing and evicting the filler alone
+    // lands back under it
+    let budget = counted_bytes(&cache) + prefix_bytes;
+    let filler_len =
+        usize::try_from(prefix_bytes).expect("the prefix byte length fits usize") + 4096;
+    let filler = write_stale_file(&cache, "ir/bytecode/filler.dsmod", filler_len);
+    let limit = budget.to_string();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_ds"))
+        .env("DS_CACHE", &cache)
+        .env("DS_RUN_CACHE_DEBUG", "1")
+        .env("DS_CACHE_LIMIT", &limit)
+        .args(["run", "--print-result", &run_path(&source)])
+        .output()
+        .expect("the ds binary runs");
+    let warm_err = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        output.status.success(),
+        "the warm run succeeds (stderr: {warm_err})"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "7\n",
+        "the warm run prints the cold output"
+    );
+    assert!(
+        warm_err.contains("ds dep cache: hit"),
+        "the @std dep member serves warm: {warm_err}"
+    );
+    assert!(
+        dep_dsi.is_file(),
+        "the walk's back-fill re-lands the lost prefix"
+    );
+    assert!(
+        !filler.exists(),
+        "the back-fill's note crossed the budget and the sweep evicted the filler"
+    );
+    assert_eq!(
+        artifacts(&cache).len(),
+        3,
+        "the serving entries all stay: the filler alone covered the crossing"
     );
 
     let _ = fs::remove_dir_all(&cache);

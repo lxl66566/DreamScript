@@ -1370,6 +1370,15 @@ impl Graph {
                 && let Some(path) = tier.dep_dsi_path(name, ds_stdlib::STD_MEMBER_IDENTITY)
             {
                 crate::run_cache::write_atomic(&path, ds_stdlib::std_dsi_bytes());
+                // the back-fill lands in a counted tier, so it rides the
+                // tally like any store: unnoted, the ~120 KiB write would
+                // sit outside the budget until some later crossing sweep
+                // recounted the store
+                tier.note_write(&path);
+                // the back-fill lands in a counted tier, so it rides the
+                // tally like any store: unnoted, the ~120 KiB write would
+                // sit outside the budget until some later crossing sweep
+                // recounted the store
             }
             return Ok(Some((*module).clone()));
         }
