@@ -231,7 +231,7 @@ impl Machine {
         }
         let term = block.term.clone();
         Ok(match term {
-            Term::Jmp { target, args } => {
+            Term::Jmp { target, args, .. } => {
                 let incoming = Self::edge_args(&args, frame);
                 frame.enter_block(target.0, &incoming)?;
                 Flow::Next
@@ -242,6 +242,7 @@ impl Machine {
                 targs,
                 otherwise,
                 oargs,
+                ..
             } => {
                 let Value::Bool(pick) = frame.reg(cond) else {
                     return Err(Trap::Type);

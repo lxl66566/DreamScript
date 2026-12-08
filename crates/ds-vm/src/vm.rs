@@ -562,6 +562,13 @@ pub struct Vm {
     /// spent, which a caller charging several sites against one
     /// compile-wide pool keeps instead of debiting the full charge.
     last_fuel_left: u64,
+    /// Whether a budgeted drive stands: the dispatch's charge is a
+    /// compile-time gate, but a compiled page's back-edge stop door
+    /// charges its elided window from inside the page, at the observation
+    /// shim — the one runtime bit the page can read. Unarmed (`fuel`
+    /// stays 0), the observation skips the charge exactly like the
+    /// unbounded instantiation compiles it away.
+    fuel_armed: bool,
     /// The budgeted drive's object-heap word cap (`0` disarms it) and the
     /// materialized-word count its entry observed: the drive charges the
     /// payload words the store allocates past that baseline, so the cap
@@ -896,6 +903,7 @@ impl Vm {
             samples: BTreeMap::new(),
             fuel: 0,
             last_fuel_left: 0,
+            fuel_armed: false,
             heap_cap: 0,
             heap_base: 0,
             fork_pool: false,

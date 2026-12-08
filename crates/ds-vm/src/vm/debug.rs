@@ -414,20 +414,22 @@ impl Vm {
             version,
             func: func_id,
         };
-        let answer = match fuel {
-            Some(fuel) => {
-                self.fuel = fuel;
-                self.heap_cap = heap_words;
-                self.heap_base = self.objects.materialized_words();
-                let answer = self.root_drive::<true>(active);
-                // the leftover before the reset: the steps the drive was
-                // charged and never spent, which the calling pool keeps
-                self.last_fuel_left = self.fuel;
-                answer
-            },
-            None => self.root_drive::<false>(active),
+        let answer = if let Some(fuel) = fuel {
+            self.fuel = fuel;
+            self.fuel_armed = true;
+            self.heap_cap = heap_words;
+            self.heap_base = self.objects.materialized_words();
+            let answer = self.root_drive::<true>(active);
+            // the leftover before the reset: the steps the drive was
+            // charged and never spent, which the calling pool keeps
+            self.last_fuel_left = self.fuel;
+            answer
+        } else {
+            self.fuel_armed = false;
+            self.root_drive::<false>(active)
         };
         self.fuel = 0;
+        self.fuel_armed = false;
         self.heap_cap = 0;
         // the blocking twin's stop flag answers the same shutdown trap
         // the reactor path's wake does: record the observation so the

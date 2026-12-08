@@ -181,7 +181,7 @@ fn check_args(func: &SsaFunction, args: &[Vreg]) {
 fn check_term(func: &SsaFunction, term: &Term) {
     let blocks = u32::try_from(func.blocks.len()).expect("the block table fits u32");
     match term {
-        Term::Jmp { target, args } => {
+        Term::Jmp { target, args, .. } => {
             assert!(target.0 < blocks, "a jump target is a block of the table");
             check_args(func, args);
         },
@@ -191,6 +191,7 @@ fn check_term(func: &SsaFunction, term: &Term) {
             targs,
             otherwise,
             oargs,
+            ..
         } => {
             assert!(target.0 < blocks, "a branch target is a block of the table");
             assert!(

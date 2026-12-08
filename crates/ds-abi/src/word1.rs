@@ -35,32 +35,53 @@ pub mod ctx {
     /// operands' joined bytes and spends the produced row's claim through
     /// the claims face, so the answer's count is the producer's own.
     pub const STR_CAT: usize = 5;
+    /// The stop-door observation shim: the back-edge door's one call. It
+    /// runs the interpreter's own quanta door family over the driving VM
+    /// (the `VM` face) and answers a stop record kind code, zero meaning
+    /// the run continues.
+    pub const STOP_DOOR: usize = 6;
     /// The entered function's constant pool base: the `Const` slice the
     /// string loads index, carried here because the lowering's module
     /// carries no pool and the writer stays pool-agnostic.
-    pub const POOL: usize = 6;
+    pub const POOL: usize = 7;
     /// The entered function's constant pool length.
-    pub const POOL_LEN: usize = 7;
+    pub const POOL_LEN: usize = 8;
     /// The fiber pool base, the cross-heap routing table a word's owner
     /// half indexes.
-    pub const FIBERS: usize = 8;
+    pub const FIBERS: usize = 9;
     /// The fiber pool length; the claim ledgers run parallel to it, so it
     /// sizes the claim slice too.
-    pub const FIBERS_LEN: usize = 9;
+    pub const FIBERS_LEN: usize = 10;
     /// The running fiber's object store, the intern face's receiver.
-    pub const OBJECTS: usize = 10;
+    pub const OBJECTS: usize = 11;
     /// The running fiber's id.
-    pub const CURRENT: usize = 11;
+    pub const CURRENT: usize = 12;
     /// Whether the store face is live (the seam runs only while it is).
-    pub const CTX_LIVE: usize = 12;
+    pub const CTX_LIVE: usize = 13;
     /// The claim ledgers' base, parallel to the fiber pool: the count
     /// moves' bookkeeping — the row an inc enters, the row a dec leaves,
     /// the gated foreign-dec check's reading, and the concatenation's
     /// spent claim.
-    pub const CLAIMS: usize = 13;
+    pub const CLAIMS: usize = 14;
+    /// The driving VM, the observation shim's receiver: the stop door is
+    /// the interpreter's own door family run whole, so the shim holds the
+    /// same `&mut` the dispatch loop holds. Opaque here; the VM spells
+    /// the reconstruction.
+    pub const VM: usize = 15;
     /// The context's word count.
-    pub const WORDS: usize = 14;
+    pub const WORDS: usize = 16;
 }
+
+/// The back-edge stop door's threshold, in taken back edges per
+/// observation. The door's per-edge cost is one increment and one
+/// predicted-not-taken compare against the compiled edge's own body; the
+/// observation's full door family (the deadline poll's walk, the shutdown
+/// reads, the interrupt and cargo loads, the fuel and heap charge) rides
+/// once per this many edges, so its whole cost divides by 4096 — noise
+/// at any loop body, and the stop disciplines' cut latency inside a
+/// page-resident loop stays a few thousand compiled edges, tighter than
+/// the interpreted cadence's own quanta window.
+pub const STOP_DOOR_QUANTA: u64 = 4_096;
 
 /// One heap shim: the context pointer, the answer word's address, two
 /// operand words, and the returned kind code. Zero answers a clean op with
@@ -146,10 +167,10 @@ mod tests {
         assert_eq!(ctx::RC_DEC, 4, "the decrement shim rides index 4");
         assert_eq!(
             ctx::POOL,
-            ctx::STR_CAT + 1,
+            ctx::STOP_DOOR + 1,
             "the faces follow the table's tail"
         );
-        assert_eq!(ctx::CLAIMS, ctx::WORDS - 1);
+        assert_eq!(ctx::CLAIMS, ctx::VM - 1);
     }
 
     /// The concatenation shim appends past the RC pair: indices 0-4 are
@@ -164,7 +185,9 @@ mod tests {
         assert_eq!(ctx::RC_INC, 3);
         assert_eq!(ctx::RC_DEC, 4, "the five spellings the pages baked stay");
         assert_eq!(ctx::STR_CAT, 5, "the concat shim rides index 5");
-        assert_eq!(ctx::POOL, ctx::STR_CAT + 1, "the faces follow the table");
-        assert_eq!(ctx::CLAIMS, ctx::WORDS - 1);
+        assert_eq!(ctx::STOP_DOOR, 6, "the observation shim rides index 6");
+        assert_eq!(ctx::POOL, ctx::STOP_DOOR + 1, "the faces follow the table");
+        assert_eq!(ctx::VM, ctx::WORDS - 1, "the driving VM is the last face");
+        assert_eq!(ctx::CLAIMS, ctx::WORDS - 2);
     }
 }

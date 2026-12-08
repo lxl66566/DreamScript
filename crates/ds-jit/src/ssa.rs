@@ -331,16 +331,25 @@ pub enum Ins {
 /// slot-to-register map.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Term {
-    /// Transfer to `target`, carrying `args`.
-    Jmp { target: BlockId, args: Vec<Vreg> },
+    /// Transfer to `target`, carrying `args`. `pc` is the transfer's own
+    /// stream word — a fallthrough edge has none, so it names the
+    /// landing — and the writer's back-edge door reports it as the
+    /// position a stop taken at the edge answers at.
+    Jmp {
+        target: BlockId,
+        args: Vec<Vreg>,
+        pc: u32,
+    },
     /// Test `cond` and transfer to `target` carrying `targs`, or to
-    /// `otherwise` carrying `oargs`.
+    /// `otherwise` carrying `oargs`. `pc` is the branch's own stream
+    /// word, the same report position.
     Jmpif {
         cond: Vreg,
         target: BlockId,
         targs: Vec<Vreg>,
         otherwise: BlockId,
         oargs: Vec<Vreg>,
+        pc: u32,
     },
     /// Return one word.
     Ret { word: Vreg },

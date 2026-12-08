@@ -198,6 +198,7 @@ mod stencil {
 /// calling page's function index and call-site pc, the offset of the
 /// callee base a trapped take propagated from, and the per-entry heap
 /// context the seam stamps and the calls forward.
+#[allow(dead_code)] // the C stencils read some record words the Rust side never names
 mod trap {
     include!(concat!(env!("OUT_DIR"), "/word1_trap.rs"));
 }
@@ -237,8 +238,8 @@ use page::Page;
 #[cfg(ds_jit_stencil_target)]
 use stencil::{HoleKind, Role};
 pub use trap::{
-    TRAP_CALLER_FN_SLOT, TRAP_CALLER_PC_SLOT, TRAP_CTX_SLOT, TRAP_FN_SLOT, TRAP_KIND_SLOT,
-    TRAP_LINK_SLOT, TRAP_PC_SLOT, TRAP_WORDS, TrapKind,
+    TRAP_CALLER_FN_SLOT, TRAP_CALLER_PC_SLOT, TRAP_CTX_SLOT, TRAP_EDGES_SLOT, TRAP_FN_SLOT,
+    TRAP_KIND_SLOT, TRAP_LINK_SLOT, TRAP_PC_SLOT, TRAP_WORDS, TrapKind,
 };
 
 /// Why a function refuses compilation. A refusal stores nothing and flips
@@ -569,6 +570,25 @@ fn call_sites(f: &SsaFunction, links: &[Option<Link>], func: u32) -> Result<Call
 }
 
 #[cfg(ds_jit_stencil_target)]
+/// The stop door's edge rule: the door rides a real back edge only — a
+/// taken transfer whose target word sits at or before the branch, which
+/// for the laid-out stream is exactly a target block at or before this
+/// one. Either arm's backward edge gates the conditional, the tick
+/// counting the branch's own executions whether the taken arm went back
+/// or exited forward. A straight-line page answers `None` everywhere.
+fn stop_door_pc(term: &Term, block_id: u32) -> Option<u32> {
+    match term {
+        Term::Jmp { target, pc, .. } if target.0 <= block_id => Some(*pc),
+        Term::Jmpif {
+            target,
+            otherwise,
+            pc,
+            ..
+        } if target.0 <= block_id || otherwise.0 <= block_id => Some(*pc),
+        _ => None,
+    }
+}
+
 fn compile_x64(
     f: &SsaFunction,
     links: &[Option<Link>],
@@ -787,6 +807,9 @@ fn compile_x64(
         }
         match &block.term {
             Term::Jmp { target, .. } => {
+                if let Some(pc) = stop_door_pc(&block.term, block_id) {
+                    e.paste_stop_door(pc);
+                }
                 let at = e.paste_simple(stencil::JMP);
                 for hole in stencil::TABLE[stencil::JMP].holes {
                     match hole.kind {
@@ -803,6 +826,9 @@ fn compile_x64(
                 otherwise,
                 ..
             } => {
+                if let Some(pc) = stop_door_pc(&block.term, block_id) {
+                    e.paste_stop_door(pc);
+                }
                 let cond = scratch_of[cond.0 as usize];
                 let at = e.paste_simple(stencil::JMPIF);
                 for hole in stencil::TABLE[stencil::JMPIF].holes {
@@ -834,56 +860,9 @@ fn compile_x64(
     // the page's own trap exit: one bare return every gate and take names
     e.trap_exit_at = e.out.len();
     e.paste_simple(stencil::TRAP_EXIT);
-    // lay the page, then resolve: slot and immediate holes from the
-    // recorded values, jump holes from the landings' absolute addresses
     let page = Page::alloc(e.out.len()).map_err(|()| Refused::NoPage)?;
-    let base = page.as_usize() as u64;
-    let mut out = e.out;
-    for (at, value) in &e.values {
-        out[*at..*at + 8].copy_from_slice(&value.to_le_bytes());
-    }
-    for (at, (from, to, taken)) in &e.targets {
-        let landing = e
-            .landings
-            .iter()
-            .find(|((f, t, k), _)| (*f, *t, *k) == (*from, *to, *taken))
-            .expect("every jump names an emitted landing")
-            .1;
-        let value = base + landing as u64;
-        out[*at..*at + 8].copy_from_slice(&value.to_le_bytes());
-    }
-    for (at, block) in &e.stub_jumps {
-        let value = base + e.body_at[*block as usize] as u64;
-        out[*at..*at + 8].copy_from_slice(&value.to_le_bytes());
-    }
-    // the tail transfers: the body past the callee's entry stencil, whose
-    // contract is that the entry is the page's first pasted bytes. A self
-    // transfer names this page, the only callee whose page is still being
-    // laid out.
-    let entry_len = stencil::TABLE[stencil::ENTRY].len as u64;
-    for (at, callee) in &e.tail_jumps {
-        let page = if *callee == func {
-            base
-        } else {
-            u64::try_from(
-                e.links[*callee as usize]
-                    .expect("the resolution checked every tail callee")
-                    .code,
-            )
-            .expect("a page address fits u64")
-        };
-        out[*at..*at + 8].copy_from_slice(&(page + entry_len).to_le_bytes());
-    }
-    for at in &e.exits {
-        let value = base + e.trap_exit_at as u64;
-        out[*at..*at + 8].copy_from_slice(&value.to_le_bytes());
-    }
-    for (at, next) in &e.nexts {
-        let value = base + *next as u64;
-        out[*at..*at + 8].copy_from_slice(&value.to_le_bytes());
-    }
-    page.copy(&out).map_err(|()| Refused::NoPage)?;
-    Ok((CompiledBody { page }, Facts {
+    let body = e.resolve(page)?;
+    Ok((body, Facts {
         scratch: TRAP_WORDS + scratch,
         answer,
     }))
@@ -951,6 +930,78 @@ impl Emitter<'_> {
     fn paste_trap(&mut self, id: usize, slots: &[(Role, usize)], imms: &[(Role, u64)]) {
         let start = self.paste_simple(id);
         self.fill(id, start, slots, imms);
+    }
+
+    /// The back edge's stop door: ticks the frame's edge counter and, at
+    /// the threshold, calls the observation shim the context's table
+    /// names. A continue falls through into the pasted transfer that
+    /// follows (both the door's arms jump there); a stop code writes the
+    /// record with the edge's own stream pc and takes the page's trap
+    /// exit, the propagation a shim trap rides.
+    fn paste_stop_door(&mut self, pc: u32) {
+        self.paste_trap(stencil::STOP_DOOR, &[], &[
+            (Role::Imm, ds_abi::word1::STOP_DOOR_QUANTA),
+            (
+                Role::Shim,
+                u64::try_from(ds_abi::word1::ctx::STOP_DOOR * 8).expect("a byte offset fits u64"),
+            ),
+            (Role::Pc, u64::from(pc)),
+            (Role::Fn, u64::from(self.func)),
+        ]);
+    }
+
+    /// The laid page's hole resolution: the pasted bytes take their slot
+    /// and immediate values now, while every recorded jump, exit, and
+    /// next takes the landing or page address the layout names. Consumes
+    /// the emitter's records and writes the page in place.
+    fn resolve(self, page: Page) -> Result<CompiledBody, Refused> {
+        let base = page.as_usize() as u64;
+        let mut out = self.out;
+        for (at, value) in &self.values {
+            out[*at..*at + 8].copy_from_slice(&value.to_le_bytes());
+        }
+        for (at, (from, to, taken)) in &self.targets {
+            let landing = self
+                .landings
+                .iter()
+                .find(|((f, t, k), _)| (*f, *t, *k) == (*from, *to, *taken))
+                .expect("every jump names an emitted landing")
+                .1;
+            let value = base + landing as u64;
+            out[*at..*at + 8].copy_from_slice(&value.to_le_bytes());
+        }
+        for (at, block) in &self.stub_jumps {
+            let value = base + self.body_at[*block as usize] as u64;
+            out[*at..*at + 8].copy_from_slice(&value.to_le_bytes());
+        }
+        // the tail transfers: the body past the callee's entry stencil, whose
+        // contract is that the entry is the page's first pasted bytes. A self
+        // transfer names this page, the only callee whose page is still being
+        // laid out.
+        let entry_len = stencil::TABLE[stencil::ENTRY].len as u64;
+        for (at, callee) in &self.tail_jumps {
+            let page = if *callee == self.func {
+                base
+            } else {
+                u64::try_from(
+                    self.links[*callee as usize]
+                        .expect("the resolution checked every tail callee")
+                        .code,
+                )
+                .expect("a page address fits u64")
+            };
+            out[*at..*at + 8].copy_from_slice(&(page + entry_len).to_le_bytes());
+        }
+        for at in &self.exits {
+            let value = base + self.trap_exit_at as u64;
+            out[*at..*at + 8].copy_from_slice(&value.to_le_bytes());
+        }
+        for (at, next) in &self.nexts {
+            let value = base + *next as u64;
+            out[*at..*at + 8].copy_from_slice(&value.to_le_bytes());
+        }
+        page.copy(&out).map_err(|()| Refused::NoPage)?;
+        Ok(CompiledBody { page })
     }
 
     fn paste_simple(&mut self, id: usize) -> usize {
@@ -1092,9 +1143,18 @@ impl Emitter<'_> {
             Ins::Call {
                 callee: Callee::Uop(at),
                 ref args,
+                pc,
                 tail: true,
                 ..
             } => {
+                // a self transfer's hop is a taken edge of this frame: no
+                // entry runs to reset the counter or serve the cadence, so
+                // the door rides the hop, the same unconditional
+                // observation the interpreted tail transfer runs. A
+                // cross-page hop rides the callee's own entry and edges.
+                if at == self.func {
+                    self.paste_stop_door(pc);
+                }
                 // the hop counts into the frame it reuses
                 self.paste_simple(TAIL_COUNT);
                 // the callee reads its parameters at the array's lowest
@@ -1417,6 +1477,7 @@ mod pins {
             stencil::KSTR_BORROW,
             stencil::RC_INC,
             stencil::RC_DEC,
+            stencil::STOP_DOOR,
             stencil::TRAP_TAKE,
             stencil::TRAP_EXIT,
         ] {

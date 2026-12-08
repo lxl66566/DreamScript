@@ -726,6 +726,12 @@ fn a_self_tail_loop_answers_and_does_not_grow_the_host_stack() {
             let mut scratch = vec![0u64; facts.scratch];
             scratch[TRAP_WORDS] = hops;
             scratch[TRAP_WORDS + 1] = 0;
+            // the hop carries the stop door: its observation rides a
+            // context whose shim answers the clean continue, the same
+            // stamping the seam does
+            let ctx = ctx_probe::toy_ctx();
+            scratch[word1::TRAP_CTX_SLOT] = std::ptr::from_ref(&ctx) as u64;
+            let ticks = ctx_probe::door_ticks();
             let mut answer = 0u64;
             unsafe {
                 enter(
@@ -735,6 +741,10 @@ fn a_self_tail_loop_answers_and_does_not_grow_the_host_stack() {
                     std::ptr::from_mut(&mut answer),
                 );
             }
+            assert!(
+                ctx_probe::door_ticks() > ticks,
+                "the door served its window inside the loop"
+            );
             answer
         })
         .expect("the probe thread spawns")
@@ -914,6 +924,9 @@ fn trap_kind_codes_round_trip() {
 /// preserve the paste's persistent registers exactly like the seam's
 /// wrappers do: a plain body would clobber them past the call.
 #[cfg(target_arch = "x86_64")]
+// the C-ABI toy shims state no safety contract beyond the fixture each
+// test drives through them
+#[allow(clippy::missing_safety_doc)]
 mod ctx_probe {
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
@@ -938,6 +951,7 @@ mod ctx_probe {
     static CAT_A: AtomicU64 = AtomicU64::new(0);
     static CAT_B: AtomicU64 = AtomicU64::new(0);
     static CAT_FAIL: AtomicBool = AtomicBool::new(false);
+    static DOOR_TICKS: AtomicU64 = AtomicU64::new(0);
 
     /// The toy intern: one id per distinct content, owner-stamped. A set
     /// `FAIL_NOW` answers `UnknownObject` with a fixed payload, driving
@@ -945,9 +959,9 @@ mod ctx_probe {
     unsafe extern "C" fn toy_intern_body(ctx: *const Ctx, out: *mut u64, a: u64, _b: u64) -> u64 {
         SEEN_CTX.store(ctx as usize, Ordering::SeqCst);
         INTERN_CALLS.fetch_add(1, Ordering::SeqCst);
-        let kidx = a as usize;
+        let kidx = usize::try_from(a).expect("a pool index fits the pointer width");
         let Some(text) = POOL.get(kidx) else {
-            unsafe { *out = u64::from(kidx as u16) };
+            unsafe { *out = u64::from(u16::try_from(kidx).expect("the pool index fits u16")) };
             return TrapKind::PoolKind as u64;
         };
         if FAIL_NOW.load(Ordering::SeqCst) {
@@ -1174,8 +1188,42 @@ mod ctx_probe {
         code
     }
 
+    /// The observation shim: tallies one entry and answers the clean
+    /// observation, the page continuing with its counter reset.
+    unsafe extern "C" fn toy_stop_body(_ctx: *const Ctx, _out: *mut u64, _a: u64, _b: u64) -> u64 {
+        DOOR_TICKS.fetch_add(1, Ordering::SeqCst);
+        0
+    }
+
+    unsafe extern "C" fn toy_stop_door(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+        let code;
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym toy_stop_body,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                out("rax") code,
+            );
+        }
+        code
+    }
+
+    /// The tally the observation shim keeps, read by the tail loop's probe.
+    pub(super) fn door_ticks() -> u64 {
+        DOOR_TICKS.load(Ordering::SeqCst)
+    }
+
     /// The toy context, the same word spellings the seam stamps.
-    fn toy_ctx() -> Ctx {
+    pub(super) fn toy_ctx() -> Ctx {
         Ctx::zeroed()
             .with_shim(ds_abi::word1::ctx::INTERN_BORROW, toy_intern)
             .with_shim(ds_abi::word1::ctx::EQ_STR, toy_str_eq)
@@ -1183,6 +1231,7 @@ mod ctx_probe {
             .with_shim(ds_abi::word1::ctx::RC_INC, toy_rc_inc)
             .with_shim(ds_abi::word1::ctx::RC_DEC, toy_rc_dec)
             .with_shim(ds_abi::word1::ctx::STR_CAT, toy_str_cat)
+            .with_shim(ds_abi::word1::ctx::STOP_DOOR, toy_stop_door)
     }
 
     fn reset_probe() {
@@ -1197,6 +1246,7 @@ mod ctx_probe {
         CAT_A.store(0, Ordering::SeqCst);
         CAT_B.store(0, Ordering::SeqCst);
         CAT_FAIL.store(false, Ordering::SeqCst);
+        DOOR_TICKS.store(0, Ordering::SeqCst);
     }
 
     /// A frame: one borrowed load answered raw, the intern map's pinned
@@ -1307,24 +1357,28 @@ mod ctx_probe {
     }
 
     /// The record-growth leg: the manifest check, the writer, and the
-    /// seam agree on seven words, the seventh the context the entry
-    /// leaves standing — a marker stamped before the call survives the
-    /// page, while the stale trap words a previous use could leave do
-    /// not.
+    /// seam agree on eight words, the seventh the context the entry
+    /// leaves standing and the eighth the edge counter the entry clears —
+    /// a marker stamped before the call survives the page, the stale trap
+    /// words a previous use could leave do not, and the frame's own back
+    /// edges tick the cleared counter (this loop takes six: the body runs
+    /// once per i in 0..=5).
     #[test]
     fn the_record_grows_the_context_word_and_the_entry_leaves_it_standing() {
         if !stencils() {
             return;
         }
         assert_eq!(word1::TRAP_CTX_SLOT, 6, "the context word is the seventh");
-        assert_eq!(TRAP_WORDS, 7, "the record grew to seven words");
+        assert_eq!(word1::TRAP_EDGES_SLOT, 7, "the edge counter is the eighth");
+        assert_eq!(TRAP_WORDS, 8, "the record grew to eight words");
         let lowered = lower(&leaf_record()).expect("the fixture lowers");
         let (body, facts) = word1::compile(&lowered.functions[0], 0).expect("the leaf compiles");
         let mut scratch = vec![0u64; facts.scratch];
         scratch[TRAP_WORDS] = 5;
-        scratch[word1::TRAP_CTX_SLOT] = 0x7f_eeedd_1234;
+        scratch[word1::TRAP_CTX_SLOT] = 0x7fee_eedd_1234;
         scratch[TRAP_KIND_SLOT] = 9;
         scratch[TRAP_LINK_SLOT] = 9;
+        scratch[word1::TRAP_EDGES_SLOT] = 9;
         let mut answer = 0u64;
         unsafe {
             enter(
@@ -1337,8 +1391,14 @@ mod ctx_probe {
         assert_eq!(answer.cast_signed(), 15, "the leaf answers");
         assert_eq!(
             scratch[word1::TRAP_CTX_SLOT],
-            0x7f_ee_edd_1234,
+            0x7fee_eedd_1234,
             "the entry leaves the context word standing, like the caller record"
+        );
+        assert_eq!(
+            scratch[word1::TRAP_EDGES_SLOT],
+            6,
+            "the entry cleared the stale marker and the loop's six taken back edges ticked the \
+             frame's own counter"
         );
     }
 
@@ -1425,7 +1485,7 @@ mod ctx_probe {
         reset_probe();
         let lowered = lower(&caller_over(borrow_leaf())).expect("the fixture lowers");
         let bodies = word1::compile_module(&lowered);
-        let flipped: Vec<_> = bodies.iter().map(|b| b.is_some()).collect();
+        let flipped: Vec<_> = bodies.iter().map(Option::is_some).collect();
         assert_eq!(flipped, vec![true, true], "both pages compile");
         let (caller_body, caller_facts) = bodies[1].as_ref().expect("the caller compiles");
         let ctx = toy_ctx();

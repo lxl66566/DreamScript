@@ -1042,6 +1042,7 @@ impl Lowerer<'_> {
             Uop::Jmp { target } => Ok(Some(Term::Jmp {
                 target: Self::block_of_pc(block_at, target)?,
                 args: self.exit_env(pc, env, is_entry)?,
+                pc,
             })),
             // JMPIF jumps on true; JMPIF_NOT on false — the same predicate,
             // its arms swapped
@@ -1057,6 +1058,7 @@ impl Lowerer<'_> {
                     targs,
                     otherwise,
                     oargs,
+                    pc,
                 }))
             },
             Uop::JmpifNot { cond, target } => {
@@ -1071,6 +1073,7 @@ impl Lowerer<'_> {
                     targs,
                     otherwise,
                     oargs,
+                    pc,
                 }))
             },
             Uop::Ret { src } => {
@@ -1444,6 +1447,9 @@ fn lower_function(
                     args: lowerer
                         .exit_env(fallthrough_pc, &env, index == 0)
                         .expect("a fallthrough transfers the walk's own environment"),
+                    // the fallthrough carries no stream word of its own:
+                    // its pc names the landing, and no door ever rides it
+                    pc: fallthrough_pc,
                 });
                 break;
             }

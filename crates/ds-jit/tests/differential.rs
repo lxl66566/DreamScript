@@ -2464,7 +2464,7 @@ fn implicit_fallthrough_lowers_as_an_edge() {
     assert_eq!(func.blocks.len(), 3, "entry, taken arm, join");
     let term = &func.blocks[1].term;
     match term {
-        ds_jit::Term::Jmp { target, args } => {
+        ds_jit::Term::Jmp { target, args, .. } => {
             assert_eq!(*target, ds_jit::BlockId(2));
             assert_eq!(args.len(), func.body_len, "the edge carries the whole env");
         },

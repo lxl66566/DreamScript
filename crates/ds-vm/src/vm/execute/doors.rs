@@ -3,9 +3,78 @@
 //! cancel adjudication the taken back edge and the tail transfer serve at
 //! the shared countdown.
 
+use ds_jit::word1::TrapKind;
+
 use super::*;
 
 impl Vm {
+    /// The compiled page's observation: the stop door a back edge serves
+    /// at its threshold calls this through the context's shim table, and
+    /// the full interpreted cadence answers here — the fuel and heap
+    /// charge for the window the page elided, the deadline poll, the
+    /// shutdown door, the interrupt door, the batch pump's stop door,
+    /// and the cancel check — so every stop discipline a page-resident
+    /// loop must answer lives in the code the interpreted edge already
+    /// runs, never re-implemented page-side. The answer is the stop
+    /// record kind code the calling stencil writes, `None` meaning the
+    /// run continues; the page resets its own counter before the call.
+    ///
+    /// The charge mirrors the dispatch's per-instruction one, windowed:
+    /// the door fires once per [`ds_abi::word1::STOP_DOOR_QUANTA`] taken
+    /// back edges, so the window pays for the edges it elided — a page
+    /// loop burns its budget and meets the heap cap at the same rate an
+    /// interpreted loop would, its answer arriving within one window past
+    /// the boundary the interpreted charge would have stopped at.
+    ///
+    /// # Why the answer is a code and not a drive outcome
+    ///
+    /// The cancel cut and the batch park switch frames and end rides at
+    /// the dispatch loop's arms, which this call is not inside: the page
+    /// unwinds itself through its trap exit, the seam reads the record's
+    /// kind, and the calling arm performs the switch — the adjudication
+    /// sees the value-stack picture the interpreted edge would have, the
+    /// page chain having pushed nothing.
+    pub(in crate::vm) fn word1_stop_door(&mut self) -> Option<u64> {
+        if self.fuel_armed {
+            // the window's charge: the elided edges were one decoded
+            // instruction each in the interpreted instantiation, and the
+            // cap check rides the same charge point there
+            if self.fuel < ds_abi::word1::STOP_DOOR_QUANTA {
+                return Some(TrapKind::StopOutOfFuel as u64);
+            }
+            self.fuel -= ds_abi::word1::STOP_DOOR_QUANTA;
+            if self.heap_cap != 0 {
+                let words = self
+                    .objects
+                    .materialized_words()
+                    .saturating_sub(self.heap_base);
+                if words > self.heap_cap {
+                    return Some(TrapKind::StopOutOfHeap as u64);
+                }
+            }
+        }
+        // the tick family, run whole: the page's threshold replaces the
+        // dispatch's own quanta countdown, which resumes where it paused
+        // when the drive returns to interpreted code
+        self.poll_race_deadline();
+        self.observe_shutdown_door();
+        if self.interrupt_door_fired() {
+            return Some(TrapKind::StopInterrupt as u64);
+        }
+        if self.cargo_door_fired() {
+            return Some(TrapKind::StopCargoPark as u64);
+        }
+        if self.cancel_requested() {
+            // the teardown drive's observation refuses, never cuts: the
+            // same edge the interpreted back edge refuses at
+            if self.teardown_drive {
+                return Some(TrapKind::StopTeardownRefused as u64);
+            }
+            return Some(TrapKind::StopCancelCut as u64);
+        }
+        None
+    }
+
     /// Whether the running fiber observes a cancel discipline:
     /// its own nursery's raised flag at a taken backward branch, or the
     /// host's shutdown standing — the

@@ -245,9 +245,12 @@ fn validate_trap_record() -> Result<(), String> {
 /// trap module the Rust one, so the three cannot drift. The record's first
 /// three words name the trapping position, the next two the calling page's
 /// call site (its row in a trap report), the sixth the callee base a
-/// trapped take propagated from (the chain's link), and the seventh the
+/// trapped take propagated from (the chain's link), the seventh the
 /// per-entry heap context the entering seam stamps, the entry leaves
-/// standing, and a page-to-page call forwards.
+/// standing, and a page-to-page call forwards, and the eighth the
+/// back-edge stop door's tick count: the entry clears it, every pasted
+/// back edge increments it, and the threshold hands the edge to the
+/// interpreter's own observation.
 const TRAP_SLOTS: &[(&str, u64)] = &[
     ("KIND_SLOT", 0),
     ("PC_SLOT", 1),
@@ -256,7 +259,8 @@ const TRAP_SLOTS: &[(&str, u64)] = &[
     ("CALLER_PC_SLOT", 4),
     ("LINK_SLOT", 5),
     ("CTX_SLOT", 6),
-    ("WORDS", 7),
+    ("EDGES_SLOT", 7),
+    ("WORDS", 8),
 ];
 
 /// The trap kind codes, one `TrapKind` variant per row: the generated enum
@@ -274,6 +278,12 @@ const TRAP_KINDS: &[(&str, u64)] = &[
     ("CvtOutOfRange", 4),
     ("PoolKind", 5),
     ("UnknownObject", 6),
+    ("StopInterrupt", 7),
+    ("StopOutOfFuel", 8),
+    ("StopOutOfHeap", 9),
+    ("StopCargoPark", 10),
+    ("StopCancelCut", 11),
+    ("StopTeardownRefused", 12),
 ];
 
 /// The hole immediate a magic occupies: distinct high bits per stencil so
@@ -698,6 +708,20 @@ const STENCILS: &[StencilSpec] = &[
         name: "str_cat",
         end: End::Goto,
         ops: &["DST", "LHS", "RHS", "SHIM", "PC", "FN", "EXIT", "ALT"],
+        checked: true,
+        calls: true,
+    },
+    // The back edge's stop door: ticks the record's edge counter and, at
+    // the threshold, calls the observation shim through the context's
+    // table. A zero answer means the run continues (the counter is
+    // already reset); a stop kind code writes the record — the door's own
+    // pc and fn name the position — and takes the page's trap exit, the
+    // same propagation a shim trap rides. The calling class: one
+    // indirect call, the persistent registers preserved by the wrapper.
+    StencilSpec {
+        name: "stop_door",
+        end: End::Goto,
+        ops: &["IMM", "SHIM", "PC", "FN", "EXIT", "ALT"],
         checked: true,
         calls: true,
     },
@@ -1182,7 +1206,12 @@ fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<Extracted
                                 want.is_some_and(|value| value.wrapping_mul(8) == imm)
                             })
                         })
-                        .ok_or_else(|| format!("an unknown hole immediate in {}", spec.name))?;
+                        .ok_or_else(|| {
+                            format!(
+                                "an unknown hole immediate {} (0x{:x}) in {}",
+                                imm, imm, spec.name
+                            )
+                        })?;
                     let scaled = expected[role].is_some_and(|value| value.wrapping_mul(8) == imm);
                     expected[role] = None;
                     let (_, kind) = operand_role(spec.ops[role]).expect("the manifest validated");

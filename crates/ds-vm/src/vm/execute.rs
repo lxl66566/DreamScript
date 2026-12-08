@@ -350,15 +350,40 @@ impl Vm {
                 // refusal reports.
                 macro_rules! word1_trap {
                     ($e:expr, $version:expr) => {
-                        match $e.page {
-                            None => ($e.trap, pc),
-                            Some(page) => {
-                                let frames = word1::report_frames(&page, pc.0 + 1);
-                                let mut st = stack_state!();
-                                match st.push_report_chain($version, &frames, fp, body_len) {
-                                    Ok(()) => ($e.trap, CodePc(page.at)),
-                                    Err(_) => ($e.trap, pc),
-                                }
+                        // the page's back-edge stop door observed a
+                        // ride-end discipline: the cargo park and the
+                        // cancel cut are the calling arm's own shapes —
+                        // the interpreted cadence ends its ride at the
+                        // same arms — and the value stack here is what
+                        // the interpreted edge would have found (the
+                        // page chain pushed nothing and unwound through
+                        // bare returns)
+                        match $e {
+                            word1::SeamRefusal::Cargo => {
+                                return Ok(self.park_preempted(&active, pc))
+                            },
+                            word1::SeamRefusal::Cancel => match self.cancel_current() {
+                                Some((a, at)) => {
+                                    active = a;
+                                    pc = at;
+                                    continue 'transfer;
+                                },
+                                None => {
+                                    return Ok(DriveOutcome::Died(FrameAnswer::one(Value::Tag(
+                                        PLATFORM_CANCELLED,
+                                    ))))
+                                },
+                            },
+                            word1::SeamRefusal::Trap { trap: e_trap, page } => match page {
+                                None => (e_trap, pc),
+                                Some(page) => {
+                                    let frames = word1::report_frames(&page, pc.0 + 1);
+                                    let mut st = stack_state!();
+                                    match st.push_report_chain($version, &frames, fp, body_len) {
+                                        Ok(()) => (e_trap, CodePc(page.at)),
+                                        Err(_) => (e_trap, pc),
+                                    }
+                                },
                             },
                         }
                     };
@@ -371,15 +396,43 @@ impl Vm {
                 // between that page and the trapping one
                 macro_rules! word1_tail_trap {
                     ($e:expr, $version:expr) => {
-                        match $e.page {
-                            None => return Err(($e.trap, pc)),
-                            Some(page) => {
-                                let frames = word1::report_frames(&page, pc.0 + 1);
-                                let mut st = stack_state!();
-                                match st.enter_report_tail($version, frames[0], &frames[1..], fp) {
-                                    Ok(()) => return Err(($e.trap, CodePc(page.at))),
-                                    Err(_) => return Err(($e.trap, pc)),
-                                }
+                        // the stop door's ride-end disciplines at a tail
+                        // site: the interpreted observation runs before
+                        // the transfer closes the caller's frame, so the
+                        // park and the cut name that frame's position —
+                        // this seam's own, the same pc the interpreted
+                        // CALLT's doors would park or cut at
+                        match $e {
+                            word1::SeamRefusal::Cargo => {
+                                return Ok(self.park_preempted(&active, pc))
+                            },
+                            word1::SeamRefusal::Cancel => match self.cancel_current() {
+                                Some((a, at)) => {
+                                    active = a;
+                                    pc = at;
+                                    continue 'transfer;
+                                },
+                                None => {
+                                    return Ok(DriveOutcome::Died(FrameAnswer::one(Value::Tag(
+                                        PLATFORM_CANCELLED,
+                                    ))))
+                                },
+                            },
+                            word1::SeamRefusal::Trap { trap: e_trap, page } => match page {
+                                None => return Err((e_trap, pc)),
+                                Some(page) => {
+                                    let frames = word1::report_frames(&page, pc.0 + 1);
+                                    let mut st = stack_state!();
+                                    match st.enter_report_tail(
+                                        $version,
+                                        frames[0],
+                                        &frames[1..],
+                                        fp,
+                                    ) {
+                                        Ok(()) => return Err((e_trap, CodePc(page.at))),
+                                        Err(_) => return Err((e_trap, pc)),
+                                    }
+                                },
                             },
                         }
                     };
@@ -1677,6 +1730,10 @@ impl Vm {
                             // answer overlays the caller's argument slot 0
                             // exactly where a pushed frame's return would
                             if self.tier2 {
+                                // the VM face: the door family's receiver, stamped beside the
+                                // seam's own field reads like every face the
+                                // context carries
+                                let vm = std::ptr::from_ref(self);
                                 let ctx = word1::word1_ctx(
                                     &self.registry,
                                     &self.objects,
@@ -1686,6 +1743,7 @@ impl Vm {
                                     self.ctx_live,
                                     *version,
                                     *func,
+                                    vm,
                                 );
                                 match word1::call(
                                     &self.registry,
@@ -1751,6 +1809,10 @@ impl Vm {
                                 facts,
                             } => {
                                 if self.tier2 {
+                                    // the VM face: the door family's receiver, stamped beside the
+                                    // seam's own field reads like every face the
+                                    // context carries
+                                    let vm = std::ptr::from_ref(self);
                                     let ctx = word1::word1_ctx(
                                         &self.registry,
                                         &self.objects,
@@ -1760,6 +1822,7 @@ impl Vm {
                                         self.ctx_live,
                                         version,
                                         func,
+                                        vm,
                                     );
                                     match word1::call(
                                         &self.registry,
@@ -1985,6 +2048,10 @@ impl Vm {
                             // without reusing it: the tail contract's
                             // caller-side effect is the return path alone
                             if self.tier2 {
+                                // the VM face: the door family's receiver, stamped beside the
+                                // seam's own field reads like every face the
+                                // context carries
+                                let vm = std::ptr::from_ref(self);
                                 let ctx = word1::word1_ctx(
                                     &self.registry,
                                     &self.objects,
@@ -1994,6 +2061,7 @@ impl Vm {
                                     self.ctx_live,
                                     version,
                                     func,
+                                    vm,
                                 );
                                 match word1::call(
                                     &self.registry,
@@ -2057,6 +2125,10 @@ impl Vm {
                                 tail_transfer_observation!();
                                 self.arena_frame_close(fp);
                                 if self.tier2 {
+                                    // the VM face: the door family's receiver, stamped beside the
+                                    // seam's own field reads like every face the
+                                    // context carries
+                                    let vm = std::ptr::from_ref(self);
                                     let ctx = word1::word1_ctx(
                                         &self.registry,
                                         &self.objects,
@@ -2066,6 +2138,7 @@ impl Vm {
                                         self.ctx_live,
                                         version,
                                         func,
+                                        vm,
                                     );
                                     match word1::call(
                                         &self.registry,
@@ -2425,6 +2498,10 @@ impl Vm {
                                 pc,
                             ));
                         }
+                        // the VM face forms before the staging match: the
+                        // closure block the fallback path carries holds its
+                        // borrow past the tier2 branch
+                        let vm = std::ptr::from_ref(self);
                         let (funcref, captures, closure_id) = match word {
                             Value::Fn(funcref) => (funcref, None, None),
                             Value::Ref(obj) => {
@@ -2471,6 +2548,7 @@ impl Vm {
                                 self.ctx_live,
                                 version,
                                 func_id,
+                                vm,
                             );
                             match word1::call(
                                 &self.registry,

@@ -75,6 +75,7 @@ void s_entry(uint64_t *s, uint64_t *a) {
     *elisions = 0;
     slots[TRAP_KIND_SLOT] = 0;
     slots[TRAP_LINK_SLOT] = 0;
+    slots[TRAP_EDGES_SLOT] = 0;
 }
 
 // One tail transfer's elision: the callee takes this frame's place, so the
@@ -630,6 +631,48 @@ void s_str_cat(void) {
     }
     slots[M(str_cat, DST)] = *ans;
     goto *(void *)M(str_cat, ALT);
+}
+
+// The back edge's stop door: a page's internal back edges run none of
+// the interpreter's cadence, so every taken one ticks the frame's edge
+// counter (the record's eighth word, cleared by the entry) and, at the
+// threshold, hands the edge to the interpreter's own observation — one
+// shim call through the context's table, the answer a stop kind code or
+// zero. Zero means the door family ran and nothing stands: the counter
+// is already reset and the back edge is taken as ever. A stop code
+// writes the record (the door's pc and fn name the position, exactly the
+// report words a shim trap carries) and takes the page's trap exit, so
+// the stop propagates out of a page-to-page chain through the takes
+// verbatim and the seam surfaces it where the interpreted cadence would.
+// The threshold rides the IMM hole: a few thousand edges per observation,
+// so the door's per-edge cost — one increment, one predicted-not-taken
+// compare — stays noise against the dispatch it guards, and the
+// observation's whole door family divides by the same count. The
+// calling class: one indirect call, the persistent registers preserved
+// by the wrapper the other shims share.
+//
+// The counter's own accesses are volatile: the compiler canonicalizes
+// `x += 1; x == C` into a compare against `C - 1`, an immediate no hole
+// names — and the volatile reload pins the compare to the stored value,
+// the threshold verbatim. The extra store and reload ride an edge that
+// already stored the tick (the array's other words change under the
+// compiler, so it could not keep the count in a register anyway).
+void s_stop_door(void) {
+    *(volatile uint64_t *)&slots[TRAP_EDGES_SLOT] += 1;
+    if (*(volatile uint64_t *)&slots[TRAP_EDGES_SLOT] == M(stop_door, IMM)) {
+        *(volatile uint64_t *)&slots[TRAP_EDGES_SLOT] = 0;
+        const void *ctx = (const void *)slots[TRAP_CTX_SLOT];
+        shim_t shim = SHIM_OF(ctx, stop_door);
+        uint64_t code;
+        SHIM_CALL(code, shim, ctx, ans, 0, 0);
+        if (code != 0) {
+            slots[TRAP_KIND_SLOT] = code;
+            slots[TRAP_PC_SLOT] = M(stop_door, PC);
+            slots[TRAP_FN_SLOT] = M(stop_door, FN);
+            goto *(void *)M(stop_door, EXIT);
+        }
+    }
+    goto *(void *)M(stop_door, ALT);
 }
 
 // The post-call trap take: reads the callee's record where its scratch

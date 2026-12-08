@@ -79,15 +79,32 @@ pub(super) struct PageTrap {
 }
 
 /// Why a compiled call refused at the seam: the trap plus where the
-/// report belongs. The page's own record names the trapping position and
-/// the chain that led there; a staging refusal names no position, so the
+/// report belongs, or the stop discipline the page's back-edge stop door
+/// observed. The page's own record names the trapping position and the
+/// chain that led there; a staging refusal names no position, so the
 /// caller's own call-site pc answers — the same position the interpreted
-/// push's refusal would report.
-pub(super) struct SeamRefusal {
-    /// The refusal itself.
-    pub trap: Trap,
-    /// The page's trap report, present exactly when the page trapped.
-    pub page: Option<PageTrap>,
+/// push's refusal would report. The stop disciplines cannot end here —
+/// the cargo park and the cancel cut end rides and switch frames at the
+/// dispatch's arms, which this seam is not inside — so they surface as
+/// the arm's own door shape, the value stack exactly as the interpreted
+/// edge would have found it (the page chain pushed nothing and unwound
+/// through bare returns).
+pub(super) enum SeamRefusal {
+    /// A trap, or the staging refusal: the trap path, the page report
+    /// riding it when the page named one.
+    Trap {
+        /// The refusal itself.
+        trap: Trap,
+        /// The page's trap report, present exactly when the page trapped.
+        page: Option<PageTrap>,
+    },
+    /// The batch pump's stop door: the ride ends Preempted at the call
+    /// site, the host re-executing the call against its own state — the
+    /// shadow bounce's park shape.
+    Cargo,
+    /// The cancel cut: the adjudication the interpreted back edge runs,
+    /// answered by the calling arm.
+    Cancel,
 }
 
 /// The report frames a page trap renders, outermost first: one frame per
@@ -175,7 +192,10 @@ pub(super) fn call(
         // exhaustive over the generated kinds: a manifest row added without
         // its trap here fails this seam's build. A shim kind's payload
         // rides the answer word the trap arm forwarded; the narrowing is
-        // the payload's own spelling.
+        // the payload's own spelling. The stop codes the back-edge door
+        // answers surface through the same record: the trap class rides
+        // the ordinary trap path, the ride-end class returns the arm's
+        // own door shape.
         #[allow(clippy::cast_possible_truncation)]
         let trap = match kind {
             TrapKind::IntegerOverflow => Trap::IntegerOverflow,
@@ -189,6 +209,33 @@ pub(super) fn call(
                     .expect("the shim's payload spells a pool kind"),
             },
             TrapKind::UnknownObject => Trap::UnknownObject { obj: answer as u32 },
+            // the stop door's trap class rides the ordinary trap path, the
+            // report naming the door's own position
+            TrapKind::StopInterrupt => Trap::Interrupt,
+            TrapKind::StopOutOfFuel => Trap::OutOfFuel,
+            TrapKind::StopOutOfHeap => {
+                // the observation charged the window past the cap: the
+                // same fact the dispatch's charge reports, re-read whole —
+                // nothing ran between the shim's answer and this seam but
+                // the record write and the chain of bare returns
+                //
+                // # Safety
+                //
+                // the context is the stamping this call built; the VM
+                // pointer is its last face
+                let vm = unsafe { &mut *(ctx.word(word1::ctx::VM) as *mut Vm) };
+                let words = vm.objects.materialized_words().saturating_sub(vm.heap_base);
+                Trap::OutOfHeap {
+                    words,
+                    cap: vm.heap_cap,
+                }
+            },
+            TrapKind::StopTeardownRefused => Trap::ReentrancyRefused {
+                door: ReentrancyDoor::TeardownCancel,
+            },
+            // the ride-end class returns the arm's own door shape
+            TrapKind::StopCargoPark => return Err(SeamRefusal::Cargo),
+            TrapKind::StopCancelCut => return Err(SeamRefusal::Cancel),
         };
         let func =
             u32::try_from(scratch[TRAP_FN_SLOT]).expect("the writer's own table index fits u32");
@@ -249,7 +296,7 @@ fn chain_rows(registry: &ModuleRegistry, version: VersionIdx, scratch: &[u64]) -
 
 /// One seam refusal in flight.
 fn seam(trap: Trap, page: Option<PageTrap>) -> SeamRefusal {
-    SeamRefusal { trap, page }
+    SeamRefusal::Trap { trap, page }
 }
 
 /// One argument word's scratch spelling, checked against the callee's
@@ -779,6 +826,9 @@ unsafe extern "C" fn shim_str_cat(ctx: *const Ctx, out: *mut u64, a: u64, b: u64
 /// answer on its own frame for the call — the pages it starts never
 /// outlive that frame.
 #[must_use]
+// the parts come field-split (the signature's own doc): a call site
+// holding an unrelated staging borrow still stamps one
+#[allow(clippy::too_many_arguments)]
 pub(super) fn word1_ctx(
     registry: &ModuleRegistry,
     objects: &Objects,
@@ -788,6 +838,7 @@ pub(super) fn word1_ctx(
     ctx_live: bool,
     version: VersionIdx,
     func: u32,
+    vm: *const Vm,
 ) -> Ctx {
     let pool = &registry.pinned(version).functions()[func as usize].pool;
     // the intern face is the running fiber's own store; the cast is the
@@ -801,6 +852,7 @@ pub(super) fn word1_ctx(
         .with_shim(word1::ctx::RC_INC, shim_rc_inc)
         .with_shim(word1::ctx::RC_DEC, shim_rc_dec)
         .with_shim(word1::ctx::STR_CAT, shim_str_cat)
+        .with_shim(word1::ctx::STOP_DOOR, shim_stop_door)
         .with_word(word1::ctx::POOL, pool.as_ptr() as u64)
         .with_word(word1::ctx::POOL_LEN, pool.len() as u64)
         .with_word(word1::ctx::FIBERS, fibers.as_ptr() as u64)
@@ -809,4 +861,57 @@ pub(super) fn word1_ctx(
         .with_word(word1::ctx::OBJECTS, objects as u64)
         .with_word(word1::ctx::CURRENT, u64::from(current.0))
         .with_word(word1::ctx::CTX_LIVE, u64::from(ctx_live))
+        // the driving VM rides the objects face's spelling: stamped as a
+        // word, the observation shim reconstructs the machine behind it
+        .with_word(word1::ctx::VM, vm as u64)
+}
+
+/// The observation shim's body: the back-edge stop door's one call — the
+/// full interpreted door family over the driving VM, the same fns the
+/// dispatch's cadence runs. Zero answers a clean observation (the page
+/// continues, its counter already reset); a stop record kind code sends
+/// the calling stencil through the page's trap exit, the stop surfacing
+/// at the seam like a trap.
+///
+/// # Safety
+///
+/// [`intern_borrow_body`]'s contract.
+#[inline(never)]
+unsafe extern "C" fn stop_door_body(ctx: *const Ctx, _out: *mut u64, _a: u64, _b: u64) -> u64 {
+    // the VM face is the driving machine: the reconstruction is the
+    // confinement's spelling, the same face the store and the routing
+    // table ride — the drive holds no other mutator while the shim runs,
+    // and the seam's field borrows that stay live across this call (the
+    // registry, the stack) name fields the door family never writes
+    let vm = unsafe { &mut *(Faces::of(ctx).word(word1::ctx::VM) as *mut Vm) };
+    vm.word1_stop_door().unwrap_or_default()
+}
+
+/// The stop door's shim pointer: the wrapper preserving the paste's
+/// persistent registers around [`stop_door_body`], one call at the SysV
+/// alignment.
+///
+/// # Safety
+///
+/// [`stop_door_body`]'s contract.
+unsafe extern "C" fn shim_stop_door(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+    let code;
+    unsafe {
+        std::arch::asm!(
+            "push r11",
+            "push r10",
+            "push r8",
+            "call {body}",
+            "pop r8",
+            "pop r10",
+            "pop r11",
+            body = sym stop_door_body,
+            in("rdi") ctx,
+            in("rsi") out,
+            in("rdx") a,
+            in("rcx") b,
+            out("rax") code,
+        );
+    }
+    code
 }
