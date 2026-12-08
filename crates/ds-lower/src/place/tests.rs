@@ -887,3 +887,36 @@ fn a_branch_arm_reports_what_it_owns_beyond_the_join() {
         "the exiting arm owes nothing and the live arm keeps all"
     );
 }
+
+/// The shared borrowed-window mark: a free word joins the borrowed set
+/// so no binder re-establishes this frame's claim over it, while a word
+/// inside a claim this frame owns — the claim's own anchor or a covered
+/// interior word — stays anchorable, so a later store re-arms the claim
+/// there instead of finding it borrowed and skipping the registration.
+#[test]
+fn a_borrowed_window_mark_skips_an_owned_interior_and_borrows_a_free_word() {
+    let mut rc = placement();
+    let mut code = Vec::new();
+    rc.produced(3);
+    rc.produced(4);
+    rc.claimed(&mut code, 3, hook(42, 2, &[0, 1]), 9, &[3, 4]);
+    // the claim's anchor and a word its span covers stay anchorable
+    rc.borrowed_window_word(3);
+    rc.borrowed_window_word(4);
+    // a word beyond the claim's span joins the borrowed set
+    rc.borrowed_window_word(8);
+    assert!(
+        rc.anchors_claim(3),
+        "the owned claim's anchor stays anchorable"
+    );
+    assert!(
+        rc.anchors_claim(4),
+        "a word the claim covers stays anchorable"
+    );
+    assert!(!rc.anchors_claim(8), "a free word joins the borrowed set");
+    assert_eq!(
+        rc.claim_base_of(4),
+        Some(3),
+        "the covered word answers its claim's base"
+    );
+}

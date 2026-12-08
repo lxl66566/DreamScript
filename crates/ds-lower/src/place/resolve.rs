@@ -132,26 +132,27 @@ impl Placement {
     /// firing the hook once.
     pub(crate) fn bound_borrowed(&mut self, binder: Span, base: u8, words: &[u8]) {
         // borrowed registrations never anchor this frame's claim, so the
-        // drop seam must not find them: an alias's death is its owner's.
-        // A word inside a claim this frame owns is that value's interior
-        // (a union member's first payload word is also its claim's
-        // anchor), so it stays anchorable or a later store re-arming the
-        // claim at that word would find it borrowed and skip the
-        // registration
-        if self.claim_base_of(base).is_none() {
-            self.borrowed.insert(base);
-        }
+        // drop seam must not find them: an alias's death is its owner's
+        self.borrowed_window_word(base);
         self.bound(binder, words);
     }
 
-    /// A native's borrowed answer at `base`: the words stand under the
-    /// owner that read them (the native moved no count), so the frame never
-    /// owns, dups, or releases them — their last use is the enclosing
-    /// statement, which ends at the first `mut` window over that owner. The
-    /// registration also keeps a deinit claim from anchoring at a borrowed
-    /// base.
-    pub(crate) fn borrowed_answer(&mut self, base: u8) {
-        self.borrowed.insert(base);
+    /// One word of a borrowed value's anchor window (the value's base or
+    /// a claim anchor its type carries): it joins the borrowed set, so
+    /// no binder re-establishes this frame's claim over it — the
+    /// owner's own drop site fires the hook. A word inside a claim this
+    /// frame owns is that value's interior (a local union's member
+    /// binder is also its claim's anchor), so it stays anchorable or a
+    /// later store re-arming the claim at that word would find it
+    /// borrowed and skip the registration. The guard is what a
+    /// base-only mark misses: a guarded union's claim anchors at its
+    /// member's payload word, and leaving it anchorable lets a const
+    /// alias or discard arm a second claim beside the owner's and fire
+    /// the hook twice.
+    pub(crate) fn borrowed_window_word(&mut self, word: u8) {
+        if self.claim_base_of(word).is_none() {
+            self.borrowed.insert(word);
+        }
     }
 
     /// One capture block word: the frame's copy carries the count alone,

@@ -157,17 +157,15 @@ impl FnLower<'_, '_, '_> {
         // answer's words hold no claim of their own (the container's hook fact owns the
         // value's death), so letting a binder register over an unmarked answer would arm a
         // second claim beside the container's and fire the hook twice. The word scan alone
-        // misses a claimed span over plain scalar words, and every claim's own anchor marks
-        // borrowed — a guarded union claims at its member's payload word, not the base.
+        // misses a claimed span over plain scalar words; the shared window mark carries
+        // every claim anchor — a guarded union claims at its member's payload word, not
+        // the base.
         if !claims.is_empty()
             || result_words
                 .iter()
                 .any(|slot| matches!(slot, SlotType::Ref | SlotType::Raw))
         {
-            self.rc.borrowed_answer(base);
-            for claim in &claims {
-                self.rc.borrowed_answer(base + claim.offset);
-            }
+            self.rc_mark_borrowed(base, ty, no_span())?;
         }
         self.place_of_ty(base, ty)
     }

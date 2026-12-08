@@ -250,15 +250,11 @@ impl FnLower<'_, '_, '_> {
             // The capture block's words anchor no claim of this frame:
             // the hook fact staged at the construction owns the captured
             // death (the object's cascade fires it once), so the frame
-            // copy carries the counts alone. Marking the base and every
-            // claim anchor keeps every binder walking the copy on one
-            // provenance — a catchall's owning registration skips, a
-            // member payload binder borrows, and a consuming use of the
-            // captured value refuses like a copy out of a borrow.
-            self.rc.borrowed_answer(base);
-            for claim in self.deinit_claims(ty, bind)? {
-                self.rc.borrowed_answer(base + claim.offset);
-            }
+            // copy carries the counts alone, its whole anchor window
+            // marked borrowed — a catchall's owning registration skips,
+            // a member payload binder borrows, and a consuming use of
+            // the captured value refuses like a copy out of a borrow.
+            self.rc_mark_borrowed(base, ty, bind)?;
             for index in 0..words.len() {
                 self.rc
                     .capture_slot(base + u8::try_from(index).expect("span width fits u8"));

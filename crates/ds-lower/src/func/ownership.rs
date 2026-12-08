@@ -108,6 +108,29 @@ impl FnLower<'_, '_, '_> {
         Ok(())
     }
 
+    /// Marks a borrowed value's whole anchor window: the base word and
+    /// every claim anchor `ty` carries join the borrowed set, each
+    /// subject to the owned-interior guard on the placement's
+    /// window-word mark. Every borrowed front door — a borrowing
+    /// binder, the capture block's copy, a native's borrowed answer —
+    /// marks through here, so the next claim-bearing type's door is
+    /// correct by construction: a guarded union's claim anchors at its
+    /// member's payload word, and a base-only mark leaves that anchor
+    /// anchorable for a later const alias or discard to arm a second
+    /// claim beside the owner's and fire the hook twice.
+    pub(super) fn rc_mark_borrowed(
+        &mut self,
+        base: u8,
+        ty: Ty,
+        span: Span,
+    ) -> Result<(), LowerError> {
+        self.rc.borrowed_window_word(base);
+        for claim in self.deinit_claims(ty, span)? {
+            self.rc.borrowed_window_word(base + claim.offset);
+        }
+        Ok(())
+    }
+
     /// Registers a borrowing binder (a parameter, a handler's member
     /// alias, a pattern field): its Ref words only. A borrow never owns
     /// the value's deinit — the owning frame's drop site fires the
@@ -122,15 +145,7 @@ impl FnLower<'_, '_, '_> {
         ty: Ty,
     ) -> Result<(), LowerError> {
         let words = self.count_words(base, ty)?;
-        // a word inside a claim this frame owns is that value's interior
-        // (a local union's member binder is also its claim's anchor), so
-        // it stays anchorable for a later store's re-registration
-        for claim in self.deinit_claims(ty, no_span())? {
-            let anchor = base + claim.offset;
-            if self.rc.claim_base_of(anchor).is_none() {
-                self.rc.borrowed_answer(anchor);
-            }
-        }
+        self.rc_mark_borrowed(base, ty, no_span())?;
         self.rc.bound_borrowed(binder, base, &words);
         Ok(())
     }

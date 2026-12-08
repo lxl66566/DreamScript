@@ -1,12 +1,13 @@
 ---
 id: audit-comptime-near-misses
 description: "The comptime-tables audit's clean sweeps: read-precedence asymmetry, digest dedup, fn_lambda fallback, the variable-receiver transit door"
-status: open
+status: in_progress
 priority: 3
 type: task
 tags: [audit, M6, ds-check, ds-lower]
+assignee: lane-comptime
 created_at: 2026-12-05T23:13:25.714809629Z
-updated_at: 2026-12-05T23:13:25.714809629Z
+updated_at: 2026-12-06T19:41:30.252699983Z
 ---
 Suspicions the comptime-tables audit (lane/audit-comptime, 2026-12-06) ran to ground without a repro; recorded so the next audit does not re-derive them.
 
