@@ -772,6 +772,7 @@ impl Lowerer<'_> {
                 dsts: dsts.clone(),
                 callee,
                 args,
+                pc,
             },
             (_, false) => Ins::CallGeneric {
                 dsts: dsts.clone(),

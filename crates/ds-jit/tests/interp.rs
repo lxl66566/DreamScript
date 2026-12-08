@@ -404,7 +404,9 @@ impl Machine {
                 };
                 frame.vals[dst.index()] = Some(v);
             },
-            Ins::CallSpan { dsts, callee, args } => {
+            Ins::CallSpan {
+                dsts, callee, args, ..
+            } => {
                 let words = match self.dispatch(*callee, args, &[], frame, module)? {
                     Answer::One(v) => vec![v],
                     Answer::Span(words) => words,

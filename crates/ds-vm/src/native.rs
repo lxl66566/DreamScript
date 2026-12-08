@@ -680,7 +680,7 @@ pub fn builtin_module() -> Vec<NativeFunction> {
 
 /// One body per builtin table index, in index order: a gap carries its refusal stub.
 #[rustfmt::skip]
-const BUILTIN_BODIES: [NativeFn; BUILTIN_TABLE_LEN as usize] = [
+pub(crate) const BUILTIN_BODIES: [NativeFn; BUILTIN_TABLE_LEN as usize] = [
     builtin_reserved_0, builtin_reserved_1, str_int_fn, str_float_fn,
     str_bool_fn, str_show_fn, builtin_reserved_6, builtin_reserved_7,
     builtin_reserved_8, builtin_reserved_9, builtin_reserved_10, substring_fn,
@@ -715,6 +715,22 @@ const BUILTIN_BODIES: [NativeFn; BUILTIN_TABLE_LEN as usize] = [
     list_push_unique_fn, starts_with_fn, ends_with_fn, byte_len_fn,
     char_utf8_len_fn, char_step_fn,
 ];
+
+/// A builtin row's own body fn: the table's entry for `index` (a gap's
+/// trap stub included). The call-out shim invokes the same fn the
+/// interpreted arm runs; the covered-row audit pins the served set.
+///
+/// # Panics
+///
+/// An index past the builtin table's length: the covered-row audit
+/// bounds every caller to the table.
+#[must_use]
+pub(crate) fn builtin_body(index: u32) -> NativeFn {
+    BUILTIN_BODIES
+        .get(index as usize)
+        .copied()
+        .expect("the covered rows sit inside the builtin table")
+}
 
 /// How the dispatcher intercepts a slot ahead of its body.
 enum Dispatch {
@@ -795,6 +811,8 @@ const BUILTIN_DISPATCH: &[(u32, Dispatch)] = &[
 
 #[cfg(test)]
 mod tests {
+    use ds_abi::NativeShape;
+
     use super::*;
     use crate::{
         claims::ClaimTable,
@@ -905,6 +923,59 @@ mod tests {
             1,
             "the arena insert"
         );
+    }
+
+    /// The page-covered rows are servable: the abi covered list's every
+    /// row is a served builtin body no dispatch marker intercepts, fixed
+    /// arity of at most two against no wildcard kind, and a
+    /// discriminant-free result shape — the audit behind the call-out
+    /// shim's trap contract and the two-register staging. A row the list
+    /// gains without passing this pin calls out of a page unserved.
+    #[test]
+    fn the_page_covered_rows_are_servable() {
+        let fns = builtin_module();
+        for &index in ds_abi::word1::native_call::ROWS {
+            let slot = &fns[index as usize];
+            assert_ne!(slot.name, "reserved", "index {index} is a served row");
+            assert_eq!(slot.refused, None, "index {index} is not fenced");
+            assert_eq!(
+                slot.control, None,
+                "index {index} carries no control switch"
+            );
+            assert_eq!(slot.channel, None, "index {index} carries no channel step");
+            assert_eq!(slot.timer, None, "index {index} carries no timer race");
+            assert_eq!(slot.cell, None, "index {index} mints no cell hook");
+            assert_eq!(slot.list, None, "index {index} mints no list hook");
+            assert_eq!(slot.map, None, "index {index} mints no map hook");
+            assert_eq!(slot.arena, None, "index {index} mints no arena hook");
+            assert!(!slot.variadic, "index {index} stages a fixed span");
+            assert!(
+                slot.params.len() <= 2,
+                "index {index} stages through the shim's two registers"
+            );
+            for kind in slot.params {
+                assert!(
+                    matches!(
+                        kind,
+                        SlotType::I64
+                            | SlotType::F64
+                            | SlotType::Bool
+                            | SlotType::Tag
+                            | SlotType::Ref
+                    ),
+                    "index {index} stages a fixed kind, never a wildcard"
+                );
+            }
+            let row = ds_abi::native::NATIVES
+                .iter()
+                .find(|row| row.module == NativeModule::Builtin && row.index == index)
+                .unwrap_or_else(|| panic!("index {index} is a builtin row"));
+            assert!(
+                matches!(row.shape, NativeShape::Total(_) | NativeShape::Borrowed),
+                "{} answers a discriminant-free span",
+                row.name
+            );
+        }
     }
 
     /// The generic rows address reserved monomorphic slots and resolve to their one body with the

@@ -22,8 +22,8 @@ use ds_abi::{
 use ds_jit::lower::lower;
 use ds_mod::{Constant, FuncRefKey, Hash128, Module, TargetClass};
 use ds_vm::{
-    Const, ConstFuncRef, FrameAnswer, FramePc, FunctionDef, ModuleRegistry, ModuleVersion, Trap,
-    Value, Vm,
+    Const, ConstFuncRef, FiberId, FrameAnswer, FramePc, FunctionDef, ModuleRegistry, ModuleVersion,
+    RefId, Trap, Value, Vm,
 };
 use interp::{Answer, Machine, Value as Word};
 
@@ -50,6 +50,13 @@ mod rows {
     pub const MAP_CONTAINS: u32 = ds_abi::native::BUILTIN_MAP_CONTAINS;
     /// `coll_len`, the one body per instance the evidence word selects.
     pub const COLL_LEN: u32 = ds_abi::native::BUILTIN_LEN;
+    /// The page-covered rows the call-out legs drive.
+    pub const SQRT: u32 = ds_abi::native::BUILTIN_SQRT;
+    pub const TO_FLOAT: u32 = ds_abi::native::BUILTIN_TO_FLOAT;
+    pub const STR_BYTE_LEN: u32 = ds_abi::native::BUILTIN_STR_BYTE_LEN;
+    pub const STR_CONCAT: u32 = ds_abi::native::BUILTIN_CONCAT;
+    pub const LIST_EQ: u32 = ds_abi::native::BUILTIN_LIST_EQ;
+    pub const BOX_READ: u32 = ds_abi::native::BUILTIN_BOX_READ;
 }
 
 /// One pool entry in the fixture DSL, materialized per tier.
@@ -63,6 +70,10 @@ enum Pool {
     Callee(&'static str),
     /// A builtin row's table index.
     Builtin(u32),
+    /// A builtin row beside the solved answer span its call site sizes:
+    /// the `NativeCall` pool entry the tag-less and borrowed widths read
+    /// (`Pool::Builtin` floors those to the row shape's own answer).
+    NativeCallBuiltin(u32, &'static [SlotType]),
 }
 
 struct FnFix {
@@ -132,10 +143,12 @@ fn tier1_pool(defs: &[FnFix], pool: &[Pool]) -> Vec<Const> {
                 module: MODULE.to_owned(),
                 func: func_index(defs, name),
             }),
-            Pool::Builtin(index) => Const::FuncRef(ConstFuncRef::Named {
-                module: "builtin".to_owned(),
-                func: *index,
-            }),
+            Pool::Builtin(index) | Pool::NativeCallBuiltin(index, _) => {
+                Const::FuncRef(ConstFuncRef::Named {
+                    module: "builtin".to_owned(),
+                    func: *index,
+                })
+            },
         })
         .collect()
 }
@@ -155,6 +168,11 @@ fn mod_pool(defs: &[FnFix], pool: &[Pool]) -> Vec<Constant> {
             Pool::Builtin(index) => Constant::FuncRef {
                 key: FuncRefKey::Native("builtin".to_owned()),
                 func: *index,
+            },
+            Pool::NativeCallBuiltin(index, answer) => Constant::NativeCall {
+                key: FuncRefKey::Native("builtin".to_owned()),
+                func: *index,
+                answer: answer.to_vec(),
             },
         })
         .collect()
@@ -892,9 +910,10 @@ fn loop_carried_slots_agree() {
 
 #[test]
 fn plain_and_tail_calls_agree() {
-    // the compiled-tier drive: its raw overlay words keep it interpreted,
-    // so its call enters the compiled entry page, whose own pasted tail
-    // transfer carries the argument copy
+    // the compiled-tier drive: the raw overlay head is the call ABI's own
+    // staging the writer admits, so its page stages the arguments and its
+    // own pasted call carries them into the entry page, whose pasted tail
+    // transfer rebinds the forwarded argument
     let drive = fix(
         "drive",
         &[
@@ -980,7 +999,7 @@ fn plain_and_tail_calls_agree() {
         "drive",
         &[Value::I64(3), Value::I64(4)],
         Some(&[NWord::I(21)]),
-        &["add", "mul", "entry"],
+        &["add", "mul", "entry", "drive"],
     );
 }
 
@@ -1093,7 +1112,7 @@ fn tail_arguments_survive_the_copy_down() {
         drive("drive_swap", "swap"),
         drive("drive_fwd", "fwd"),
     ];
-    let covered = &["sub", "mul", "swap", "fwd"];
+    let covered = &["sub", "mul", "swap", "fwd", "drive_swap", "drive_fwd"];
     assert_tier_pair(
         MODULE,
         &defs,
@@ -3573,22 +3592,26 @@ fn tier_pair_f2i_traps_identically() {
         ],
     );
     let defs = vec![cvt, drive];
-    assert_tier_trap_pair(MODULE, &defs, "drive", &[Value::F64(f64::NAN)], &["cvt"]);
+    assert_tier_trap_pair(MODULE, &defs, "drive", &[Value::F64(f64::NAN)], &[
+        "cvt", "drive",
+    ]);
     assert_tier_trap_pair(
         MODULE,
         &defs,
         "drive",
         &[Value::F64(9_223_372_036_854_775_808.0)],
-        &["cvt"],
+        &["cvt", "drive"],
     );
     // a negative magnitude past 2^63, and the next double below -2^63
-    assert_tier_trap_pair(MODULE, &defs, "drive", &[Value::F64(-1e19)], &["cvt"]);
+    assert_tier_trap_pair(MODULE, &defs, "drive", &[Value::F64(-1e19)], &[
+        "cvt", "drive",
+    ]);
     assert_tier_trap_pair(
         MODULE,
         &defs,
         "drive",
         &[Value::F64(f64::from_bits(0xc3e0_0000_0000_0001))],
-        &["cvt"],
+        &["cvt", "drive"],
     );
     // the in-range negative half converts: -1.5 and -1.0 truncate toward
     // zero, -2^62 exactly, and -2^63 is exactly i64::MIN
@@ -3598,7 +3621,7 @@ fn tier_pair_f2i_traps_identically() {
         "drive",
         &[Value::F64(-1.5)],
         Some(&[NWord::I(-1)]),
-        &["cvt"],
+        &["cvt", "drive"],
     );
     assert_tier_pair(
         MODULE,
@@ -3606,7 +3629,7 @@ fn tier_pair_f2i_traps_identically() {
         "drive",
         &[Value::F64(-1.0)],
         Some(&[NWord::I(-1)]),
-        &["cvt"],
+        &["cvt", "drive"],
     );
     assert_tier_pair(
         MODULE,
@@ -3614,7 +3637,7 @@ fn tier_pair_f2i_traps_identically() {
         "drive",
         &[Value::F64(-4_611_686_018_427_387_904.0)],
         Some(&[NWord::I(-4_611_686_018_427_387_904)]),
-        &["cvt"],
+        &["cvt", "drive"],
     );
     assert_tier_pair(
         MODULE,
@@ -3622,7 +3645,7 @@ fn tier_pair_f2i_traps_identically() {
         "drive",
         &[Value::F64(-9_223_372_036_854_775_808.0)],
         Some(&[NWord::I(i64::MIN)]),
-        &["cvt"],
+        &["cvt", "drive"],
     );
 }
 
@@ -4279,4 +4302,317 @@ fn tier_pair_a_concat_failure_traps_identically_across_the_hop() {
     // both pages flip: the shim failure rides the page-to-page hop, the
     // take forwarding the kind and payload out of the callee's record
     assert_tier_trap_pair(MODULE, &defs, "entry", &[], &["catboom", "entry"]);
+}
+
+// ---- the native call-out legs ----
+//
+// The covered builtin rows ride the context's per-row shim slots: the
+// writer pastes the call-out stencil, the shim runs the same body fn the
+// interpreted CALL arm runs, and the answer words land in the overlay
+// slots. Every leg is a tier pair: the switch-off drive interprets the
+// call, the switch-on drive enters a page whose stencil calls out, and
+// the answers must agree.
+
+/// A scalar-total leaf pair: the f64 answer word rides the shim's span
+/// base, the i64-to-f64 conversion rides its bits. The `Ref`-parameter
+/// leg rides `str_byte_len` over a staged reference word — the seam
+/// stages the owner-stamped raw word the relaxation admits.
+fn native_scalar_defs() -> Vec<FnFix> {
+    let float_leaf = fix(
+        "sqrt_of",
+        &[SlotType::F64, SlotType::Raw],
+        1,
+        1,
+        vec![Pool::Builtin(rows::SQRT)],
+        vec![
+            Uop::Funcf { frame_slots: 2 }, // 0
+            mov(1, 0),                     // 1: x -> the overlay head
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 2: sqrt, the answer overlays the head
+            ret(1),                        // 3
+        ],
+    );
+    let to_float = fix(
+        "float_of",
+        &[SlotType::I64, SlotType::Raw],
+        1,
+        1,
+        vec![Pool::Builtin(rows::TO_FLOAT)],
+        vec![
+            Uop::Funcf { frame_slots: 2 }, // 0
+            mov(1, 0),                     // 1
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 2
+            ret(1),                        // 3
+        ],
+    );
+    // a `Ref`-kind parameter slot compiles: the seam stages the word, the
+    // covered row reads it
+    let byte_len = fix(
+        "blen",
+        &[SlotType::Ref, SlotType::Raw],
+        1,
+        1,
+        vec![Pool::Builtin(rows::STR_BYTE_LEN)],
+        vec![
+            Uop::Funcf { frame_slots: 2 }, // 0
+            mov(1, 0),                     // 1
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 2
+            ret(1),                        // 3
+        ],
+    );
+    // the caller builds a real string and hands the word across the page
+    // hop: the construction's list answers no count read and the
+    // concatenation's owned row rides the ledger
+    let str_pair = fix(
+        "strpair",
+        &[SlotType::Ref, SlotType::Raw],
+        0,
+        1,
+        vec![
+            Pool::Str("abcde"),   // 0
+            Pool::Callee("blen"), // 1
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 2 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }, // 1: the pinned canonical word
+            mov(1, 0),                     // 2: stage the word
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }, // 3: blen over the page hop
+            ret(1),                        // 4
+        ],
+    );
+    vec![float_leaf, to_float, byte_len, str_pair]
+}
+
+#[test]
+fn tier_pair_scalar_and_ref_parameter_natives_answer_identically() {
+    let defs = native_scalar_defs();
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "sqrt_of",
+        &[Value::F64(4.0)],
+        Some(&[NWord::F(2.0f64.to_bits())]),
+        &["sqrt_of", "float_of", "blen", "strpair"],
+    );
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "float_of",
+        &[Value::I64(9)],
+        Some(&[NWord::F(9.0f64.to_bits())]),
+        &["sqrt_of", "float_of", "blen", "strpair"],
+    );
+    // the caller's page hops into the `Ref`-parameter callee's page: both
+    // flip, the staged word rides the seam and the call boundary
+    assert_tier_pair(MODULE, &defs, "strpair", &[], Some(&[NWord::I(5)]), &[
+        "sqrt_of", "float_of", "blen", "strpair",
+    ]);
+}
+
+/// A ref-answer leg: the empty list's construction and the owned
+/// concatenation both answer owned `Ref` words, the content walk's bool
+/// and the byte length fold them into one scalar.
+fn native_ref_answer_defs() -> FnFix {
+    fix(
+        "refpair",
+        &[
+            SlotType::Ref,  // 0: a
+            SlotType::Ref,  // 1: b
+            SlotType::Ref,  // 2: s
+            SlotType::Ref,  // 3: s2
+            SlotType::Bool, // 4: t
+            SlotType::I64,  // 5: n
+            SlotType::Raw,  // 6: overlay head
+            SlotType::Raw,  // 7
+        ],
+        0,
+        2,
+        vec![
+            Pool::Builtin(rows::LIST_NEW),     // 0
+            Pool::Builtin(rows::LIST_EQ),      // 1
+            Pool::Builtin(rows::STR_CONCAT),   // 2
+            Pool::Builtin(rows::STR_BYTE_LEN), // 3
+            Pool::Str("abc"),                  // 4
+            Pool::Str("de"),                   // 5
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 8 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1: the empty list
+            mov(0, 6),                     // 2: a
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 3
+            mov(1, 6),                     // 4: b
+            mov(6, 0),                     // 5: stage a
+            mov(7, 1),                     // 6: stage b
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 7: list_eq -> bool
+            mov(4, 6),                     // 8: t
+            Uop::KstrBorrow {
+                dst: 2,
+                kidx: ConstIdx(4),
+            }, // 9: "abc"
+            Uop::KstrBorrow {
+                dst: 3,
+                kidx: ConstIdx(5),
+            }, // 10: "de"
+            mov(6, 2),                     // 11
+            mov(7, 3),                     // 12
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 2,
+            }, // 13: the owned concatenation
+            mov(2, 6),                     // 14: s
+            mov(6, 2),                     // 15
+            Uop::Call {
+                callee: ConstIdx(3),
+                nargs: 1,
+            }, // 16: 5
+            mov(5, 6),                     // 17: n
+            mov(6, 5),                     // 18
+            ret(6),                        // 19
+        ],
+    )
+}
+
+#[test]
+fn tier_pair_ref_answer_natives_answer_identically() {
+    assert_tier_pair(
+        MODULE,
+        &[native_ref_answer_defs()],
+        "refpair",
+        &[],
+        Some(&[NWord::I(5)]),
+        &["refpair"],
+    );
+}
+
+#[test]
+fn tier_pair_borrowed_span_answers_identically() {
+    // the span leg: the maker builds a two-word box interpreted-side, the
+    // reader's page calls `box_read` over the solved span, the words fold
+    let maker = fix_insts(
+        "maker",
+        &[SlotType::I64, SlotType::Raw, SlotType::Raw, SlotType::I64],
+        0,
+        3,
+        vec![
+            Pool::Builtin(ds_abi::native::BUILTIN_BOX_NEW), // 0
+            Pool::Int(7),                                   // 1
+            Pool::Int(9),                                   // 2
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 4 }.into(), // 0
+            kimm(1, 1).into(),                    // 1: 7 into the overlay head
+            kimm(2, 2).into(),                    // 2: 9
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }
+            .into(), // 3: the box (the dispatcher mints the hook)
+            ret(1).into(),                        // 4
+        ],
+    );
+    let reader = fix(
+        "reader",
+        &[SlotType::Ref, SlotType::Raw, SlotType::Raw],
+        1,
+        2,
+        vec![Pool::NativeCallBuiltin(rows::BOX_READ, &[
+            SlotType::I64,
+            SlotType::I64,
+        ])],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            mov(1, 0),                     // 1: b -> the overlay head
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 2: the two borrowed words overlay the head
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 1,
+                rhs: 2,
+            }, // 3: 7 + 9
+            ret(2),                        // 4
+        ],
+    );
+    let main = fix(
+        "main",
+        &[SlotType::Raw, SlotType::Raw],
+        0,
+        2,
+        vec![
+            Pool::Callee("maker"),  // 0
+            Pool::Callee("reader"), // 1
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 2 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1: the box word overlays the head
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }, // 2: the reader's page answers 16
+            ret(0),                        // 3
+        ],
+    );
+    assert_tier_pair(
+        MODULE,
+        &[maker, reader, main],
+        "main",
+        &[],
+        Some(&[NWord::I(16)]),
+        &["reader"],
+    );
+}
+
+/// The native trap's record path: a covered row's body refusing over a
+/// corrupted word rides the record like the checked arithmetic — the
+/// kind, the call site's stream pc, and the function's index surface
+/// through the page's report exactly where tier 1's dispatch answers.
+#[test]
+fn tier_pair_a_native_trap_rides_the_record() {
+    let trapper = fix(
+        "trapper",
+        &[SlotType::Ref, SlotType::Raw],
+        1,
+        1,
+        vec![Pool::Builtin(rows::STR_BYTE_LEN)],
+        vec![
+            Uop::Funcf { frame_slots: 2 }, // 0
+            mov(1, 0),                     // 1
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 2: the bogus word
+            ret(1),                        // 3
+        ],
+    );
+    // an owner the fiber pool never held routes the same refusal face
+    // both tiers run
+    let bogus = Value::Ref(RefId::new(FiberId(u32::MAX - 1), 999));
+    assert_tier_trap_pair(MODULE, &[trapper], "trapper", &[bogus], &["trapper"]);
 }

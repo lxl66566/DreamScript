@@ -16,7 +16,9 @@
 //! and the VM builds and reads the words, so the three cannot drift. The
 //! shim table holds one function pointer per operation in fixed order —
 //! never a kind-dispatching entrypoint — and a new operation appends its
-//! pointer, keeping every baked offset stable.
+//! pointer, keeping every baked offset stable. The native call-out rides
+//! the same discipline per builtin row: one shim slot past the faces per
+//! page-covered row, the slot the writer bakes and the VM stamps.
 
 /// The context's word indices. The shim pointers come first; the faces
 /// follow.
@@ -68,8 +70,86 @@ pub mod ctx {
     /// same `&mut` the dispatch loop holds. Opaque here; the VM spells
     /// the reconstruction.
     pub const VM: usize = 15;
-    /// The context's word count.
-    pub const WORDS: usize = 16;
+    /// The driving VM's output sink, the covered native rows' `out` face:
+    /// a call-out body receives the same `&mut` the interpreted CALL arm
+    /// hands its bodies, so a sink-writing row stays a covered-row audit
+    /// fact, never a silently swallowed write.
+    pub const OUT: usize = 16;
+    /// The seam scratch buffer's one-past-end address: the bound the
+    /// native call-out's answer write checks, so a runtime answer wider
+    /// than the solved span trips the record instead of running past the
+    /// buffer the entry stages.
+    pub const SCRATCH_END: usize = 17;
+    /// The covered builtin rows' shim slots' base, past the faces. One
+    /// slot per row of [`native_call::ROWS`], in the same order.
+    pub const NATIVE_BASE: usize = 18;
+    /// The context's word count: the faces, the two call-out faces, and
+    /// the covered rows' shim slots.
+    pub const WORDS: usize = super::native_call::WORDS;
+}
+
+/// The builtin rows a compiled page calls out to, and the context slots
+/// their shims occupy. A row here is the whole coverage contract: builtin
+/// core, a served body no dispatch marker intercepts, fixed arity of at
+/// most two parameters against no wildcard kind, and a total or borrowed
+/// result shape whose answer words carry no discriminant. The VM stamps
+/// one shim pointer per row and the writer refuses any `Callee::Native`
+/// site whose row misses the list, so the two can only drift apart by a
+/// function staying interpreted.
+///
+/// The audit behind today's list: every row's body raises at most
+/// `Trap::UnknownObject` over a corrupted word (the scalar and float rows
+/// raise nothing at all), so the record's one payload word carries the
+/// trap verbatim. Rows whose trap arms carry structured payloads
+/// (`OutOfRange`, the stale-reference family) and the span shapes with
+/// discriminants stay off the list until the record's payload spelling
+/// grows.
+pub mod native_call {
+    use crate::native;
+
+    /// The covered rows, builtin-table order. The VM's shim stamping and
+    /// the writer's slot lookup read the same list; a row added here
+    /// needs its ds-vm audit pin and its differential leg together.
+    const ROW_IDS: &[u32] = &[
+        native::BUILTIN_CONCAT,
+        native::BUILTIN_LIST_NEW,
+        native::BUILTIN_LIST_EQ,
+        native::BUILTIN_SQRT,
+        native::BUILTIN_ATAN2,
+        native::BUILTIN_FLOOR,
+        native::BUILTIN_BOX_EQ,
+        native::BUILTIN_BOX_READ,
+        native::BUILTIN_TO_FLOAT,
+        native::BUILTIN_CELL_EQ,
+        native::BUILTIN_STR_STARTS_WITH,
+        native::BUILTIN_STR_ENDS_WITH,
+        native::BUILTIN_STR_BYTE_LEN,
+    ];
+
+    /// The covered rows' builtin-table indices, the list the VM's shim
+    /// stamping iterates and the audit pin reads.
+    pub const ROWS: &[u32] = ROW_IDS;
+
+    /// The call-out slots' base: [`crate::word1::ctx::NATIVE_BASE`].
+    pub const BASE: usize = crate::word1::ctx::NATIVE_BASE;
+
+    /// The context's word count: the faces and call-out faces, then one
+    /// shim slot per covered row.
+    pub const WORDS: usize = BASE + ROW_IDS.len();
+
+    /// The context slot the row's shim pointer occupies, or `None` when
+    /// the row is not page-covered and the writer refuses the site.
+    #[must_use]
+    pub const fn slot(row: u32) -> Option<usize> {
+        let mut at = 0;
+        while at < ROW_IDS.len() {
+            if ROW_IDS[at] == row {
+                return Some(BASE + at);
+            }
+            at += 1;
+        }
+        None
+    }
 }
 
 /// The back-edge stop door's threshold, in taken back edges per
@@ -95,6 +175,7 @@ pub type Shim = unsafe extern "C" fn(*const Ctx, *mut u64, u64, u64) -> u64;
 /// The per-entry context a compiled page's heap stencils reach through the
 /// record's context word. Opaque words at the named indices: the VM builds
 /// it on the seam's frame, the writer patches only the table offsets.
+#[derive(Clone, Copy)]
 #[repr(C)]
 pub struct Ctx {
     words: [u64; ctx::WORDS],
@@ -132,7 +213,8 @@ impl Ctx {
 
 #[cfg(test)]
 mod tests {
-    use super::{Ctx, Shim, ctx};
+    use super::{Ctx, Shim, ctx, native_call};
+    use crate::native;
 
     /// A shim round-trips through the word array at its named index, so
     /// the writer's baked offsets and the VM's table stay one spelling.
@@ -197,7 +279,42 @@ mod tests {
         assert_eq!(ctx::STR_CAT, 5, "the concat shim rides index 5");
         assert_eq!(ctx::STOP_DOOR, 6, "the observation shim rides index 6");
         assert_eq!(ctx::POOL, ctx::STOP_DOOR + 1, "the faces follow the table");
-        assert_eq!(ctx::VM, ctx::WORDS - 1, "the driving VM is the last face");
-        assert_eq!(ctx::CLAIMS, ctx::WORDS - 2);
+        assert_eq!(ctx::VM, 15, "the driving VM is the last face word");
+        assert_eq!(ctx::CLAIMS, 14, "the claim ledgers' face stays");
+    }
+
+    /// The native call-out's faces and slots: the sink and scratch-end
+    /// faces append past the driving VM, the covered rows' slots follow,
+    /// and every covered row answers its own slot while an uncovered one
+    /// answers `None` — the writer's refusal contract.
+    #[test]
+    fn the_native_call_slots_follow_the_faces() {
+        assert_eq!(ctx::OUT, ctx::VM + 1);
+        assert_eq!(ctx::SCRATCH_END, ctx::OUT + 1);
+        assert_eq!(ctx::NATIVE_BASE, ctx::SCRATCH_END + 1);
+        assert_eq!(native_call::BASE, ctx::NATIVE_BASE);
+        assert_eq!(ctx::WORDS, native_call::WORDS);
+        assert_eq!(
+            native_call::slot(native::BUILTIN_CONCAT),
+            Some(ctx::NATIVE_BASE)
+        );
+        assert_eq!(
+            native_call::slot(native::BUILTIN_LIST_PUSH),
+            None,
+            "the intercepted mutation rows stay off the list"
+        );
+        let last = native_call::ROWS[native_call::ROWS.len() - 1];
+        assert_eq!(
+            native_call::slot(last),
+            Some(ctx::WORDS - 1),
+            "the last row's slot is the context's last word"
+        );
+        for (at, &row) in native_call::ROWS.iter().enumerate() {
+            assert_eq!(
+                native_call::slot(row),
+                Some(ctx::NATIVE_BASE + at),
+                "row {row}'s slot is its list position"
+            );
+        }
     }
 }

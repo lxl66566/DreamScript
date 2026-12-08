@@ -53,19 +53,25 @@
 //! discriminant word's construction and its two tests, the placed RC pair
 //! over a `Ref`-kind operand register (the count move rides the
 //! context's RC shims), the string concatenation over `Ref`-kind operands
-//! (the fresh row's claim rides the context's concat shim), and
-//! intra-module calls whose callee compiled: a plain call reaches the callee's page
+//! (the fresh row's claim rides the context's concat shim), intra-module
+//! calls whose callee compiled, and the builtin rows the context's
+//! covered list names: a plain call reaches the callee's page
 //! through the pasted call stencil, its staged arguments riding the
 //! caller's own scratch array, and a tail call transfers into the callee's
 //! body with the caller's array, keeping this page's frame (see the tail
-//! transfer below). A call whose callee refused, a plain call cycle, a tail
-//! cycle of distinct functions, native and generic callees, callable words,
-//! claiming loads, and the error mark refuse: the
+//! transfer below), and a covered native call rides a call-out stencil
+//! through the context's per-row shim slot — the shim runs the same body
+//! fn the interpreted CALL arm runs, the answer words landing in the
+//! destination overlay slots (one word, or a discriminant-free span). A
+//! call whose callee refused, a plain call cycle, a tail cycle of distinct
+//! functions, a native tail transfer, uncovered or generic native rows,
+//! callable words, claiming loads, and the error mark refuse: the
 //! function stays interpreted, its entry descriptor never flips, and the
 //! refusal is invisible except as speed. Frame slots hold i64, f64, bool,
-//! or tag words only — any other slot kind refuses the whole function,
+//! tag, or `Ref` words — any other slot kind refuses the whole function,
 //! since the scratch words would carry values a leaf with such slots could
-//! observe.
+//! observe; the outgoing-argument area past the body span is the one
+//! carve-out, the call ABI's own raw staging no slot-anchored read names.
 //!
 //! # The trap report path
 //!
@@ -558,11 +564,20 @@ fn call_sites(f: &SsaFunction, links: &[Option<Link>], func: u32) -> Result<Call
                         sites.region_width = sites.region_width.max(link.scratch);
                     }
                 },
-                // a builtin row stays the interpreter's: it holds no
-                // page to enter
-                Callee::Native(_) | Callee::GenericNative(_) => {
-                    return Err(Refused::Instruction);
+                // a covered builtin row rides the context's per-row
+                // call-out slot: the stencil calls the row's shim like
+                // every heap op, staging nothing past the page's own
+                // scratch. A native tail transfer and every uncovered row
+                // stay the interpreter's
+                Callee::Native(index) => {
+                    if *tail || ds_abi::word1::native_call::slot(index).is_none() {
+                        return Err(Refused::Instruction);
+                    }
                 },
+                // a generic row dispatches at runtime: the one body a
+                // CALLG site's evidence words select holds no page and no
+                // shim slot
+                Callee::GenericNative(_) => return Err(Refused::Instruction),
             }
         }
     }
@@ -600,7 +615,16 @@ fn compile_x64(
     if !AVAILABLE {
         return Err(Refused::NoStencils);
     }
-    for &ty in &f.slot_tys {
+    // the frame's slot kinds: the body span admits the compiled kinds,
+    // while the outgoing-argument area past it is the call ABI's own
+    // staging — raw by the lowering's discipline (a native site stages a
+    // `Ref` word and answers other kinds over the same overlay word) and
+    // never a slot-anchored read (the call's own results ride registers),
+    // so its words gate on nothing
+    for (at, &ty) in f.slot_tys.iter().enumerate() {
+        if at >= f.body_len {
+            continue;
+        }
         if !matches!(
             ty,
             SlotType::I64 | SlotType::F64 | SlotType::Bool | SlotType::Tag | SlotType::Ref
@@ -608,13 +632,11 @@ fn compile_x64(
             return Err(Refused::SlotKind);
         }
     }
-    // the borrow shape stages no reference word across the boundary: the
-    // seam's staging spells scalars only, so a `Ref`-kind parameter slot
-    // keeps the whole function interpreted (the only `Ref` words a page
-    // holds are the ones its own borrowing loads mint)
-    if f.slot_tys[..f.params_len].contains(&SlotType::Ref) {
-        return Err(Refused::SlotKind);
-    }
+    // a `Ref`-kind parameter slot compiles now: the seam stages the
+    // owner-stamped raw word tier 1's `Ref` slots carry, so a reference
+    // parameter crosses like a scalar and the count discipline stays the
+    // placed RC words' (a slot death's dec runs through the shims inside
+    // the page)
     // the placed RC words: a count move serves a `Ref`-kind register —
     // tier 1's strict read — resolved through the lowering's environment
     // like every operand. A scalar or `Raw` operand kind refuses with the
@@ -1046,6 +1068,58 @@ impl Emitter<'_> {
         );
     }
 
+    /// A tail site's argument copy-down: the callee reads its parameters
+    /// at the array's lowest words, this page's own slot indices (both
+    /// pages address the array base plus the index). A source vreg can
+    /// anchor at one of those words itself — the block parameters do — so
+    /// the copy parks every argument in the staging window past every
+    /// vreg first and only then moves them down.
+    fn stage_tail_arguments(&mut self, args: &[Vreg]) {
+        for (index, &arg) in args.iter().enumerate() {
+            let src = self.scratch_of[arg.0 as usize];
+            self.paste_slots(stencil::MOVE, &[
+                (Role::Dst, self.staging + index),
+                (Role::Lhs, src),
+            ]);
+        }
+        for index in 0..args.len() {
+            self.paste_slots(stencil::MOVE, &[
+                (Role::Dst, index),
+                (Role::Lhs, self.staging + index),
+            ]);
+        }
+    }
+
+    /// The covered row's call-out paste: the row's shim slot rides the
+    /// context's per-row table, the operand words pass in the shim
+    /// class's two registers, and the answer words land in the overlay
+    /// the shim writes through. The payload word rides its own hole (the
+    /// trap arm's spelling, the destination slot again), so no address
+    /// constant lives across the shim call — a constant live across it
+    /// would sit in a callee-saved register, whose save the terminal
+    /// computed gotos drop.
+    fn paste_callout(&mut self, index: u32, base: usize, lhs: usize, rhs: usize, pc: u32) {
+        let slot = ds_abi::word1::native_call::slot(index)
+            .expect("the call sites checked the row's coverage");
+        self.paste_trap(
+            stencil::NATIVE_CALL,
+            &[
+                (Role::Dst, base),
+                (Role::Lhs, lhs),
+                (Role::Rhs, rhs),
+                (Role::Payload, base),
+            ],
+            &[
+                (
+                    Role::Shim,
+                    u64::try_from(slot * 8).expect("a byte offset fits u64"),
+                ),
+                (Role::Pc, u64::from(pc)),
+                (Role::Fn, u64::from(self.func)),
+            ],
+        );
+    }
+
     fn ins(&mut self, ins: &Ins) -> Result<(), Refused> {
         use stencil::*;
         match *ins {
@@ -1157,22 +1231,7 @@ impl Emitter<'_> {
                 }
                 // the hop counts into the frame it reuses
                 self.paste_simple(TAIL_COUNT);
-                // the callee reads its parameters at the array's lowest
-                // words, this page's own slot indices (both pages address
-                // the array base plus the index). A source vreg can anchor
-                // at one of those words itself — the block parameters do
-                // — so the copy stages every argument into a window past
-                // every vreg first and only then moves them down
-                for (index, &arg) in args.iter().enumerate() {
-                    let src = self.scratch_of[arg.0 as usize];
-                    self.paste_slots(MOVE, &[(Role::Dst, self.staging + index), (Role::Lhs, src)]);
-                }
-                for index in 0..args.len() {
-                    self.paste_slots(MOVE, &[
-                        (Role::Dst, index),
-                        (Role::Lhs, self.staging + index),
-                    ]);
-                }
+                self.stage_tail_arguments(args);
                 // the transfer jumps into the callee's body past its
                 // entry stencil: the entry pair is this page's own (the
                 // shared scratch base and this page's answer address), so
@@ -1263,6 +1322,56 @@ impl Emitter<'_> {
                     )],
                 );
             },
+            Ins::Call {
+                dst,
+                callee: Callee::Native(index),
+                ref args,
+                pc,
+                tail: false,
+            } => {
+                // the covered row's call-out: the answer word lands in the
+                // destination slot the shim writes through
+                if ds_abi::word1::native_call::slot(index).is_none() {
+                    return Err(Refused::Instruction);
+                }
+                let dst = self.scratch_of[dst.0 as usize];
+                self.paste_callout(
+                    index,
+                    dst,
+                    args.first().map_or(0, |v| self.scratch_of[v.0 as usize]),
+                    args.get(1).map_or(0, |v| self.scratch_of[v.0 as usize]),
+                    pc,
+                );
+            },
+            Ins::CallSpan {
+                ref dsts,
+                callee: Callee::Native(index),
+                ref args,
+                pc,
+            } => {
+                // the span answer's call-out: the shim writes the
+                // discriminant-free words contiguously from the span's
+                // base, so the overlay registers must sit in one run —
+                // the lowering defines them together and the scratch map
+                // assigns consecutive words to consecutive fresh vregs;
+                // the check names the drift instead of trusting it
+                if ds_abi::word1::native_call::slot(index).is_none() {
+                    return Err(Refused::Instruction);
+                }
+                let base = self.scratch_of[dsts[0].0 as usize];
+                for (at, v) in dsts.iter().enumerate() {
+                    if self.scratch_of[v.0 as usize] != base + at {
+                        return Err(Refused::AnswerShape);
+                    }
+                }
+                self.paste_callout(
+                    index,
+                    base,
+                    args.first().map_or(0, |v| self.scratch_of[v.0 as usize]),
+                    args.get(1).map_or(0, |v| self.scratch_of[v.0 as usize]),
+                    pc,
+                );
+            },
             Ins::LoadStr {
                 dst,
                 pool,
@@ -1280,13 +1389,7 @@ impl Emitter<'_> {
                     &[(Role::Dst, self.scratch_of[dst.0 as usize])],
                     &[
                         (Role::Kidx, u64::from(pool)),
-                        // the table word's byte offset: the hole patches
-                        // the addressing's exact immediate
-                        (
-                            Role::Shim,
-                            u64::try_from(ds_abi::word1::ctx::INTERN_BORROW * 8)
-                                .expect("a byte offset fits u64"),
-                        ),
+                        (Role::Shim, shim_offset(ds_abi::word1::ctx::INTERN_BORROW)),
                         (Role::Pc, u64::from(pc)),
                         (Role::Fn, u64::from(self.func)),
                     ],
@@ -1313,12 +1416,7 @@ impl Emitter<'_> {
                     ),
                 };
                 self.paste_trap(id, &[(Role::Lhs, slot)], &[
-                    // the table word's byte offset: the hole patches
-                    // the addressing's exact immediate
-                    (
-                        Role::Shim,
-                        u64::try_from(shim_at * 8).expect("a byte offset fits u64"),
-                    ),
+                    (Role::Shim, shim_offset(shim_at)),
                     (Role::Pc, u64::from(pc)),
                     (Role::Fn, u64::from(self.func)),
                 ]);
@@ -1344,6 +1442,13 @@ fn operand<T: Copy>(values: &[(Role, T)], role: Role, id: usize) -> T {
         .iter()
         .find_map(|(name, value)| (*name == role).then_some(*value))
         .unwrap_or_else(|| panic!("stencil {id}: the paste supplies no {role:?} hole"))
+}
+
+/// A context-table word's byte offset: the hole patches the addressing's
+/// exact immediate.
+#[cfg(ds_jit_stencil_target)]
+fn shim_offset(at: usize) -> u64 {
+    u64::try_from(at * 8).expect("a byte offset fits u64")
 }
 
 /// The scratch word a slot hole patches: the addressing carries the byte
@@ -1478,6 +1583,7 @@ mod pins {
             stencil::RC_INC,
             stencil::RC_DEC,
             stencil::STOP_DOOR,
+            stencil::NATIVE_CALL,
             stencil::TRAP_TAKE,
             stencil::TRAP_EXIT,
         ] {

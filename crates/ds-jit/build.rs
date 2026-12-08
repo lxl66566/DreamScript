@@ -725,6 +725,26 @@ const STENCILS: &[StencilSpec] = &[
         checked: true,
         calls: true,
     },
+    // The native call-out: one checked calling stencil over the covered
+    // builtin rows. The row's shim pointer rides the context's per-row
+    // slot (the SHIM hole carries the byte offset the writer bakes from
+    // the row's list position), the two operand words pass in the shim
+    // class's registers, and the answer span address passes where the
+    // other shims take the answer word — the covered rows write one word
+    // or a discriminant-free span contiguously from there, so the clean
+    // arm copies nothing. A nonzero code writes the record with the call
+    // site's own pc and fn, the payload riding the span's first word, and
+    // takes the trap exit. Appended past the stop door, so every baked
+    // table offset stays stable.
+    StencilSpec {
+        name: "native_call",
+        end: End::Goto,
+        ops: &[
+            "DST", "LHS", "RHS", "PAYLOAD", "SHIM", "PC", "FN", "EXIT", "ALT",
+        ],
+        checked: true,
+        calls: true,
+    },
     // The post-call trap take: reads the callee's record where its scratch
     // array sits (the caller's region words), copies it verbatim into this
     // page's own record, records the callee base's offset as the chain

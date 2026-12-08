@@ -42,7 +42,14 @@
 //! A shim failure traps through the record as a kind code this seam maps
 //! exhaustively, the payload riding the answer word.
 
-use ds_abi::word1::{self, Ctx};
+use ds_abi::{
+    native::{
+        BUILTIN_ATAN2, BUILTIN_BOX_EQ, BUILTIN_BOX_READ, BUILTIN_CELL_EQ, BUILTIN_CONCAT,
+        BUILTIN_FLOOR, BUILTIN_LIST_EQ, BUILTIN_LIST_NEW, BUILTIN_SQRT, BUILTIN_STR_BYTE_LEN,
+        BUILTIN_STR_ENDS_WITH, BUILTIN_STR_STARTS_WITH, BUILTIN_TO_FLOAT,
+    },
+    word1::{self, Ctx},
+};
 use ds_jit::word1::{
     TRAP_CALLER_FN_SLOT, TRAP_CALLER_PC_SLOT, TRAP_CTX_SLOT, TRAP_FN_SLOT, TRAP_KIND_SLOT,
     TRAP_LINK_SLOT, TRAP_PC_SLOT, TRAP_WORDS, TrapKind,
@@ -155,7 +162,14 @@ pub(super) fn call(
     // the trap record words at the array's base, the kind the callee's
     // own parameter declares
     let mut scratch = [0u64; ds_jit::word1::SCRATCH_SLOTS];
-    scratch[TRAP_CTX_SLOT] = std::ptr::from_ref(ctx) as u64;
+    // the buffer's own end rides the context: the call-out shims bound
+    // their answer writes against it, the leaf-local analogue of the
+    // overlay write's bounds check
+    let ctx = ctx.with_word(
+        word1::ctx::SCRATCH_END,
+        scratch.as_ptr() as u64 + (ds_jit::word1::SCRATCH_SLOTS * 8) as u64,
+    );
+    scratch[TRAP_CTX_SLOT] = std::ptr::from_ref(&ctx) as u64;
     let body_len = caller.body_len();
     let kinds = target.layout.slots();
     let start = caller.arg_area().start;
@@ -309,6 +323,10 @@ fn raw_of(index: usize, word: Value, want: SlotType) -> Result<u64, Trap> {
         (Value::F64(x), SlotType::F64) => Ok(x.to_bits()),
         (Value::Bool(b), SlotType::Bool) => Ok(u64::from(b)),
         (Value::Tag(t), SlotType::Tag) => Ok(u64::from(t)),
+        // a `Ref` parameter crosses as the owner-stamped raw word tier 1's
+        // `Ref` slots carry: the count discipline stays the placed RC
+        // words', the same face the call-out shims route
+        (Value::Ref(id), SlotType::Ref) => Ok(ref_word(id.fiber(), id.id())),
         _ => Err(Trap::CallLayout(SlideError::TypeMismatch {
             index,
             staged: found,
@@ -318,10 +336,9 @@ fn raw_of(index: usize, word: Value, want: SlotType) -> Result<u64, Trap> {
 }
 
 /// The answer word's value spelling by its kind. A `Ref` answer is the
-/// borrowing load's word exactly — the intern map's pinned canonical
-/// object, owner-stamped by the shim the page called: the same placement
-/// tier 1's `KSTR_BORROW` gives, no ledger row and no count moved across
-/// the boundary.
+/// owner-stamped word tier 1's `Ref` slots carry: the intern map's pinned
+/// canonical object for a borrowing load, a fresh owned row for a native
+/// call's answer — both decode through [`RefId`] with no translation.
 #[allow(clippy::cast_possible_truncation)]
 fn value_of(word: u64, kind: SlotType) -> Value {
     match kind {
@@ -818,6 +835,24 @@ unsafe extern "C" fn shim_str_cat(ctx: *const Ctx, out: *mut u64, a: u64, b: u64
     code
 }
 
+/// Stamps the covered builtin rows' call-out pointers into the context's
+/// slots. The rows spell the same list `ds_abi::word1::native_call::ROWS`
+/// names: a row the abi list gains without its instantiation here answers
+/// a zero slot at the audit pin, and a row instantiated here without its
+/// abi slot fails the lookup's expect — both drifts loud, never a page
+/// calling a null pointer.
+macro_rules! stamp_native_shims {
+    ($ctx:ident $(, $row:ident)+) => {
+        $(
+            $ctx = $ctx.with_shim(
+                ds_abi::word1::native_call::slot($row)
+                    .expect("the stamped row is on the covered list"),
+                shim_native_call::<{ $row }>,
+            );
+        )+
+    };
+}
+
 /// Builds the per-entry heap context a compiled page reaches through the
 /// record's context word: the running fiber's intern and count faces, the
 /// cross-heap routing faces with their claim ledgers, and the entered
@@ -839,13 +874,14 @@ pub(super) fn word1_ctx(
     version: VersionIdx,
     func: u32,
     vm: *const Vm,
+    out: &mut OutputSink,
 ) -> Ctx {
     let pool = &registry.pinned(version).functions()[func as usize].pool;
     // the intern face is the running fiber's own store; the cast is the
     // confinement's spelling — the store is never concurrently touched
     // while a shim holds it
     let objects: *const Objects = objects;
-    Ctx::zeroed()
+    let mut ctx = Ctx::zeroed()
         .with_shim(word1::ctx::INTERN_BORROW, shim_intern_borrow)
         .with_shim(word1::ctx::EQ_STR, shim_str_eq)
         .with_shim(word1::ctx::NEQ_STR, shim_str_neq)
@@ -864,6 +900,27 @@ pub(super) fn word1_ctx(
         // the driving VM rides the objects face's spelling: stamped as a
         // word, the observation shim reconstructs the machine behind it
         .with_word(word1::ctx::VM, vm as u64)
+        // the sink rides the same confinement spelling: a call-out body
+        // receives the exact `&mut` the interpreted CALL arm hands its
+        // bodies, its frame outrunning every page the entry starts
+        .with_word(word1::ctx::OUT, std::ptr::from_mut(out) as u64);
+    stamp_native_shims!(
+        ctx,
+        BUILTIN_CONCAT,
+        BUILTIN_LIST_NEW,
+        BUILTIN_LIST_EQ,
+        BUILTIN_SQRT,
+        BUILTIN_ATAN2,
+        BUILTIN_FLOOR,
+        BUILTIN_BOX_EQ,
+        BUILTIN_BOX_READ,
+        BUILTIN_TO_FLOAT,
+        BUILTIN_CELL_EQ,
+        BUILTIN_STR_STARTS_WITH,
+        BUILTIN_STR_ENDS_WITH,
+        BUILTIN_STR_BYTE_LEN
+    );
+    ctx
 }
 
 /// The observation shim's body: the back-edge stop door's one call — the
@@ -914,4 +971,267 @@ unsafe extern "C" fn shim_stop_door(ctx: *const Ctx, out: *mut u64, a: u64, b: u
         );
     }
     code
+}
+
+/// One staged word's value spelling by the row's declared kind: the raw
+/// word a `Ref` slot carries decodes to its owner-stamped spelling, the
+/// scalars to their own words.
+///
+/// # Panics
+///
+/// A kind outside the covered row audit's set: the caller checked every
+/// parameter kind before staging, so this names a covered-list drift.
+#[allow(clippy::cast_possible_truncation)]
+fn native_staged_word(kind: SlotType, word: u64) -> Value {
+    match kind {
+        SlotType::I64 => Value::I64(word.cast_signed()),
+        SlotType::F64 => Value::F64(f64::from_bits(word)),
+        SlotType::Bool => Value::Bool(word != 0),
+        SlotType::Tag => Value::Tag(word as u8),
+        SlotType::Ref => Value::Ref(RefId::new(FiberId((word >> 32) as u32), word as u32)),
+        _ => unreachable!("the covered rows stage fixed scalar or Ref kinds alone"),
+    }
+}
+
+/// One answer word's raw spelling by the value's own kind. The covered
+/// rows answer no callable or arena word: a span channel, a park request,
+/// or such a word is the corrupted-row class the tripwire names.
+#[allow(clippy::cast_possible_truncation)]
+fn native_answer_word(word: Value) -> Option<u64> {
+    match word {
+        Value::I64(x) => Some(x.cast_unsigned()),
+        Value::F64(x) => Some(x.to_bits()),
+        Value::Bool(b) => Some(u64::from(b)),
+        Value::Tag(t) => Some(u64::from(t)),
+        Value::Ref(id) => Some(ref_word(id.fiber(), id.id())),
+        Value::Fn(_) | Value::Arena(_) => None,
+    }
+}
+
+/// The zero-payload tripwire: the record's kind word names a corrupted
+/// shape the covered list's audit excludes, and the seam raises it as the
+/// bogus-object arm (object 0 names no live object). The calling stencil
+/// forwards the payload through the record, so the word rides the span
+/// base.
+///
+/// # Safety
+///
+/// The calling stencil owns the span base for the call's duration.
+unsafe fn native_tripwire(out: *mut u64) -> u64 {
+    // SAFETY: the contract above
+    unsafe { *out = 0 };
+    TrapKind::UnknownObject as u64
+}
+
+/// Writes the answer words contiguously from the span base, each checked
+/// against the seam buffer's end. A write past the end — a runtime answer
+/// wider than the solved span's buffer room, the corrupted-module class
+/// the overlay write's bounds check answers interpreted-side — trips the
+/// wire. Zero answers a clean marshaling.
+///
+/// # Safety
+///
+/// The span base and the end bound the seam's own buffer.
+unsafe fn native_marshal(out: *mut u64, words: &[Value], end: *mut u64) -> u64 {
+    for (at, word) in words.iter().enumerate() {
+        let slot = out.wrapping_add(at);
+        if slot >= end {
+            // SAFETY: the contract above
+            return unsafe { native_tripwire(out) };
+        }
+        let Some(raw) = native_answer_word(*word) else {
+            // SAFETY: the contract above
+            return unsafe { native_tripwire(out) };
+        };
+        // SAFETY: the slot is inside the seam buffer, checked above
+        unsafe { *slot = raw };
+    }
+    0
+}
+
+/// The covered builtin rows' call-out body: one body per row, the row
+/// baked into the instantiation. It rebuilds the same faces the
+/// interpreted CALL arm hands a native body — the heaps over the running
+/// fiber's store, the cross-heap routing pool, and the claim ledgers,
+/// plus the VM's own output sink — decodes the two staged words by the
+/// row's parameter kinds, and invokes the builtin table's own body fn.
+/// The answer marshals back over the overlay words (one word, or the
+/// discriminant-free span contiguously from the span base), every write
+/// bounds-checked against the seam buffer's end. The trap surface is the
+/// covered list's audit: these bodies raise at most `UnknownObject`,
+/// whose payload rides the span base word; any other variant names the
+/// same record kind with the zero payload, never a silent answer.
+///
+/// # Safety
+///
+/// [`intern_borrow_body`]'s contract: the context is the seam's stamping,
+/// alive, its faces the VM's own.
+#[inline(never)]
+unsafe extern "C" fn native_call_body<const ROW: u32>(
+    ctx: *const Ctx,
+    out: *mut u64,
+    a: u64,
+    b: u64,
+) -> u64 {
+    let faces = unsafe { Faces::of(ctx) };
+    let Some(row) = ds_abi::native::NATIVES
+        .iter()
+        .find(|r| r.module == ds_abi::NativeModule::Builtin && r.index == ROW)
+    else {
+        // SAFETY: the calling stencil owns the span base
+        return unsafe { native_tripwire(out) };
+    };
+    // the staged words decode by the row's own parameter kinds: the
+    // covered list admits fixed scalar or `Ref` kinds of at most two
+    if row.params.len() > 2 {
+        // SAFETY: the calling stencil owns the span base
+        return unsafe { native_tripwire(out) };
+    }
+    let args: Vec<Value> = row
+        .params
+        .iter()
+        .zip([a, b])
+        .map(|(&kind, word)| native_staged_word(kind, word))
+        .collect();
+    // the faces are the seam's stamping, read back through raw casts: the
+    // fiber confinement makes this body the only mutator of the stores it
+    // names for the shim's duration
+    //
+    // SAFETY: the faces are the seam's stamping and outlive the call
+    let current = unsafe { &mut *(faces.word(word1::ctx::OBJECTS) as *mut Objects) };
+    let fibers = unsafe {
+        std::slice::from_raw_parts_mut(
+            faces.word(word1::ctx::FIBERS) as *mut Fiber,
+            faces.pool_len(),
+        )
+    };
+    let claims = unsafe {
+        std::slice::from_raw_parts_mut(
+            faces.word(word1::ctx::CLAIMS) as *mut ClaimTable,
+            faces.pool_len(),
+        )
+    };
+    let sink = unsafe { &mut *(faces.word(word1::ctx::OUT) as *mut OutputSink) };
+    let end = faces.word(word1::ctx::SCRATCH_END) as *mut u64;
+    let mut heaps = Heaps::new(faces.current(), current, fibers, claims, faces.ctx_live());
+    let body = crate::native::builtin_body(ROW);
+    match body(&mut heaps, sink, &args) {
+        Ok(NativeResult::Word(word)) => {
+            // SAFETY: the span base and end bound the seam's buffer
+            unsafe { native_marshal(out, std::slice::from_ref(&word), end) }
+        },
+        Ok(NativeResult::Total { words }) => {
+            // SAFETY: the span base and end bound the seam's buffer
+            unsafe { native_marshal(out, &words, end) }
+        },
+        Err(Trap::UnknownObject { obj }) => {
+            // SAFETY: the calling stencil owns the span base
+            unsafe { *out = u64::from(obj) };
+            TrapKind::UnknownObject as u64
+        },
+        // the covered shapes ride one word and the discriminant-free
+        // span, and a covered row's body refuses with `UnknownObject`
+        // alone: any other answer or variant is the corrupted-row class
+        // the audit excludes, named by the same record kind with the zero
+        // payload, never a silent answer
+        _ => {
+            // SAFETY: the calling stencil owns the span base
+            unsafe { native_tripwire(out) }
+        },
+    }
+}
+
+/// A covered row's shim pointer: the wrapper preserving the paste's
+/// persistent registers around [`native_call_body`], one call at the SysV
+/// alignment.
+///
+/// # Safety
+///
+/// [`native_call_body`]'s contract.
+unsafe extern "C" fn shim_native_call<const ROW: u32>(
+    ctx: *const Ctx,
+    out: *mut u64,
+    a: u64,
+    b: u64,
+) -> u64 {
+    let code;
+    unsafe {
+        std::arch::asm!(
+            "push r11",
+            "push r10",
+            "push r8",
+            "call {body}",
+            "pop r8",
+            "pop r10",
+            "pop r11",
+            body = sym native_call_body::<ROW>,
+            in("rdi") ctx,
+            in("rsi") out,
+            in("rdx") a,
+            in("rcx") b,
+            out("rax") code,
+        );
+    }
+    code
+}
+
+#[cfg(test)]
+mod native_call_pins {
+    use super::*;
+    use crate::FunctionDef;
+
+    /// The covered rows' shim stamping: every abi-list row rides a
+    /// nonzero slot after the seam builds the context, its slot exactly
+    /// its list position past the faces — a row the abi list gains
+    /// without its instantiation reds here instead of a page calling a
+    /// null pointer, and a row instantiated without its abi slot fails
+    /// the stamping's own lookup.
+    #[test]
+    fn the_covered_rows_stamp_their_shim_slots() {
+        let version = ModuleVersion::new("ncpins", vec![FunctionDef {
+            name: "leaf".to_owned(),
+            layout: FrameLayout::new(vec![SlotType::I64], 0, 0).expect("layout"),
+            pool: Vec::new(),
+            code: crate::assemble(&[
+                ds_abi::uop::Uop::Funcf { frame_slots: 1 },
+                ds_abi::uop::Uop::Ret { src: 0 },
+            ])
+            .expect("the pin body encodes"),
+        }])
+        .expect("the pin module builds");
+        let mut registry = ModuleRegistry::new();
+        let row = registry.install(version);
+        let objects = Objects::new(FIBER_ROOT);
+        let fibers = Vec::new();
+        let claims = Vec::new();
+        let mut sink = OutputSink::captured();
+        let ctx = word1_ctx(
+            &registry,
+            &objects,
+            &fibers,
+            &claims,
+            FIBER_ROOT,
+            false,
+            row,
+            0,
+            std::ptr::null::<Vm>(),
+            &mut sink,
+        );
+        assert_ne!(ctx.word(word1::ctx::OUT), 0, "the sink face stamps");
+        assert_eq!(
+            ctx.word(word1::ctx::SCRATCH_END),
+            0,
+            "the scratch end rides the seam's buffer, not the build"
+        );
+        for (at, &covered) in word1::native_call::ROWS.iter().enumerate() {
+            let slot =
+                word1::native_call::slot(covered).expect("the abi list's row answers its slot");
+            assert_eq!(
+                slot,
+                word1::ctx::NATIVE_BASE + at,
+                "row {covered}'s slot is its list position"
+            );
+            assert_ne!(ctx.word(slot), 0, "row {covered}'s shim rides slot {slot}");
+        }
+    }
 }

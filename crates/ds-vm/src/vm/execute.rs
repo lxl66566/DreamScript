@@ -1744,6 +1744,7 @@ impl Vm {
                                     *version,
                                     *func,
                                     vm,
+                                    &mut self.out,
                                 );
                                 match word1::call(
                                     &self.registry,
@@ -1823,6 +1824,7 @@ impl Vm {
                                         version,
                                         func,
                                         vm,
+                                        &mut self.out,
                                     );
                                     match word1::call(
                                         &self.registry,
@@ -2062,6 +2064,7 @@ impl Vm {
                                     version,
                                     func,
                                     vm,
+                                    &mut self.out,
                                 );
                                 match word1::call(
                                     &self.registry,
@@ -2139,6 +2142,7 @@ impl Vm {
                                         version,
                                         func,
                                         vm,
+                                        &mut self.out,
                                     );
                                     match word1::call(
                                         &self.registry,
@@ -2549,6 +2553,7 @@ impl Vm {
                                 version,
                                 func_id,
                                 vm,
+                                &mut self.out,
                             );
                             match word1::call(
                                 &self.registry,

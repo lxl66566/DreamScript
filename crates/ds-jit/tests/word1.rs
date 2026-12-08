@@ -363,10 +363,9 @@ fn a_tag_body_compiles_and_answers() {
     }
 }
 
-/// The slot-kind boundary: a `Ref` local compiles for the borrow shape
-/// (the only `Ref` words a page holds are the ones its own borrowing
-/// loads mint), while a `Ref`-kind parameter slot and a `Raw` slot still
-/// refuse the whole function — the seam stages scalars only.
+/// The slot-kind boundary: `Ref` slots compile — locals for the borrow
+/// shape, parameters now too (the seam stages the owner-stamped raw
+/// word) — while a `Raw` slot still refuses the whole function.
 #[test]
 fn the_slot_kind_boundary_admits_only_the_borrow_shape() {
     if !stencils() {
@@ -390,13 +389,12 @@ fn the_slot_kind_boundary_admits_only_the_borrow_shape() {
         word1::compile(&lowered.functions[0], 0).is_ok(),
         "a Ref local compiles for the borrow shape"
     );
-    // a Ref-kind parameter slot refuses: no reference word crosses the seam
-    let lowered = lower(&holder(2, vec![SlotType::Ref, SlotType::I64]))
-        .expect("the refusing body still lowers");
-    assert_eq!(
-        word1::compile(&lowered.functions[0], 0).err(),
-        Some(word1::Refused::SlotKind),
-        "a Ref-kind parameter slot refuses"
+    // a Ref-kind parameter slot compiles: the seam stages the raw word
+    let lowered =
+        lower(&holder(2, vec![SlotType::Ref, SlotType::I64])).expect("the staged body lowers");
+    assert!(
+        word1::compile(&lowered.functions[0], 0).is_ok(),
+        "a Ref-kind parameter slot compiles over the staged raw word"
     );
     // a Raw slot refuses
     let lowered = lower(&holder(1, vec![SlotType::I64, SlotType::Raw]))
@@ -797,6 +795,7 @@ fn a_refused_tail_shape_refuses_the_function() {
     };
     for (module, callee, want) in [
         ("w1tailcallee", ConstIdx(0), word1::Refused::Callee),
+        // an uncovered row: no shim slot, no page
         ("w1tailnative", ConstIdx(1), word1::Refused::Instruction),
     ] {
         let lowered = lower(&caller(module, callee)).expect("the fixture lowers");
@@ -2015,4 +2014,67 @@ mod ctx_probe {
             "the refusal flips nothing"
         );
     }
+}
+
+/// A covered builtin row's plain call compiles into the call-out stencil:
+/// the row rides the context's shim slot, the answer word lands in the
+/// destination slot, and an uncovered row beside it refuses with the
+/// instruction kinds. A covered row's tail transfer refuses with the same
+/// kinds — the span residual.
+#[test]
+fn a_covered_native_call_compiles_and_an_uncovered_one_refuses() {
+    if !stencils() {
+        return;
+    }
+    let record = |name: &str, row: u32| {
+        let f = Function::new(
+            name,
+            FrameLayout::new(vec![SlotType::Ref, SlotType::Raw], 0, 1).expect("fixture layout"),
+            vec![
+                Constant::FuncRef {
+                    key: FuncRefKey::Native("builtin".to_owned()),
+                    func: row,
+                },
+                Constant::Str("abc".to_owned()),
+            ],
+            vec![
+                Uop::Funcf { frame_slots: 2 }, // 0
+                Uop::KstrBorrow {
+                    dst: 0,
+                    kidx: ConstIdx(1),
+                }, // 1: the pinned canonical word
+                Uop::Mov { dst: 1, src: 0 },   // 2: stage it into the overlay
+                Uop::Call {
+                    callee: ConstIdx(0),
+                    nargs: 1,
+                }, // 3: the answer overlays the head
+                Uop::Ret { src: 1 },           // 4
+            ],
+        )
+        .expect("fixture function");
+        Module::new(name, TargetClass::Bytecode, Hash128::ZERO).with_function(f)
+    };
+    // the covered row compiles: one scratch word past the body span, the
+    // answer's kind the solved shape's
+    let lowered = lower(&record("w1natok", ds_abi::native::BUILTIN_STR_BYTE_LEN))
+        .expect("the covered body lowers");
+    let compiled = word1::compile(&lowered.functions[0], 0);
+    assert!(
+        compiled.is_ok(),
+        "a covered native call compiles: {:?}",
+        compiled.err()
+    );
+    assert_eq!(
+        compiled.expect("covered").1.answer,
+        SlotType::I64,
+        "the byte length answers an i64 word"
+    );
+    // the uncovered row refuses: the writer never guesses a shim slot
+    let lowered = lower(&record("w1natno", ds_abi::native::BUILTIN_INT_OF_U32))
+        .expect("the uncovered body still lowers");
+    assert_eq!(
+        word1::compile(&lowered.functions[0], 0).err(),
+        Some(word1::Refused::Instruction),
+        "an uncovered native row refuses"
+    );
 }

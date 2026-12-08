@@ -287,11 +287,14 @@ pub enum Ins {
     },
     /// A multi-word answer call: the words overlay `dsts` in order in the
     /// tier-1 spelling (a native span channel's discriminant plus payload,
-    /// or a span-returning callee).
+    /// or a span-returning callee). `pc` is the word index of the call in
+    /// the tier-1 stream, the call site a trap report names for this
+    /// frame.
     CallSpan {
         dsts: Vec<Vreg>,
         callee: Callee,
         args: Vec<Vreg>,
+        pc: u32,
     },
     /// CALLG/CALLTG: `args` are the real arguments, `evidence` the staged
     /// words past them — the generic row's dispatch facts, or the callee

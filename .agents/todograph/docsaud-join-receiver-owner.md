@@ -1,12 +1,13 @@
 ---
 id: docsaud-join-receiver-owner
 description: The checker accepts a non-string list receiver for list[string]'s join member; the run traps on the word-class mismatch instead of refusing
-status: open
+status: in_progress
 priority: 1
 type: task
 tags: [M3, checker, lowering, vm]
+assignee: lane-join
 created_at: 2026-12-06T20:12:02.486575006Z
-updated_at: 2026-12-06T20:12:02.486575006Z
+updated_at: 2026-12-06T20:13:22.560389853Z
 ---
 ## Symptom
 
