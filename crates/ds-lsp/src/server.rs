@@ -289,9 +289,47 @@ impl Backend {
             gate.note_reported(version);
             gate.generation
         };
+        self.spawn_publish(state, uri.clone(), generation, version);
+    }
+
+    /// Schedules the debounced republish of every open document but the
+    /// changed one: an edit moves the shared namespace's verdicts exactly
+    /// as an open or a close does — a duplicate the edit retires is one
+    /// the other document still reports — so the other documents' markers
+    /// re-clear through the same debounce window, each through its own
+    /// gate at its newest reported version. The window keeps a typing
+    /// burst at one fanout, and a timer a later open or close outranks
+    /// dies on the generation the way every schedule does.
+    async fn schedule_republish(&self, changed: &lsp::Url) {
+        let open: Vec<(lsp::Url, Arc<DocState>)> = {
+            let docs = self.docs.lock().unwrap_or_else(PoisonError::into_inner);
+            docs.iter()
+                .filter(|(uri, _)| *uri != changed)
+                .map(|(uri, state)| (uri.clone(), Arc::clone(state)))
+                .collect()
+        };
+        for (uri, state) in open {
+            let (generation, version) = {
+                let mut gate = state.publish.lock().await;
+                gate.generation += 1;
+                (gate.generation, gate.reported)
+            };
+            self.spawn_publish(state, uri, generation, version);
+        }
+    }
+
+    /// Arms one debounced publish for a document whose gate already took
+    /// its stamp: only the newest schedule fires, and it ships the
+    /// version its own notification carried.
+    fn spawn_publish(
+        &self,
+        state: Arc<DocState>,
+        uri: lsp::Url,
+        generation: u64,
+        version: Option<i32>,
+    ) {
         let client = self.client.clone();
         let tx = self.tx.clone();
-        let uri = uri.clone();
         tokio::spawn(async move {
             tokio::time::sleep(DEBOUNCE).await;
             let mut gate = state.publish.lock().await;
@@ -614,6 +652,9 @@ impl LanguageServer for Backend {
         }
         drop(changes);
         self.schedule_publish(&uri, Some(doc.version)).await;
+        // The edit moved the shared namespace's verdicts: the documents
+        // still open re-clear through the same debounce window.
+        self.schedule_republish(&uri).await;
     }
 
     async fn did_save(&self, params: DidSaveTextDocumentParams) {

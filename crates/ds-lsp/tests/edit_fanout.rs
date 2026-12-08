@@ -1,0 +1,219 @@
+//! The package-wide publish over an edit: every open document shares one
+//! namespace, so a change that moves a name's verdict republishes the
+//! documents still open — a duplicate an edit retires must not survive
+//! as the other document's stale marker.
+
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt, DuplexStream},
+    time::timeout,
+};
+use tower_lsp::lsp_types::Url;
+
+/// One library-mode document under a staged `ds.pkg`: the manifest keeps
+/// the registration off the entry-script reading (a script synthesizes
+/// `main`, and two script entries duplicate it regardless of the edit).
+fn document_dir(stem: &str) -> Url {
+    let dir = std::env::temp_dir().join(format!("{stem}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("the staged directory creates");
+    std::fs::write(
+        dir.join("ds.pkg"),
+        "name = \"probe\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("the manifest writes");
+    Url::from_file_path(dir.join("main.ds")).expect("the temp path carries a file URI")
+}
+
+fn request(id: u64, method: &str, params: &Value) -> String {
+    json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string()
+}
+
+fn notification(method: &str, params: &Value) -> String {
+    json!({"jsonrpc": "2.0", "method": method, "params": params}).to_string()
+}
+
+async fn send(stream: &mut DuplexStream, body: &str) {
+    let framed = format!("Content-Length: {}\r\n\r\n{body}", body.len());
+    stream
+        .write_all(framed.as_bytes())
+        .await
+        .expect("the client writes");
+}
+
+async fn recv(stream: &mut DuplexStream) -> String {
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        stream
+            .read_exact(&mut byte)
+            .await
+            .expect("the server writes");
+        head.push(byte[0]);
+        if head.ends_with(b"\r\n\r\n") {
+            break;
+        }
+    }
+    let head = String::from_utf8_lossy(&head);
+    let length: usize = head
+        .lines()
+        .find_map(|line| line.strip_prefix("Content-Length:"))
+        .and_then(|value| value.trim().parse().ok())
+        .expect("the server frames its messages");
+    let mut body = vec![0u8; length];
+    stream
+        .read_exact(&mut body)
+        .await
+        .expect("the body follows the headers");
+    String::from_utf8(body).expect("the body is UTF-8")
+}
+
+async fn expect_id(stream: &mut DuplexStream, id: u64) -> Value {
+    loop {
+        let message: Value =
+            serde_json::from_str(&recv(stream).await).expect("the message is JSON");
+        if message["id"] == id {
+            return message;
+        }
+    }
+}
+
+/// The next publish for `uri` within `secs`, every other message dropped.
+async fn published_within(stream: &mut DuplexStream, uri: &Url, secs: u64) -> Option<Value> {
+    timeout(Duration::from_secs(secs), async {
+        loop {
+            let message: Value =
+                serde_json::from_str(&recv(stream).await).expect("the message is JSON");
+            if message["method"] == "textDocument/publishDiagnostics"
+                && message["params"]["uri"] == uri.as_str()
+            {
+                return message["params"].clone();
+            }
+        }
+    })
+    .await
+    .ok()
+}
+
+fn codes(params: &Value) -> Vec<String> {
+    params["diagnostics"]
+        .as_array()
+        .map(|diags| {
+            diags
+                .iter()
+                .filter_map(|diag| diag["code"].as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// An edit retires the duplicate two open documents report: the edited
+/// document clears through its own debounced publish, and the other one
+/// re-clears through the same window's fanout — its marker never
+/// outlives the edit that moved the verdict.
+#[tokio::test]
+async fn an_edit_republishes_the_documents_still_open() {
+    timeout(Duration::from_secs(120), async {
+        let a = document_dir("ds_lsp_edit_fanout_a");
+        let b = document_dir("ds_lsp_edit_fanout_b");
+        let (server, mut client) = tokio::io::duplex(64 << 10);
+        let (stdin, stdout) = tokio::io::split(server);
+        tokio::spawn(async move {
+            ds_lsp::serve(stdin, stdout)
+                .await
+                .expect("the server serves");
+        });
+
+        send(
+            &mut client,
+            &request(
+                1,
+                "initialize",
+                &json!({"processId": null, "rootUri": null, "capabilities": {}}),
+            ),
+        )
+        .await;
+        assert!(expect_id(&mut client, 1).await.get("error").is_none());
+        send(&mut client, &notification("initialized", &json!({}))).await;
+
+        send(
+            &mut client,
+            &notification(
+                "textDocument/didOpen",
+                &json!({"textDocument": {
+                    "uri": a,
+                    "languageId": "dreamscript",
+                    "version": 1,
+                    "text": "const one = 1\n",
+                }}),
+            ),
+        )
+        .await;
+        let first = published_within(&mut client, &a, 30)
+            .await
+            .expect("a publishes");
+        assert_eq!(first["version"], 1);
+        assert!(codes(&first).is_empty(), "{first}");
+
+        send(
+            &mut client,
+            &notification(
+                "textDocument/didOpen",
+                &json!({"textDocument": {
+                    "uri": b,
+                    "languageId": "dreamscript",
+                    "version": 1,
+                    "text": "const one = 2\n",
+                }}),
+            ),
+        )
+        .await;
+        let opened_b = published_within(&mut client, &b, 30)
+            .await
+            .expect("b publishes");
+        assert!(
+            codes(&opened_b).iter().any(|code| code == "DS2005"),
+            "the duplicate publishes in b: {opened_b}"
+        );
+        let refreshed_a = published_within(&mut client, &a, 5)
+            .await
+            .expect("a republishes");
+        assert!(
+            codes(&refreshed_a).iter().any(|code| code == "DS2005"),
+            "the duplicate publishes in a: {refreshed_a}"
+        );
+
+        // b's edit renames the duplicate away: b's debounced publish clears
+        // b's marker, and a re-clears through the same window's fanout.
+        send(
+            &mut client,
+            &notification(
+                "textDocument/didChange",
+                &json!({"textDocument": {"uri": b, "version": 2},
+                        "contentChanges": [{"text": "const uno = 2\n"}]}),
+            ),
+        )
+        .await;
+        let cleared_b = published_within(&mut client, &b, 5)
+            .await
+            .expect("b republishes");
+        assert!(
+            codes(&cleared_b).is_empty(),
+            "b's own publish clears: {cleared_b}"
+        );
+        let cleared_a = published_within(&mut client, &a, 5)
+            .await
+            .expect("a republishes");
+        assert!(
+            codes(&cleared_a).is_empty(),
+            "a's stale duplicate re-clears: {cleared_a}"
+        );
+
+        send(&mut client, &request(2, "shutdown", &json!({}))).await;
+        expect_id(&mut client, 2).await;
+        send(&mut client, &notification("exit", &json!({}))).await;
+    })
+    .await
+    .expect("the cycle finishes");
+}
