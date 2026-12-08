@@ -1,13 +1,13 @@
 ---
 id: pkg-nested-package-root-members
 description: A path dep vendored inside the root is walked as the root's own members, so one tree answers two package ids and any shared name refuses the compile
-status: in_progress
+status: done
 priority: 2
 type: decision
 tags: [M7, pkg, walk, resolve]
-assignee: lane-pkg-boundary
 created_at: 2026-12-05T22:50:00Z
-updated_at: 2026-12-05T21:55:52.805943074Z
+updated_at: 2026-12-05T22:04:56.652877703Z
+done_at: 2026-12-05T22:04:56.652877703Z
 ---
 Found 2026-12-05 in the r3 pkg-audit lane, probing the vendored-dep shape through the real binary.
 
@@ -18,3 +18,7 @@ Repro over a worktree root: `ds.pkg` carries `name = "app"` and `[deps.util]` wi
 Options. (a) The walk stops descending at a nested package root: a directory holding its own `ds.pkg` closes a package boundary, so a vendored tree contributes members only to its own package. One rule in `walk_sources`, all five faces move together, no manifest grammar spent, and a vendored dependency becomes the ordinary layout. (b) Refuse an in-root path dep at parse or resolution (the dep's directory must sit outside the declaring root): the workspace spelling stays the sibling one, but the in-root spelling the grammar test blesses becomes drift and a `vendor/` tree needs a sibling copy instead. (c) Keep the double membership and teach the walk to skip only the dep directories the manifest names: resolution's knowledge inside the walk, so `walk_sources` loses its manifest-free contract, and a dep added after a save changes the member set of an identity already installed.
 
 Recommendation. (a): a package root's member set must be a pure function of the tree, and "a `ds.pkg` closes a package" is the one boundary rule that keeps it so while letting the vendored layout work; the walk already owns an admission boundary (`tests/`, dot names), so this is its third class rather than a new seam. A pin needs a root holding a nested package: the vendored member is not in the root's bundle, the two packages' identities stay distinct, and the DS2005 clash above disappears. Landing: `crates/ds-pkg/src/dir.rs` (the boundary check beside the `tests` skip) plus `crates/ds-pkg/tests/dir.rs` and the `ds save`/`test_cmd` faces.
+
+Machine ruling (2026-12-06): (machine-made, the manager's call) option (a) — a `ds.pkg` closes a package. The member walk stops descending at a nested package root, so a package root's member set is a pure function of its tree: a vendored tree contributes members only to its own package id, and the walk's boundary set grows this third class beside the `tests/` skip and the dot-debris skip. The in-root path-dep spelling stays legal to parse and resolve (the dep resolves from its own directory as its own package); only the double membership dies.
+
+Landed (2026-12-06, lane/pkg-boundary). The boundary check sits in `walk_sources` beside the two skips (`crates/ds-pkg/src/dir.rs`): a directory carrying its own `ds.pkg` is not descended, and the module and fn docs name the third boundary class. Pins: `crates/ds-pkg/tests/dir.rs` `a_nested_package_root_closes_the_walks_boundary` (the nested root not listed, its files not walked, a nested root below a nested root still excluded, the nested root's own `tests/` skip answering the same rule); `crates/ds-cli/tests/package.rs` `a_vendored_package_root_answers_only_its_own_package` — the card's repro compiles clean (DS2005 gone; verified refusing with this exact diagnostic over the same fixture on the pre-fix binary), the dep cache-fills the store under its own bundle identity, the root's built artifact's source hash equals the member identity over the root's own members and survives a vendored-only edit while the dep tier's `DS_RUN_CACHE_DEBUG` artifact key moves, `ds info` renders no vendored surface, `ds save` still refuses the path dep. The manifest grammar test `path_deps_round_trip_in_canonical_order` passes unchanged (the in-root spelling stays legal to parse). Two honest corrections over the card's framing: the root's run-cache artifact key still moves on a vendored edit, because the run fold deliberately includes the resolved graph's dep identities (a dep whose resolved content changed is another key by design), so the member identity is the layer the purity holds at and that is what the pin answers; and the card's repro manifest spells the dep `[deps.util]` with `name = "util"` — that shape parses and resolves but its members cannot be imported (the import grammar spells `@name`, and a `@util` dep key demands the package name itself be `@util`), so the e2e pins the clash with `name = "@util"` and an aliased import.

@@ -114,6 +114,55 @@ fn the_walk_skips_dot_prefixed_names_at_every_depth() {
     ]);
 }
 
+/// A directory holding its own `ds.pkg` is a nested package root: the
+/// walk stops there, so the vendored tree's files are no members of the
+/// declaring root and the root's member set is a pure function of its
+/// own tree. A nested root below a nested root stays excluded the same
+/// way, and the nested root walked as the root it is frames only its
+/// own members.
+#[test]
+fn a_nested_package_root_closes_the_walks_boundary() {
+    let work = tempfile::tempdir().expect("a temp dir");
+    let root = work.path().join("pkg");
+    write_tree(&root, Some(MANIFEST), &[
+        ("a.ds", MEMBER),
+        ("sub/b.ds", MEMBER),
+        ("vendor/util/util.ds", MEMBER),
+        ("vendor/util/deep/d.ds", MEMBER),
+        ("vendor/nested/n.ds", MEMBER),
+    ]);
+    fs::write(root.join("vendor/util/ds.pkg"), MANIFEST).expect("the vendored manifest writes");
+    fs::write(root.join("vendor/nested/ds.pkg"), MANIFEST)
+        .expect("the second vendored manifest writes");
+    fs::write(root.join("vendor/util/deep/ds.pkg"), MANIFEST).expect("the inner manifest writes");
+
+    // ordinary subdirectories still recurse; the two vendored trees and
+    // the nested root below the vendored one contribute nothing
+    assert_eq!(walked_members(&root), vec![
+        "a.ds".to_owned(),
+        "sub/b.ds".to_owned()
+    ]);
+
+    // the vendored root walked as the package it is frames its own
+    // members, the nested root below it closed the same way
+    let vendored = root.join("vendor").join("util");
+    assert_eq!(
+        walked_members(&vendored),
+        vec!["util.ds".to_owned()],
+        "the nested root below the vendored root stays excluded"
+    );
+
+    // a `tests/` directory inside the nested root is the nested
+    // package's own skip, judged against the nested root
+    fs::create_dir_all(vendored.join("tests")).expect("the nested tests dir creates");
+    fs::write(vendored.join("tests/case.ds"), MEMBER).expect("the nested case writes");
+    assert_eq!(
+        walked_members(&vendored),
+        vec!["util.ds".to_owned()],
+        "the nested root's tests skip answers the same rule"
+    );
+}
+
 /// A `.ds` link that resolves to no file inside the root — an escaping
 /// link, or a loop the platform refuses to resolve — refuses the tree
 /// naming the link, instead of dropping a source the author wrote and

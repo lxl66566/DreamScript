@@ -15,7 +15,7 @@ use std::{
 
 use ds_diag::FileId;
 use ds_mod::{Dep, Hash128, Module, TargetClass, write as write_module};
-use ds_pkg::{Manifest, Package, Store};
+use ds_pkg::{Manifest, Package, Store, member_identity};
 use ds_vm::abi::{FrameLayout, SlotType};
 
 mod support;
@@ -8052,6 +8052,184 @@ fn a_local_path_dep_serves_a_package_run() {
         "the writer records the path dep at its transitive bundle identity"
     );
     fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// The vendored layout: a path dep inside the declaring root's own tree
+/// (`path = "vendor/util"` below the root). A directory carrying its
+/// own `ds.pkg` closes the walk's package boundary, so the vendored
+/// tree contributes members only to its own package id: a `pub fn`
+/// shared between the root's own member and the vendored member
+/// compiles clean (the double membership's DS2005 is gone), the dep
+/// resolves from its own directory as its own package (the in-root
+/// spelling stays legal), the root's compiled member identity folds
+/// only the root's own members — a vendored edit re-keys the dep's
+/// bundle and the dep tier's artifact, never the root's member identity
+/// — and the save and info faces read the same one-package member set.
+#[test]
+fn a_vendored_package_root_answers_only_its_own_package() {
+    let work = temp_dir("vendored");
+    let cache = work.join("cache");
+    fs::create_dir_all(&cache).expect("the private cache creates");
+    let util_manifest = "name = \"@util\"\nversion = \"1.0.0\"\n";
+    let util_member = "pub fn helper() -> int {\n6\n}\n";
+    let vendored = root_dir(&work).join("vendor/util");
+    write_pkg(&vendored, util_manifest, &[("util.ds", util_member)]);
+    // the clash the double membership refused: the same `pub fn helper`
+    // lives in the root's own member and the vendored member
+    let root_manifest =
+        "name = \"app\"\nversion = \"0.1.0\"\n\n[deps.@util]\npath = \"vendor/util\"\n";
+    let root_member = concat!(
+        "import @std/io\n",
+        "import @util/util (helper as from_util)\n",
+        "\n",
+        "fn main() -> () {\n",
+        "println(\"${helper()}\")\n",
+        "println(\"${from_util()}\")\n",
+        "}\n",
+    );
+    let lib_member = "pub fn helper() -> int {\n5\n}\n";
+    let root = root_dir(&work);
+    write_pkg(&root, root_manifest, &[
+        ("app.ds", root_member),
+        ("lib.ds", lib_member),
+    ]);
+    let entry = root.join("app.ds");
+    let entry_str = entry.to_str().expect("temp path is UTF-8");
+
+    let (ok, out, err) = ds_env(&cache, None, &["run", "--print-result", entry_str]);
+    assert!(
+        ok,
+        "the vendored clash compiles clean, no DS2005 (stderr: {err})"
+    );
+    assert!(
+        !err.contains("already defined") && !err.contains("DS2005"),
+        "the double membership's refusal is gone (stderr: {err})"
+    );
+    assert_eq!(
+        out, "5\n6\n",
+        "the root's own helper answers, the vendored dep's aliased import answers its own"
+    );
+
+    // the dep resolved from its own directory: its bundle cache-fills
+    // the store under its own identity, distinct from the root's
+    let util_id = bundle_identity(util_manifest, &[("util.ds", util_member)]);
+    let root_id = bundle_identity(root_manifest, &[
+        ("app.ds", root_member),
+        ("lib.ds", lib_member),
+    ]);
+    assert_ne!(
+        util_id, root_id,
+        "the two packages frame distinct identities"
+    );
+    let store = cache.join("pkg");
+    assert!(
+        store.join(format!("{util_id}.pkg")).is_file(),
+        "the vendored package cache-fills under its own identity"
+    );
+
+    // the root's compiled member identity folds only the root's own
+    // members: the vendored member is no part of it
+    let artifact = work.join("root.dsmod");
+    let (ok, _, err) = ds_env(&cache, None, &[
+        "build",
+        entry_str,
+        "--out",
+        artifact.to_str().expect("UTF-8"),
+    ]);
+    assert!(ok, "the vendored-root build exits 0 (stderr: {err})");
+    let module = ds_mod::read(&fs::read(&artifact).expect("the artifact writes"))
+        .expect("the built artifact reads");
+    let root_members = member_identity([
+        ("app.ds", root_member.as_bytes()),
+        ("lib.ds", lib_member.as_bytes()),
+    ])
+    .expect("the fixture folds");
+    assert_eq!(
+        module.source_hash(),
+        root_members,
+        "the root's member identity is a pure function of its own tree"
+    );
+
+    // a vendored-only edit re-keys the dep's bundle and the dep tier's
+    // artifact; the root's member identity stays put
+    let (ok, _, dep_err_cold) = ds_debug(&cache, &["run", "--print-result", entry_str]);
+    assert!(ok, "the warm run succeeds (stderr: {dep_err_cold})");
+    fs::write(vendored.join("util.ds"), "pub fn helper() -> int {\n9\n}\n")
+        .expect("the vendored edit writes");
+    let util_id_edited = bundle_identity(util_manifest, &[(
+        "util.ds",
+        "pub fn helper() -> int {\n9\n}\n",
+    )]);
+    let (ok, out, err) = ds_env(&cache, None, &["run", "--print-result", entry_str]);
+    assert!(ok, "the run over the edited dep succeeds (stderr: {err})");
+    assert_eq!(
+        out, "5\n9\n",
+        "the vendored edit answers through the dep import only"
+    );
+    assert!(
+        store.join(format!("{util_id_edited}.pkg")).is_file(),
+        "the edited dep re-keys its own bundle row"
+    );
+    let (_, _, dep_err_warm) = ds_debug(&cache, &["run", "--print-result", entry_str]);
+    let cold_dep = dep_artifact_path(&dep_err_cold);
+    let warm_dep = dep_artifact_path(&dep_err_warm);
+    assert_ne!(
+        cold_dep, warm_dep,
+        "the dep tier's artifact re-keys with the vendored edit"
+    );
+    // rebuild over the edited dep: the root's member identity compares
+    // against the same fold the first build answered
+    let (ok, _, err) = ds_env(&cache, None, &[
+        "build",
+        entry_str,
+        "--out",
+        artifact.to_str().expect("UTF-8"),
+    ]);
+    assert!(ok, "the rebuild exits 0 (stderr: {err})");
+    let module = ds_mod::read(&fs::read(&artifact).expect("the rebuilt artifact writes"))
+        .expect("the rebuilt artifact reads");
+    assert_eq!(
+        module.source_hash(),
+        root_members,
+        "the vendored edit never moves the root's member identity"
+    );
+
+    // the info face reads the same one-package member set: the vendored
+    // member renders no surface
+    let (ok, out, err) = ds(&["info", root.to_str().expect("temp path is UTF-8")]);
+    assert!(ok, "the info walk succeeds (stderr: {err})");
+    assert_eq!(
+        out, "pub fn helper() -> int\n",
+        "only the root's own surface renders"
+    );
+
+    // the save face is unchanged: a path dep still refuses the install
+    let (ok, _, err) = ds(&["save", root.to_str().expect("temp path is UTF-8")]);
+    assert!(!ok, "the path-dep save still refuses (stdout)");
+    assert!(
+        err.contains("`@util`") && err.contains("publishing converts"),
+        "the refusal names the dep and the publish conversion (stderr: {err})"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// The vendored fixture's root directory: the tree the run entry lives
+/// in.
+fn root_dir(work: &Path) -> PathBuf {
+    work.join("root")
+}
+
+/// The artifact path the last `ds dep cache:` debug line names, the dep
+/// tier's key observable.
+fn dep_artifact_path(debug: &str) -> String {
+    debug
+        .lines()
+        .rfind(|line| line.starts_with("ds dep cache: "))
+        .expect("the dep tier reports a decision")
+        .split_whitespace()
+        .next_back()
+        .expect("the debug line names its artifact")
+        .to_owned()
 }
 
 /// One dep declared at both shapes in one manifest is parse-time drift:

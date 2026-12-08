@@ -3,9 +3,11 @@
 //! source below the root — real subdirectories recurse while directory
 //! links (junctions and symlinks) never expand, and a `.ds` link joins
 //! the walk only when its canonical target stays a file inside the root
-//! — so the member set is a deterministic function of the worktree,
-//! and a link can neither loop the walk back into the tree nor pull
-//! directories in from outside it. The build frames the same canonical
+//! — and a directory holding its own `ds.pkg` is a nested package root
+//! the walk never descends, so the member set is a pure function of the
+//! one package's tree: a link can neither loop the walk back into the
+//! tree nor pull directories in from outside it, and a vendored
+//! dependency tree answers only its own package id. The build frames the same canonical
 //! bundle `ds save` lands, so a directory and its saved twin share one
 //! content identity by construction — the identity a path dep's
 //! resolution keys the store with. A member the compile cannot read as
@@ -182,8 +184,12 @@ pub enum DirError {
 /// subdirectories recurse while directory links (junctions and
 /// symlinks) never expand — the entry's own metadata decides, so a link
 /// can neither loop the walk back into the tree nor pull directories in
-/// from outside it — and a `.ds` link joins the walk only when its
-/// canonical target stays a file inside the root. A canonical visited
+/// from outside it — a `.ds` link joins the walk only when its
+/// canonical target stays a file inside the root, and a directory
+/// holding its own `ds.pkg` closes the package boundary: the walk does
+/// not descend into a nested package root, so the member set is a pure
+/// function of the one package's tree and a vendored dependency
+/// contributes members only to its own package. A canonical visited
 /// set backs the same real directory walking twice. The answer's order
 /// is the platform's read order; the member set is the deterministic
 /// part, and every consumer frames it in ascending path order.
@@ -236,6 +242,14 @@ pub fn walk_sources(root: &Path) -> Result<Vec<PathBuf>, DirError> {
                 // members: each .ds file below it is an independent
                 // `ds test` entry, never a sibling the namespace composes.
                 if dir == root && path.file_name().is_some_and(|name| name == "tests") {
+                    continue;
+                }
+                // A directory holding its own `ds.pkg` is a nested
+                // package root: the boundary closes there, so a package
+                // root's member set stays a pure function of its own
+                // tree and a vendored dependency tree answers only its
+                // own package id, never the declaring root's.
+                if path.join(MANIFEST_FILE).is_file() {
                     continue;
                 }
                 stack.push(path);
