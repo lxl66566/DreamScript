@@ -555,16 +555,19 @@ mod tests {
         let tags = [
             MemberTag {
                 decl: "io_err".to_owned(),
+                file: "error.ds".to_owned(),
                 name: "not_found".to_owned(),
                 id: 9,
             },
             MemberTag {
                 decl: "io_err".to_owned(),
+                file: "error.ds".to_owned(),
                 name: "timed_out".to_owned(),
                 id: 10,
             },
             MemberTag {
                 decl: "box_err".to_owned(),
+                file: "error.ds".to_owned(),
                 name: "box_err".to_owned(),
                 id: 11,
             },

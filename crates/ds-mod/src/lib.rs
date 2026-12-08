@@ -87,7 +87,7 @@
 //! checksum) are committed fields with pending values: writers emit 0
 //! until a lowering defines their computation, and the reader accepts and
 //! round-trips non-zero values without validating them. The blocks payload
-//! is version 6 (below); the type-metadata and effect-rows payloads remain
+//! is version 7 (below); the type-metadata and effect-rows payloads remain
 //! versioned minimal placeholders (payload version 0 plus a reserved zero
 //! uleb), completed inside the locked framing by bumping their
 //! per-section payload version. The debug-spans payload is the
@@ -98,7 +98,7 @@
 //! plus a reserved zero uleb, the placeholder sections' framing), so a
 //! later reshape bumps the payload version, not the format version.
 //!
-//! # Blocks payload, version 6
+//! # Blocks payload, version 7
 //!
 //! ```text
 //! u8    payload version = 6
@@ -129,9 +129,13 @@
 //!                      byte and a uleb chain-table index (version 6's
 //!                      addition)
 //! uleb  tag-table count (the name side of the code's tag ids; version
-//!      3's addition; version 5 adds the declaring declaration name),
-//!      then per row:
+//!      3's addition; version 5 adds the declaring declaration name;
+//!      version 7 adds the declaring declaration's file name, the
+//!      declaring identity two same-label declarations in one package
+//!      need to stay distinct rows), then per row:
 //!   uleb len + UTF-8   the declaring declaration's name
+//!   uleb len + UTF-8   the declaring declaration's file's name (empty
+//!                      for a defless structural atom)
 //!   uleb len + UTF-8   member atom's declared label
 //!   uleb               the module-wide tag id
 //! ```

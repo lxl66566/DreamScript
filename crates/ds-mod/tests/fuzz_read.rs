@@ -140,9 +140,14 @@ fn random_module(u: &mut Unstructured) -> Module {
         module = module.with_function(random_function(u, dep_count));
     }
     // The blocks payload's tag table: dense first-use ids by construction,
-    // the declaring declaration's name beside the label.
+    // the declaring declaration's name and file beside the label.
     for id in 0..u8::arbitrary(u).unwrap_or(0) % 5 {
-        module = module.with_tag(random_string(u, 10), random_string(u, 10), id);
+        module = module.with_tag(
+            random_string(u, 10),
+            random_string(u, 10),
+            random_string(u, 10),
+            id,
+        );
     }
     // The templates section: each declared generic body's tree and
     // checked-records payloads are opaque to this format.

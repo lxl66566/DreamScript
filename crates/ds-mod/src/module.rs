@@ -174,17 +174,24 @@ pub struct EvidenceChain {
 }
 
 /// One row of the module's tag table: a declared union member atom's
-/// declaring declaration name and label, and its module-wide tag id. The
-/// code words carry the ids (tag tests and staged member words); this
-/// table is the name side, so a host can build `Value::Tag` arguments
-/// without the front end — and the declaring declaration beside the
-/// label keeps a row unambiguous where several declarations share a
-/// label across packages.
+/// declaring declaration (name and file) beside its label, and its
+/// module-wide tag id. The code words carry the ids (tag tests and staged
+/// member words); this table is the name side, so a host can build
+/// `Value::Tag` arguments without the front end — and the declaring
+/// declaration beside the label keeps a row unambiguous where several
+/// declarations share a label, within one package as across packages.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct MemberTag {
     /// The declaring declaration's name (a free-standing `tag`
     /// declaration names itself).
     pub decl: String,
+    /// The declaring declaration's file's name, the stable cross-compile
+    /// address the declaring identity resolves through: two files of one
+    /// package may declare one label (distinct atoms, distinct ids), and
+    /// the declaration's name alone cannot tell them apart. Empty beside
+    /// an empty [`MemberTag::decl`] for a defless structural atom (a body
+    /// check's minted application), which carries no declaring identity.
+    pub file: String,
     /// The member atom's declared label.
     pub name: String,
     /// The module-wide tag id.
@@ -721,11 +728,19 @@ impl Module {
             .map(|tag| tag.id)
     }
 
-    /// Appends one tag-table row; the caller keeps ids and labels unique
-    /// (the lowerer's first-use assignment does by construction).
+    /// Appends one tag-table row; the caller keeps ids unique and the
+    /// declaring identity honest (the lowerer's first-use assignment and
+    /// its per-def rows do by construction).
     #[must_use]
-    pub fn with_tag(mut self, decl: impl Into<String>, name: impl Into<String>, id: u8) -> Self {
+    pub fn with_tag(
+        mut self,
+        file: impl Into<String>,
+        decl: impl Into<String>,
+        name: impl Into<String>,
+        id: u8,
+    ) -> Self {
         self.tags.push(MemberTag {
+            file: file.into(),
             decl: decl.into(),
             name: name.into(),
             id,

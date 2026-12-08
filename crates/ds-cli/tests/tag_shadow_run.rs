@@ -191,6 +191,11 @@ fn the_shadow_artifact_carries_both_rows_and_serves_warm() {
         refused.iter().all(|row| row.decl == "refused"),
         "each row records its declaring declaration: {refused:?}"
     );
+    assert!(
+        !refused[0].file.is_empty() && refused[0].file != refused[1].file,
+        "each row records the file declaring it, the identity a served splice re-keys the \
+         shadow's rows through: {refused:?}"
+    );
 
     // the warm serve: a second process reads the artifact back and the
     // run answers identically

@@ -2,12 +2,13 @@
 //! distinct tag atoms, the served splice's seeded rows, and the linked
 //! modules' reservations (the shared tag mapping).
 
-use ds_check::TypeId;
+use ds_check::{Analyzed, TypeId};
+use rustc_hash::FxHashMap;
 
 use super::{FIRST_RESERVED_TAG, Shapes, unsupported};
 use crate::error::LowerError;
 
-impl Shapes<'_> {
+impl<'a> Shapes<'a> {
     /// The module-wide tag id of one atom, minted at first use while
     /// functions lower in declaration order: the smallest id at or past
     /// the counter that no row owns, where the owners are the keyed
@@ -61,14 +62,23 @@ impl Shapes<'_> {
     /// bodies carry the ambient's minted ids as code immediates, so the
     /// merged module must own those ids before any body lowers here,
     /// and the ids must be the ones the fresh lowering's ambient-first
-    /// walk assigns. The rows must be dense from zero, below the
-    /// reserved range, and name each atom at most once. A row's label
-    /// need not resolve to an atom of this package — the ambient's own
-    /// structural atoms mint only in the body walk the splice skips —
-    /// so an unresolved label rides the table verbatim instead of
-    /// refusing; the served bytes' identity pin and the equivalence
-    /// gates hold the row set against the fresh walk.
+    /// walk assigns. The rows must be dense from zero and below the
+    /// reserved range, and each atom may key at most once. A row carrying
+    /// a declaring identity (a non-empty declaring file) resolves through
+    /// that identity — the (file, declaration, label) triple the fresh
+    /// analysis records for every declared atom — so two files declaring
+    /// one label key their own rows instead of folding onto the label's
+    /// first holder, the fold that silently answered [`LowerError::ServedDrift`]
+    /// on the shadowed row. A defless row (a structural atom the body
+    /// walk the splice skips mints, its identity content-derived) resolves
+    /// through the label alone, the address a structural atom's name is
+    /// total over. An unresolved row rides the table verbatim instead of
+    /// refusing — its id stays owned either way, and two unkeyed rows of
+    /// one label are the legal shadow shape the table's rows-key-by-atom
+    /// discipline allows; the served bytes' identity pin and the
+    /// equivalence gates hold the row set against the fresh walk.
     pub(crate) fn seed_served(&mut self, rows: &[ds_mod::MemberTag]) -> Result<(), LowerError> {
+        let declared = Self::declared_tag_atoms(self.analyzed);
         for (at, row) in rows.iter().enumerate() {
             let drift = |what: &str| LowerError::ServedDrift {
                 detail: format!(
@@ -82,15 +92,17 @@ impl Shapes<'_> {
             if row.id >= FIRST_RESERVED_TAG {
                 return Err(drift("the id reaches the platform's reserved range"));
             }
-            if let Some(atom) = self.universe.atom_by_name(&row.name) {
+            let atom = if row.file.is_empty() {
+                self.universe.atom_by_name(&row.name)
+            } else {
+                declared.get(&(&row.file, &row.decl, &row.name)).copied()
+            };
+            if let Some(atom) = atom {
                 if self.tags.contains_key(&atom) {
                     return Err(drift("the row names an atom twice"));
                 }
                 self.tags.insert(atom, row.id);
             } else {
-                if self.unkeyed_rows.iter().any(|row2| row2.name == row.name) {
-                    return Err(drift("the row names an atom twice"));
-                }
                 self.unkeyed_rows.push(row.clone());
             }
             self.next_tag = row.id + 1;
@@ -98,33 +110,62 @@ impl Shapes<'_> {
         Ok(())
     }
 
+    /// The analyzed package's declared tag atoms, keyed by their
+    /// declaring identity: the (declaring file, declaring declaration,
+    /// label) triple a served row carries. Two files of one package may
+    /// declare one label — distinct atoms, distinct ids — so the label
+    /// alone addresses only the first holder, while the triple is the
+    /// atom's own declaration the fresh analysis minted it from.
+    fn declared_tag_atoms(
+        analyzed: &'a Analyzed,
+    ) -> FxHashMap<(&'a str, &'a str, &'a str), TypeId> {
+        let mut declared = FxHashMap::default();
+        for (atom, def) in &analyzed.decls.defs_of_atoms {
+            let Ok(decl) = analyzed.decls.universe.atom_decl(*atom) else {
+                continue;
+            };
+            let def = analyzed.package.def(*def);
+            let file = analyzed.span_files[def.span.file.as_u32() as usize].name();
+            declared.insert((file, def.name.as_str(), decl.name.as_str()), *atom);
+        }
+        declared
+    }
+
     /// The tag table's rows, one per minted atom in id order (sorting by
     /// id reconstructs the assignment order; linked reservations interleave
-    /// as their own rows wherever they sit). Each row carries the declaring
-    /// declaration's name beside the label: two files may declare one
-    /// label (distinct atoms, distinct ids), so the rows key by atom —
-    /// a name-keyed fold would drop one row at random — and a
-    /// defless structural atom (a body check's minted application)
-    /// carries an empty declaring name.
+    /// as their own rows wherever they sit). Each row carries its atom's
+    /// declaring identity — the declaring declaration's name and the file
+    /// declaring it lives in — beside the label: two files may declare one
+    /// label (distinct atoms, distinct ids), so the rows key by atom, a
+    /// declaration the seeding re-keys through the identity pair rather
+    /// than the label's first holder. A defless structural atom (a body
+    /// check's minted application) carries an empty declaring identity:
+    /// it names no declaration, and a consumer's seeding reads that
+    /// emptiness as ride-unkeyed.
     pub(crate) fn tag_rows(&self) -> Vec<ds_mod::MemberTag> {
         let mut rows: Vec<ds_mod::MemberTag> = self
             .tags
             .iter()
-            .map(|(atom, id)| ds_mod::MemberTag {
-                decl: self
-                    .analyzed
-                    .decls
-                    .defs_of_atoms
-                    .get(atom)
-                    .map(|def| self.analyzed.package.def(*def).name.clone())
-                    .unwrap_or_default(),
-                name: self
-                    .analyzed
-                    .decls
-                    .universe
-                    .atom_decl(*atom)
-                    .map_or_else(|_| String::new(), |decl| decl.name.clone()),
-                id: *id,
+            .map(|(atom, id)| {
+                let def = self.analyzed.decls.defs_of_atoms.get(atom);
+                ds_mod::MemberTag {
+                    decl: def.map_or_else(String::new, |def| {
+                        self.analyzed.package.def(*def).name.clone()
+                    }),
+                    file: def.map_or_else(String::new, |def| {
+                        let span = self.analyzed.package.def(*def).span;
+                        self.analyzed.span_files[span.file.as_u32() as usize]
+                            .name()
+                            .to_owned()
+                    }),
+                    name: self
+                        .analyzed
+                        .decls
+                        .universe
+                        .atom_decl(*atom)
+                        .map_or_else(|_| String::new(), |decl| decl.name.clone()),
+                    id: *id,
+                }
             })
             .collect();
         rows.extend(self.unkeyed_rows.iter().cloned());
@@ -288,6 +329,7 @@ mod tests {
             (
                 ds_mod::MemberTag {
                     decl: label.to_owned(),
+                    file: "linked.ds".to_owned(),
                     name: label.to_owned(),
                     id,
                 },
@@ -492,6 +534,7 @@ mod tests {
             (
                 ds_mod::MemberTag {
                     decl: label.to_owned(),
+                    file: "linked.ds".to_owned(),
                     name: label.to_owned(),
                     id,
                 },
@@ -666,5 +709,132 @@ mod tests {
             err.to_string().contains("quiet") && err.to_string().contains("holds id 0"),
             "the refusal names the row and the held id: {err}"
         );
+    }
+
+    /// The shadowed-label shape the served splice must key honestly: two
+    /// files of one package declare one label (distinct atoms, distinct
+    /// ids), the fresh table carries both rows under their declaring
+    /// identities, and seeding those rows back keys each atom at its own
+    /// id with the drift gate quiet — the label-keyed fold the seeding
+    /// replaced answers `ServedDrift` on the second row and silently
+    /// disables the cache for every shadowed module. A defless row (an
+    /// empty declaring identity) rides unkeyed beside them, its id owned.
+    #[test]
+    fn the_shadowed_label_keys_both_rows_and_the_drift_gate_stays_quiet() {
+        let a = concat!(
+            "pub tag refused\n",
+            "pub tag quit\n",
+            "pub tag int\n",
+            "\n",
+            "pub type u = refused | quit\n",
+            "\n",
+            "pub fn consume(v: u) -> int {\n",
+            "  match v {\n",
+            "    refused => 1\n",
+            "    quit => 0\n",
+            "  }\n",
+            "}\n",
+        );
+        let b = concat!(
+            "tag refused\n",
+            "\n",
+            "type v = refused | int\n",
+            "\n",
+            "fn mk_v() -> v {\n",
+            "  refused\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  if mk_v() is refused {\n",
+            "    1\n",
+            "  } else {\n",
+            "    2\n",
+            "  }\n",
+            "}\n",
+        );
+        let mut files = Files::new();
+        let ida = files.add_source("a.ds", a);
+        let idb = files.add_source("b.ds", b);
+        let asts = [
+            parse(&files, ida).expect("a.ds parses"),
+            parse(&files, idb).expect("b.ds parses"),
+        ];
+        let analyzed = ds_check::analyze(&files, &asts);
+        assert!(
+            analyzed.checked.diags.is_empty(),
+            "the shadow package checks clean: {:?}",
+            analyzed.checked.diags
+        );
+        let lowered = crate::lower(
+            "shadow",
+            ds_mod::Hash128::compute(b"shadow"),
+            &asts,
+            &analyzed,
+        )
+        .expect("the shadow package lowers");
+        let rows: Vec<ds_mod::MemberTag> = lowered
+            .tags()
+            .iter()
+            .filter(|row| row.name == "refused")
+            .cloned()
+            .collect();
+        assert_eq!(
+            rows.len(),
+            2,
+            "both declaring files mint rows: {:?}",
+            lowered.tags()
+        );
+        assert_eq!(rows[0].id, 0, "first use in declaration order");
+        assert_ne!(rows[0].id, rows[1].id, "the atoms keep distinct ids");
+        assert_ne!(rows[0].file, rows[1].file, "the declaring files differ");
+        assert!(
+            rows.iter().all(|row| row.decl == "refused"),
+            "each row names its declaring declaration: {rows:?}"
+        );
+
+        // seeding the fresh table's own rows keys each atom at its own id,
+        // the drift gate silent, and reproduces the table exactly (the
+        // whole row set seeds: the ids must stay dense from zero)
+        let table = lowered.tags().to_vec();
+        {
+            let empty_apply = FxHashMap::default();
+            let empty_enum_apply = FxHashMap::default();
+            let types =
+                crate::types::Types::new(&analyzed.decls.universe, &empty_apply, &empty_enum_apply);
+            let mut shapes = Shapes::new(&analyzed, &types, std::collections::HashSet::new());
+            shapes
+                .seed_served(&table)
+                .expect("the shadow rows seed without drift");
+            assert_eq!(
+                shapes.tag_rows(),
+                table,
+                "the seeded table answers the rows"
+            );
+        }
+
+        // a defless row (empty declaring identity) rides unkeyed beside the
+        // keyed rows, its id owned either way
+        {
+            let mut with_defless = table.clone();
+            with_defless.push(ds_mod::MemberTag {
+                decl: String::new(),
+                file: String::new(),
+                name: String::new(),
+                id: u8::try_from(table.len()).expect("the tag ids are dense from zero"),
+            });
+            let empty_apply = FxHashMap::default();
+            let empty_enum_apply = FxHashMap::default();
+            let types =
+                crate::types::Types::new(&analyzed.decls.universe, &empty_apply, &empty_enum_apply);
+            let mut shapes = Shapes::new(&analyzed, &types, std::collections::HashSet::new());
+            shapes
+                .seed_served(&with_defless)
+                .expect("the defless row rides without drift");
+            assert_eq!(
+                shapes.tag_rows(),
+                with_defless,
+                "the defless row rides the table verbatim"
+            );
+        }
     }
 }

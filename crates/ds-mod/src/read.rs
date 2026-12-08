@@ -561,10 +561,11 @@ fn parse_funcref_key(
 /// evidence chains, and the tag table.
 type BlocksTables = (Vec<Function>, Vec<EvidenceChain>, Vec<MemberTag>);
 
-/// Parses the blocks payload, version 6: per-function records, then the
+/// Parses the blocks payload, version 7: per-function records, then the
 /// module-level evidence-chain table (each chain's serving body, its tail
 /// indices, and its member-keyed dispatch pairs) and the tag table (each
-/// row the declaring declaration name, the label, and the id). Each body
+/// row the declaring declaration name, the declaring declaration's file
+/// name, the label, and the id). Each body
 /// word is decoded once — every word must decode canonically at its pc, and
 /// every jump must land inside the function's own body — and the stored
 /// words are what the loader takes. Every chain's function index must
@@ -693,6 +694,7 @@ fn parse_blocks(
     let mut ids = HashSet::new();
     for _ in 0..tag_count {
         let decl = p.utf8()?.to_owned();
+        let file = p.utf8()?.to_owned();
         let name = p.utf8()?.to_owned();
         let id_at = p.abs();
         let id = p.uleb()?;
@@ -703,7 +705,12 @@ fn parse_blocks(
         if !ids.insert(id) {
             return Err(malformed(id_at, "duplicate tag-table id"));
         }
-        tags.push(MemberTag { decl, name, id });
+        tags.push(MemberTag {
+            decl,
+            file,
+            name,
+            id,
+        });
     }
     p.exhausted("trailing bytes in blocks section")?;
     Ok((functions, chains, tags))

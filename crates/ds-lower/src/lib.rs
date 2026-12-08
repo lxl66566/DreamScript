@@ -560,7 +560,7 @@ where
     // label (a defless structural atom an empty declaring name)
     let tags = shapes.tag_rows();
     for row in &tags {
-        module = module.with_tag(row.decl.clone(), row.name.clone(), row.id);
+        module = module.with_tag(row.file.clone(), row.decl.clone(), row.name.clone(), row.id);
     }
     // each declared generic body's template rides beside the function
     // table: a dependent package re-instantiates the body over its own

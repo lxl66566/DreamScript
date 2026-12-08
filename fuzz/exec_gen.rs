@@ -3010,6 +3010,7 @@ pub fn exercise_program(program: Program) -> ProgramOutcome {
         ));
         conflict.tags.push(ds_mod::MemberTag {
             decl: "clash".to_owned(),
+            file: "linked.ds".to_owned(),
             name: "clash".to_owned(),
             id: claimed,
         });

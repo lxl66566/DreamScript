@@ -169,6 +169,7 @@ fn a_row_without_an_atom_rides_the_table() {
     let mut served = served(&analyzed, 0);
     served.tags.insert(0, ds_mod::MemberTag {
         decl: String::new(),
+        file: String::new(),
         name: "list[byte]".to_owned(),
         id: 0,
     });
@@ -188,11 +189,13 @@ fn a_row_without_an_atom_rides_the_table() {
     assert_eq!(spliced.spliced(), 0, "the empty prefix installs no records");
     let mut expected = vec![ds_mod::MemberTag {
         decl: String::new(),
+        file: String::new(),
         name: "list[byte]".to_owned(),
         id: 0,
     }];
     expected.extend(fresh_rows.iter().map(|row| ds_mod::MemberTag {
         decl: row.decl.clone(),
+        file: row.file.clone(),
         name: row.name.clone(),
         id: row.id + 1,
     }));
@@ -201,4 +204,100 @@ fn a_row_without_an_atom_rides_the_table() {
         expected.as_slice(),
         "the unresolved row rides the table and the minted rows continue after it"
     );
+}
+
+/// The cross-file tag shadow the artifact table already rides: two
+/// members of one package declare one label (distinct atoms, distinct
+/// ids), so a served row set covering both cannot fold onto the label's
+/// first holder — the label-keyed seeding that shipped before the row
+/// carried its declaring identity answered `ServedDrift` on the second
+/// row and silently disabled the serve for every shadowed module. The
+/// declaring identity keys each row at its own atom, and every prefix
+/// through the shadowed rows answers the fresh lowering byte for byte.
+const SHADOW_A: &str = "pub tag refused\n\npub tag quit\n\npub tag int\n\npub type u = refused | \
+                        quit\n\npub fn consume(v: u) -> int {\n  match v {\n    refused => 1\n    \
+                        quit => 0\n  }\n}\n";
+const SHADOW_B: &str = "tag refused\n\ntype v = refused | int\n\nfn mk_v() -> v {\n  \
+                        refused\n}\n\nfn main() -> int {\n  if mk_v() is refused {\n    1\n  } \
+                        else {\n    2\n  }\n}\n";
+
+/// The shadow package's fresh analysis, its module bytes, and its two
+/// same-label rows under their declaring identities.
+fn shadow() -> (ds_check::Analyzed, Vec<u8>) {
+    let mut files = Files::new();
+    let ida = files.add_source("a.ds", SHADOW_A);
+    let idb = files.add_source("b.ds", SHADOW_B);
+    let asts = [
+        parse(&files, ida).expect("a.ds parses"),
+        parse(&files, idb).expect("b.ds parses"),
+    ];
+    let analyzed = analyze(&files, &asts);
+    assert!(analyzed.checked.diags.is_empty(), "the shadow checks clean");
+    let lowered = lower("shadow", Hash128::compute(b"shadow"), &asts, &analyzed)
+        .unwrap_or_else(|error| panic!("the shadow package lowers: {error:?}"));
+    let refused: Vec<ds_mod::MemberTag> = lowered
+        .module()
+        .tags()
+        .iter()
+        .filter(|row| row.name == "refused")
+        .cloned()
+        .collect();
+    assert_eq!(
+        refused.len(),
+        2,
+        "both declaring files mint rows: {refused:?}"
+    );
+    assert_eq!(refused[0].id, 0, "first use in declaration order");
+    assert_ne!(refused[0].id, refused[1].id, "the atoms keep distinct ids");
+    assert_ne!(
+        refused[0].file, refused[1].file,
+        "the declaring files differ"
+    );
+    (analyzed, write(lowered.module()))
+}
+
+/// The shadow package's served prefix of `count` planned records beside
+/// the whole row set, the artifact's own shape.
+fn shadow_served(analyzed: &ds_check::Analyzed, count: usize) -> Served {
+    let lowered = lower(
+        "shadow",
+        Hash128::compute(b"shadow"),
+        &analyzed.asts,
+        analyzed,
+    )
+    .expect("the shadow package lowers again");
+    let module = lowered.module();
+    let mut spans = module.pc_spans().cloned();
+    if let Some(table) = &mut spans {
+        // the served table names the served prefix only
+        table.funcs.retain(|row| (row.func as usize) < count);
+    }
+    Served {
+        functions: module.functions()[..count].to_vec(),
+        tags: module.tags().to_vec(),
+        spans,
+    }
+}
+
+#[test]
+fn a_shadowed_label_splices_to_the_fresh_module() {
+    let (analyzed, fresh_bytes) = shadow();
+    for count in [0, 1, 2] {
+        let spliced = lower_with_served(
+            "shadow",
+            Hash128::compute(b"shadow"),
+            &analyzed.asts,
+            &analyzed,
+            shadow_served(&analyzed, count),
+            None,
+            &ComptimeValues::default(),
+        )
+        .unwrap_or_else(|error| panic!("the {count}-body splice lowers: {error:?}"));
+        assert_eq!(spliced.spliced(), count, "the prefix installs");
+        assert_eq!(
+            write(spliced.module()),
+            fresh_bytes,
+            "a {count}-body serve over the shadowed label answers the fresh module"
+        );
+    }
 }

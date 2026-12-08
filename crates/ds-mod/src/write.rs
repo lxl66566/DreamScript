@@ -17,8 +17,11 @@ use crate::{
 /// function records; version 3 appends the tag table; version 4 drops the
 /// entry staging table; version 5 carries each tag
 /// row's declaring declaration name beside the label; version 6 appends
-/// the member-keyed dispatch table to each evidence chain.
-pub(crate) const BLOCKS_PAYLOAD_VERSION: u8 = 6;
+/// the member-keyed dispatch table to each evidence chain; version 7
+/// carries each tag row's declaring declaration file beside the name,
+/// the declaring identity two same-label declarations in one package
+/// need to stay distinct rows a consumer can re-key.
+pub(crate) const BLOCKS_PAYLOAD_VERSION: u8 = 7;
 
 /// The templates section's payload version: one row per declared generic
 /// body. Version 1 is the section's first producer; a later reshape
@@ -241,7 +244,7 @@ fn placeholder_into<S: Sink>(out: &mut S) {
     out.uleb(0);
 }
 
-/// The blocks payload, version 6: per-function records (each with its own
+/// The blocks payload, version 7: per-function records (each with its own
 /// constants pool, the locked encoding's only home) over the uop set and
 /// frame layouts, then the module-level evidence-chain table and the tag
 /// table. See the crate docs for the byte layout.
@@ -290,6 +293,7 @@ fn blocks_into<S: Sink>(
     out.uleb(uleb64(tags.len()));
     for tag in tags {
         put_str(out, &tag.decl);
+        put_str(out, &tag.file);
         put_str(out, &tag.name);
         out.uleb(u64::from(tag.id));
     }
