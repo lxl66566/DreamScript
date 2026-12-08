@@ -1,13 +1,14 @@
 ---
 id: rt-rc-dispose-borrow-window
 description: "`Heap::payload`'s borrow can outlive the block: `rc_dispose` takes `&self`, so safe code can read a payload across the free it drives"
-status: open
+status: done
 priority: 3
 type: decision
 tags: [memory, soundness]
-assignee: lane-r6-rtaudit
+assignee: lane-dispose-mut
 created_at: 2026-12-05T15:30:00Z
-updated_at: 2026-12-05T15:30:00Z
+updated_at: 2026-12-06T00:13:45.458665207Z
+done_at: 2026-12-06T00:13:45.458665207Z
 ---
 Facts: `Heap::payload<T>(&self, header) -> &T` (crates/ds-rt/src/heap.rs:227) borrows the heap shared, and its safety argument (heap.rs:229-231) rests on "the reference borrows from `&self`, so only the owner's exclusive window (its `&mut`) can end the block's life". The one free path does not take one: `Heap::rc_dispose<T>(&self, header)` (heap.rs:330) and `Heap::rc_dec_count(&self)` (heap.rs:312) are both `&self`, so `let r = heap.payload::<T>(h); assert!(heap.rc_dec_count(h)); heap.rc_dispose::<T>(h); use r;` is a use-after-free in code that contains no `unsafe` block. The crate states the rest of the workspace consumes it through safe APIs (lib.rs:34-36) and `payload`'s "misuse contract" is prose alone, so the compiler does not gate the one shape the store's split dec depends on ("its own death order runs between the count reaching zero and the payload dying", lib.rs:24-27). Reach today: both production free sites end their payload borrows before the dispose (`crates/ds-vm/src/object.rs:265`, `crates/ds-vm/src/object/rc.rs:662`), so this is a hole in the safe surface, not an observed UB instance.
 

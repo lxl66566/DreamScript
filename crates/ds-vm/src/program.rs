@@ -99,6 +99,35 @@ impl Const {
     }
 }
 
+impl ConstKind {
+    /// The kind's one-byte code, the word a word-1 shim's pool-kind
+    /// payload carries and the seam's mapping decodes.
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::I64 => 0,
+            Self::F64 => 1,
+            Self::Bool => 2,
+            Self::FuncRef => 3,
+            Self::Str => 4,
+        }
+    }
+
+    /// The kind a shim payload's code names; `None` for a word no variant
+    /// spells.
+    #[must_use]
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::I64),
+            1 => Some(Self::F64),
+            2 => Some(Self::Bool),
+            3 => Some(Self::FuncRef),
+            4 => Some(Self::Str),
+            _ => None,
+        }
+    }
+}
+
 /// A function as handed to the module loader: everything except the entry
 /// descriptor, whose word 0 the loader writes once from the function's table
 /// index at load time (word 0 is immutable after load). The body is the

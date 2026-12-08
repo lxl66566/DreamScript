@@ -2,7 +2,7 @@
 id: diagaudit3-fuzz-fixture-lengths
 description: The renderer fuzz mirror reads its fixture files' lengths from the registry, and its in-bounds spans reach the file's end
 status: done
-priority: 4
+priority: 3
 type: task
 tags: [audit, diagnostics, render, fuzz]
 created_at: 2026-12-05T23:59:00.000000000Z

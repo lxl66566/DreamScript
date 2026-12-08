@@ -1677,9 +1677,19 @@ impl Vm {
                             // answer overlays the caller's argument slot 0
                             // exactly where a pushed frame's return would
                             if self.tier2 {
+                                let ctx = word1::word1_ctx(
+                                    &self.registry,
+                                    &self.objects,
+                                    &self.pool,
+                                    self.current,
+                                    self.ctx_live,
+                                    *version,
+                                    *func,
+                                );
                                 match word1::call(
                                     &self.registry,
                                     &self.stack,
+                                    &ctx,
                                     *version,
                                     *func,
                                     &f.layout,
@@ -1740,9 +1750,19 @@ impl Vm {
                                 facts,
                             } => {
                                 if self.tier2 {
+                                    let ctx = word1::word1_ctx(
+                                        &self.registry,
+                                        &self.objects,
+                                        &self.pool,
+                                        self.current,
+                                        self.ctx_live,
+                                        version,
+                                        func,
+                                    );
                                     match word1::call(
                                         &self.registry,
                                         &self.stack,
+                                        &ctx,
                                         version,
                                         func,
                                         &f.layout,
@@ -1961,9 +1981,19 @@ impl Vm {
                             // without reusing it: the tail contract's
                             // caller-side effect is the return path alone
                             if self.tier2 {
+                                let ctx = word1::word1_ctx(
+                                    &self.registry,
+                                    &self.objects,
+                                    &self.pool,
+                                    self.current,
+                                    self.ctx_live,
+                                    version,
+                                    func,
+                                );
                                 match word1::call(
                                     &self.registry,
                                     &self.stack,
+                                    &ctx,
                                     version,
                                     func,
                                     &f.layout,
@@ -2022,9 +2052,19 @@ impl Vm {
                                 tail_transfer_observation!();
                                 self.arena_frame_close(fp);
                                 if self.tier2 {
+                                    let ctx = word1::word1_ctx(
+                                        &self.registry,
+                                        &self.objects,
+                                        &self.pool,
+                                        self.current,
+                                        self.ctx_live,
+                                        version,
+                                        func,
+                                    );
                                     match word1::call(
                                         &self.registry,
                                         &self.stack,
+                                        &ctx,
                                         version,
                                         func,
                                         &f.layout,
@@ -2414,9 +2454,19 @@ impl Vm {
                         // word rides the ordinary path whatever the callee,
                         // its capture block landing in the frame
                         if self.tier2 && captures.is_none() {
+                            let ctx = word1::word1_ctx(
+                                &self.registry,
+                                &self.objects,
+                                &self.pool,
+                                self.current,
+                                self.ctx_live,
+                                version,
+                                func_id,
+                            );
                             match word1::call(
                                 &self.registry,
                                 &self.stack,
+                                &ctx,
                                 version,
                                 func_id,
                                 &f.layout,

@@ -12,7 +12,7 @@ use ds_jit::{
     lower::lower,
     ssa::AnswerShape,
     word1,
-    word1::{TRAP_FN_SLOT, TRAP_KIND_SLOT, TRAP_PC_SLOT, TRAP_WORDS, TrapKind},
+    word1::{TRAP_FN_SLOT, TRAP_KIND_SLOT, TRAP_LINK_SLOT, TRAP_PC_SLOT, TRAP_WORDS, TrapKind},
 };
 use ds_mod::{Constant, FuncRefKey, Function, Hash128, Module, TargetClass};
 
@@ -363,27 +363,48 @@ fn a_tag_body_compiles_and_answers() {
     }
 }
 
-/// A reference-typed slot refuses the whole function: the scratch words
-/// stay value-only.
+/// The slot-kind boundary: a `Ref` local compiles for the borrow shape
+/// (the only `Ref` words a page holds are the ones its own borrowing
+/// loads mint), while a `Ref`-kind parameter slot and a `Raw` slot still
+/// refuse the whole function — the seam stages scalars only.
 #[test]
-fn a_reference_slot_refuses() {
+fn the_slot_kind_boundary_admits_only_the_borrow_shape() {
     if !stencils() {
         return;
     }
-    let record = || {
+    let holder = |params: usize, kinds: Vec<SlotType>| {
+        let name = "holder";
         let f = Function::new(
-            "holder",
-            FrameLayout::new(vec![SlotType::I64, SlotType::Ref], 1, 1).expect("fixture layout"),
+            name,
+            FrameLayout::new(kinds, params, 0).expect("fixture layout"),
             vec![],
             vec![Uop::Funcf { frame_slots: 2 }, Uop::Ret { src: 0 }],
         )
         .expect("fixture function");
         Module::new("w1refslot", TargetClass::Bytecode, Hash128::ZERO).with_function(f)
     };
-    let lowered = lower(&record()).expect("the reference body still lowers");
+    // a Ref local over an i64 parameter compiles: the borrow shape's frame
+    let lowered =
+        lower(&holder(1, vec![SlotType::I64, SlotType::Ref])).expect("the borrow body lowers");
+    assert!(
+        word1::compile(&lowered.functions[0], 0).is_ok(),
+        "a Ref local compiles for the borrow shape"
+    );
+    // a Ref-kind parameter slot refuses: no reference word crosses the seam
+    let lowered = lower(&holder(2, vec![SlotType::Ref, SlotType::I64]))
+        .expect("the refusing body still lowers");
     assert_eq!(
         word1::compile(&lowered.functions[0], 0).err(),
-        Some(word1::Refused::SlotKind)
+        Some(word1::Refused::SlotKind),
+        "a Ref-kind parameter slot refuses"
+    );
+    // a Raw slot refuses
+    let lowered = lower(&holder(1, vec![SlotType::I64, SlotType::Raw]))
+        .expect("the refusing body still lowers");
+    assert_eq!(
+        word1::compile(&lowered.functions[0], 0).err(),
+        Some(word1::Refused::SlotKind),
+        "a Raw slot refuses"
     );
 }
 
@@ -881,8 +902,516 @@ fn trap_kind_codes_round_trip() {
     }
     assert_eq!(TrapKind::from_code(0), None, "a clean record names no kind");
     assert_eq!(
-        TrapKind::from_code(5),
+        TrapKind::from_code(99),
         None,
         "an unspelled code names no kind"
     );
+}
+
+/// The context probes: the record's seventh word — stamped per entry,
+/// left standing by the entry, forwarded by the page-to-page call, and
+/// read by the heap stencils through a toy shim table. The toy shims
+/// preserve the paste's persistent registers exactly like the seam's
+/// wrappers do: a plain body would clobber them past the call.
+#[cfg(target_arch = "x86_64")]
+mod ctx_probe {
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+
+    use ds_abi::word1::Ctx;
+
+    use super::*;
+
+    /// The toy pool: three constants, the first two sharing content —
+    /// interning makes them one object.
+    const POOL: [&str; 3] = ["abc", "abc", "xyz"];
+    /// The toy owner fiber every interned word carries.
+    const FIBER: u32 = 7;
+
+    static SEEN_CTX: AtomicUsize = AtomicUsize::new(0);
+    static INTERN_CALLS: AtomicU32 = AtomicU32::new(0);
+    static FAIL_NOW: AtomicBool = AtomicBool::new(false);
+
+    /// The toy intern: one id per distinct content, owner-stamped. A set
+    /// `FAIL_NOW` answers `UnknownObject` with a fixed payload, driving
+    /// the trap path through the record.
+    unsafe extern "C" fn toy_intern_body(ctx: *const Ctx, out: *mut u64, a: u64, _b: u64) -> u64 {
+        SEEN_CTX.store(ctx as usize, Ordering::SeqCst);
+        INTERN_CALLS.fetch_add(1, Ordering::SeqCst);
+        let kidx = a as usize;
+        let Some(text) = POOL.get(kidx) else {
+            unsafe { *out = u64::from(kidx as u16) };
+            return TrapKind::PoolKind as u64;
+        };
+        if FAIL_NOW.load(Ordering::SeqCst) {
+            unsafe { *out = 99 };
+            return TrapKind::UnknownObject as u64;
+        }
+        let id = u32::try_from(
+            POOL.iter()
+                .position(|c| c == text)
+                .expect("content is in the pool"),
+        )
+        .expect("the toy pool fits u32")
+            + 1;
+        unsafe { *out = (u64::from(FIBER) << 32) | u64::from(id) };
+        0
+    }
+
+    /// The wrapper: the paste's persistent registers survive the Rust
+    /// body, three pushes keeping the SysV alignment.
+    unsafe extern "C" fn toy_intern(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+        let code;
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym toy_intern_body,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                out("rax") code,
+            );
+        }
+        code
+    }
+
+    /// The toy equality: equal words hold equal content, the rest compare
+    /// the pool text behind each owner-stamped word.
+    unsafe extern "C" fn toy_str_eq_body(
+        _ctx: *const Ctx,
+        out: *mut u64,
+        a: u64,
+        b: u64,
+        _r8: u64,
+        negate: u64,
+    ) -> u64 {
+        let content = |word: u64| -> Result<&'static str, u64> {
+            let fiber = u32::try_from((word >> 32) as usize).expect("fits");
+            let id = (word & 0xffff_ffff) as usize;
+            if fiber != FIBER || id == 0 {
+                return Err(word & 0xffff_ffff);
+            }
+            POOL.get(id - 1).copied().ok_or(word & 0xffff_ffff)
+        };
+        if a == b {
+            unsafe { *out = u64::from(negate == 0) };
+            return 0;
+        }
+        match (content(a), content(b)) {
+            (Ok(x), Ok(y)) => {
+                let mut word = u64::from(x == y);
+                if negate != 0 {
+                    word ^= 1;
+                }
+                unsafe { *out = word };
+                0
+            },
+            (Err(code), _) | (_, Err(code)) => {
+                unsafe { *out = code };
+                TrapKind::UnknownObject as u64
+            },
+        }
+    }
+
+    unsafe extern "C" fn toy_str_eq(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+        let code;
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym toy_str_eq_body,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                in("r9") 0u64,
+                out("rax") code,
+            );
+        }
+        code
+    }
+
+    unsafe extern "C" fn toy_str_neq(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+        let code;
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym toy_str_eq_body,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                in("r9") 1u64,
+                out("rax") code,
+            );
+        }
+        code
+    }
+
+    /// The toy context, the same word spellings the seam stamps.
+    fn toy_ctx() -> Ctx {
+        ds_abi::word1::Ctx::zeroed()
+            .with_shim(ds_abi::word1::ctx::INTERN_BORROW, toy_intern)
+            .with_shim(ds_abi::word1::ctx::EQ_STR, toy_str_eq)
+            .with_shim(ds_abi::word1::ctx::NEQ_STR, toy_str_neq)
+    }
+
+    fn reset_probe() {
+        SEEN_CTX.store(0, Ordering::SeqCst);
+        INTERN_CALLS.store(0, Ordering::SeqCst);
+        FAIL_NOW.store(false, Ordering::SeqCst);
+    }
+
+    /// A frame: one borrowed load answered raw, the intern map's pinned
+    /// canonical word as the answer kind.
+    fn borrow_leaf() -> Module {
+        let leaf = Function::new(
+            "leaf",
+            FrameLayout::new(vec![SlotType::Ref], 0, 0).expect("fixture layout"),
+            vec![
+                Constant::Str("abc".to_owned()),
+                Constant::Str("abc".to_owned()),
+                Constant::Str("xyz".to_owned()),
+            ],
+            vec![
+                Uop::Funcf { frame_slots: 1 }, // 0
+                Uop::KstrBorrow {
+                    dst: 0,
+                    kidx: ConstIdx(0),
+                }, // 1
+                Uop::Ret { src: 0 },           // 2
+            ],
+        )
+        .expect("fixture function");
+        Module::new("w1ctxleaf", TargetClass::Bytecode, Hash128::ZERO).with_function(leaf)
+    }
+
+    /// The compare frame: two borrowed loads, the equal/unequal pair, the
+    /// bools folded into one answer.
+    fn compare_leaf() -> Module {
+        let leaf = Function::new(
+            "cmp",
+            FrameLayout::new(
+                vec![
+                    SlotType::Ref,  // 0: s0
+                    SlotType::Ref,  // 1: s1
+                    SlotType::Ref,  // 2: s2
+                    SlotType::Bool, // 3: eq
+                    SlotType::Bool, // 4: neq
+                    SlotType::Bool, // 5: both
+                ],
+                0,
+                1,
+            )
+            .expect("fixture layout"),
+            vec![
+                Constant::Str("abc".to_owned()),
+                Constant::Str("abc".to_owned()),
+                Constant::Str("xyz".to_owned()),
+            ],
+            vec![
+                Uop::Funcf { frame_slots: 6 }, // 0
+                Uop::KstrBorrow {
+                    dst: 0,
+                    kidx: ConstIdx(0),
+                }, // 1
+                Uop::KstrBorrow {
+                    dst: 1,
+                    kidx: ConstIdx(1),
+                }, // 2
+                Uop::KstrBorrow {
+                    dst: 2,
+                    kidx: ConstIdx(2),
+                }, // 3
+                Uop::EqStr {
+                    dst: 3,
+                    lhs: 0,
+                    rhs: 1,
+                }, // 4: T
+                Uop::NeqStr {
+                    dst: 4,
+                    lhs: 0,
+                    rhs: 2,
+                }, // 5: T
+                Uop::EqBool {
+                    dst: 5,
+                    lhs: 3,
+                    rhs: 4,
+                }, // 6: T
+                Uop::Ret { src: 5 },           // 7
+            ],
+        )
+        .expect("fixture function");
+        Module::new("w1ctxcmp", TargetClass::Bytecode, Hash128::ZERO).with_function(leaf)
+    }
+
+    /// A caller over a one-answer callee: the answer overlays the frame's
+    /// one outgoing slot, the same kind the callee's answer names.
+    fn caller_over(answer: Module) -> Module {
+        let entry = Function::new(
+            "entry",
+            FrameLayout::new(vec![SlotType::Ref, SlotType::Ref], 0, 1).expect("fixture layout"),
+            vec![Constant::FuncRef {
+                key: FuncRefKey::Dep(0),
+                func: 0,
+            }],
+            vec![
+                Uop::Funcf { frame_slots: 2 }, // 0
+                Uop::Call {
+                    callee: ConstIdx(0),
+                    nargs: 0,
+                }, // 1
+                Uop::Mov { dst: 0, src: 1 },   // 2
+                Uop::Ret { src: 0 },           // 3
+            ],
+        )
+        .expect("fixture function");
+        answer.with_function(entry)
+    }
+
+    /// The record-growth leg: the manifest check, the writer, and the
+    /// seam agree on seven words, the seventh the context the entry
+    /// leaves standing — a marker stamped before the call survives the
+    /// page, while the stale trap words a previous use could leave do
+    /// not.
+    #[test]
+    fn the_record_grows_the_context_word_and_the_entry_leaves_it_standing() {
+        if !stencils() {
+            return;
+        }
+        assert_eq!(word1::TRAP_CTX_SLOT, 6, "the context word is the seventh");
+        assert_eq!(TRAP_WORDS, 7, "the record grew to seven words");
+        let lowered = lower(&leaf_record()).expect("the fixture lowers");
+        let (body, facts) = word1::compile(&lowered.functions[0], 0).expect("the leaf compiles");
+        let mut scratch = vec![0u64; facts.scratch];
+        scratch[TRAP_WORDS] = 5;
+        scratch[word1::TRAP_CTX_SLOT] = 0x7f_eeedd_1234;
+        scratch[TRAP_KIND_SLOT] = 9;
+        scratch[TRAP_LINK_SLOT] = 9;
+        let mut answer = 0u64;
+        unsafe {
+            enter(
+                body.code_ptr(),
+                scratch.as_mut_ptr(),
+                scratch.len(),
+                std::ptr::from_mut(&mut answer),
+            );
+        }
+        assert_eq!(answer.cast_signed(), 15, "the leaf answers");
+        assert_eq!(
+            scratch[word1::TRAP_CTX_SLOT],
+            0x7f_ee_edd_1234,
+            "the entry leaves the context word standing, like the caller record"
+        );
+    }
+
+    /// A borrowed load compiles and answers the intern map's pinned
+    /// canonical word through the context: the shim receives the stamped
+    /// context, the constant index, and answers the owner-stamped word
+    /// the answer kind names a `Ref` of.
+    #[test]
+    fn a_borrow_load_answers_the_canonical_word_through_the_context() {
+        if !stencils() {
+            return;
+        }
+        reset_probe();
+        let lowered = lower(&borrow_leaf()).expect("the fixture lowers");
+        let (body, facts) = word1::compile(&lowered.functions[0], 0).expect("the leaf compiles");
+        assert_eq!(
+            facts.answer,
+            SlotType::Ref,
+            "the answer kind is the borrow Ref"
+        );
+        let ctx = toy_ctx();
+        let mut scratch = vec![0u64; facts.scratch];
+        scratch[word1::TRAP_CTX_SLOT] = std::ptr::from_ref(&ctx) as u64;
+        let mut answer = 0u64;
+        unsafe {
+            enter(
+                body.code_ptr(),
+                scratch.as_mut_ptr(),
+                scratch.len(),
+                std::ptr::from_mut(&mut answer),
+            );
+        }
+        assert_eq!(
+            INTERN_CALLS.load(Ordering::SeqCst),
+            1,
+            "the shim served the load"
+        );
+        assert_eq!(
+            answer,
+            (u64::from(FIBER) << 32) | 1,
+            "the canonical word of the first pool content"
+        );
+        assert_eq!(
+            scratch[TRAP_KIND_SLOT], 0,
+            "a clean load leaves the record zero"
+        );
+    }
+
+    /// The string comparisons ride the same context: equal contents
+    /// answer true unequal false, the bools folded into one word.
+    #[test]
+    fn a_string_compare_answers_through_the_context() {
+        if !stencils() {
+            return;
+        }
+        reset_probe();
+        let lowered = lower(&compare_leaf()).expect("the fixture lowers");
+        let (body, facts) = word1::compile(&lowered.functions[0], 0).expect("the leaf compiles");
+        assert_eq!(facts.answer, SlotType::Bool);
+        let ctx = toy_ctx();
+        let mut scratch = vec![0u64; facts.scratch];
+        scratch[word1::TRAP_CTX_SLOT] = std::ptr::from_ref(&ctx) as u64;
+        let mut answer = 0u64;
+        unsafe {
+            enter(
+                body.code_ptr(),
+                scratch.as_mut_ptr(),
+                scratch.len(),
+                std::ptr::from_mut(&mut answer),
+            );
+        }
+        assert_eq!(answer, 1, "eq(abc, abc) and neq(abc, xyz) both true");
+        assert_eq!(scratch[TRAP_KIND_SLOT], 0);
+    }
+
+    /// The page-to-page forward: the seam-stamped word rides the caller's
+    /// record, the pasted call copies it beside the staged arguments, and
+    /// the callee's shim reads the same context the entry stamped.
+    #[test]
+    fn a_call_forwards_the_context_word_through_the_page_hop() {
+        if !stencils() {
+            return;
+        }
+        reset_probe();
+        let lowered = lower(&caller_over(borrow_leaf())).expect("the fixture lowers");
+        let bodies = word1::compile_module(&lowered);
+        let flipped: Vec<_> = bodies.iter().map(|b| b.is_some()).collect();
+        assert_eq!(flipped, vec![true, true], "both pages compile");
+        let (caller_body, caller_facts) = bodies[1].as_ref().expect("the caller compiles");
+        let ctx = toy_ctx();
+        let mut scratch = vec![0u64; caller_facts.scratch];
+        scratch[word1::TRAP_CTX_SLOT] = std::ptr::from_ref(&ctx) as u64;
+        let mut answer = 0u64;
+        unsafe {
+            enter(
+                caller_body.code_ptr(),
+                scratch.as_mut_ptr(),
+                scratch.len(),
+                std::ptr::from_mut(&mut answer),
+            );
+        }
+        assert_eq!(
+            INTERN_CALLS.load(Ordering::SeqCst),
+            1,
+            "the callee's shim ran"
+        );
+        assert_eq!(
+            SEEN_CTX.load(Ordering::SeqCst),
+            std::ptr::from_ref(&ctx) as usize,
+            "the callee read the context the entry stamped"
+        );
+        assert_eq!(
+            answer,
+            (u64::from(FIBER) << 32) | 1,
+            "the callee's word answers through the hop"
+        );
+        assert_eq!(scratch[TRAP_KIND_SLOT], 0);
+    }
+
+    /// A shim failure traps through the record with its kind code, the
+    /// innermost position standing and the payload riding the answer word
+    /// the trapped take forwards across the hop.
+    #[test]
+    fn a_shim_failure_traps_through_the_record_with_its_payload() {
+        if !stencils() {
+            return;
+        }
+        reset_probe();
+        FAIL_NOW.store(true, Ordering::SeqCst);
+        let lowered = lower(&caller_over(borrow_leaf())).expect("the fixture lowers");
+        let bodies = word1::compile_module(&lowered);
+        let (caller_body, caller_facts) = bodies[1].as_ref().expect("the caller compiles");
+        let ctx = toy_ctx();
+        let mut scratch = vec![0u64; caller_facts.scratch];
+        scratch[word1::TRAP_CTX_SLOT] = std::ptr::from_ref(&ctx) as u64;
+        let mut answer = 0u64;
+        unsafe {
+            enter(
+                caller_body.code_ptr(),
+                scratch.as_mut_ptr(),
+                scratch.len(),
+                std::ptr::from_mut(&mut answer),
+            );
+        }
+        assert_eq!(
+            scratch[TRAP_KIND_SLOT],
+            TrapKind::UnknownObject as u64,
+            "the kind code propagated through the take"
+        );
+        assert_eq!(answer, 99, "the payload rode the forwarded answer word");
+        assert_eq!(
+            scratch[TRAP_FN_SLOT], 0,
+            "the record names the trapping page's function"
+        );
+        assert_eq!(
+            scratch[TRAP_PC_SLOT], 1,
+            "the record names the load's word index"
+        );
+    }
+
+    /// A claiming load refuses the writer: a compiled body claims no
+    /// count and moves none across its boundary, so the claim shape stays
+    /// interpreted and the module-level compile flips nothing for it.
+    #[test]
+    fn a_claiming_load_refuses_the_writer() {
+        if !stencils() {
+            return;
+        }
+        let claiming = Function::new(
+            "claim",
+            FrameLayout::new(vec![SlotType::Ref, SlotType::Ref], 0, 1).expect("fixture layout"),
+            vec![Constant::Str("abc".to_owned())],
+            vec![
+                Uop::Funcf { frame_slots: 2 }, // 0
+                Uop::Kstr {
+                    dst: 0,
+                    kidx: ConstIdx(0),
+                }, // 1: the claim shape
+                Uop::Ret { src: 0 },           // 2
+            ],
+        )
+        .expect("fixture function");
+        let module =
+            Module::new("w1claim", TargetClass::Bytecode, Hash128::ZERO).with_function(claiming);
+        let lowered = lower(&module).expect("the claim body lowers");
+        assert_eq!(
+            word1::compile(&lowered.functions[0], 0).err(),
+            Some(word1::Refused::ClaimedLoad),
+            "the claim shape refuses by name"
+        );
+        assert!(
+            word1::compile_module(&lowered).iter().all(Option::is_none),
+            "the refusal flips nothing"
+        );
+    }
 }

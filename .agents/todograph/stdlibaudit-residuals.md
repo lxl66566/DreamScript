@@ -1,13 +1,14 @@
 ---
 id: stdlibaudit-residuals
 description: "@std surface audit residuals: the duplicate file_size/fs_size spellings and the handle-key params"
-status: open
+status: done
 priority: 2
 type: task
 tags: [audit, stdlib]
-assignee: lane-stdlibaudit
+assignee: lane-stdlib-surface
 created_at: 2026-12-04T08:20:13.485548083Z
-updated_at: 2026-12-05T15:40:00Z
+updated_at: 2026-12-05T21:50:11.181826185Z
+done_at: 2026-12-05T21:50:11.181826185Z
 ---
 Fresh audit of the stdlib surface as a library (lane stdlibaudit, 2026-12-04), the items this round did not land. The landed half: the clock face's missing `world` rows (`mono`, `sleep`) with the load-bearing pin, the ambient's duplicated `send_deadline` doc line, and the bodied file's prose trimmed of the members that moved to the ambient's tiers (the race pair's facts now sit on the ambient's race comment).
 
@@ -24,3 +25,8 @@ Fresh audit of the stdlib surface as a library (lane stdlibaudit, 2026-12-04), t
 Read-only verdicts that need no card: every ambient extern resolves a callee (the `cancel`/`str`/`map_err`/`ok_or`/`unwrap_or`/`unwrap_or_else`/`panic` family are rule-routed, the rest name ds-abi rows), the documented error classes match the VM's `io_class`/net mapping on every fallible row checked (`file_exists`, `mkdir`, `remove`, `fs_size`, `open_write`'s read floor, the net argument guards' `*_other` floor), and the json/datetime/codec/error-box faces' refusals match the checker (the `json` number split, the typed readers' `parse_err`, `datetime`'s ISO weekday walk, `box_err.of`'s containment).
 
 Display face (lane showaudit, 2026-12-04): the ambient's `extern fn str_fixed` doc still reads "0..=767 — the widest exact f64 fraction"; ds-vm's clamp now covers the real 1074-place window, so reseat both the sentence and the regenerated `reference.md` with the next ds-stdlib round. Two spellings stay open beside it: `impl show for string` is the raw text (no quotes/escapes, so a derived show's string part cannot be read back as a literal — card `showaudit-show-spelling`), and `list`/`map`/tuple/optional values have no show impl at all (card `showaudit-container-show`).
+
+Machine ruling (2026-12-06): retire `fs_size`, keep `file_size` — one `stat` read must answer one spelling, and `file_size` matches the path face`s `file_*` family.
+Machine ruling (2026-12-06): handle-key spelling unification — each face`s raw extern parameter takes its member getter`s spelling (`fd`, `id`, `conn`, `lid`); only the proc face disagrees today, so `pid` renames to `id`.
+Machine ruling (2026-12-06): `str_fixed` doc reseed — the sentence states the clamp bound ds-vm actually enforces instead of the retired 0..=767 claim.
+6. Landed 2026-12-06 (lane stdlib-surface): the stat read answers only as `file_size` — the ambient`s `fs_size` extern and its path-face comment clause, the abi`s native row with its op id (the platform run renumbers 41..48 down one, `OP_COUNT` 48), the VM`s `fs_size_fn` with its module-doc and unit-test legs, the stdlib face/row tables and their three pins, the ds-cli and ds-lower fsys fixtures (their hand-declared externs re-spelled `file_size`, the write-face fixture beside them), and the tutorial`s path-round clause are gone; the ambient blob, both `.dsi` tables, the bundle identity, the bundle blob, both dsmods, and `reference.md` are regenerated (`errors.md` unchanged, so its drift test skipped per the round`s scope). The handle keys agree per face: the seven proc externs spell the raw key `id`, matching `proc_handle.id`, with no named-argument call site left behind (`file_handle.fd`, `net_handle.conn`, `net_listener.lid` already agreed); `ds doc` re-dumped the rows. The str_fixed reseed needed nothing: 3eb31b7c already reseeded the ambient sentence to the real 0..=1074 clamp and 12191043 re-seated the artifacts, so the showaudit verdict paragraph above is stale. Pinned by the dense-index gates (ds-abi`s row/index run, the platform table`s capability and name pins), the ds-stdlib declared-row and capability pins, and the fsys e2e goldens over `file_size` (ds-cli fsys_dirs + library_provision, ds-lower fsys_dirs); ds-stdlib`s full suite and the doc/reference drift pin run green.

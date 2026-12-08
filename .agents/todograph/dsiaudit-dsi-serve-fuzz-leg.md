@@ -1,13 +1,14 @@
 ---
 id: dsiaudit-dsi-serve-fuzz-leg
 description: "fuzz_dsi_prefix stops at decode_prefix: the table conversions (convert_tables/serve_prefix) never meet arbitrary payloads"
-status: open
+status: done
 priority: 3
 type: task
 tags: [M5, dsi, fuzz]
-assignee: lane/r4-dsiaudit
+assignee: lane-dsi-fuzz
 created_at: 2026-12-05T14:41:22.019699819Z
-updated_at: 2026-12-05T14:41:22.019699819Z
+updated_at: 2026-12-06T00:31:44.601362107Z
+done_at: 2026-12-06T00:31:44.601362107Z
 ---
 Fresh audit of the checked-prefix artifact (lane/r4-dsiaudit), filed beside two small fixes landed in the same commit.
 

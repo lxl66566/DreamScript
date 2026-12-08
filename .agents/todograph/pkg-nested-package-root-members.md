@@ -1,12 +1,13 @@
 ---
 id: pkg-nested-package-root-members
-description: "A path dep vendored inside the root is walked as the root's own members, so one tree answers two package ids and any shared name refuses the compile"
-status: open
+description: A path dep vendored inside the root is walked as the root's own members, so one tree answers two package ids and any shared name refuses the compile
+status: in_progress
 priority: 2
 type: decision
 tags: [M7, pkg, walk, resolve]
+assignee: lane-pkg-boundary
 created_at: 2026-12-05T22:50:00Z
-updated_at: 2026-12-05T22:50:00Z
+updated_at: 2026-12-05T21:55:52.805943074Z
 ---
 Found 2026-12-05 in the r3 pkg-audit lane, probing the vendored-dep shape through the real binary.
 

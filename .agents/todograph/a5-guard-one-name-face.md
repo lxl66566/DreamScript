@@ -1,12 +1,12 @@
 ---
 id: a5-guard-one-name-face
-description: "One-name and paren-parameter guard tails (if odd =>) stay undiagnosed by design and refuse as DS1001 'expected one of: a comment' at the next arm, unactionable"
+description: "One-name and paren-parameter guard tails (if odd =>) stay undiagnosed and refuse as DS1001 'expected one of: a comment' at the next arm, unactionable"
 status: done
 priority: 2
 type: task
 tags: [audit, parse, diagnostics]
 created_at: 2026-12-02T22:37:33.323462295Z
-updated_at: 2026-12-03T04:14:48Z
+updated_at: 2026-12-06T00:30:25.45660185Z
 ---
 ## Current state (tip e08fe19b)
 

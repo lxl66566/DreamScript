@@ -1,12 +1,12 @@
 ---
 id: a2-bare-artifact-ambient-row
-description: "A root with no @std import builds a dsmod whose bare run never serves its deps: the shared-dep fold's ambient component is None at the walk, Some at every fill"
+description: "A root with no @std import builds a dsmod whose bare run never serves its deps: shared-dep fold's ambient component is None at the walk, Some at every fill"
 status: done
 priority: 1
 type: task
 tags: [M7, M, correctness]
 created_at: 2026-12-02T21:14:47.66451995Z
-updated_at: 2026-12-02T21:44:27.48132244Z
+updated_at: 2026-12-06T00:30:25.287205189Z
 done_at: 2026-12-02T21:44:27.48132244Z
 ---
 Current state (audited 2026-12-03 against worktree `audit-mt2` tip `557979cc`, probed through its built `ds` over a private DS_CACHE with clean-cache reruns): a package root that uses the composed ambient but imports no `@std` face builds fine and runs fine from source — and its built dsmod can never run bare. `ds run app.dsmod` refuses "the artifact `app` links `@liby` at content hash ..., and no compiled module serves it; run or build the package beside its manifest once under this toolchain to cache the linked members" — the advice is exactly what the user already did, and doing it again never serves the dep.

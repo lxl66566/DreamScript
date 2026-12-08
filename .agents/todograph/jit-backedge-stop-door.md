@@ -1,0 +1,16 @@
+---
+id: jit-backedge-stop-door
+description: A compiled page's internal back edges run no stop door, so a page-resident loop defeats cancel, deadline, shutdown, interrupt, and the fuel cap
+status: in_progress
+priority: 2
+type: task
+tags: [jit, vm, correctness]
+assignee: lane-jit-stopdoor
+created_at: 2026-12-05T23:52:51.634970161Z
+updated_at: 2026-12-05T23:52:53.653376686Z
+---
+Split from 170-jit-elision's scope brief (2026-12-06, part b). A compiled page's internal back edges are pasted jump stencils: zero door reads, zero fuel ticks, zero heap-cap checks. A loop fully resident in one page (pure scalar body, already compilable today, behind `Vm::enable_tier2`, default off) is uncuttable while it runs: cancel (the owner-chain poll never runs, the wheel's marks never land, the cached `cancel_armed` byte never refreshes), the race deadline, shutdown, the REPL interrupt pulse, the batch pump's stop door (the "one pump beat plus one quanta" stop bound breaks), and `OutOfFuel`/`OutOfHeap` never fire for work the page does. The interpreted cadence lives in `quanta_doors!` (`crates/ds-vm/src/vm/execute.rs` ~159) and the FUELED drive's per-decoded-instruction charge (`execute.rs` ~85, `run_with_budget` only). CALLT into a page runs the full `tail_transfer_observation!` sequence at the boundary; a plain CALL rides the caller's cadence; page exit rejoins at the next interpreted edge or transfer. Boundary doors are delayed-not-lost for a page that returns, lost forever for one that never does.
+
+Ruling (machine, 2026-12-06): every page-internal back edge carries a counted stop door. A small counted stencil (or counter arithmetic inside the existing checked-loop shapes — the cheapest byte shape the extraction can verify) ticks a shared edge counter at every taken back edge; at a generous threshold (a few thousand ticks, so the door's cost stays noise against the dispatch it guards — name the arithmetic in a comment), the page exits to the interpreter's own observation point, where the full door sequence (quanta doors, fuel/heap charge) resumes and the interpreter decides to re-enter or stay. All stop disciplines answer at one place instead of the page reimplementing them. The counter resets at every entry boundary (the seam stamps it beside the context/elision state it already passes — the fifth SysV word precedent; prefer folding into existing entry state over a new ABI word if the bytes allow). The writer pastes the door only on real back edges (the SSA reader knows the loop edges — a straight-line page pays nothing).
+
+Pins: (1) an infinite scalar loop in a compiled page answers a cancel/deadline/interrupt via the tier-pair legs' harness — the interpreted twin stops at its own door, the compiled twin stops at the back-edge door's observation exit; assert both stop and agree on the outcome, not the tick count; (2) the FUELED drive's heap cap catches a page-resident allocating loop if alloc-from-page is reachable today, else pin the fuel side only and say so; (3) a finite tight loop's wall/Ir overhead is bounded (one differential leg asserting answers unchanged, the tick door's Ir cost named in the pin comment); (4) the existing differential/tier_switch/word1 suites stay green.

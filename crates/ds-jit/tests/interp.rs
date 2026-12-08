@@ -326,6 +326,7 @@ impl Machine {
                 dst,
                 pool,
                 claim: _,
+                pc: _,
             } => {
                 let ds_jit::PoolConst::Str(text) = &frame.func.pool[*pool as usize] else {
                     return Err(Trap::Type);

@@ -1,13 +1,13 @@
 ---
 id: union-member-keyed-argument-contract
-description: "A member-keyed covered dispatch drops the trait's generic substitution, so a call's arguments check against no expectation and a wrong-typed word reaches the member bodies"
+description: A member-keyed covered dispatch drops the trait's generic substitution, so arguments check against no expectation and a wrong-typed word reaches member bodies
 status: done
 priority: 2
 type: task
 tags: [dispatch, correctness, checking]
-created_at: 2026-12-09T00:00:00.000000000Z
-updated_at: 2026-12-09T00:00:00.000000000Z
-done_at: 2026-12-09T00:00:00.000000000Z
+created_at: 2026-12-09T00:00:00Z
+updated_at: 2026-12-05T21:41:05.119185554Z
+done_at: 2026-12-09T00:00:00Z
 ---
 A receiver whose members are covered by instances from distinct written heads answers `Resolution::CoveredMembers`, and `Resolution::solved()` names only `Unique`/`Covered` (crates/ds-check/src/instance_solve.rs:147), so the trait's declared generics stay unbound at such a site: `member_call`'s substitution step reads `Resolution::solved(resolution)` (crates/ds-check/src/type_of/call/select/member.rs:90), gets none, and every parameter whose written type names a trait generic solves to no expectation. The argument walk then checks the argument against nothing, no `member_call_params` row is recorded, and the lowering stages the word the body never declared. Measured 2026-12-09 (machine, lane r7-coherenceaudit): `trait enc2[d] { fn encode(self, doc: d) -> d }` with `impl enc2[docj] for left` and `impl enc2[doct] for right` accepts `u.encode(3)` over `u: left | right` with no diagnostic at all, and `ds run` traps `CallLayout(TypeMismatch { staged: I64, expected: Tag })` behind that clean check. The same hole covers the `self_binding`/`seed_member_instance` readers (crates/ds-check/src/type_of/call/select/member.rs:21, crates/ds-check/src/type_of/call/select/dispatch.rs:113), which also read `solved()` and so seed no per-instance member body for a covered receiver.
 

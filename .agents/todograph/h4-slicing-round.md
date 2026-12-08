@@ -1,6 +1,6 @@
 ---
 id: h4-slicing-round
-description: "In-fiber incremental slicing of the cycle collector pass: restart-on-interference as the first trial atomicity policy to measure against the dec-hot mark check"
+description: "In-fiber incremental slicing of the cycle collector pass: restart-on-interference as first trial atomicity policy to measure against the dec-hot mark check"
 status: done
 priority: 3
 type: task
@@ -8,7 +8,7 @@ deps: [h4-zero-pause-guarantee]
 tags: [M4, collector]
 assignee: lane-r1-slicing
 created_at: 2026-12-04T20:51:21.211957871Z
-updated_at: 2026-12-04T22:30:54.806172845Z
+updated_at: 2026-12-06T00:30:25.531188554Z
 done_at: 2026-12-04T22:30:54.806172845Z
 ---
 Design round opened by the h4-zero-pause-guarantee ruling (2026-12-05, machine). The trial validity rests on real counts never moving (no restore phase), so slicing must choose between a dec-hot-path mark check on every dec and trial re-seeding on interference. Measure before landing; off-fiber stays blocked by C4.

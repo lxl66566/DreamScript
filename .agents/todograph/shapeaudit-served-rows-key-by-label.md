@@ -1,12 +1,12 @@
 ---
 id: shapeaudit-served-rows-key-by-label
-description: The served tag seeding resolves every row by label (atom_by_name), so two declarations sharing a label seed one atom twice while the module's own rows key by atom
+description: The served tag seeding resolves every row by label (atom_by_name), so two declarations sharing a label seed one atom twice while the module's rows key by atom
 status: open
-priority: 4
+priority: 3
 type: task
 tags: [lowering, tags, serve]
-created_at: 2026-12-05T00:00:00.000000000Z
-updated_at: 2026-12-05T00:00:00.000000000Z
+created_at: 2026-12-05T00:00:00Z
+updated_at: 2026-12-05T21:41:23.875935298Z
 ---
 `Shapes::seed_served` keys each served row through `Universe::atom_by_name` (`crates/ds-lower/src/shape/tag.rs:85`), one atom per label, while `Shapes::tag_rows` (`crates/ds-lower/src/shape/tag.rs:109`) documents and implements the atom-keyed rule: two files of one package may declare one label (distinct atoms, distinct ids), and a label-keyed fold drops one row at random. A served table carrying both rows answers `ServedDrift` ("the row names an atom twice") on the second row, so the compile falls back to the fresh lowering — the cache silently disables itself for every module with a shadowed tag label (the fallback stays correct, so no word mis-places today).
 

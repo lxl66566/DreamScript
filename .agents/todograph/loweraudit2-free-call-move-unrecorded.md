@@ -1,13 +1,13 @@
 ---
 id: loweraudit2-free-call-move-unrecorded
-description: "The free-call tier still records no move for a by-value argument over a ~Copyable parameter: the second call stages plain words and its element hook never fires"
+description: "The free-call tier records no move for a by-value argument over a ~Copyable parameter: the second call stages plain words and its element hook never fires"
 status: done
 priority: 2
 type: decision
 tags: [M2, checker, linearity, correctness]
 assignee: lane-r1-lowmove
 created_at: 2026-12-04T09:50:45.215646831Z
-updated_at: 2026-12-04T21:43:16.35888512Z
+updated_at: 2026-12-06T00:30:25.708826897Z
 done_at: 2026-12-04T21:43:16.35888512Z
 ---
 The consuming-door round (`de6d55b5`) landed the member tier and the element doors; the free-call tier keeps the gap the closed `linear-argument-move-unrecorded` card names in its last paragraph: a by-value argument over a `~Copyable` parameter records no move row, because the free-call leg contradicts the pinned borrow-window discipline (the `BorrowEscapes` family and the `share_handle` reuse pins) and its spent-word runtime claim did not reproduce.

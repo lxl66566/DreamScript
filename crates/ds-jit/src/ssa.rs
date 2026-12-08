@@ -237,8 +237,15 @@ pub enum Ins {
     /// object per distinct content. Allocating, so it stays an instruction
     /// and keeps its order — never a pure constant. `claim` is the placement
     /// pass's per-word decision: a claiming load's slot owns a count, a
-    /// borrowing one rides the intern map's pin and owns none.
-    LoadStr { dst: Vreg, pool: u16, claim: bool },
+    /// borrowing one rides the intern map's pin and owns none. `pc` is the
+    /// word index in the tier-1 stream, the position a shim failure's trap
+    /// edge reports.
+    LoadStr {
+        dst: Vreg,
+        pool: u16,
+        claim: bool,
+        pc: u32,
+    },
     /// The pool's callable word: the enclosing module's function at this
     /// table index, minted as the scalar Fn word (`KCONST` over a FuncRef
     /// entry). The CALLS seam resolves its target from this word.

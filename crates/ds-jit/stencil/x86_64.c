@@ -26,10 +26,14 @@
 // - a stencil ends either in `ret` (the paste cuts it) or in an indirect
 //   jump whose target is a hole.
 //
-// The call stencil is the one exception and pays for the exception with
-// its own contract lines at its definition: it holds the only `call`, may
-// move the host stack pointer in balanced pairs around it, and writes
-// both persistent registers back.
+// The calling stencils are the exception and pay for the exception with
+// their own contract lines at their definitions: they hold the only
+// `call`s (one per stencil), may move the host stack pointer in balanced
+// pairs around it (a shim's frame lives below the host stack pointer at
+// the call site, alignment owned by the SysV entry invariant), and write
+// the persistent registers back — a C-ABI callee may clobber them, so the
+// restore is pinned with an empty asm a dead store to a register variable
+// would lose.
 //
 // The trap stencils are the second exception, their own contract lines at
 // their definitions: the checked arithmetic reads its trap edge through
@@ -48,6 +52,13 @@
 register uint64_t *slots asm("r11");
 register uint64_t *ans asm("r10");
 register uint64_t *elisions asm("r8");
+// The paste's reserved frame-pointer register: the stencils run pasted
+// inline in the page, so no stencil may own the host frame chain's rbp,
+// and the register stays out of the compiler's allocator entirely — a
+// calling stencil's save/restore locals spill to the balanced pair of
+// pushes (or the transient frame below the host stack pointer) instead.
+// Reserved by declaration; the stencils never touch it.
+register uint64_t *paste_frame asm("rbp") __attribute__((__unused__));
 
 // The entry: sets the persistent base and answer registers from its two
 // call registers, clears the current frame's elision count (the fifth
@@ -55,7 +66,9 @@ register uint64_t *elisions asm("r8");
 // clears the stale trap words a previous page's use of the same scratch
 // array could leave: the trap kind, and the chain link a trapped callee
 // would have written. The caller has already recorded its own call site in
-// the base words, so the entry leaves those standing.
+// the base words, and stamped the context word the seam gave it, so the
+// entry leaves those standing: the heap stencils read the context exactly
+// like the trap report reads the caller record.
 void s_entry(uint64_t *s, uint64_t *a) {
     slots = s;
     ans = a;
@@ -288,6 +301,13 @@ void s_call(void) {
     uint64_t *region = &slots[M(call, REGION)];
     uint64_t *answer = &slots[M(call, ANSWER)];
     void *target = (void *)M(call, ENTRY);
+    // the context word forwards beside the staged arguments: the callee's
+    // entry leaves it standing, so a chain of pages rides the one entry's
+    // context. The source is the caller's own record word, indexed by the
+    // plain define like every record word; the destination is the one
+    // hole — the callee region's word, shifted past the record like every
+    // slot operand.
+    slots[M(call, CTX_DST)] = slots[TRAP_CTX_SLOT];
     slots[M(call, CALLER_FN)] = M(call, FN);
     // the row carries this frame's elision count beside its call site: the
     // callee's entry clears the count for the frame it pushes
@@ -302,10 +322,11 @@ void s_call(void) {
 }
 
 // The trap report path out of a page. Every compiled page's scratch array
-// holds a six-word record at its base: the kind code, the trapping word's
+// holds a seven-word record at its base: the kind code, the trapping word's
 // stream pc, the owning function's table index, the calling page's
-// function index and call-site stream pc, and the offset of the callee
-// base a trapped take propagated from. A trap edge writes the trap record
+// function index and call-site stream pc, the offset of the callee base a
+// trapped take propagated from, and the per-entry heap context the seam
+// stamps and the calls forward. A trap edge writes the trap record
 // and jumps to the page's trap exit through the exit hole; the clean arm
 // writes the answer and falls through to the next pasted byte through the
 // alt hole, the same two-arm shape the conditional transfer verified. The
@@ -455,13 +476,115 @@ void s_f2i(void) {
     goto *(void *)M(f2i, ALT);
 }
 
+// The heap shims' calling discipline: the context word rides the record's
+// seventh slot, the entry leaves it standing, and a page-to-page call
+// forwards it beside the staged arguments. The stencils stay frame-free —
+// no host-stack traffic at all, the one indirect call the only exception
+// — because the callee preserves the paste's persistent registers: a
+// compiled page by its own entry contract, a VM shim by the preservation
+// its wrapper spells around the Rust body. The SysV entry invariant owns
+// the alignment, exactly as the page-to-page call rides it.
+//
+// A stencil that relied on saving the registers itself could not: the
+// compiler drops the matching pops at the terminal computed gotos (the
+// arms look like tail transfers to it), and the next pasted byte would
+// run on a drifted stack pointer.
+
+typedef uint64_t (*shim_t)(const void *ctx, uint64_t *out, uint64_t a, uint64_t b);
+
+// One shim pointer out of the context's table: the byte offset is the
+// hole — spelled through the char pointer so the immediate stays exactly
+// the magic (an array-index spelling lets the compiler fold the pointer
+// scale into the constant, and the paste would then patch a value the
+// addressing does not multiply).
+#define SHIM_OF(ctx_var, name) \
+    (*(shim_t *)((const char *)(ctx_var) + M(name, SHIM)))
+
+// The one call, spelled inline: the paste runs at the SysV entry
+// invariant (the stack pointer stays 16-aligned at every stencil
+// boundary), and a call compiled as a statement would make the compiler
+// realign for a function entry it assumes — an adjustment whose restore
+// never survives the terminal computed gotos, drifting the paste's stack
+// pointer one hop per heap stencil. The spelled call moves nothing: the
+// operands land in their registers, the persistent triple stays the
+// shim's to preserve, and the clobbers name exactly what a SysV callee
+// may trash past them.
+#define SHIM_CALL(code_var, shim_var, ctx_var, out_var, a_val, b_val) \
+    do { \
+        __asm__ volatile("call *%[target]" \
+                         : [code] "=a"(code_var) \
+                         : [target] "r"(shim_var), "D"(ctx_var), "S"(out_var), \
+                           "d"(a_val), "c"(b_val) \
+                         : "r9", "cc", "memory"); \
+    } while (0)
+
+// The borrowing string load: the shim interns the pool text at the baked
+// constant index into the running fiber's store and answers the intern
+// map's pinned canonical word, claiming no count. The answer lands in the
+// word the answer pointer names and the stencil copies it to the
+// destination slot; a nonzero return code writes the record (the payload
+// riding the answer word) and exits.
+void s_kstr_borrow(void) {
+    const void *ctx = (const void *)slots[TRAP_CTX_SLOT];
+    shim_t shim = SHIM_OF(ctx, kstr_borrow);
+    uint64_t code;
+    SHIM_CALL(code, shim, ctx, ans, M(kstr_borrow, KIDX), 0);
+    if (code != 0) {
+        slots[TRAP_KIND_SLOT] = code;
+        slots[TRAP_PC_SLOT] = M(kstr_borrow, PC);
+        slots[TRAP_FN_SLOT] = M(kstr_borrow, FN);
+        goto *(void *)M(kstr_borrow, EXIT);
+    }
+    slots[M(kstr_borrow, DST)] = *ans;
+    goto *(void *)M(kstr_borrow, ALT);
+}
+
+// The string equality pair: the shim routes both operands' words to their
+// owning stores (cross-heap through the fiber pool, exactly the
+// interpreter's string-content routing) and answers the 0/1 bool word.
+// The two stencils are one shape over two table slots; the shim behind
+// NEQSTR's pointer answers the negation.
+void s_eq_str(void) {
+    const void *ctx = (const void *)slots[TRAP_CTX_SLOT];
+    shim_t shim = SHIM_OF(ctx, eq_str);
+    uint64_t code;
+    SHIM_CALL(code, shim, ctx, ans, slots[M(eq_str, LHS)], slots[M(eq_str, RHS)]);
+    if (code != 0) {
+        slots[TRAP_KIND_SLOT] = code;
+        slots[TRAP_PC_SLOT] = M(eq_str, PC);
+        slots[TRAP_FN_SLOT] = M(eq_str, FN);
+        goto *(void *)M(eq_str, EXIT);
+    }
+    slots[M(eq_str, DST)] = *ans;
+    goto *(void *)M(eq_str, ALT);
+}
+
+void s_neq_str(void) {
+    const void *ctx = (const void *)slots[TRAP_CTX_SLOT];
+    shim_t shim = SHIM_OF(ctx, neq_str);
+    uint64_t code;
+    SHIM_CALL(code, shim, ctx, ans, slots[M(neq_str, LHS)], slots[M(neq_str, RHS)]);
+    if (code != 0) {
+        slots[TRAP_KIND_SLOT] = code;
+        slots[TRAP_PC_SLOT] = M(neq_str, PC);
+        slots[TRAP_FN_SLOT] = M(neq_str, FN);
+        goto *(void *)M(neq_str, EXIT);
+    }
+    slots[M(neq_str, DST)] = *ans;
+    goto *(void *)M(neq_str, ALT);
+}
+
 // The post-call trap take: reads the callee's record where its scratch
 // array sits (the caller's region words), copies it verbatim into this
 // page's own record so the innermost position stands through the chain,
 // records the callee base's offset as the chain link, and exits; a clean
-// callee falls through.
+// callee falls through. A shim kind's payload rides the answer word the
+// call boundary copied into the destination slot, so the trap arm
+// forwards it into the word the answer pointer names — the entered page's
+// own answer word, the one the seam reads after the chain unwinds.
 void s_trap_take(void) {
     if (slots[M(trap_take, DST)]) {
+        *ans = slots[M(trap_take, PAYLOAD)];
         slots[TRAP_KIND_SLOT] = slots[M(trap_take, DST)];
         slots[TRAP_PC_SLOT] = slots[M(trap_take, LHS)];
         slots[TRAP_FN_SLOT] = slots[M(trap_take, RHS)];

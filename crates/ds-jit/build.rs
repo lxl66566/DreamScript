@@ -30,6 +30,15 @@ struct StencilSpec {
     /// its layout business, so the shape takes any count at or above one
     /// (a lost check also loses its holes, which the hole count refuses).
     checked: bool,
+    /// Whether the body holds an indirect call: a calling stencil joins
+    /// the call stencil's exception class — at most one indirect call,
+    /// host-stack moves in balanced pairs (or pushes it pops), no
+    /// persistent-register clobber past the restore, and relocation-free
+    /// bytes. The paste stays stack-neutral: a shim's frame lives below
+    /// the host stack pointer at the call site, the budget the
+    /// page-to-page call already rides, and the SysV entry invariant
+    /// owns the alignment.
+    calls: bool,
 }
 
 /// The trailing control flow the paste contract accepts.
@@ -80,6 +89,10 @@ const OPS: &[(&str, RoleKind)] = &[
     ("LINK", RoleKind::Imm),
     ("CALLER_FN", RoleKind::Slot),
     ("CALLER_PC", RoleKind::Slot),
+    ("CTX_DST", RoleKind::Slot),
+    ("KIDX", RoleKind::Imm),
+    ("SHIM", RoleKind::Imm),
+    ("PAYLOAD", RoleKind::Slot),
 ];
 
 /// The Rust spelling of one operand role: the manifest's spelling with
@@ -225,8 +238,10 @@ fn validate_trap_record() -> Result<(), String> {
 /// and the VM call seam: the header carries the C spelling, the generated
 /// trap module the Rust one, so the three cannot drift. The record's first
 /// three words name the trapping position, the next two the calling page's
-/// call site (its row in a trap report), and the last the callee base a
-/// trapped take propagated from (the chain's link).
+/// call site (its row in a trap report), the sixth the callee base a
+/// trapped take propagated from (the chain's link), and the seventh the
+/// per-entry heap context the entering seam stamps, the entry leaves
+/// standing, and a page-to-page call forwards.
 const TRAP_SLOTS: &[(&str, u64)] = &[
     ("KIND_SLOT", 0),
     ("PC_SLOT", 1),
@@ -234,7 +249,8 @@ const TRAP_SLOTS: &[(&str, u64)] = &[
     ("CALLER_FN_SLOT", 3),
     ("CALLER_PC_SLOT", 4),
     ("LINK_SLOT", 5),
-    ("WORDS", 6),
+    ("CTX_SLOT", 6),
+    ("WORDS", 7),
 ];
 
 /// The trap kind codes, one `TrapKind` variant per row: the generated enum
@@ -242,11 +258,16 @@ const TRAP_SLOTS: &[(&str, u64)] = &[
 /// seam's build instead of reaching a wildcard at runtime. The C define
 /// derives from the variant name (`DivideByZero` spells
 /// `TRAP_K_DIVIDE_BY_ZERO`).
+/// The heap shims' failure codes ride the same record: a shim answers its
+/// kind with the payload in the answer word, the calling stencil writes
+/// the record, and the VM seam's kind-to-trap map stays exhaustive.
 const TRAP_KINDS: &[(&str, u64)] = &[
     ("DivideByZero", 1),
     ("IntegerOverflow", 2),
     ("OversizedShift", 3),
     ("CvtOutOfRange", 4),
+    ("PoolKind", 5),
+    ("UnknownObject", 6),
 ];
 
 /// The hole immediate a magic occupies: distinct high bits per stencil so
@@ -261,6 +282,7 @@ const STENCILS: &[StencilSpec] = &[
         end: End::CutRet,
         ops: &[],
         checked: false,
+        calls: false,
     },
     // One tail transfer's elision: the frame's own count grows by the hop.
     // The transfer is the pasted jump that follows its site.
@@ -269,36 +291,42 @@ const STENCILS: &[StencilSpec] = &[
         end: End::CutRet,
         ops: &[],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "move",
         end: End::CutRet,
         ops: &["DST", "LHS"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "load_i64",
         end: End::CutRet,
         ops: &["DST", "IMM"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "load_f64",
         end: End::CutRet,
         ops: &["DST", "IMM"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "load_bool",
         end: End::CutRet,
         ops: &["DST", "IMM"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "load_zero",
         end: End::CutRet,
         ops: &["DST", "IMM"],
         checked: false,
+        calls: false,
     },
     // Tag construction: the discriminant word is a scalar, so the stencil
     // reaches no heap and no fiber.
@@ -307,150 +335,175 @@ const STENCILS: &[StencilSpec] = &[
         end: End::CutRet,
         ops: &["DST", "IMM"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "wrap_add",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "wrap_sub",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "wrap_mul",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "bit_and",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "bit_xor",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "bit_or",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "fadd",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "fsub",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "fmul",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "fdiv",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "eq_i64",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "neq_i64",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "lt_i64",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "le_i64",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "gt_i64",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "ge_i64",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "eq_f64_bits",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "neq_f64_bits",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "lt_f64",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "le_f64",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "gt_f64",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "ge_f64",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "eq_bool",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "neq_bool",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
         checked: false,
+        calls: false,
     },
     // The tag tests: the discriminant word against the case's tag.
     StencilSpec {
@@ -458,37 +511,46 @@ const STENCILS: &[StencilSpec] = &[
         end: End::CutRet,
         ops: &["DST", "LHS", "IMM"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "tag_test_not",
         end: End::CutRet,
         ops: &["DST", "LHS", "IMM"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "i2f",
         end: End::CutRet,
         ops: &["DST", "LHS"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "jmp",
         end: End::Goto,
         ops: &["TGT"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "jmpif",
         end: End::Goto,
         ops: &["COND", "TGT", "ALT"],
         checked: false,
+        calls: false,
     },
     StencilSpec {
         name: "ret_one",
         end: End::KeepRet,
         ops: &["LHS"],
         checked: false,
+        calls: false,
     },
+    // The page-to-page plain call, the first calling stencil: the trap
+    // record's context word forwards beside the staged arguments, so a
+    // chain of pages rides one entry's context.
     StencilSpec {
         name: "call",
         end: End::CutRet,
@@ -503,8 +565,10 @@ const STENCILS: &[StencilSpec] = &[
             "FN",
             "CALLER_FN",
             "CALLER_PC",
+            "CTX_DST",
         ],
         checked: false,
+        calls: true,
     },
     // The checked i64 arithmetic and the f64-to-i64 conversion: the trap
     // arm writes the trap record words (the kind code, the word's stream pc,
@@ -515,48 +579,86 @@ const STENCILS: &[StencilSpec] = &[
         end: End::Goto,
         ops: &["DST", "LHS", "RHS", "PC", "FN", "EXIT", "ALT"],
         checked: true,
+        calls: false,
     },
     StencilSpec {
         name: "sub_i64",
         end: End::Goto,
         ops: &["DST", "LHS", "RHS", "PC", "FN", "EXIT", "ALT"],
         checked: true,
+        calls: false,
     },
     StencilSpec {
         name: "mul_i64",
         end: End::Goto,
         ops: &["DST", "LHS", "RHS", "PC", "FN", "EXIT", "ALT"],
         checked: true,
+        calls: false,
     },
     StencilSpec {
         name: "div_i64",
         end: End::Goto,
         ops: &["DST", "LHS", "RHS", "PC", "FN", "EXIT", "ALT"],
         checked: true,
+        calls: false,
     },
     StencilSpec {
         name: "mod_i64",
         end: End::Goto,
         ops: &["DST", "LHS", "RHS", "PC", "FN", "EXIT", "ALT"],
         checked: true,
+        calls: false,
     },
     StencilSpec {
         name: "shl_i64",
         end: End::Goto,
         ops: &["DST", "LHS", "RHS", "PC", "FN", "EXIT", "ALT"],
         checked: true,
+        calls: false,
     },
     StencilSpec {
         name: "shr_i64",
         end: End::Goto,
         ops: &["DST", "LHS", "RHS", "PC", "FN", "EXIT", "ALT"],
         checked: true,
+        calls: false,
     },
     StencilSpec {
         name: "f2i",
         end: End::Goto,
         ops: &["DST", "LHS", "PC", "FN", "EXIT", "ALT"],
         checked: true,
+        calls: false,
+    },
+    // The heap shims: a borrowing string load and the two string
+    // comparisons. Each loads the context word the entry leaves standing,
+    // calls the one shim its op names through the context's table, and
+    // takes the checked shape on the return code: zero stores the answer
+    // word into the destination and falls through, a kind code writes the
+    // record (the payload riding the answer word) and exits. The stencils
+    // hold the calling class: one indirect call, the persistent registers
+    // saved and restored around it (the SysV callee may clobber them, so
+    // the restore is pinned with an empty asm a dead store would lose).
+    StencilSpec {
+        name: "kstr_borrow",
+        end: End::Goto,
+        ops: &["DST", "KIDX", "SHIM", "PC", "FN", "EXIT", "ALT"],
+        checked: true,
+        calls: true,
+    },
+    StencilSpec {
+        name: "eq_str",
+        end: End::Goto,
+        ops: &["DST", "LHS", "RHS", "SHIM", "PC", "FN", "EXIT", "ALT"],
+        checked: true,
+        calls: true,
+    },
+    StencilSpec {
+        name: "neq_str",
+        end: End::Goto,
+        ops: &["DST", "LHS", "RHS", "SHIM", "PC", "FN", "EXIT", "ALT"],
+        checked: true,
+        calls: true,
     },
     // The post-call trap take: reads the callee's record where its scratch
     // array sits (the caller's region words), copies it verbatim into this
@@ -565,8 +667,9 @@ const STENCILS: &[StencilSpec] = &[
     StencilSpec {
         name: "trap_take",
         end: End::Goto,
-        ops: &["DST", "LHS", "RHS", "LINK", "EXIT", "ALT"],
+        ops: &["DST", "LHS", "RHS", "PAYLOAD", "LINK", "EXIT", "ALT"],
         checked: false,
+        calls: false,
     },
     // The page's trap exit: one bare return every gate and take jumps to.
     StencilSpec {
@@ -574,6 +677,7 @@ const STENCILS: &[StencilSpec] = &[
         end: End::KeepRet,
         ops: &[],
         checked: false,
+        calls: false,
     },
 ];
 
@@ -924,7 +1028,7 @@ fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<Extracted
     // instruction the extraction saw
     let mut starts: Vec<usize> = Vec::new();
     let mut branches: Vec<u64> = Vec::new();
-    let is_call = spec.name == "call";
+    let is_call = spec.calls;
     // the call stencil's own stack discipline: one call, and every stack
     // pointer move or callee-saved save it makes stays balanced inside the
     // stencil so the paste stays stack-neutral
@@ -941,10 +1045,20 @@ fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<Extracted
         // the persistent registers and the stack are the paste's state: no
         // stencil may clobber either side (the entry is the one setter of
         // the base and answer pair, the answer return its one reader, and
-        // the elision counter has its own guard below)
-        if ins.memory_base() == Register::RSP || ins.memory_base() == Register::RBP {
-            return Err(format!("{}: a stencil touches the stack", spec.name));
+        // the elision counter has its own guard below). A calling
+        // stencil's exception covers the transient frame it builds below
+        // the host stack pointer around its one call — spill slots and
+        // saves the balance accounting below tracks — never the frame
+        // pointer, which would turn the paste into a frame.
+        if ins.memory_base() == Register::RBP || (ins.memory_base() == Register::RSP && !is_call) {
+            return Err(format!(
+                "{}: a stencil touches the stack: {}",
+                spec.name, ins
+            ));
         }
+        // a calling stencil's own class covers its register restores: the
+        // SysV callee may clobber the persistent registers, so the stencil
+        // writes them back, and the write-back is the shape's business
         if spec.name != "entry"
             && !is_call
             && ins.op0_kind() == OpKind::Register
@@ -952,15 +1066,16 @@ fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<Extracted
             && !matches!(ins.mnemonic(), Mnemonic::Cmp | Mnemonic::Test)
         {
             return Err(format!(
-                "{}: a stencil clobbers a persistent register",
-                spec.name
+                "{}: a stencil clobbers a persistent register: {}",
+                spec.name, ins
             ));
         }
         // the elision count is the third persistent register: only the
-        // entry (clearing it), the tail site (counting one hop), and the
-        // call boundary (stamping the frame's count into the row) may
-        // address it
-        if !matches!(spec.name, "entry" | "tail_count" | "call")
+        // entry (clearing it), the tail site (counting one hop), the
+        // call boundary (stamping the frame's count into the row), and a
+        // calling stencil's restore around its one call may address it
+        if !matches!(spec.name, "entry" | "tail_count")
+            && !is_call
             && (ins.memory_base() == Register::R8
                 || (ins.op0_kind() == OpKind::Register && ins.op0_register() == Register::R8))
         {
@@ -1150,7 +1265,7 @@ fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<Extracted
             spec.name
         ));
     }
-    // the call stencil's balance: one call, a stack-neutral pair of
+    // a calling stencil's balance: one call, a stack-neutral pair of
     // pointer moves, and every callee-saved save undone inside the bytes
     if calls != usize::from(is_call) || stack_delta != 0 || saved != 0 {
         return Err(format!(

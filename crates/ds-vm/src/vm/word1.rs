@@ -29,10 +29,22 @@
 //! stack-limit compare never fires inside one and a drive that would
 //! overflow tier-1 frames answers from the compiled leaf instead of
 //! trapping.
+//!
+//! A sealed page bakes no fiber id, object id, or heap address: every heap
+//! word a page touches routes through the context pointer at the record's
+//! seventh word. This seam builds one [`ds_abi::word1::Ctx`] on its own
+//! frame — the running fiber's intern face and the entered function's pool
+//! — stamps the pointer into the staged record, and enters; the entry
+//! stencil leaves the word standing and a page-to-page call forwards it
+//! beside the staged arguments, so a chain of pages rides one entry's
+//! context and the context's frame (this seam's) outlives the whole chain.
+//! A shim failure traps through the record as a kind code this seam maps
+//! exhaustively, the payload riding the answer word.
 
+use ds_abi::word1::{self, Ctx};
 use ds_jit::word1::{
-    TRAP_CALLER_FN_SLOT, TRAP_CALLER_PC_SLOT, TRAP_FN_SLOT, TRAP_KIND_SLOT, TRAP_LINK_SLOT,
-    TRAP_PC_SLOT, TRAP_WORDS, TrapKind,
+    TRAP_CALLER_FN_SLOT, TRAP_CALLER_PC_SLOT, TRAP_CTX_SLOT, TRAP_FN_SLOT, TRAP_KIND_SLOT,
+    TRAP_LINK_SLOT, TRAP_PC_SLOT, TRAP_WORDS, TrapKind,
 };
 
 use super::*;
@@ -96,7 +108,10 @@ pub(super) fn report_frames(page: &PageTrap, entry: u32) -> Vec<(u32, u32, u32)>
 /// Enters a resolved uop callee's compiled page when its descriptor
 /// flipped, staging the arguments from the caller's outgoing-argument
 /// area and answering the leaf's answer word. `None` means the callee
-/// holds no compiled entry and the caller takes the ordinary push.
+/// holds no compiled entry and the caller takes the ordinary push. `ctx`
+/// is the heap context the caller built on its own frame; the stamp
+/// copies only its pointer, so the context outlives every page the entry
+/// starts.
 ///
 /// The facts row and the descriptor flip together at load, before the
 /// version publishes, so the row read here cannot race the flip. The
@@ -105,6 +120,7 @@ pub(super) fn report_frames(page: &PageTrap, entry: u32) -> Vec<(u32, u32, u32)>
 pub(super) fn call(
     registry: &ModuleRegistry,
     stack: &Segment,
+    ctx: &Ctx,
     version: VersionIdx,
     func: u32,
     caller: &FrameLayout,
@@ -121,6 +137,7 @@ pub(super) fn call(
     // the trap record words at the array's base, the kind the callee's
     // own parameter declares
     let mut scratch = [0u64; ds_jit::word1::SCRATCH_SLOTS];
+    scratch[TRAP_CTX_SLOT] = std::ptr::from_ref(ctx) as u64;
     let body_len = caller.body_len();
     let kinds = target.layout.slots();
     let start = caller.arg_area().start;
@@ -155,12 +172,22 @@ pub(super) fn call(
         let kind = TrapKind::from_code(scratch[TRAP_KIND_SLOT])
             .expect("the trap record's kind comes from this build's own stencils");
         // exhaustive over the generated kinds: a manifest row added without
-        // its trap here fails this seam's build
+        // its trap here fails this seam's build. A shim kind's payload
+        // rides the answer word the trap arm forwarded; the narrowing is
+        // the payload's own spelling.
+        #[allow(clippy::cast_possible_truncation)]
         let trap = match kind {
             TrapKind::IntegerOverflow => Trap::IntegerOverflow,
             TrapKind::DivideByZero => Trap::DivideByZero,
             TrapKind::OversizedShift => Trap::OversizedShift,
             TrapKind::CvtOutOfRange => Trap::CvtOutOfRange,
+            TrapKind::PoolKind => Trap::PoolKind {
+                kidx: (answer & 0xffff) as u16,
+                expected: ConstKind::Str,
+                found: ConstKind::from_code((answer >> 16) as u8)
+                    .expect("the shim's payload spells a pool kind"),
+            },
+            TrapKind::UnknownObject => Trap::UnknownObject { obj: answer as u32 },
         };
         let func =
             u32::try_from(scratch[TRAP_FN_SLOT]).expect("the writer's own table index fits u32");
@@ -242,7 +269,11 @@ fn raw_of(index: usize, word: Value, want: SlotType) -> Result<u64, Trap> {
     }
 }
 
-/// The answer word's value spelling by its kind.
+/// The answer word's value spelling by its kind. A `Ref` answer is the
+/// borrowing load's word exactly — the intern map's pinned canonical
+/// object, owner-stamped by the shim the page called: the same placement
+/// tier 1's `KSTR_BORROW` gives, no ledger row and no count moved across
+/// the boundary.
 #[allow(clippy::cast_possible_truncation)]
 fn value_of(word: u64, kind: SlotType) -> Value {
     match kind {
@@ -250,8 +281,319 @@ fn value_of(word: u64, kind: SlotType) -> Value {
         SlotType::F64 => Value::F64(f64::from_bits(word)),
         SlotType::Bool => Value::Bool(word != 0),
         SlotType::Tag => Value::Tag(word as u8),
-        // the writer compiles functions whose slots hold only these four
+        SlotType::Ref => Value::Ref(RefId::new(FiberId((word >> 32) as u32), word as u32)),
+        // the writer compiles functions whose slots hold only these five
         // kinds, so a flipped descriptor's answer kind cannot escape them
         _ => unreachable!("a compiled entry's answer stays a scalar kind"),
     }
+}
+
+/// The word-1 crossing's raw `Ref` spelling: the owner in the high half,
+/// the object id in the low half — the same owner-stamped word tier 1's
+/// `Ref` slots carry, so a word the compiled path answers reads back
+/// through [`RefId`] with no translation.
+#[must_use]
+pub(super) fn ref_word(fiber: FiberId, id: u32) -> u64 {
+    (u64::from(fiber.0) << 32) | u64::from(id)
+}
+
+/// A shim trap's payload spellings, shim side and this seam's mapping
+/// sharing them. `PoolKind` packs the offending pool index low and the
+/// found kind's code high (`expected` is always `Str`: the borrowing load
+/// is the only shim that raises it). `UnknownObject` carries the bogus
+/// object id.
+const POOL_KIND_FOUND_SHIFT: u64 = 16;
+
+fn pool_kind_payload(kidx: u16, found: ConstKind) -> u64 {
+    (u64::from(found.code()) << POOL_KIND_FOUND_SHIFT) | u64::from(kidx)
+}
+
+/// The faces one context carries, read back out of the word array. Every
+/// slice answers with an unbounded lifetime: the context is built on the
+/// seam's frame, the version is pinned for the call, and the fiber pool
+/// and store live past it, so the borrow cannot outlive what it names.
+struct Faces(*const Ctx);
+
+impl Faces {
+    /// Reads the faces back off a stamped context.
+    ///
+    /// # Safety
+    ///
+    /// `ctx` is the pointer this module's ctx builder stamped, still
+    /// alive, its words exactly the seam's spelling.
+    unsafe fn of(ctx: *const Ctx) -> Self {
+        Self(ctx)
+    }
+
+    fn word(&self, at: usize) -> u64 {
+        // the context is the seam's stamping, alive for the whole call
+        unsafe { (*self.0).word(at) }
+    }
+
+    #[allow(clippy::cast_possible_truncation)]
+    fn current(&self) -> FiberId {
+        FiberId(self.word(word1::ctx::CURRENT) as u32)
+    }
+
+    fn ctx_live(&self) -> bool {
+        self.word(word1::ctx::CTX_LIVE) != 0
+    }
+
+    /// The entered function's constant pool.
+    ///
+    /// # Safety
+    ///
+    /// The context is the seam's stamping and the entered version is
+    /// pinned for the call.
+    unsafe fn pool(&self) -> &[Const] {
+        let len = usize::try_from(self.word(word1::ctx::POOL_LEN)).unwrap_or(0);
+        unsafe { std::slice::from_raw_parts(self.word(word1::ctx::POOL) as *const Const, len) }
+    }
+
+    /// The fiber pool, the cross-heap routing table.
+    ///
+    /// # Safety
+    ///
+    /// The context is the seam's stamping and the pool outlives the call.
+    unsafe fn fibers(&self) -> &[Fiber] {
+        let len = usize::try_from(self.word(word1::ctx::FIBERS_LEN)).unwrap_or(0);
+        unsafe { std::slice::from_raw_parts(self.word(word1::ctx::FIBERS) as *const Fiber, len) }
+    }
+
+    /// The object store a heap word routes to: the running fiber's own
+    /// while its context is live, the owner's pool slot otherwise — the
+    /// same routing the interpreter's string-content face runs.
+    ///
+    /// # Safety
+    ///
+    /// The context is the seam's stamping and the faces outlive the call.
+    unsafe fn store_of(&self, fiber: FiberId) -> Result<&Objects, u32> {
+        if self.ctx_live() && fiber == self.current() {
+            // the store face is the running fiber's own
+            unsafe { Ok(&*(self.word(word1::ctx::OBJECTS) as *const Objects)) }
+        } else {
+            unsafe { self.fibers() }
+                .get(fiber.index())
+                .map(|slot| &slot.objects)
+                .ok_or(fiber.0)
+        }
+    }
+
+    /// The string bytes behind one raw `Ref` word, routed. The failure
+    /// carries the `UnknownObject` payload (the bogus id), never a trap:
+    /// the stencil's record write names the kind.
+    ///
+    /// # Safety
+    ///
+    /// The context is the seam's stamping and the faces outlive the call.
+    #[allow(clippy::cast_possible_truncation)]
+    unsafe fn str_bytes(&self, word: u64) -> Result<&[u8], u32> {
+        let fiber = FiberId((word >> 32) as u32);
+        let id = word as u32;
+        // a fiber the pool never held routes the same face the
+        // interpreter's string-content read does: the object id names
+        // the refusal
+        let Ok(store) = (unsafe { self.store_of(fiber) }) else {
+            return Err(id);
+        };
+        store.str_at(id).map(str::as_bytes).map_err(|_| id)
+    }
+}
+
+/// The intern face's shim body: the pool text at the baked constant
+/// index, interned for a borrow into the running fiber's store — the map
+/// pin owns the canonical count, the page claims none. Answers the
+/// owner-stamped canonical word; a corrupted pool index or kind traps as
+/// `PoolKind` (the lowering proves both for every body it lowers, so the
+/// arm is the corrupted-module tripwire).
+///
+/// # Safety
+///
+/// `ctx` carries the faces the seam stamped; `out` is the answer word the
+/// calling stencil owns for the call's duration.
+#[inline(never)]
+unsafe extern "C" fn intern_borrow_body(ctx: *const Ctx, out: *mut u64, a: u64, _b: u64) -> u64 {
+    let faces = unsafe { Faces::of(ctx) };
+    #[allow(clippy::cast_possible_truncation)]
+    let kidx = a as u16;
+    let pool = unsafe { faces.pool() };
+    let found = pool
+        .get(usize::from(kidx))
+        .map_or(ConstKind::I64, Const::kind);
+    if found != ConstKind::Str {
+        unsafe { *out = pool_kind_payload(kidx, found) };
+        return TrapKind::PoolKind as u64;
+    }
+    let Const::Str(text) = &pool[usize::from(kidx)] else {
+        unreachable!("the kind was checked above")
+    };
+    // the intern face is the running fiber's own store; the fiber
+    // confinement makes this call the only mutator of the shared borrow's
+    // object for the shim's duration
+    let objects = unsafe { &mut *(faces.word(word1::ctx::OBJECTS) as *mut Objects) };
+    let id = objects.intern_borrow(text);
+    unsafe { *out = ref_word(faces.current(), id) };
+    0
+}
+
+/// # Safety
+///
+/// [`intern_borrow_body`]'s contract, reached with the paste's persistent
+/// registers saved on the host stack.
+unsafe extern "C" fn shim_intern_borrow(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+    let code;
+    // three pushes keep the inner call at the SysV alignment the
+    // frame-free stencil's call rides; nothing below unwinds (the body
+    // answers codes, never panics into the page)
+    unsafe {
+        std::arch::asm!(
+            "push r11",
+            "push r10",
+            "push r8",
+            "call {body}",
+            "pop r8",
+            "pop r10",
+            "pop r11",
+            body = sym intern_borrow_body,
+            in("rdi") ctx,
+            in("rsi") out,
+            in("rdx") a,
+            in("rcx") b,
+            out("rax") code,
+        );
+    }
+    code
+}
+
+/// The string-equality shim body behind the pair's pointers: equal words
+/// hold equal content (interning makes equal constants one object and a
+/// word names one slice), the rest compare byte-wise across both stores.
+/// The negate word rides the fifth operand register, the one persistent
+/// register it must never sit in.
+///
+/// # Safety
+///
+/// `ctx` carries the faces the seam stamped; `out` is the answer word the
+/// calling stencil owns for the call's duration.
+#[inline(never)]
+unsafe extern "C" fn str_eq_body(
+    ctx: *const Ctx,
+    out: *mut u64,
+    a: u64,
+    b: u64,
+    // the fifth register stays the paste's elisions pointer (the wrapper
+    // preserves it), so the negate word rides the sixth: the word's only
+    // free operand register past the four the convention carries
+    _r8: u64,
+    negate: u64,
+) -> u64 {
+    if a == b {
+        unsafe { *out = u64::from(negate == 0) };
+        return 0;
+    }
+    let faces = unsafe { Faces::of(ctx) };
+    let (x, y) = unsafe { (faces.str_bytes(a), faces.str_bytes(b)) };
+    match (x, y) {
+        (Ok(x), Ok(y)) => {
+            let mut word = u64::from(x == y);
+            if negate != 0 {
+                word ^= 1;
+            }
+            unsafe { *out = word };
+            0
+        },
+        (Err(code), _) | (_, Err(code)) => {
+            unsafe { *out = u64::from(code) };
+            TrapKind::UnknownObject as u64
+        },
+    }
+}
+
+/// `EQSTR`'s shim pointer: the wrapper preserving the paste's persistent
+/// registers around [`str_eq_body`], one call at the SysV alignment.
+///
+/// # Safety
+///
+/// [`str_eq_body`]'s contract.
+unsafe extern "C" fn shim_str_eq(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+    unsafe { shim_str_eq_core(ctx, out, a, b, 0) }
+}
+
+/// `NEQSTR`'s shim pointer.
+///
+/// # Safety
+///
+/// [`str_eq_body`]'s contract.
+unsafe extern "C" fn shim_str_neq(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+    unsafe { shim_str_eq_core(ctx, out, a, b, 1) }
+}
+
+/// The preserving wrapper the pair shares.
+///
+/// # Safety
+///
+/// [`str_eq_body`]'s contract.
+unsafe extern "C" fn shim_str_eq_core(
+    ctx: *const Ctx,
+    out: *mut u64,
+    a: u64,
+    b: u64,
+    negate: u64,
+) -> u64 {
+    let code;
+    unsafe {
+        std::arch::asm!(
+            "push r11",
+            "push r10",
+            "push r8",
+            "call {body}",
+            "pop r8",
+            "pop r10",
+            "pop r11",
+            body = sym str_eq_body,
+            in("rdi") ctx,
+            in("rsi") out,
+            in("rdx") a,
+            in("rcx") b,
+            in("r9") negate,
+            out("rax") code,
+            // r8 stays the paste's elisions pointer through the pushes:
+            // the body reads it as the ignored fifth parameter
+        );
+    }
+    code
+}
+
+/// Builds the per-entry heap context a compiled page reaches through the
+/// record's context word: the running fiber's intern face, the cross-heap
+/// routing faces, and the entered function's pool. The parts come in
+/// field-split, so a call site holding an unrelated staging borrow can
+/// still stamp one; the caller keeps the answer on its own frame for the
+/// call — the pages it starts never outlive that frame.
+#[must_use]
+pub(super) fn word1_ctx(
+    registry: &ModuleRegistry,
+    objects: &Objects,
+    fibers: &[Fiber],
+    current: FiberId,
+    ctx_live: bool,
+    version: VersionIdx,
+    func: u32,
+) -> Ctx {
+    let pool = &registry.pinned(version).functions()[func as usize].pool;
+    // the intern face is the running fiber's own store; the cast is the
+    // confinement's spelling — the store is never concurrently touched
+    // while a shim holds it
+    let objects: *const Objects = objects;
+    Ctx::zeroed()
+        .with_shim(word1::ctx::INTERN_BORROW, shim_intern_borrow)
+        .with_shim(word1::ctx::EQ_STR, shim_str_eq)
+        .with_shim(word1::ctx::NEQ_STR, shim_str_neq)
+        .with_word(word1::ctx::POOL, pool.as_ptr() as u64)
+        .with_word(word1::ctx::POOL_LEN, pool.len() as u64)
+        .with_word(word1::ctx::FIBERS, fibers.as_ptr() as u64)
+        .with_word(word1::ctx::FIBERS_LEN, fibers.len() as u64)
+        .with_word(word1::ctx::OBJECTS, objects as u64)
+        .with_word(word1::ctx::CURRENT, u64::from(current.0))
+        .with_word(word1::ctx::CTX_LIVE, u64::from(ctx_live))
 }

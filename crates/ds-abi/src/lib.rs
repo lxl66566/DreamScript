@@ -65,6 +65,7 @@ mod meta;
 pub mod native;
 mod tailcall;
 pub mod uop;
+pub mod word1;
 
 pub use descriptor::{EntryDescriptor, Tier, TierFlipError};
 pub use layout::{BoundRet, FrameLayout, LayoutError, SlotType, Staging};

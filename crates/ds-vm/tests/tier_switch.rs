@@ -11,7 +11,7 @@ use ds_vm::{
     FrameAnswer, ModuleRegistry, Value, Vm,
     abi::{
         ConstIdx, FrameLayout, SlotType,
-        SlotType::{Bool, I64},
+        SlotType::{Bool, I64, Ref},
         Tier,
         uop::Uop,
     },
@@ -414,6 +414,96 @@ fn a_writer_refusal_stores_nothing_and_answers_tier1() {
     assert_eq!(
         on.run("mut", "even", &[Value::I64(5)]),
         Ok(FrameAnswer::one(Value::Bool(false)))
+    );
+}
+
+/// The context word's seam leg: a borrowed string leaf answers through
+/// the compiled path — the seam builds the heap context on its own frame,
+/// stamps the record's seventh word, and the flipped callee's shim reads
+/// exactly that context, so both switch states answer identically. This
+/// is the string face's first tier pin: without the stamp the shim would
+/// deref whatever the scratch array held.
+fn string_pair() -> Module {
+    let leaf = Function::new(
+        "leaf",
+        layout(&[Ref, Ref, Bool], 0, 0),
+        vec![
+            Constant::Str("abc".to_owned()),
+            Constant::Str("abc".to_owned()),
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 3 },          // 0
+            Uop::KstrBorrow { dst: 0, kidx: k(0) }, // 1
+            Uop::KstrBorrow { dst: 1, kidx: k(1) }, // 2
+            Uop::EqStr {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 3: T
+            Uop::Ret { src: 2 },                    // 4
+        ],
+    )
+    .expect("valid function");
+    // main stays interpreted (the halt is outside the writer's shapes):
+    // its call enters the compiled leaf through the seam, which stamps
+    // the context
+    let main = Function::new(
+        "main",
+        layout(&[Bool], 0, 1),
+        vec![Constant::FuncRef {
+            key: FuncRefKey::Dep(0),
+            func: 0,
+        }],
+        vec![
+            Uop::Funcf { frame_slots: 1 }, // 0
+            Uop::Call {
+                callee: k(0),
+                nargs: 0,
+            }, // 1
+            Uop::Halt { slot: 0 },         // 2: the answer overlays the staged word
+        ],
+    )
+    .expect("valid function");
+    Module::new(
+        "strpair",
+        TargetClass::Bytecode,
+        Hash128::compute(b"strpair"),
+    )
+    .with_function(leaf)
+    .with_function(main)
+}
+
+#[test]
+fn the_word1_context_rides_the_seam_and_answers_tier1() {
+    let mut off = Vm::new(ModuleRegistry::new());
+    off.install_dsmod(string_pair()).expect("module installs");
+    let off_answer = off
+        .run("strpair", "main", &[])
+        .expect("the off drive answers");
+    assert_eq!(off_answer, FrameAnswer::one(Value::Bool(true)));
+
+    let mut on = Vm::new(ModuleRegistry::new());
+    on.enable_tier2();
+    let row = on.install_dsmod(string_pair()).expect("module installs");
+    let version = on.registry().version(row).expect("the row is live");
+    if ds_jit::word1::available() {
+        let leaf = &version.functions()[0];
+        assert_eq!(leaf.entry.tier(), Tier::Compiled, "the borrowed leaf flips");
+        let facts = version
+            .word1(0)
+            .expect("the leaf's facts row rode the flip");
+        assert_eq!(
+            facts.answer, Bool,
+            "the borrow-load body answers a bool here"
+        );
+        assert!(facts.scratch <= ds_jit::word1::SCRATCH_SLOTS);
+    }
+    let on_answer = on
+        .run("strpair", "main", &[])
+        .expect("the on drive answers");
+    assert_eq!(
+        on_answer, off_answer,
+        "the tier states agree through the context route"
     );
 }
 

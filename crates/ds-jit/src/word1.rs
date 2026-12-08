@@ -13,6 +13,25 @@
 //! empty table, the writer refuses every function, and execution stays
 //! interpreted.
 //!
+//! # The heap words
+//!
+//! A page is built once per module version and entered by every fiber that
+//! runs it, so the page bakes no fiber id, object id, or heap address:
+//! every heap word routes through the context pointer at the record's
+//! seventh word. The entering call seam stamps it with the running
+//! fiber's intern face and the entered function's pool, the entry stencil
+//! leaves it standing like the caller record words, and the call stencil
+//! forwards it into the callee region beside the staged arguments, so a
+//! chain of pages rides one entry's context. The heap stencils (a
+//! borrowing string load and the two string comparisons) call the one
+//! shim their op names through the context's per-op table, each joining
+//! the call stencil's calling class: one indirect call, the persistent
+//! registers restored around it, the paste stack-neutral. Only the borrow
+//! shape compiles: a compiled body claims no count and moves none across
+//! its boundary, so a claiming load refuses (`Refused::ClaimedLoad`) and
+//! a `Ref`-kind parameter slot refuses with the slot kinds (`Refused::SlotKind`)
+//! — the seam stages no `Ref` word.
+//!
 //! # The covered subset
 //!
 //! A function compiles when its body uses only the forms with stencils:
@@ -39,11 +58,12 @@
 //! # The trap report path
 //!
 //! A covered body can trap where tier 1 traps it, and the report must
-//! answer the same positions. Every page's scratch array holds a six-word
+//! answer the same positions. Every page's scratch array holds a seven-word
 //! record at its base: the trapping position's kind, stream pc, and owning
 //! function's index, the calling page's function index and call-site
-//! stream pc, and the offset of the callee base a trapped take propagated
-//! from. The entry clears the kind and the link; a checked stencil's trap
+//! stream pc, the offset of the callee base a trapped take propagated
+//! from, and the per-entry heap context (see the heap words above). The
+//! entry clears the kind and the link; a checked stencil's trap
 //! arm writes the trapping position and jumps to the page's own trap exit;
 //! a caller page's pasted take copies a trapped callee's position verbatim,
 //! records the callee base's offset, and exits in turn, so the innermost
@@ -59,7 +79,8 @@
 //! `rsi` the answer word's address, and `r8` the frame's elision counter
 //! (the fifth argument; the registers between stay the pasted code's own
 //! scratch, since the transfers need them). The array's first words hold
-//! the trap record; the function's parameters occupy the scratch words past
+//! the trap record, the seam having stamped the context word before the
+//! call; the function's parameters occupy the scratch words past
 //! it (every block's parameters are slot-anchored), so the seam stages the
 //! arguments there before the call and reads the answer word back after it.
 //! A caller page stages its own function index and call-site stream pc into
@@ -162,8 +183,9 @@ mod stencil {
 /// table so the C stencils, the writer, and the VM call seam share one
 /// spelling. The record sits at the base of every compiled page's scratch
 /// array: the trapping position's kind, stream pc, and function index, the
-/// calling page's function index and call-site pc, and the offset of the
-/// callee base a trapped take propagated from.
+/// calling page's function index and call-site pc, the offset of the
+/// callee base a trapped take propagated from, and the per-entry heap
+/// context the seam stamps and the calls forward.
 mod trap {
     include!(concat!(env!("OUT_DIR"), "/word1_trap.rs"));
 }
@@ -203,8 +225,8 @@ use page::Page;
 #[cfg(ds_jit_stencil_target)]
 use stencil::{HoleKind, Role};
 pub use trap::{
-    TRAP_CALLER_FN_SLOT, TRAP_CALLER_PC_SLOT, TRAP_FN_SLOT, TRAP_KIND_SLOT, TRAP_LINK_SLOT,
-    TRAP_PC_SLOT, TRAP_WORDS, TrapKind,
+    TRAP_CALLER_FN_SLOT, TRAP_CALLER_PC_SLOT, TRAP_CTX_SLOT, TRAP_FN_SLOT, TRAP_KIND_SLOT,
+    TRAP_LINK_SLOT, TRAP_PC_SLOT, TRAP_WORDS, TrapKind,
 };
 
 /// Why a function refuses compilation. A refusal stores nothing and flips
@@ -222,8 +244,13 @@ pub enum Refused {
     /// A call site names a callee with no compiled entry: the callee
     /// refused, sits in a call cycle, or no module links the call.
     Callee,
-    /// A frame slot kind outside the covered subset.
+    /// A frame slot kind outside the covered subset. `Ref` slots compile
+    /// for the borrow shape; a `Ref`-kind parameter slot stays out — the
+    /// seam stages no `Ref` word past the record — and so do the rest.
     SlotKind,
+    /// A claiming string load: the count face is not the context's yet, so
+    /// a compiled body claims no count and moves none across its boundary.
+    ClaimedLoad,
     /// The function needs more scratch words than the budget.
     ScratchOverflow,
     /// The page allocation or its read-execute seal refused.
@@ -541,10 +568,17 @@ fn compile_x64(
     for &ty in &f.slot_tys {
         if !matches!(
             ty,
-            SlotType::I64 | SlotType::F64 | SlotType::Bool | SlotType::Tag
+            SlotType::I64 | SlotType::F64 | SlotType::Bool | SlotType::Tag | SlotType::Ref
         ) {
             return Err(Refused::SlotKind);
         }
+    }
+    // the borrow shape stages no reference word across the boundary: the
+    // seam's staging spells scalars only, so a `Ref`-kind parameter slot
+    // keeps the whole function interpreted (the only `Ref` words a page
+    // holds are the ones its own borrowing loads mint)
+    if f.slot_tys[..f.params_len].contains(&SlotType::Ref) {
+        return Err(Refused::SlotKind);
     }
     // the answer kind: every return path agrees, or the function refuses
     let mut answer: Option<SlotType> = None;
@@ -954,11 +988,25 @@ impl Emitter<'_> {
                     // the manifest's checked rows carry the trap report
                     // words — the trapping word's stream pc and the
                     // owning function's index — and exit the page through
-                    // their own trap arms
+                    // their own trap arms; the string comparisons also
+                    // name the one shim their op reaches through the
+                    // context's table
+                    let mut imms =
+                        Vec::from([(Role::Pc, u64::from(pc)), (Role::Fn, u64::from(self.func))]);
+                    if matches!(op, Bin::EqStr | Bin::NeqStr) {
+                        let at = match op {
+                            Bin::EqStr => ds_abi::word1::ctx::EQ_STR,
+                            _ => ds_abi::word1::ctx::NEQ_STR,
+                        };
+                        imms.push((
+                            Role::Shim,
+                            u64::try_from(at * 8).expect("a byte offset fits u64"),
+                        ));
+                    }
                     self.paste_trap(
                         id,
                         &[(Role::Dst, dst), (Role::Lhs, lhs), (Role::Rhs, rhs)],
-                        &[(Role::Pc, u64::from(pc)), (Role::Fn, u64::from(self.func))],
+                        &imms,
                     );
                 } else {
                     self.paste_slots(id, &[(Role::Dst, dst), (Role::Lhs, lhs), (Role::Rhs, rhs)]);
@@ -1049,6 +1097,7 @@ impl Emitter<'_> {
                 };
                 // stage: each argument lands in the callee's parameter
                 // slot, past the trap record's words at the callee array's base
+                let dst_slot = self.scratch_of[dst.0 as usize];
                 for (index, &arg) in args.iter().enumerate() {
                     let src = self.scratch_of[arg.0 as usize];
                     self.paste_slots(MOVE, &[
@@ -1080,6 +1129,9 @@ impl Emitter<'_> {
                         (Role::Answer, self.answer),
                         (Role::CallerFn, self.region + TRAP_CALLER_FN_SLOT),
                         (Role::CallerPc, self.region + TRAP_CALLER_PC_SLOT),
+                        // the callee region's ctx word; the source is the
+                        // caller's own record word, the C's plain define
+                        (Role::CtxDst, self.region + TRAP_CTX_SLOT),
                     ],
                     &[
                         (Role::Entry, link.code as u64),
@@ -1099,6 +1151,7 @@ impl Emitter<'_> {
                         (Role::Dst, self.region),
                         (Role::Lhs, self.region + 1),
                         (Role::Rhs, self.region + 2),
+                        (Role::Payload, dst_slot),
                     ],
                     &[(
                         Role::Link,
@@ -1106,11 +1159,39 @@ impl Emitter<'_> {
                     )],
                 );
             },
+            Ins::LoadStr {
+                dst,
+                pool,
+                claim,
+                pc,
+            } => {
+                // only the borrow shape compiles: the count face is not
+                // the context's yet, so a claiming load keeps the
+                // function interpreted
+                if claim {
+                    return Err(Refused::ClaimedLoad);
+                }
+                self.paste_trap(
+                    KSTR_BORROW,
+                    &[(Role::Dst, self.scratch_of[dst.0 as usize])],
+                    &[
+                        (Role::Kidx, u64::from(pool)),
+                        // the table word's byte offset: the hole patches
+                        // the addressing's exact immediate
+                        (
+                            Role::Shim,
+                            u64::try_from(ds_abi::word1::ctx::INTERN_BORROW * 8)
+                                .expect("a byte offset fits u64"),
+                        ),
+                        (Role::Pc, u64::from(pc)),
+                        (Role::Fn, u64::from(self.func)),
+                    ],
+                );
+            },
             Ins::Call {
                 callee: Callee::Native(_) | Callee::GenericNative(_),
                 ..
             }
-            | Ins::LoadStr { .. }
             | Ins::LoadFunc { .. }
             | Ins::CallSpan { .. }
             | Ins::CallGeneric { .. }
@@ -1177,7 +1258,9 @@ fn stencil_of(op: Bin) -> Result<usize, Refused> {
         Bin::ModI64 => MOD_I64,
         Bin::ShlI64 => SHL_I64,
         Bin::ShrI64 => SHR_I64,
-        Bin::StrCat | Bin::EqStr | Bin::NeqStr => return Err(Refused::Instruction),
+        Bin::EqStr => EQ_STR,
+        Bin::NeqStr => NEQ_STR,
+        Bin::StrCat => return Err(Refused::Instruction),
     })
 }
 
@@ -1256,6 +1339,7 @@ mod pins {
             stencil::JMPIF,
             stencil::RET_ONE,
             stencil::CALL,
+            stencil::KSTR_BORROW,
             stencil::TRAP_TAKE,
             stencil::TRAP_EXIT,
         ] {

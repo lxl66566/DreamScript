@@ -899,6 +899,7 @@ impl Lowerer<'_> {
                     dst: v,
                     pool: kidx.0,
                     claim: matches!(uop, Uop::Kstr { .. }),
+                    pc,
                 });
                 self.write(env, pc, dst, v)?;
                 Ok(None)

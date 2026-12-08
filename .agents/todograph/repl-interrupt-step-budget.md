@@ -1,13 +1,13 @@
 ---
 id: repl-interrupt-step-budget
-description: "Ctrl-C while a submission computes abandons that submission: the VM's quanta door answers `Trap::Interrupt` and the session's signal route raises it — the Windows console-control arm stays open"
+description: "Ctrl-C mid-compute abandons the submission: the VM's quanta door answers `Trap::Interrupt`, the session's signal route raises it; the Windows arm stays open"
 status: done
 priority: 3
 type: task
 deps: [replaudit-residuals]
 tags: [vm, repl]
 created_at: 2026-12-04T21:05:54.82322768Z
-updated_at: 2026-12-05T14:40:00Z
+updated_at: 2026-12-05T21:41:04.974253458Z
 ---
 
 ## Current state

@@ -2,7 +2,7 @@
 id: borrow-window-anchor-marking
 description: "Three front doors mark a borrowed value's base word and claim anchors by hand; a fourth door that marks the base alone repeats the double fire"
 status: open
-priority: 4
+priority: 3
 type: task
 tags: [lowering, deinit]
 created_at: 2026-12-05T00:00:00.000000000Z

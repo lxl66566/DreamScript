@@ -1,12 +1,14 @@
 ---
 id: comptimeaudit2-compile-total-budget
 description: The step budget is per call site, so N runaway comptime bodies cost N times the refusal wall time and no total bounds the compile
-status: open
+status: done
 priority: 3
 type: decision
 tags: [ds-comptime, ds-cli]
+assignee: lane-ct-budget
 created_at: 2026-12-04T09:58:58.419404841Z
-updated_at: 2026-12-04T09:58:58.419404841Z
+updated_at: 2026-12-05T22:47:34.941739154Z
+done_at: 2026-12-05T22:47:34.941739154Z
 ---
 `evaluate` runs every comptime call site with its own `COMPTIME_FUEL`, and `evaluate_consts` every exported const initializer likewise (`crates/ds-comptime/src/lib.rs`). Each runaway body therefore refuses only after the full per-site budget: measured 18.9 s for one non-terminating loop on the dev host (the `a_non_terminating_comptime_loop_refuses_at_the_step_budget` test), so a source with N runaway sites stalls the compile about N times that long before the first refusal that would have stopped it.
 

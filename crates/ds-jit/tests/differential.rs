@@ -2115,6 +2115,292 @@ fn the_two_load_shapes_agree() {
     assert_same(MODULE, &defs, "bstr", &[], Some(&[NWord::B(true)]), false);
 }
 
+/// The tier pairs ride the string face: a borrowed-constant body
+/// comparing equal and unequal through the compiled page answers the
+/// interpreted answer — the shims route the words the entry stamped.
+#[test]
+fn tier_pair_borrow_string_constants_answer_identically() {
+    // slots: s0 s1 s2 | b0 b1 b2 | ov  (7, args 0)
+    let defs = vec![fix(
+        "streq",
+        &[
+            SlotType::Ref,
+            SlotType::Ref,
+            SlotType::Ref,
+            SlotType::Bool,
+            SlotType::Bool,
+            SlotType::Bool,
+            SlotType::Bool,
+        ],
+        0,
+        0,
+        vec![
+            Pool::Str("abc"),
+            Pool::Str("abc"),
+            Pool::Str("xyz"),
+            Pool::Bool(true),
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 7 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }, // 1
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(1),
+            }, // 2
+            Uop::KstrBorrow {
+                dst: 2,
+                kidx: ConstIdx(2),
+            }, // 3
+            Uop::EqStr {
+                dst: 3,
+                lhs: 0,
+                rhs: 1,
+            }, // 4: T
+            Uop::NeqStr {
+                dst: 4,
+                lhs: 0,
+                rhs: 2,
+            }, // 5: T
+            Uop::EqBool {
+                dst: 5,
+                lhs: 3,
+                rhs: 4,
+            }, // 6: T
+            kconst(6, 3),                  // 7: true
+            Uop::EqBool {
+                dst: 3,
+                lhs: 5,
+                rhs: 6,
+            }, // 8: T
+            ret(3),                        // 9
+        ],
+    )];
+    assert_tier_pair(MODULE, &defs, "streq", &[], Some(&[NWord::B(true)]), &[
+        "streq",
+    ]);
+}
+
+/// Both load shapes over the compiled boundary: the claiming load refuses
+/// the page, so the mixed-shape body compiles nothing and both tier
+/// states answer identically — the refusal is a speed difference only.
+#[test]
+fn tier_pair_the_claiming_load_refuses_its_page() {
+    let defs = vec![fix(
+        "bstr",
+        &[
+            SlotType::Ref,
+            SlotType::Ref,
+            SlotType::Ref,
+            SlotType::Bool,
+            SlotType::Bool,
+            SlotType::Bool,
+            SlotType::Bool,
+        ],
+        0,
+        0,
+        vec![Pool::Str("abc"), Pool::Str("abc"), Pool::Str("xyz")],
+        vec![
+            Uop::Funcf { frame_slots: 7 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }, // 1: no count claim
+            Uop::Kstr {
+                dst: 1,
+                kidx: ConstIdx(1),
+            }, // 2: the claim shape
+            Uop::KstrBorrow {
+                dst: 2,
+                kidx: ConstIdx(2),
+            }, // 3
+            Uop::EqStr {
+                dst: 3,
+                lhs: 0,
+                rhs: 1,
+            }, // 4: T
+            Uop::NeqStr {
+                dst: 4,
+                lhs: 0,
+                rhs: 2,
+            }, // 5: T
+            Uop::EqBool {
+                dst: 5,
+                lhs: 3,
+                rhs: 4,
+            }, // 6: T
+            ret(5),                        // 7
+        ],
+    )];
+    assert_tier_pair(MODULE, &defs, "bstr", &[], Some(&[NWord::B(true)]), &[]);
+}
+
+/// The borrow-only spelling of the same body compiles and answers the
+/// same through the shims — every load the page mints is the intern
+/// map's pinned canonical word.
+#[test]
+fn tier_pair_the_borrow_only_loads_compile_and_answer_identically() {
+    let defs = vec![fix(
+        "bstr",
+        &[
+            SlotType::Ref,
+            SlotType::Ref,
+            SlotType::Ref,
+            SlotType::Bool,
+            SlotType::Bool,
+            SlotType::Bool,
+            SlotType::Bool,
+        ],
+        0,
+        0,
+        vec![Pool::Str("abc"), Pool::Str("abc"), Pool::Str("xyz")],
+        vec![
+            Uop::Funcf { frame_slots: 7 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }, // 1
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(1),
+            }, // 2
+            Uop::KstrBorrow {
+                dst: 2,
+                kidx: ConstIdx(2),
+            }, // 3
+            Uop::EqStr {
+                dst: 3,
+                lhs: 0,
+                rhs: 1,
+            }, // 4: T
+            Uop::NeqStr {
+                dst: 4,
+                lhs: 0,
+                rhs: 2,
+            }, // 5: T
+            Uop::EqBool {
+                dst: 5,
+                lhs: 3,
+                rhs: 4,
+            }, // 6: T
+            ret(5),                        // 7
+        ],
+    )];
+    assert_tier_pair(MODULE, &defs, "bstr", &[], Some(&[NWord::B(true)]), &[
+        "bstr",
+    ]);
+}
+
+/// A flipped page answering a borrow word into an interpreted caller: the
+/// caller holds a claiming load (its page refuses), the leaf compiles,
+/// and the interpreted call's seam stamps the context the leaf's shim
+/// reads.
+#[test]
+fn tier_pair_a_flipped_page_answers_a_borrow_word_into_an_interpreted_caller() {
+    let leaf = fix(
+        "leaf",
+        &[SlotType::Ref, SlotType::Ref, SlotType::Bool],
+        0,
+        0,
+        vec![Pool::Str("abc"), Pool::Str("abc")],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }, // 1
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(1),
+            }, // 2
+            Uop::EqStr {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 3: T
+            ret(2),                        // 4
+        ],
+    );
+    // the caller's claiming load keeps the page interpreted
+    let entry = fix(
+        "entry",
+        &[SlotType::Ref, SlotType::Bool, SlotType::Bool],
+        0,
+        1,
+        vec![Pool::Str("unused"), Pool::Callee("leaf")],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            Uop::Kstr {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }, // 1: the claim shape
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 0,
+            }, // 2
+            mov(1, 2),                     // 3
+            ret(1),                        // 4
+        ],
+    );
+    let defs = vec![leaf, entry];
+    assert_tier_pair(MODULE, &defs, "entry", &[], Some(&[NWord::B(true)]), &[
+        "leaf",
+    ]);
+}
+
+/// A compiled caller over a compiled leaf: the pasted call forwards the
+/// context beside the staged arguments, one entry's context riding the
+/// two-page chain.
+#[test]
+fn tier_pair_a_string_chain_rides_one_context_through_the_page_hop() {
+    let leaf = fix(
+        "leaf",
+        &[SlotType::Ref, SlotType::Ref, SlotType::Bool],
+        0,
+        0,
+        vec![Pool::Str("abc"), Pool::Str("abc")],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }, // 1
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(1),
+            }, // 2
+            Uop::EqStr {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 3: T
+            ret(2),                        // 4
+        ],
+    );
+    let entry = fix(
+        "entry",
+        &[SlotType::Bool, SlotType::Bool],
+        0,
+        1,
+        vec![Pool::Callee("leaf")],
+        vec![
+            Uop::Funcf { frame_slots: 2 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1
+            mov(0, 1),                     // 2
+            ret(0),                        // 3
+        ],
+    );
+    let defs = vec![leaf, entry];
+    assert_tier_pair(MODULE, &defs, "entry", &[], Some(&[NWord::B(true)]), &[
+        "entry", "leaf",
+    ]);
+}
+
 /// The dynamic dispatch point stays an honest refusal: this CALLS's
 /// callable word is the entry parameter itself — its target is runtime
 /// data no mint names, a fact the lowered words do not carry — so the
