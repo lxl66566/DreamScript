@@ -114,20 +114,34 @@ impl Objects {
     }
 
     /// Whether any standing hook fact names `row`: the install sweep's
-    /// judge, so a hot swap never reuses a version row a buffered
-    /// element's fact still pins.
+    /// judge, so a hot swap never reuses a version row a standing fact
+    /// still pins. Every fact carrier judges — the queued fires, the
+    /// chan's buffer rows and parked senders, and the list's, map's
+    /// (both sides), cell's, closure capture's, and arena slot's own
+    /// rows — a fact minted by a row no frame names any more keeps the
+    /// row standing until its fire resolves through it.
     #[must_use]
     pub(crate) fn names_version(&self, row: VersionIdx) -> bool {
+        let names = |hook: Option<&ChanHook>| hook.is_some_and(|h| h.version == row);
         self.fires.iter().any(|fire| fire.hook.version == row)
             || self.table.iter().any(|slot| match slot {
                 Slot::Live(header) => match self.heap.payload::<Object>(*header) {
+                    Object::List(data) => data.hooks.iter().any(|hook| names(hook.as_ref())),
+                    Object::Map(data) => {
+                        data.hooks.iter().any(|hook| names(hook.as_ref()))
+                            || data.key_hooks.iter().any(|hook| names(hook.as_ref()))
+                    },
+                    Object::Cell(data) => names(data.hook.as_ref()),
+                    Object::Closure(closure) => {
+                        closure.hooks.iter().any(|hook| hook.version == row)
+                    },
+                    Object::Arena(data) => data.slots.iter().any(|slot| names(slot.hook.as_ref())),
                     Object::Chan(data) => {
-                        data.hooks
-                            .iter()
-                            .any(|hook| hook.as_ref().is_some_and(|h| h.version == row))
-                            || data.senders.iter().any(|sender| {
-                                sender.hook.as_ref().is_some_and(|h| h.version == row)
-                            })
+                        data.hooks.iter().any(|hook| names(hook.as_ref()))
+                            || data
+                                .senders
+                                .iter()
+                                .any(|sender| names(sender.hook.as_ref()))
                     },
                     _ => false,
                 },
