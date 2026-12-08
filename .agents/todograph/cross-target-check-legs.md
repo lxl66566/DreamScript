@@ -31,3 +31,12 @@ Earlier-leg context, unchanged: `x86_64-pc-windows-gnu` still stops at ring's an
 ## How to close
 
 Closed (machine, 2026-12-05): the legs themselves are verified and the recipes above are the only machinery a future re-run needs. No CI job was added, per the lane's boundary; if cross legs are ever wired into CI the two env shapes above are the whole setup cost, and GitHub's native windows runners already provide an MSVC environment with its own stdalign story, so the shim is a Linux-host cross-probe tool only.
+
+## The aarch64-apple-darwin clippy leg (added 2026-12-09)
+
+macos-latest is an arm64 runner, so the macos CI leg's clippy reach needed a third probe recipe. Verified (machine, 2026-12-09): the whole workspace clippy `--all-targets --all-features -- -D warnings` runs clean against `aarch64-apple-darwin` (rustup target std on the 1.100.1 toolchain) with these env shapes, all reproducible cross-machine:
+
+- C deps: `CC_aarch64_apple_darwin=clang AR_aarch64_apple_darwin=llvm-ar CXX_aarch64_apple_darwin=clang++`. Host gcc cannot take cc-rs's apple flags (`-arch arm64`, `-mmacosx-version-min=11.0`); clang takes both, and blake3 (neon C), psm/stacker, and pest's stack guard all cross-assemble under it unaided past headers.
+- `CFLAGS_aarch64_apple_darwin="-isystem <shim dir> -isystem <clang builtin include dir>"`. Two header gaps: nix clang-18's resource dir ships no builtin headers (they live in `clang-18.1.8-lib/lib/clang/18/include`), and the apple C set needs `TargetConditionals.h`, `assert.h`, and `string.h` declarations the Linux host has no apple copy of — a three-file declaration-only shim dir covers them (never linked; clippy never links).
+- `--features libffi/check_only`: libffi-sys's autotools configure runs a link test, which no macOS SDK on a Linux host can pass; the `check_only` feature (forwarded by the libffi wrapper) skips the C build entirely, harmless in a check-mode probe.
+- The alternative for blake3 alone is `--features blake3/pure` (its neon C is the only consumer of the shim headers when libffi rides check_only anyway).

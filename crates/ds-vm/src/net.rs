@@ -1488,7 +1488,7 @@ fn plain_fetch(out: &mut OutputSink, rest: &str) -> Result<HttpResponse, io::Err
 /// resolve, the staged connect and the request bytes form the exchange
 /// machine, and the wakes (or the deadline) answer — an immediate
 /// start failure here, everything else through the scheduler.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[allow(clippy::unnecessary_wraps)]
 pub(crate) fn parked_plain_fetch(
     heaps: &mut Heaps,
@@ -1522,7 +1522,7 @@ pub(crate) fn parked_plain_fetch(
 
 #[cfg(test)]
 mod tests {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     use std::net::SocketAddr;
 
     use ds_abi::SlotType;

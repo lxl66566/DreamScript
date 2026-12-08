@@ -12,7 +12,7 @@ use ds_jit::{
     lower::lower,
     ssa::AnswerShape,
     word1,
-    word1::{TRAP_FN_SLOT, TRAP_KIND_SLOT, TRAP_LINK_SLOT, TRAP_PC_SLOT, TRAP_WORDS, TrapKind},
+    word1::{TRAP_FN_SLOT, TRAP_KIND_SLOT, TRAP_PC_SLOT, TRAP_WORDS, TrapKind},
 };
 use ds_mod::{Constant, FuncRefKey, Function, Hash128, Module, TargetClass};
 
@@ -636,7 +636,9 @@ fn a_refused_callee_refuses_its_caller() {
 }
 
 /// The self tail transfer's fixture: `sum(n, acc) = acc` at zero, else
-/// `sum(n-1, acc+1)` in tail position.
+/// `sum(n-1, acc+1)` in tail position. The tail chain rides the
+/// x86_64 probe's door, so the fixture shares the probe's gate.
+#[cfg(target_arch = "x86_64")]
 fn self_tail_record() -> Module {
     let sum = Function::new(
         "sum",
@@ -705,6 +707,7 @@ fn self_tail_record() -> Module {
 /// runs without the host stack: every hop jumps into the page's own body
 /// instead of nesting a frame, so a hundred thousand hops complete on a
 /// stack no per-hop frame could fit in.
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn a_self_tail_loop_answers_and_does_not_grow_the_host_stack() {
     if !stencils() {
@@ -930,6 +933,7 @@ mod ctx_probe {
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
     use ds_abi::word1::Ctx;
+    use ds_jit::word1::TRAP_LINK_SLOT;
 
     use super::*;
 

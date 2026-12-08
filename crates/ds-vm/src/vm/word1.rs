@@ -526,28 +526,38 @@ unsafe extern "C" fn intern_borrow_body(ctx: *const Ctx, out: *mut u64, a: u64, 
 /// [`intern_borrow_body`]'s contract, reached with the paste's persistent
 /// registers saved on the host stack.
 unsafe extern "C" fn shim_intern_borrow(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
-    let code;
-    // three pushes keep the inner call at the SysV alignment the
-    // frame-free stencil's call rides; nothing below unwinds (the body
-    // answers codes, never panics into the page)
-    unsafe {
-        std::arch::asm!(
-            "push r11",
-            "push r10",
-            "push r8",
-            "call {body}",
-            "pop r8",
-            "pop r10",
-            "pop r11",
-            body = sym intern_borrow_body,
-            in("rdi") ctx,
-            in("rsi") out,
-            in("rdx") a,
-            in("rcx") b,
-            out("rax") code,
-        );
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    {
+        let code;
+        // three pushes keep the inner call at the SysV alignment the
+        // frame-free stencil's call rides; nothing below unwinds (the body
+        // answers codes, never panics into the page)
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym intern_borrow_body,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                out("rax") code,
+            );
+        }
+        code
     }
-    code
+    // the pushes preserve the paste's persistent registers, a need only
+    // the verified stencil class has; off that class no compiled page
+    // calls the shim, so a plain call serves
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    unsafe {
+        intern_borrow_body(ctx, out, a, b)
+    }
 }
 
 /// The string-equality shim body behind the pair's pointers: equal words
@@ -625,28 +635,35 @@ unsafe extern "C" fn shim_str_eq_core(
     b: u64,
     negate: u64,
 ) -> u64 {
-    let code;
-    unsafe {
-        std::arch::asm!(
-            "push r11",
-            "push r10",
-            "push r8",
-            "call {body}",
-            "pop r8",
-            "pop r10",
-            "pop r11",
-            body = sym str_eq_body,
-            in("rdi") ctx,
-            in("rsi") out,
-            in("rdx") a,
-            in("rcx") b,
-            in("r9") negate,
-            out("rax") code,
-            // r8 stays the paste's elisions pointer through the pushes:
-            // the body reads it as the ignored fifth parameter
-        );
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    {
+        let code;
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym str_eq_body,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                in("r9") negate,
+                out("rax") code,
+                // r8 stays the paste's elisions pointer through the pushes:
+                // the body reads it as the ignored fifth parameter
+            );
+        }
+        code
     }
-    code
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    unsafe {
+        str_eq_body(ctx, out, a, b, 0, negate)
+    }
 }
 
 /// The count-move body behind the pair's pointers: the operand decodes to
@@ -742,26 +759,33 @@ unsafe extern "C" fn shim_rc_move_core(
     b: u64,
     dec: u64,
 ) -> u64 {
-    let code;
-    unsafe {
-        std::arch::asm!(
-            "push r11",
-            "push r10",
-            "push r8",
-            "call {body}",
-            "pop r8",
-            "pop r10",
-            "pop r11",
-            body = sym rc_move_body,
-            in("rdi") ctx,
-            in("rsi") out,
-            in("rdx") a,
-            in("rcx") b,
-            in("r9") dec,
-            out("rax") code,
-        );
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    {
+        let code;
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym rc_move_body,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                in("r9") dec,
+                out("rax") code,
+            );
+        }
+        code
     }
-    code
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    unsafe {
+        rc_move_body(ctx, out, a, b, 0, dec)
+    }
 }
 
 /// The concatenation's shim body: both operands decode to their own
@@ -829,25 +853,32 @@ unsafe extern "C" fn str_cat_body(ctx: *const Ctx, out: *mut u64, a: u64, b: u64
 ///
 /// [`str_cat_body`]'s contract.
 unsafe extern "C" fn shim_str_cat(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
-    let code;
-    unsafe {
-        std::arch::asm!(
-            "push r11",
-            "push r10",
-            "push r8",
-            "call {body}",
-            "pop r8",
-            "pop r10",
-            "pop r11",
-            body = sym str_cat_body,
-            in("rdi") ctx,
-            in("rsi") out,
-            in("rdx") a,
-            in("rcx") b,
-            out("rax") code,
-        );
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    {
+        let code;
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym str_cat_body,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                out("rax") code,
+            );
+        }
+        code
     }
-    code
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    unsafe {
+        str_cat_body(ctx, out, a, b)
+    }
 }
 
 /// Stamps the covered builtin rows' call-out pointers into the context's
@@ -1017,25 +1048,32 @@ unsafe extern "C" fn stop_door_body(ctx: *const Ctx, _out: *mut u64, _a: u64, _b
 ///
 /// [`stop_door_body`]'s contract.
 unsafe extern "C" fn shim_stop_door(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
-    let code;
-    unsafe {
-        std::arch::asm!(
-            "push r11",
-            "push r10",
-            "push r8",
-            "call {body}",
-            "pop r8",
-            "pop r10",
-            "pop r11",
-            body = sym stop_door_body,
-            in("rdi") ctx,
-            in("rsi") out,
-            in("rdx") a,
-            in("rcx") b,
-            out("rax") code,
-        );
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    {
+        let code;
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym stop_door_body,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                out("rax") code,
+            );
+        }
+        code
     }
-    code
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    unsafe {
+        stop_door_body(ctx, out, a, b)
+    }
 }
 
 /// One staged word's value spelling by the row's declared kind: the raw
@@ -1219,25 +1257,32 @@ unsafe extern "C" fn shim_native_call<const ROW: u32>(
     a: u64,
     b: u64,
 ) -> u64 {
-    let code;
-    unsafe {
-        std::arch::asm!(
-            "push r11",
-            "push r10",
-            "push r8",
-            "call {body}",
-            "pop r8",
-            "pop r10",
-            "pop r11",
-            body = sym native_call_body::<ROW>,
-            in("rdi") ctx,
-            in("rsi") out,
-            in("rdx") a,
-            in("rcx") b,
-            out("rax") code,
-        );
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    {
+        let code;
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym native_call_body::<ROW>,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                out("rax") code,
+            );
+        }
+        code
     }
-    code
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    unsafe {
+        native_call_body::<ROW>(ctx, out, a, b)
+    }
 }
 
 /// The covered span rows' call-out body: one body per row, the row baked
@@ -1357,25 +1402,32 @@ unsafe extern "C" fn shim_native_call_span<const ROW: u32>(
     a: u64,
     b: u64,
 ) -> u64 {
-    let code;
-    unsafe {
-        std::arch::asm!(
-            "push r11",
-            "push r10",
-            "push r8",
-            "call {body}",
-            "pop r8",
-            "pop r10",
-            "pop r11",
-            body = sym native_call_span_body::<ROW>,
-            in("rdi") ctx,
-            in("rsi") out,
-            in("rdx") a,
-            in("rcx") b,
-            out("rax") code,
-        );
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    {
+        let code;
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym native_call_span_body::<ROW>,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                out("rax") code,
+            );
+        }
+        code
     }
-    code
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    unsafe {
+        native_call_span_body::<ROW>(ctx, out, a, b)
+    }
 }
 
 /// The generic body's honest trap surfaces, mapped onto the record: the
@@ -1552,25 +1604,32 @@ unsafe extern "C" fn shim_generic_call<const ROW: u32>(
     a: u64,
     b: u64,
 ) -> u64 {
-    let code;
-    unsafe {
-        std::arch::asm!(
-            "push r11",
-            "push r10",
-            "push r8",
-            "call {body}",
-            "pop r8",
-            "pop r10",
-            "pop r11",
-            body = sym generic_call_body::<ROW>,
-            in("rdi") ctx,
-            in("rsi") out,
-            in("rdx") a,
-            in("rcx") b,
-            out("rax") code,
-        );
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    {
+        let code;
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym generic_call_body::<ROW>,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                out("rax") code,
+            );
+        }
+        code
     }
-    code
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    unsafe {
+        generic_call_body::<ROW>(ctx, out, a, b)
+    }
 }
 
 #[cfg(test)]

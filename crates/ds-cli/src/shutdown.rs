@@ -169,7 +169,7 @@ mod imp {
                 let mut sig = 0;
                 // SAFETY: the mask outlives the call; the thread holds
                 // the signal block it inherited
-                if unsafe { sigwait(&mask, &mut sig) } == 0 {
+                if unsafe { sigwait(&raw const mask, &raw mut sig) } == 0 {
                     worker_stop.store(true, Ordering::Relaxed);
                     worker_signum.store(sig, Ordering::Relaxed);
                 }

@@ -493,7 +493,7 @@ impl Connections {
                 None => ConnectWake::Done(Err(unknown(conn))),
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             ConnectWake::Done(Err(unknown(conn)))
         }
@@ -522,7 +522,7 @@ impl Connections {
             self.connecting.retain(|(id, ..)| *id != conn);
             self.resolving.retain(|(id, _)| *id != conn);
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = conn;
         }
@@ -549,7 +549,7 @@ impl Connections {
                 u64::try_from(fd.as_raw_fd()).ok()?,
             ))
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = conn;
             None
@@ -696,7 +696,7 @@ impl Connections {
                 }
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = fetch;
             FetchWake::Done(Err(io::Error::other(
@@ -717,7 +717,7 @@ impl Connections {
                 self.cancel_connect(machine.conn);
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = fetch;
         }
@@ -736,7 +736,7 @@ impl Connections {
                 self.raw_connect_handle(machine.conn)
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = fetch;
             None
@@ -795,7 +795,7 @@ impl Connections {
             }
             wake
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = fetch;
             FetchWake::Done(Err(io::Error::other(
@@ -816,7 +816,7 @@ impl Connections {
                 self.cancel_connect(machine.conn);
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = fetch;
         }
@@ -835,7 +835,7 @@ impl Connections {
                 self.raw_connect_handle(machine.conn)
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = fetch;
             None
@@ -902,7 +902,7 @@ impl Connections {
             }
             wake
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = (accept, listeners);
             AcceptWake::Done(Err(io::Error::other(
@@ -917,7 +917,7 @@ impl Connections {
     pub(crate) fn cancel_tls_accept(&mut self, accept: i64) {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.tls_accepts.retain(|(id, _)| *id != accept);
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = accept;
         }
@@ -937,7 +937,7 @@ impl Connections {
                 .find(|(id, _)| *id == accept)
                 .and_then(|(_, machine)| machine.handle())
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = accept;
             None

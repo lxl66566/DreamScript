@@ -151,11 +151,6 @@ mod kevent_map {
     pub const EVFILT_WRITE: i16 = -2;
     pub const EV_ADD: u16 = 0x0001;
     pub const EV_DELETE: u16 = 0x0002;
-    /// The receipt flag the driver's probe-delete rides, paired with
-    /// EV_DELETE so the kernel answers each change row — the driver
-    /// alone uses it; the pins keep the rest of the table honest.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub const EV_RECEIPT: u16 = 0x0040;
     pub const EV_ERROR: u16 = 0x4000;
     pub const EV_EOF: u16 = 0x8000;
 
@@ -694,7 +689,7 @@ impl Kqueue {
         let rc = unsafe {
             kqueue_imp::kevent(
                 self.kq,
-                &change,
+                &raw const change,
                 1,
                 std::ptr::null_mut(),
                 0,
@@ -793,11 +788,10 @@ impl Reactor for Kqueue {
         // want
         for filter in [kevent_map::EVFILT_READ, kevent_map::EVFILT_WRITE] {
             match self.ctl_errno(filter, kevent_map::EV_DELETE, handle, 0) {
-                Err(Self::ENOENT | Self::EBADF) => {},
+                Err(Self::ENOENT | Self::EBADF) | Ok(()) => {},
                 Err(errno) => {
                     return Err(ReactorError(format!("kevent(EV_DELETE): errno {errno}")));
                 },
-                Ok(()) => {},
             }
         }
         self.interests.remove(&handle);
@@ -816,7 +810,7 @@ impl Reactor for Kqueue {
         // deadline pointer null when the wait is unbounded. maxevents
         // names the 64-slot batch's own length, a fixed small bound the
         // wait cannot exceed.
-        #[allow(clippy::cast_possible_truncation)]
+        #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
         let n = unsafe {
             kqueue_imp::kevent(
                 self.kq,
@@ -824,8 +818,7 @@ impl Reactor for Kqueue {
                 0,
                 raw.as_mut_ptr(),
                 raw.len() as kqueue_imp::c_int,
-                wait.as_ref()
-                    .map_or(std::ptr::null(), |ts| std::ptr::from_ref(ts)),
+                wait.as_ref().map_or(std::ptr::null(), std::ptr::from_ref),
             )
         };
         if n < 0 {
