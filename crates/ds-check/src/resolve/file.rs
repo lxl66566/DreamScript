@@ -582,6 +582,10 @@ impl FileResolver<'_> {
     /// vocabulary refuses. A `pub import` of `@std` refuses here: the
     /// merged-ambient reading binds the compile's own names, never
     /// import-bound defs, so no selection re-exports until the un-merge.
+    /// An `as` alias on an unserved merged-ambient row refuses here too:
+    /// the link pass binds a served row's alias (linked or graph-merged),
+    /// and an unserved one would bind nothing — the alias's first use
+    /// refusing DS2004 far from the silent row.
     fn import(&mut self, imp: &ds_parse::ImportDecl, vis: Option<ds_parse::Vis>) {
         match ds_parse::import_cond(imp) {
             ds_parse::ImportCond::Absent | ds_parse::ImportCond::Held(true) => {},
@@ -618,6 +622,30 @@ impl FileResolver<'_> {
             .is_some_and(|imports| imports.linked.contains(&imp.span))
         {
             return;
+        }
+        // The alias spelling on the merged-ambient row: a served row's
+        // alias binds through the link pass (the linked skip above, and
+        // the modules table's own span record for a graph-merged row),
+        // so an unserved row's `as` binds nothing and the refusal names
+        // the spelling at the row itself — never DS2004 at the alias's
+        // first use, far from the silent line.
+        if let Some(alias) = &imp.alias
+            && !self
+                .imports
+                .is_some_and(|imports| imports.modules.values().any(|&(_, span)| span == imp.span))
+        {
+            self.diags.push(
+                Diagnostic::error(
+                    ErrorCode::ImportUnsupportedShape,
+                    format!(
+                        "`as {}` on a merged-ambient `@std` row binds no module: the row's names \
+                         are this compile's own, resolved bare; the alias serves a linked \
+                         package's row",
+                        alias.name
+                    ),
+                )
+                .with_primary(imp.span, "the alias binds nothing"),
+            );
         }
         for sel in &imp.select {
             let Some(def) = self.package.lookup(&sel.name.name) else {

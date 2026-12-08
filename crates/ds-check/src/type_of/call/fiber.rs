@@ -28,10 +28,78 @@ impl Bodies<'_> {
     /// the seam's other `cancel` recognition documents why: the
     /// ambient's `cancel` is the only declaration honest code reaches
     /// inside a spawned body — so no structural identity check is
-    /// plumbed here.
-    pub(super) fn refuse_nursery_failure_payload(&mut self, callee: &str, val: Val, at: Span) {
+    /// plumbed here. Answers whether the refusal fired, so the
+    /// containment gate keeps the fiber-confined root cause alone.
+    pub(super) fn refuse_nursery_failure_payload(
+        &mut self,
+        callee: &str,
+        val: Val,
+        at: Span,
+    ) -> bool {
         if self.spawn_depth > 0 && callee == "cancel" {
-            self.refuse_reference_payload(val.ty, at, "the nursery failure payload");
+            return self.refuse_reference_payload(val.ty, at, "the nursery failure payload");
+        }
+        false
+    }
+
+    /// The `cancel` payload's boundary containment at the call's own
+    /// span, mirroring the lowering's acceptance exactly. A spawned
+    /// body's site (no intervening lambda or block-fn frame — their
+    /// cancels answer their own frames) hands the payload to the
+    /// nursery join, which re-spans it out through the enclosing
+    /// function's return union: the return must spell the union (a
+    /// member set under two has no tag word to re-span into) and hold
+    /// every payload member. Any other in-fn site is a direct cancel
+    /// aborting its own fiber — its payload surfaces as the fiber's
+    /// error identity, so the membership alone proves. The `none`
+    /// member keeps its runtime refusal: contained in the return union,
+    /// it passes here and traps at the boundary's own check. A site
+    /// whose payload already refused fiber-confined keeps that root
+    /// cause, and a site with no enclosing declared return (top level)
+    /// answers the cancel-outside-nursery gate, not this one.
+    pub(super) fn gate_cancel_payload(
+        &mut self,
+        callee: &str,
+        val: Val,
+        at: Span,
+        already_refused: bool,
+    ) {
+        if callee != "cancel" || already_refused || val.poisoned || self.ret_unresolved {
+            return;
+        }
+        let Some(ret) = self.ret else { return };
+        let ret_members = self.decls.universe.members(ret).to_vec();
+        let spawned_direct = self
+            .spawn_frames
+            .last()
+            .is_some_and(|&f| f == self.frame_depth);
+        if spawned_direct && ret_members.len() < 2 {
+            self.error(
+                ErrorCode::TypeMismatch,
+                format!(
+                    "a `cancel` payload unions out through the enclosing function's return union; \
+                     `{}` spells no union, so the nursery boundary has no tag word to carry it \
+                     out through — spell the return with a success member (`t | none`)",
+                    self.decls.universe.render(ret)
+                ),
+                at,
+                "the enclosing return is not a union",
+            );
+            return;
+        }
+        if !self.decls.universe.contains(ret, val.ty) {
+            self.error(
+                ErrorCode::TypeMismatch,
+                format!(
+                    "a `cancel` payload's `{}` is not contained in the enclosing function's \
+                     return union `{}`; the nursery boundary unions child errors out through the \
+                     return",
+                    self.decls.universe.render(val.ty),
+                    self.decls.universe.render(ret)
+                ),
+                at,
+                "payload outside the return union",
+            );
         }
     }
 

@@ -57,11 +57,28 @@ fn the_nursery_block_types_as_the_collected_answers_list() {
          }.list_len()\n}\n",
         "pub fn f() -> list[page] {\n  nursery {\n    for i in 0..3 {\n      spawn { page { url: \
          \"u\" } }\n    }\n  }\n}\n",
-        "pub fn f() -> list[()] {\n  nursery {\n    spawn { cancel(net_err::timeout) }\n  }\n}\n",
         "pub fn f() -> list[()] {\n  nursery {\n    println(\"no spawns at all\")\n  }\n}\n",
     ] {
         assert_eq!(check(source), Vec::<String>::new(), "{source} checks clean");
     }
+    // a spawned body's cancel payload answers the enclosing function's
+    // boundary, whose return must spell the union the join re-spans it
+    // into: a container return carries no tag word, so the call refuses
+    // at its own span (the lowering's containment proof, mirrored)
+    assert_eq!(
+        check(concat!(
+            "pub fn f() -> list[()] {\n",
+            "  nursery {\n",
+            "    spawn { cancel(net_err::timeout) }\n",
+            "  }\n",
+            "}\n",
+        )),
+        [
+            "DS2001 a `cancel` payload unions out through the enclosing function's return union; \
+             `list[()]` spells no union, so the nursery boundary has no tag word to carry it out \
+             through — spell the return with a success member (`t | none`)"
+        ],
+    );
     // a mismatched annotation refuses by containment, not by channel
     let mismatched = check("pub fn f() -> list[int] {\n  nursery {\n    spawn { \"s\" }\n  }\n}\n");
     assert_eq!(mismatched.len(), 1, "one containment refusal");
@@ -109,8 +126,101 @@ fn cancel_arms_inside_a_spawned_body_never_answer() {
         check(concat!(
             "pub fn f() -> list[int] {\n",
             "  nursery {\n",
+            "    spawn { 1 }\n",
+            "    spawn { 2 }\n",
+            "  }\n",
+            "}\n",
+        )),
+        Vec::<String>::new(),
+    );
+    // the only-cancelling body over a container return keeps the same
+    // boundary refusal: the body's own answer is not the payload's
+    // carrier, the enclosing return union is
+    assert_eq!(
+        check(concat!(
+            "pub fn f() -> list[int] {\n",
+            "  nursery {\n",
             "    spawn { cancel(net_err::timeout) }\n",
             "    spawn { 1 }\n",
+            "  }\n",
+            "}\n",
+        )),
+        [
+            "DS2001 a `cancel` payload unions out through the enclosing function's return union; \
+             `list[int]` spells no union, so the nursery boundary has no tag word to carry it out \
+             through — spell the return with a success member (`t | none`)"
+        ],
+    );
+}
+
+#[test]
+fn a_cancel_payload_refuses_outside_the_enclosing_return_union() {
+    // the containment gate mirrors the lowering's acceptance at the
+    // call's own span: a spawned body's payload unions out through the
+    // enclosing function's return union, so a scalar return carries no
+    // boundary for it, and a union return must hold the payload's
+    // members; the legal faces keep checking clean
+    const NO_UNION: &str = "DS2001 a `cancel` payload unions out through the enclosing function's \
+                            return union; `int` spells no union, so the nursery boundary has no \
+                            tag word to carry it out through — spell the return with a success \
+                            member (`t | none`)";
+    // the scalar-return repro, payload spelled and inferred alike
+    assert_eq!(
+        check(
+            "pub fn f() -> int {\n  nursery {\n    spawn {\n                   \
+             cancel(net_err::timeout)\n      0\n    }\n  }.list_len()\n}\n"
+        ),
+        [NO_UNION],
+    );
+    // a union return not spelling the payload refuses on membership
+    assert_eq!(
+        check(concat!(
+            "pub tag lost\n",
+            "pub fn f() -> lost | none {\n",
+            "  nursery {\n",
+            "    spawn {\n",
+            "      cancel(net_err::timeout)\n",
+            "      none\n",
+            "    }\n",
+            "  }\n",
+            "}\n",
+        )),
+        [
+            "DS2001 a `cancel` payload's `timeout` is not contained in the enclosing function's \
+             return union `none | lost`; the nursery boundary unions child errors out through the \
+             return"
+        ],
+    );
+    // the legal faces: the union return carries the payload, and a
+    // direct cancel keeps its own membership proof
+    assert_eq!(
+        check(concat!(
+            "pub fn f() -> net_err | none {\n",
+            "  nursery {\n",
+            "    spawn { cancel(net_err::refused) }\n",
+            "  }\n",
+            "  none\n",
+            "}\n",
+            "pub fn g(x: net_err | none) -> net_err | none {\n",
+            "  cancel(x)\n",
+            "  none\n",
+            "}\n",
+        )),
+        Vec::<String>::new(),
+    );
+    // a cancel inside a lambda frame answers the lambda's own return,
+    // never the spawned body's boundary
+    assert_eq!(
+        check(concat!(
+            "pub fn f() -> list[int] {\n",
+            "  nursery {\n",
+            "    spawn {\n",
+            "      const bail = () -> net_err | none {\n",
+            "        cancel(net_err::timeout)\n",
+            "        none\n",
+            "      }\n",
+            "      1\n",
+            "    }\n",
             "  }\n",
             "}\n",
         )),

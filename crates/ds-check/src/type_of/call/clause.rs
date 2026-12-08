@@ -85,7 +85,8 @@ impl Bodies<'_> {
                 str_operand = Some(arg_val);
             }
             if let ClauseSite::Free { name, .. } = site {
-                self.refuse_nursery_failure_payload(name, arg_val, arg.span());
+                let confined = self.refuse_nursery_failure_payload(name, arg_val, arg.span());
+                self.gate_cancel_payload(name, arg_val, span, confined);
             }
             self.match_param(param_ty, arg_val.ty, &sig.generics, &mut subst);
             if let Some(expected) = self.solve_with(param_ty, &subst, &sig.generics) {

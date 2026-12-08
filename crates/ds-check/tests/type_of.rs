@@ -2104,6 +2104,49 @@ fn return_without_a_written_annotation_names_the_annotation() {
 }
 
 #[test]
+fn question_mark_over_an_operand_the_return_union_cannot_carry_refuses() {
+    // the operator propagates a member out through the enclosing return
+    // union: an operand sharing none of its members rides nothing, and
+    // the spelling would run as a silent identity — the extraction
+    // family's own refusal shape, at the `?`'s span
+    let nothing = "DS2008 `?` on `string` propagates nothing: the return union `none | int` \
+                   shares none of its members, so the operator would run as an identity over the \
+                   whole value; narrow with `is`, extract with the unwrap family, or declare the \
+                   return carrying the failure member";
+    // a plain scalar over an optional return
+    assert_eq!(
+        check("fn f() -> int | none {\n  const y = \"s\"?\n  y\n}\n"),
+        [nothing]
+    );
+    // a union operand none of whose members the return carries
+    assert_eq!(
+        check(concat!(
+            "fn fail() -> string | io_err\n",
+            "fn f() -> int | none {\n",
+            "  const y = fail()?\n",
+            "  y\n",
+            "}\n",
+        )),
+        [
+            "DS2008 `?` on `string | io_err` propagates nothing: the return union `none | int` \
+             shares none of its members, so the operator would run as an identity over the whole \
+             value; narrow with `is`, extract with the unwrap family, or declare the return \
+             carrying the failure member"
+        ]
+    );
+    // the legal face keeps splitting: the return union carries the
+    // operand's failure member and keeps its success member in the
+    // value
+    clean(concat!(
+        "fn fail() -> string | io_err\n",
+        "fn f() -> int | io_err {\n",
+        "  const y = fail()?\n",
+        "  if y is string { 4 } else { 5 }\n",
+        "}\n",
+    ));
+}
+
+#[test]
 fn question_marks_need_a_known_return_union() {
     // Declared returns split cleanly, in value and argument position.
     clean(concat!(

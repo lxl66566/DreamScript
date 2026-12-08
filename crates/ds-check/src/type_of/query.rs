@@ -104,8 +104,10 @@ impl Bodies<'_> {
         self.refined.clear();
         let frame = self.enter_frame();
         self.spawn_depth += 1;
+        self.spawn_frames.push(self.frame_depth);
         self.value_pos = true;
         let val = self.block(body);
+        self.spawn_frames.pop();
         self.spawn_depth -= 1;
         self.exit_frame(frame);
         self.restore(saved);

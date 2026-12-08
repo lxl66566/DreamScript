@@ -63,7 +63,7 @@ const LINEARITY_AMBIENT: &str = concat!(
     "pub struct bytes: ~Copyable { len: int }\n",
     "pub struct list[t]\n",
     "pub extern fn open (path: string) -> file\n",
-    "pub extern fn read_exact (f: mut file, n: int) -> bytes\n",
+    "pub extern fn read_exact (f: mut file, n: int) -> bytes | io_error\n",
     "pub extern fn str_split (s: string, sep: char) -> list[string]\n",
     "pub extern fn list_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]\n",
     "pub extern fn list_collect[r] (xs: list[r]) -> list[r]\n",

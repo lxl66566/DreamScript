@@ -53,6 +53,35 @@ impl Bodies<'_> {
                 }
                 let ok = self.decls.universe.diff(total, ret);
                 let propagated = self.decls.universe.inter(total, ret);
+                // The operator propagates a member out through the
+                // return union: an operand sharing none of its members
+                // rides nothing, and the spelling would run as a
+                // silent identity over the whole value. The extraction
+                // family refuses the same receiver shape, and a
+                // poisoned operand's own report stands alone.
+                if !val.poisoned
+                    && !self.decls.universe.is_empty(total)
+                    && self.decls.universe.is_empty(propagated)
+                {
+                    self.error(
+                        ErrorCode::PropagationNotContained,
+                        format!(
+                            "`?` on `{}` propagates nothing: the return union `{}` shares none of \
+                             its members, so the operator would run as an identity over the whole \
+                             value; narrow with `is`, extract with the unwrap family, or declare \
+                             the return carrying the failure member",
+                            self.decls.universe.render(total),
+                            self.decls.universe.render(ret)
+                        ),
+                        span,
+                        "nothing to propagate",
+                    );
+                    return Val {
+                        ty: self.empty(),
+                        diverges: false,
+                        poisoned: true,
+                    };
+                }
                 // The split reads R-members as the propagated failures. A
                 // known failure member surviving into the value means the
                 // return union cannot carry it; reporting here names the

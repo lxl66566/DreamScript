@@ -909,6 +909,7 @@ fn analyze_served_over(
 /// collection produced ahead of this pass, so the caller can fall back
 /// to the fresh collection over the same trees — the artifact is a
 /// pure cache, and a refused serve never serves a wrong fact.
+#[allow(clippy::too_many_lines)]
 fn check_bodies<T>(
     files: &Files,
     asts: &[T],
@@ -998,6 +999,7 @@ where
             nursery_scopes: Vec::new(),
             spawn_answers: Vec::new(),
             spawn_depth: 0,
+            spawn_frames: Vec::new(),
             comptime_path: Vec::new(),
             comptime_stack: Vec::new(),
             refined: ScopedMap::default(),
@@ -1076,6 +1078,7 @@ where
             nursery_scopes: Vec::new(),
             spawn_answers: Vec::new(),
             spawn_depth: 0,
+            spawn_frames: Vec::new(),
             comptime_path: Vec::new(),
             comptime_stack: Vec::new(),
             refined: ScopedMap::default(),
@@ -1674,6 +1677,7 @@ fn expand_comptime_instances(
             nursery_scopes: Vec::new(),
             spawn_answers: Vec::new(),
             spawn_depth: 0,
+            spawn_frames: Vec::new(),
             comptime_path: Vec::new(),
             comptime_stack: Vec::new(),
             refined: ScopedMap::default(),
@@ -2008,6 +2012,13 @@ struct Bodies<'a> {
     /// spawn-scoped refinements (a `cancel` arm never answers inside a
     /// spawned body) and the outlived-binding refusal.
     spawn_depth: usize,
+    /// Each enclosing spawned body's own frame index (the
+    /// `frame_depth` its `enter_frame` produced), innermost last. A
+    /// `cancel` whose site sits in that innermost frame with no
+    /// intervening lambda or block-fn frame answers the enclosing
+    /// function's nursery boundary; a deeper frame's cancel answers its
+    /// own frame instead.
+    spawn_frames: Vec<usize>,
     /// The active `for comptime` copy path while a copy's body walks,
     /// outer-to-inner copy indices; empty outside one. Every record
     /// write routes through it.

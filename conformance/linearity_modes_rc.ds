@@ -13,7 +13,7 @@
 // total: stage: run
 
 type raw_fd = int
-tag io_error
+pub tag io_error
 
 // the fd close and the little-endian read, file-owned since the ambient
 // shed its dead declarations (no native answers these callees; the uses

@@ -2559,6 +2559,46 @@ fn a_pub_import_records_its_bindings_as_reexports() {
     );
 }
 
+/// An `as` alias on a merged-ambient `@std` row an unserved session
+/// binds nothing for refuses at the row itself (DS4021, the unbindable
+/// shape the row spells) — never DS2004 at the alias's first use, far
+/// from the silent line. A served row keeps its binding: the link pass
+/// records the import span in the file's modules table, and the gate
+/// skips it, so the plain row stays declarative-clean.
+#[test]
+fn an_alias_on_an_unserved_merged_row_refuses_at_the_row() {
+    let mut files = Files::new();
+    let source = concat!(
+        "import @std/io as x\n",
+        "\n",
+        "pub fn probe() -> int {\n",
+        "  0\n",
+        "}\n",
+    );
+    let file = files.add_source("t.ds", source);
+    let ast = parse(&files, file).expect("the source parses");
+    let (_, _, diags) = ds_check::resolve_package(&[&ast]);
+    let shaped: Vec<&Diagnostic> = diags
+        .iter()
+        .filter(|diag| diag.code == ErrorCode::ImportUnsupportedShape)
+        .collect();
+    assert_eq!(shaped.len(), 1, "one alias refusal at the row: {diags:?}");
+    assert!(
+        format!("{:?}", shaped[0].labels).contains("the alias binds nothing"),
+        "the refusal names the row's own span: {shaped:?}"
+    );
+    // the plain merged row stays declarative-clean: its names resolve
+    // bare through the merged namespace
+    let plain = "pub tag int\nimport @std/io\n\npub fn probe() -> int {\n  0\n}\n";
+    let plain_file = files.add_source("plain.ds", plain);
+    let plain_ast = parse(&files, plain_file).expect("the plain row parses");
+    let (_, _, plain_diags) = ds_check::resolve_package(&[&plain_ast]);
+    assert!(
+        plain_diags.is_empty(),
+        "the plain merged row checks clean: {plain_diags:?}"
+    );
+}
+
 /// The `pub import` rows that bind nothing refuse at their own seams:
 /// a selectionless row re-exports nothing, `pub(pkg)` on an import
 /// names nothing (imports are already package-wide), and a `pub

@@ -1581,3 +1581,196 @@ fn the_handler_over_a_plain_receiver_refuses_at_the_check_not_the_run() {
     assert_eq!(out.status.code(), Some(0), "the union handler runs");
     assert_eq!(String::from_utf8_lossy(&out.stdout), "3\n");
 }
+
+/// The check/run parity face for the cancel boundary: a spawned body's
+/// `cancel` payload over an enclosing fn that returns no union checked
+/// clean and trapped DS4009 at run ("the checker accepted it"); the
+/// containment gate refuses at the cancel call's own span, both verbs
+/// report the one diagnostic, and the DS4009 door is unreachable. The
+/// legal faces keep running: the payloaded cancel inside a
+/// union-returning spawn body answers the join, and the direct aborting
+/// cancel keeps its membership proof.
+#[test]
+fn the_cancel_payload_over_a_non_union_return_refuses_at_the_check_not_the_run() {
+    let dir = support::guarded_dir("ds-cli-ds4009-cancel-");
+    let refused = dir.join("cancel_scalar_return.ds");
+    fs::write(
+        &refused,
+        concat!(
+            "fn go() -> int {\n",
+            "  nursery {\n",
+            "    spawn {\n",
+            "      cancel(5)\n",
+            "      0\n",
+            "    }.len()\n",
+            "  }.len()\n",
+            "}\n",
+            "fn main() {\n",
+            "  println(\"${go()}\")\n",
+            "}\n",
+        ),
+    )
+    .expect("the fixture writes");
+    for verb in ["check", "run"] {
+        let out = ds()
+            .arg(verb)
+            .arg(&refused)
+            .output()
+            .expect("the binary runs");
+        assert_eq!(out.status.code(), Some(1), "{verb} refuses");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("error[DS2001]")
+                && stderr.contains("`int` spells no union")
+                && stderr.contains("cancel_scalar_return.ds:4:7"),
+            "{verb} reports the gate at the cancel call's own span: {stderr}"
+        );
+        assert!(
+            !stderr.contains("DS4009"),
+            "{verb} never reaches the lowering door: {stderr}"
+        );
+    }
+
+    // The payloaded cancel inside a union-returning spawn body keeps
+    // running: the boundary unions the payload out through the return.
+    let legal = dir.join("cancel_union_return.ds");
+    fs::write(
+        &legal,
+        concat!(
+            "enum my_err { timeout }\n",
+            "fn go(b: bool) -> my_err | none {\n",
+            "  nursery {\n",
+            "    spawn {\n",
+            "      if b { cancel(my_err::timeout) }\n",
+            "    }\n",
+            "  }\n",
+            "  none\n",
+            "}\n",
+            "fn main() {\n",
+            "  println(\"${go(false) is none}\")\n",
+            "}\n",
+        ),
+    )
+    .expect("the fixture writes");
+    let out = ds()
+        .arg("run")
+        .arg(&legal)
+        .output()
+        .expect("the binary runs");
+    assert_eq!(out.status.code(), Some(0), "the union boundary runs");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "true\n");
+}
+
+/// The check/run parity face for `?` over a plain value: `const y = 5?`
+/// at the script boundary checked clean and ran as a silent identity
+/// (the operator propagated nothing); the split gate refuses at the
+/// `?`'s own span, both verbs report the one diagnostic, and the legal
+/// script-boundary propagation — the read family's failure members
+/// riding the taxonomy while the success member stays in the binding —
+/// keeps running.
+#[test]
+fn the_try_over_a_plain_operand_refuses_at_the_check_not_the_run() {
+    let dir = support::guarded_dir("ds-cli-q-plain-");
+    let refused = dir.join("q_plain_operand.ds");
+    fs::write(&refused, "const y = 5?\nprintln(\"${y}\")\n").expect("the fixture writes");
+    for verb in ["check", "run"] {
+        let out = ds()
+            .arg(verb)
+            .arg(&refused)
+            .output()
+            .expect("the binary runs");
+        assert_eq!(out.status.code(), Some(1), "{verb} refuses");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("error[DS2008]")
+                && stderr.contains("`?` on `int` propagates nothing")
+                && stderr.contains("q_plain_operand.ds:1:11"),
+            "{verb} reports the gate at the `?`'s own span: {stderr}"
+        );
+    }
+
+    // The legal boundary propagation keeps running: the failure members
+    // ride the taxonomy, the success member stays in the binding.
+    let legal = dir.join("q_boundary_split.ds");
+    fs::write(
+        &legal,
+        "const t = \"7\".parse_int()?\nprintln(\"n ${t}\")\n",
+    )
+    .expect("the fixture writes");
+    let out = ds()
+        .arg("run")
+        .arg(&legal)
+        .output()
+        .expect("the binary runs");
+    assert_eq!(out.status.code(), Some(0), "the boundary split runs");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "n 7\n");
+}
+
+/// The session faces for the merged-ambient import row: `import
+/// @std/io as x` parses and checks clean but binds nothing in the check
+/// session (no import graph serves it) — the alias's first use refused
+/// DS2004 far from the silent row. The check verb now refuses DS4021 at
+/// the row's own span; the run session composes the implicit `@std`
+/// graph whose merged surface serves the row, so the same spelling
+/// binds there and the qualified call runs — the served row's skip the
+/// gate reads through the link pass's own span record.
+#[test]
+fn the_alias_on_an_unserved_merged_row_refuses_at_the_row_not_the_use() {
+    let dir = support::guarded_dir("ds-cli-import-alias-");
+    let refused = dir.join("std_alias_row.ds");
+    fs::write(
+        &refused,
+        "import @std/io as x\nfn main() {\n  println(\"hi\")\n}\n",
+    )
+    .expect("the fixture writes");
+    let out = ds()
+        .arg("check")
+        .arg(&refused)
+        .output()
+        .expect("the binary runs");
+    assert_eq!(out.status.code(), Some(1), "check refuses");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("error[DS4021]")
+            && stderr.contains("binds no module")
+            && stderr.contains("std_alias_row.ds:1:1"),
+        "check reports the refusal at the import row's own span: {stderr}"
+    );
+
+    // The served session binds the alias: the run verb's implicit `@std`
+    // graph serves the row, and the qualified call keeps running.
+    let out = ds()
+        .arg("run")
+        .arg(&refused)
+        .output()
+        .expect("the binary runs");
+    assert_eq!(out.status.code(), Some(0), "the served session runs");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "hi\n");
+
+    // The plain merged row keeps running everywhere: the ambient names
+    // resolve bare, no alias needed.
+    let legal = dir.join("std_plain_row.ds");
+    fs::write(
+        &legal,
+        "import @std/io\nfn main() {\n  println(\"plain\")\n}\n",
+    )
+    .expect("the fixture writes");
+    for verb in ["check", "run"] {
+        let out = ds()
+            .arg(verb)
+            .arg(&legal)
+            .output()
+            .expect("the binary runs");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{verb} keeps the plain row legal"
+        );
+    }
+    let out = ds()
+        .arg("run")
+        .arg(&legal)
+        .output()
+        .expect("the binary runs");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "plain\n");
+}
