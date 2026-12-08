@@ -196,7 +196,7 @@ jobs:
       # extension's packageManager the same way.
       - uses: pnpm/action-setup@v4
         with:
-          version: 12.23.0
+          version: 12.26.0
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
