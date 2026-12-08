@@ -297,11 +297,20 @@ impl Symbol {
     /// tiers transmute the symbol's address into the function-pointer type
     /// the signature spells, so a parameter count or register class the
     /// callee does not take calls it through a mismatched type — undefined
-    /// behavior no check can catch, because a PE or ELF export table
-    /// carries names alone. The producer's `extern` declaration is the
-    /// claim and its lowering checks the staged words against that
-    /// declaration; a hand-built dsmod reaches this call with a signature
-    /// of its own choosing.
+    /// behavior no complete check can catch. The one callable/object fact
+    /// an object format carries is ELF's symbol type, and the bound tier —
+    /// the one holder that meets both the library's bytes and the live
+    /// loader — records it per export and refuses a recorded data export
+    /// (`STT_OBJECT`, `STT_TLS`) at its own call site; `STT_NOTYPE` (a
+    /// linker alias, a hand-written assembly symbol) stays admitted, and
+    /// the PE export directory and the Mach-O exports trie carry no kind
+    /// at all, their blind spot documented rather than filtered. A bare
+    /// [`Symbol`] keeps the declaration as its only claim: the OS loader
+    /// (`dlsym`/`GetProcAddress`) answers addresses alone and carries no
+    /// kind. The producer's `extern` declaration is the claim and its
+    /// lowering checks the staged words against that declaration; a
+    /// hand-built dsmod reaches this call with a signature of its own
+    /// choosing.
     ///
     /// # Errors
     ///

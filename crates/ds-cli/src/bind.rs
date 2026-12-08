@@ -182,15 +182,22 @@ fn bind_one(store: &Store, name: &str, artifact: &ArtifactBound) -> Result<()> {
             ds_pkg::cfg_host_triple()
         )
     })?;
-    let symbols = ds_ffi::enumerate(&bytes)
+    let exports = ds_ffi::exports(&bytes)
         .with_context(|| format!("artifact `{name}`'s export tables refuse to read"))?;
     println!(
         "bound `{name}` {} for {} (blake3:{})",
         artifact.ver, artifact.target, artifact.hash
     );
-    println!("  {} exported C symbol(s)", symbols.len());
-    for symbol in &symbols {
-        println!("  {symbol}");
+    println!("  {} exported C symbol(s)", exports.len());
+    for export in &exports {
+        // a recorded data kind is annotated: the name enumerates, and a
+        // source `extern fn` addressing it refuses at its own call site
+        match export.kind {
+            ds_ffi::ExportKind::Object | ds_ffi::ExportKind::Tls => {
+                println!("  {} ({})", export.name, export.kind.recorded());
+            },
+            _ => println!("  {}", export.name),
+        }
     }
     Ok(())
 }

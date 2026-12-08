@@ -380,7 +380,9 @@ pub(super) fn overlay_tag(
 /// callee's allocation never crosses into the heap and the answer is
 /// nobody else's), and the wide envelope's two field words riding the
 /// call's whole result span. An export whose recorded loader resolution
-/// is missing refuses here, before any staged word is read. A blocking
+/// is missing refuses here, before any staged word is read, and so does
+/// an export whose recorded kind is data (an ELF `STT_OBJECT` or
+/// `STT_TLS` global — a data address no call can serve). A blocking
 /// call pins the calling fiber for its whole duration — no preemption
 /// point exists inside the C call — and a foreign abort kills the process
 /// (panic=abort, the VM never unwinding through a foreign frame).
@@ -415,6 +417,19 @@ pub(super) fn invoke_bound(
             });
         },
     };
+    // the object format's recorded kind: a data export resolves to a data
+    // address, and calling it would transmute the address into a function
+    // pointer — refused before any staged word is read, naming the export
+    // and its recorded kind. `STT_NOTYPE` (a linker alias, a hand-written
+    // assembly symbol) and the kind-less formats stay admitted: the
+    // declaration is their claim.
+    if let Some(kind @ (ds_ffi::ExportKind::Object | ds_ffi::ExportKind::Tls)) = module.kind(index)
+    {
+        return Err(Trap::BoundDataSymbol {
+            symbol: module.name(index).to_owned(),
+            kind: kind.recorded(),
+        });
+    }
     let start = caller.arg_area().start;
     let mut staged_words = StagedWords::new();
     let args = staged_words.stage(staged, |i| {

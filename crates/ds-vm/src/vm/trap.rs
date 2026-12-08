@@ -179,6 +179,19 @@ pub enum Trap {
         /// The refused export's name.
         symbol: String,
     },
+    /// A bound call addressed an export the object format records as
+    /// data rather than a callable (an ELF `STT_OBJECT` or `STT_TLS`
+    /// global): the loader resolves a data address for the name, and
+    /// calling it would transmute that address into a function pointer.
+    /// The export binds beside the callable ones; only this call site
+    /// refuses, before any foreign frame runs, naming the export and
+    /// its recorded kind.
+    BoundDataSymbol {
+        /// The refused export's name.
+        symbol: String,
+        /// The object format's recorded kind spelling.
+        kind: &'static str,
+    },
     /// A call or run passed the wrong argument count.
     ArityMismatch {
         /// Parameter count the callee's layout declares.

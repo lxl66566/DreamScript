@@ -117,6 +117,99 @@ fn fixture_with_unresolvable_export(tag: &str) -> (Vec<u8>, PathBuf) {
     (bytes, path)
 }
 
+/// Rewrites one export's recorded ELF symbol type in place: a minimal
+/// walk over the fixture's own program headers, dynamic table, and
+/// dynamic symbol table locates the export's entries, and each defined
+/// global function entry's `st_info` type nibble flips to `STT_NOTYPE` —
+/// the linker-alias and assembly spelling. The same symbol stays at the
+/// same address, still resolving and calling.
+#[cfg(target_os = "linux")]
+// the walk reads the fixture's own 64-bit fields, trusted rustc output
+#[allow(clippy::cast_possible_truncation)]
+fn retype_export_to_notype(bytes: &mut [u8], name: &str) {
+    fn rd16(bytes: &[u8], at: usize) -> u16 {
+        u16::from_le_bytes(bytes[at..at + 2].try_into().expect("two bytes"))
+    }
+
+    fn rd32(bytes: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes"))
+    }
+
+    fn rd64(bytes: &[u8], at: usize) -> u64 {
+        u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight bytes"))
+    }
+
+    assert_eq!(&bytes[0..4], b"\x7fELF", "the fixture is an ELF image");
+    let phoff = rd64(bytes, 0x20) as usize;
+    let phentsize = usize::from(rd16(bytes, 0x36));
+    let phnum = usize::from(rd16(bytes, 0x38));
+    // (file offset, virtual address, file size) per PT_LOAD
+    let mut loads: Vec<(usize, u64, usize)> = Vec::new();
+    let mut dynamic = None;
+    for index in 0..phnum {
+        let header = phoff + index * phentsize;
+        match rd32(bytes, header) {
+            1 => {
+                let offset = rd64(bytes, header + 8) as usize;
+                let vaddr = rd64(bytes, header + 16);
+                let filesz = rd64(bytes, header + 32) as usize;
+                loads.push((offset, vaddr, filesz));
+            },
+            2 => dynamic = Some(rd64(bytes, header + 8)),
+            _ => {},
+        }
+    }
+    let to_file = |address: u64| -> usize {
+        loads
+            .iter()
+            .find(|&&(_, vaddr, filesz)| {
+                address >= vaddr && address < vaddr.saturating_add(filesz as u64)
+            })
+            .map(|&(offset, vaddr, _)| offset + (address as usize - vaddr as usize))
+            .expect("the fixture's dynamic addresses map into its PT_LOAD segments")
+    };
+    // the PT_DYNAMIC header carries the table's own file offset
+    let dynamic = dynamic.expect("the fixture carries a PT_DYNAMIC") as usize;
+    let mut strtab = None;
+    let mut symtab = None;
+    let mut at = dynamic;
+    loop {
+        let tag = i64::try_from(rd64(bytes, at)).expect("the dynamic tag fits i64");
+        let value = rd64(bytes, at + 8);
+        match tag {
+            0 => break,
+            5 => strtab = Some(value),
+            6 => symtab = Some(value),
+            _ => {},
+        }
+        at += 16;
+    }
+    let strtab = to_file(strtab.expect("the fixture carries a DT_STRTAB"));
+    let symtab = to_file(symtab.expect("the fixture carries a DT_SYMTAB"));
+    // the dynamic symbol table ends at its string table in the fixture's
+    // layout, bounding the walk
+    let mut retyped = 0;
+    let mut entry = symtab;
+    while entry + 24 <= strtab {
+        let info = bytes[entry + 4];
+        let (bind, typ) = (info >> 4, info & 0xf);
+        let shndx = rd16(bytes, entry + 6);
+        if (bind == 1 || bind == 2) && typ == 2 && shndx != 0 && rd64(bytes, entry + 8) != 0 {
+            let name_off = rd32(bytes, entry) as usize;
+            let spelled = &bytes[strtab + name_off..strtab + name_off + name.len()];
+            if spelled == name.as_bytes() {
+                bytes[entry + 4] = 0x10; // STB_GLOBAL | STT_NOTYPE
+                retyped += 1;
+            }
+        }
+        entry += 24;
+    }
+    assert!(
+        retyped > 0,
+        "the fixture's dynamic symbol table spells `{name}` as a global function"
+    );
+}
+
 /// The fixture's bound module plus its export enumeration: the order is
 /// the table's index space.
 fn bound_of(bytes: &[u8], path: &Path) -> (BoundModule, Vec<String>) {
@@ -741,5 +834,133 @@ fn a_wide_answer_past_the_caller_area_refuses_pre_invocation() {
             caller_area: 1,
         }),
         "the span check refuses the answer past the original caller's area"
+    );
+}
+
+/// The fixture's data export: the object format records the global's
+/// `STT_OBJECT` kind, the enumeration still reports the name, and the
+/// bound call over its index refuses naming the symbol and the recorded
+/// kind — while its callable neighbour answers in the same artifact.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_object_export_refuses_its_call_site_naming_the_kind() {
+    let (bytes, path) = fixture("object-kind");
+    let names = ds_ffi::enumerate(&bytes).expect("the export tables read");
+    assert!(
+        names.iter().any(|name| name == "DS_BOUND_COUNTER"),
+        "the data export enumerates (found: {names:?})"
+    );
+    let rows = ds_ffi::exports(&bytes).expect("the export tables read");
+    assert_eq!(
+        rows.iter()
+            .find(|export| export.name == "DS_BOUND_COUNTER")
+            .map(|export| export.kind),
+        Some(ds_ffi::ExportKind::Object),
+        "the reader records the data kind"
+    );
+    let library = ds_ffi::Library::open(&path).expect("the loader takes the fixture");
+    assert!(
+        library.symbol("DS_BOUND_COUNTER").is_some(),
+        "the loader resolves the data address exactly like a function"
+    );
+    let bound = BoundModule::bind(library, &bytes).expect("the artifact binds");
+    assert_eq!(
+        bound.len(),
+        rows.len(),
+        "the data export keeps its enumeration index"
+    );
+    let index = |name: &str| {
+        u32::try_from(
+            names
+                .iter()
+                .position(|symbol| symbol == name)
+                .expect("the fixture enumerates the name"),
+        )
+        .expect("the export index fits u32")
+    };
+    let callable = call_module(
+        &[I64, I64],
+        vec![Constant::I64(20), Constant::I64(22), Constant::Bound {
+            module: "math".to_owned(),
+            index: index("ds_add"),
+            ret: BoundRet::Int,
+            params: Vec::new(),
+        }],
+        false,
+    );
+    let mut vm = vm_over(bound, &callable);
+    assert_eq!(
+        vm.run("app", "main", &[]),
+        Ok(FrameAnswer::one(Value::I64(42))),
+        "the callable export answers beside the data one"
+    );
+    let data = call_module(
+        &[I64, I64],
+        vec![Constant::I64(0), Constant::I64(0), Constant::Bound {
+            module: "math".to_owned(),
+            index: index("DS_BOUND_COUNTER"),
+            ret: BoundRet::Int,
+            params: Vec::new(),
+        }],
+        false,
+    );
+    let mut vm = vm_over(bound_again(&bytes, &path), &data);
+    assert_eq!(
+        vm.run("app", "main", &[]),
+        Err(Trap::BoundDataSymbol {
+            symbol: "DS_BOUND_COUNTER".to_owned(),
+            kind: "STT_OBJECT",
+        }),
+        "the data export refuses its own call site, naming the recorded kind"
+    );
+}
+
+/// The linker-alias spelling: one exported function whose recorded ELF
+/// type reads `STT_NOTYPE` keeps binding and calling — the kind ruling
+/// admits the no-signal type on the declaration's own claim, so no
+/// legitimately callable symbol gains a refusal.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_notype_alias_keeps_binding_and_calling() {
+    let (mut bytes, path) = fixture("notype");
+    retype_export_to_notype(&mut bytes, "ds_add");
+    fs::write(&path, &bytes).expect("the rewritten fixture writes back");
+    let rows = ds_ffi::exports(&bytes).expect("the export tables read");
+    assert_eq!(
+        rows.iter()
+            .find(|export| export.name == "ds_add")
+            .map(|export| export.kind),
+        Some(ds_ffi::ExportKind::Unknown),
+        "the alias's recorded type carries no callable/object fact"
+    );
+    let (bound, names) = bound_of(&bytes, &path);
+    assert!(
+        names.iter().any(|name| name == "ds_add"),
+        "the alias keeps its enumeration"
+    );
+    let index = |name: &str| {
+        u32::try_from(
+            names
+                .iter()
+                .position(|symbol| symbol == name)
+                .expect("the fixture enumerates the name"),
+        )
+        .expect("the export index fits u32")
+    };
+    let module = call_module(
+        &[I64, I64],
+        vec![Constant::I64(20), Constant::I64(22), Constant::Bound {
+            module: "math".to_owned(),
+            index: index("ds_add"),
+            ret: BoundRet::Int,
+            params: Vec::new(),
+        }],
+        false,
+    );
+    let mut vm = vm_over(bound, &module);
+    assert_eq!(
+        vm.run("app", "main", &[]),
+        Ok(FrameAnswer::one(Value::I64(42))),
+        "the alias binds and calls exactly as before"
     );
 }

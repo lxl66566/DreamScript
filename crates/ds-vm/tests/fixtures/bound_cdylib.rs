@@ -90,3 +90,9 @@ pub extern "C" fn ds_recipe() -> DsPair {
         len: RECIPE.len(),
     }
 }
+
+/// A data export beside the callables: the ELF table records the
+/// global's `STT_OBJECT` kind while the loader answers the data address
+/// — the bound tier's recorded-kind refusal pins over this name.
+#[unsafe(no_mangle)]
+pub static DS_BOUND_COUNTER: u64 = 7;

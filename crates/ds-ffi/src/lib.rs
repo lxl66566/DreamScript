@@ -3,7 +3,8 @@
 //! (dlopen/dlsym over the platform libc, LoadLibraryW/GetProcAddress
 //! over kernel32), cfg-split per platform — and enumerating a library's
 //! exported C symbols by reading its export table (PE and ELF64)
-//! straight off the bytes. The packages store's artifact segment serves
+//! straight off the bytes, each row carrying the callable/object kind
+//! its object format records. The packages store's artifact segment serves
 //! the libraries: one content-addressed file per installed artifact, and
 //! the caller hands that path to the loader.
 //!
@@ -35,7 +36,7 @@ mod marshal;
 mod sys;
 mod word;
 
-pub use exports::{ExportError, enumerate};
+pub use exports::{Export, ExportError, ExportKind, enumerate, exports};
 pub use marshal::{Answer, Arg, MAX_ANSWER_BYTES, MAX_PARAMS, MarshalError, Param, Ret, Sig};
 pub use sys::LoadError;
 
@@ -81,7 +82,10 @@ impl Library {
     /// One named symbol's address, `None` when the library does not
     /// export the name. A name with an interior NUL cannot spell a C
     /// symbol and names nothing; every other name reaches the loader as
-    /// its own bytes. The address stays valid
+    /// its own bytes. The loader answers addresses alone and carries no
+    /// symbol kind — the callable/object fact lives in the export table
+    /// the reader reads, and the bound module records it where the bytes
+    /// and the live loader meet. The address stays valid
     /// only while this library stays loaded — see [`Symbol`]'s contract
     /// before holding one past a drop.
     #[must_use]

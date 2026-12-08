@@ -11,6 +11,19 @@
 //! exceed the host address space on the supported matrix
 //! (windows-msvc, linux x86_64/aarch64); a 32-bit port needs those
 //! audits redone.
+//!
+//! Each answered row also carries the callable/object kind the object
+//! format records beside the name. ELF carries one in the symbol
+//! entry's type; the PE export directory and the Mach-O exports trie
+//! carry none, and their rows answer the honest [`ExportKind::Unknown`]
+//! — a data export on those formats stays indistinguishable from a
+//! callable at this reader, the documented blind spot no speculative
+//! filter papers over. The admission filter itself never reads the
+//! kind: a recorded type narrows nothing here, because a filter on
+//! `STT_FUNC` alone would drop a linker alias or a hand-written
+//! assembly symbol (`STT_NOTYPE`) that binds and calls correctly — the
+//! refusal for a recorded data kind lives at the bound call site, where
+//! the bytes and the live loader meet.
 
 /// Why a library's exported symbols cannot enumerate.
 #[derive(Debug, thiserror::Error)]
@@ -52,15 +65,69 @@ pub enum ExportError {
     },
 }
 
-/// The library bytes' exported C symbol names, deduplicated and sorted —
-/// the names a linker or a bound extern can address.
+/// The callable/object fact an object format records beside an export's
+/// name. ELF carries one in the symbol entry's type; the PE export
+/// directory and the Mach-O exports trie carry none, so their every row
+/// answers [`ExportKind::Unknown`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportKind {
+    /// The format records a callable: ELF's `STT_FUNC` or
+    /// `STT_GNU_IFUNC` (the loader hands the implementation the resolver
+    /// selected).
+    Function,
+    /// The format records a data object: ELF's `STT_OBJECT`. The
+    /// resolved address is data, and calling it would transmute that
+    /// address into a function pointer — the kind the bound tier
+    /// refuses its own call site over.
+    Object,
+    /// The format records a thread-local object: ELF's `STT_TLS`. The
+    /// resolved word is a TLS offset, never a callable.
+    Tls,
+    /// The format records no callable/object fact: ELF's `STT_NOTYPE`
+    /// (a linker alias or a hand-written assembly symbol — legitimately
+    /// callable, admitted on the declaration's own claim) and every
+    /// other unclassified ELF type, and the kind-less formats whole.
+    Unknown,
+}
+
+impl ExportKind {
+    /// The recorded kind's spelling for a diagnostic: the ELF type's own
+    /// name where the format carries one, the honest absence where it
+    /// carries none.
+    #[must_use]
+    pub fn recorded(self) -> &'static str {
+        match self {
+            Self::Function => "STT_FUNC",
+            Self::Object => "STT_OBJECT",
+            Self::Tls => "STT_TLS",
+            Self::Unknown => "no recorded kind",
+        }
+    }
+}
+
+/// One enumerated export: the loader-facing name and the kind the
+/// object format records beside it. A same-named pair of table rows
+/// dedups onto one row, the first recorded kind kept — the loader
+/// resolves one address for the name, and a disagreement between the
+/// two rows' kinds is a pathological table no consumer can serve twice.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Export {
+    /// The export's name as the loader spells it.
+    pub name: String,
+    /// The kind the object format records beside the name.
+    pub kind: ExportKind,
+}
+
+/// The library bytes' exported C symbols with the kinds their object
+/// format records, deduplicated and sorted by name — the rows a bound
+/// module installs and `ds bind` reports.
 ///
 /// # Errors
 ///
 /// Every [`ExportError`] variant: an unrecognized or refused format, a
 /// malformed export table naming the offset that failed, and a name
 /// whose bytes are not UTF-8 naming its bytes.
-pub fn enumerate(bytes: &[u8]) -> Result<Vec<String>, ExportError> {
+pub fn exports(bytes: &[u8]) -> Result<Vec<Export>, ExportError> {
     if bytes.starts_with(b"MZ") {
         return pe(bytes);
     }
@@ -105,6 +172,21 @@ pub fn enumerate(bytes: &[u8]) -> Result<Vec<String>, ExportError> {
     Err(ExportError::UnknownFormat)
 }
 
+/// The library bytes' exported C symbol names, deduplicated and sorted —
+/// the names a linker or a bound extern can address. The recorded kinds
+/// ride the rows [`exports`] answers; this projection keeps the
+/// name-only report face.
+///
+/// # Errors
+///
+/// Every [`ExportError`] variant, exactly as [`exports`] spells them.
+pub fn enumerate(bytes: &[u8]) -> Result<Vec<String>, ExportError> {
+    Ok(exports(bytes)?
+        .into_iter()
+        .map(|export| export.name)
+        .collect())
+}
+
 /// One bounds-checked little-endian read position.
 struct Reader<'a> {
     bytes: &'a [u8],
@@ -122,6 +204,12 @@ const DT_STRSZ: i64 = 10;
 const DT_GNU_HASH: i64 = 0x6fff_fef5;
 const STB_GLOBAL: u8 = 1;
 const STB_WEAK: u8 = 2;
+// the symbol types the kind classification names: the callable pair,
+// the data pair, and NOTYPE the admission keeps whole
+const STT_FUNC: u8 = 2;
+const STT_OBJECT: u8 = 1;
+const STT_TLS: u8 = 6;
+const STT_GNU_IFUNC: u8 = 10;
 
 // the Mach-O magics as their on-disk bytes, and the load commands the
 // reader names
@@ -203,8 +291,11 @@ fn name_text(name: &[u8], format: &'static str) -> Result<String, ExportError> {
         })
 }
 
-/// The PE export directory's named exports.
-fn pe(bytes: &[u8]) -> Result<Vec<String>, ExportError> {
+/// The PE export directory's named exports. The directory carries no
+/// symbol kind: every row answers [`ExportKind::Unknown`], a data export
+/// on this format staying indistinguishable from a callable at this
+/// reader — the documented blind spot, no signal invented.
+fn pe(bytes: &[u8]) -> Result<Vec<Export>, ExportError> {
     let read = Reader { bytes };
     let malformed = |detail: String| ExportError::Malformed {
         format: "PE",
@@ -259,15 +350,19 @@ fn pe(bytes: &[u8]) -> Result<Vec<String>, ExportError> {
         let name = rva(name_rva)
             .and_then(|at| read.cstr_at(at, bytes.len()))
             .map_err(malformed)?;
-        out.push(name_text(name, "PE")?);
+        out.push(Export {
+            name: name_text(name, "PE")?,
+            kind: ExportKind::Unknown,
+        });
     }
-    out.sort();
-    out.dedup();
+    out.sort_by(|left, right| left.name.cmp(&right.name));
+    out.dedup_by(|left, right| left.name == right.name);
     Ok(out)
 }
 
-/// The ELF64 dynamic symbol table's defined, global-or-weak symbols.
-fn elf(bytes: &[u8]) -> Result<Vec<String>, ExportError> {
+/// The ELF64 dynamic symbol table's defined, global-or-weak symbols,
+/// each with the type its entry records.
+fn elf(bytes: &[u8]) -> Result<Vec<Export>, ExportError> {
     let read = Reader { bytes };
     let malformed = |detail: String| ExportError::Malformed {
         format: "ELF64",
@@ -445,13 +540,27 @@ fn elf(bytes: &[u8]) -> Result<Vec<String>, ExportError> {
         if shndx == 0 || value == 0 || (bind != STB_GLOBAL && bind != STB_WEAK) {
             continue;
         }
+        // the recorded kind rides the type nibble: the callable pair and
+        // the data pair name themselves, NOTYPE and every unclassified
+        // type answer Unknown — the admission filter stays on the
+        // binding and definition alone, so an alias or an assembly
+        // symbol keeps its row
+        let kind = match info & 0xf {
+            STT_FUNC | STT_GNU_IFUNC => ExportKind::Function,
+            STT_OBJECT => ExportKind::Object,
+            STT_TLS => ExportKind::Tls,
+            _ => ExportKind::Unknown,
+        };
         let name = read
             .cstr_at(strtab + name_offset, strtab_end)
             .map_err(|_| malformed("the symbol name runs past the string table".to_owned()))?;
-        out.push(name_text(name, "ELF64")?);
+        out.push(Export {
+            name: name_text(name, "ELF64")?,
+            kind,
+        });
     }
-    out.sort();
-    out.dedup();
+    out.sort_by(|left, right| left.name.cmp(&right.name));
+    out.dedup_by(|left, right| left.name == right.name);
     Ok(out)
 }
 
@@ -463,8 +572,11 @@ fn elf(bytes: &[u8]) -> Result<Vec<String>, ExportError> {
 /// name is the concatenation of the edge labels from the root, so the
 /// walk answers every node whose terminal size is nonzero. `LC_DYLD_EXPORTS_TRIE`
 /// is the modern carrier; an image that predates it keeps the same trie
-/// in `LC_DYLD_INFO_ONLY`, which this leg reads as the fallback.
-fn macho(bytes: &[u8]) -> Result<Vec<String>, ExportError> {
+/// in `LC_DYLD_INFO_ONLY`, which this leg reads as the fallback. The
+/// trie's terminal flags carry a coarse symbol kind this leg does not
+/// read: every row answers [`ExportKind::Unknown`], the unread flags a
+/// recorded residual beside the blind spot the PE leg shares.
+fn macho(bytes: &[u8]) -> Result<Vec<Export>, ExportError> {
     let read = Reader { bytes };
     let malformed = |detail: String| ExportError::Malformed {
         format: "Mach-O",
@@ -539,7 +651,10 @@ fn macho(bytes: &[u8]) -> Result<Vec<String>, ExportError> {
             // underscore the loader adds back itself, so the answered
             // spelling stays the `dlsym` one every other leg carries
             let text = name_text(&prefix, "Mach-O")?;
-            out.push(text.strip_prefix('_').map_or(text.clone(), str::to_owned));
+            out.push(Export {
+                name: text.strip_prefix('_').map_or(text.clone(), str::to_owned),
+                kind: ExportKind::Unknown,
+            });
         }
         let children = *bytes
             .get(at)
@@ -563,8 +678,8 @@ fn macho(bytes: &[u8]) -> Result<Vec<String>, ExportError> {
             stack.push((child, name));
         }
     }
-    out.sort();
-    out.dedup();
+    out.sort_by(|left, right| left.name.cmp(&right.name));
+    out.dedup_by(|left, right| left.name == right.name);
     Ok(out)
 }
 

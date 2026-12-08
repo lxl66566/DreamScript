@@ -1281,6 +1281,10 @@ fn describe_trap(trap: &Trap) -> String {
             "the bound extern `{symbol}` addresses an export of artifact `{artifact}` that the \
              platform loader resolves no address for"
         ),
+        Trap::BoundDataSymbol { symbol, kind } => format!(
+            "the bound extern `{symbol}` addresses an export the object format records as \
+             `{kind}`, a data address no call can serve"
+        ),
         Trap::UnknownModule { module } => {
             format!("callable word names module id {module}, which is not installed")
         },

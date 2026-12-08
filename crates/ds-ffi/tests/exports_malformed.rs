@@ -134,7 +134,7 @@ fn elf64_image(name: &[u8]) -> Vec<u8> {
     // the string table at 0x180, bounded at 0x1a0
     bytes[0x180..0x180 + name.len()].copy_from_slice(name);
     // the symbol table at 0x1a0: entry 0 null, entry 1 a defined global
-    bytes[0x1bc] = 0x11; // STB_GLOBAL | STT_FUNC
+    bytes[0x1bc] = 0x11; // STB_GLOBAL | STT_OBJECT
     bytes[0x1be..0x1c0].copy_from_slice(&1u16.to_le_bytes()); // st_shndx
     bytes[0x1c0..0x1c8].copy_from_slice(&0x1000u64.to_le_bytes()); // st_value
     // the GNU hash table at 0x1d0: header, one bloom word, one bucket
@@ -353,4 +353,41 @@ fn a_pt_load_with_unbounded_fields_refuses() {
         malformed_detail(error),
         "the address 0xffffffffffffffff maps into no PT_LOAD"
     );
+}
+
+/// The reader records the ELF symbol type beside each name: the
+/// classification vocabulary the kind ruling names, the name-only face
+/// keeping the names alone, and the admission filter staying on the
+/// binding and definition so every recorded type keeps its row.
+#[test]
+fn an_elf64_recorded_kind_rides_the_enumeration_rows() {
+    let base = elf64_image(b"ds_export");
+    // the builder spells the sole symbol's info byte 0x11, a data kind
+    assert_eq!(
+        ds_ffi::exports(&base).expect("the table reads"),
+        vec![ds_ffi::Export {
+            name: "ds_export".to_owned(),
+            kind: ds_ffi::ExportKind::Object,
+        }],
+        "the data kind rides the row"
+    );
+    for (info, kind) in [
+        (0x12, ds_ffi::ExportKind::Function),
+        (0x1a, ds_ffi::ExportKind::Function),
+        (0x10, ds_ffi::ExportKind::Unknown),
+    ] {
+        let mut bytes = base.clone();
+        bytes[0x1bc] = info;
+        let rows = ds_ffi::exports(&bytes).expect("the table reads");
+        assert_eq!(
+            rows.first().map(|export| export.kind),
+            Some(kind),
+            "the info byte {info:#x} records the kind"
+        );
+        assert_eq!(
+            enumerate(&bytes).expect("the table reads"),
+            ["ds_export".to_owned()],
+            "the name-only face never filters on the kind"
+        );
+    }
 }

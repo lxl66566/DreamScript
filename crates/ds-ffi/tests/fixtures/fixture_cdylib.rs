@@ -29,9 +29,10 @@ pub extern "C" fn ds_answer() -> i64 {
 /// write it, the word-returning calls read it back.
 static RECORDED: AtomicUsize = AtomicUsize::new(0);
 
-/// A data export beside the callables: the export table carries no
-/// callable/object kind, so the enumeration and the loader report this
-/// global exactly like a function.
+/// A data export beside the callables: the ELF table records the
+/// global's `STT_OBJECT` kind for the reader to carry, while the loader
+/// answers the data address exactly like a function — the blind seam the
+/// bound tier's recorded-kind refusal closes.
 #[unsafe(no_mangle)]
 pub static DS_COUNTER: AtomicUsize = AtomicUsize::new(0);
 

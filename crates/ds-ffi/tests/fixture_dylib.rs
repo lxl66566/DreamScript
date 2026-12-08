@@ -92,10 +92,13 @@ fn a_compiled_cdylib_binds_and_enumerates() {
             .all(|symbol| library.symbol(symbol).is_some()),
         "every enumerated name resolves through the bound handle ({symbols:?})"
     );
-    // a data export enumerates beside the callables: the table
-    // carries no kind the reader filters on, and the loader answers
-    // a data address the same way, so nothing at this seam tells a
-    // bindable function from a global object
+    // a data export enumerates beside the callables, and the reader
+    // records the kind its object format carries: ELF's symbol type
+    // reads back as an object, the kind-less PE directory and Mach-O
+    // trie answer Unknown — the documented blind spot. The loader
+    // resolves the data address exactly like a function either way;
+    // the refusal is the bound tier's own (pinned in ds-vm's bound
+    // dispatch suite, the one holder that meets bytes and loader).
     assert!(
         symbols.iter().any(|symbol| symbol == "DS_COUNTER"),
         "a data export enumerates like a callable (found: {symbols:?})"
@@ -103,6 +106,20 @@ fn a_compiled_cdylib_binds_and_enumerates() {
     assert!(
         library.symbol("DS_COUNTER").is_some(),
         "the loader resolves a data export exactly like a function"
+    );
+    let rows = ds_ffi::exports(&bytes).expect("the fixture's export table reads");
+    let counter = rows
+        .iter()
+        .find(|export| export.name == "DS_COUNTER")
+        .expect("the data export rides the kinded rows");
+    let expected = if cfg!(target_os = "linux") {
+        ds_ffi::ExportKind::Object
+    } else {
+        ds_ffi::ExportKind::Unknown
+    };
+    assert_eq!(
+        counter.kind, expected,
+        "the reader records the kind the object format carries"
     );
     // the enumeration is a stable report: sorted, deduplicated
     let mut sorted = symbols.clone();
