@@ -459,7 +459,7 @@ impl<'a> Admission<'a> {
                 format!(
                     "the {} `{}` reaches the member call `{member}`, whose body no walked tree \
                      spells (the solving impl omits the member); the dispatch enters the trait's \
-                     declared default body, whose copy the slice plans no page of this round",
+                     declared default body, whose copy the slice does not plan",
                     owner.kind, owner.name
                 ),
             ));

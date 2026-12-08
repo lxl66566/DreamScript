@@ -790,7 +790,7 @@ impl<'a, 'p, 's> FnLower<'a, 'p, 's> {
                         param.name.span,
                         "a member parameter over the impl's type variable",
                         "the runtime word's kind is the caller's fact; concrete parameter words \
-                         are the covered shape this round",
+                         are the covered shape",
                     ));
                 }
             }
@@ -849,7 +849,7 @@ impl<'a, 'p, 's> FnLower<'a, 'p, 's> {
                 LowerError::unsupported(
                     planned.lambda.span(),
                     "a generic or unchecked function",
-                    "only monomorphic checked functions lower this round",
+                    "only monomorphic checked functions lower",
                 )
             })?;
             // a lambda minted inside an instance lowers under the
@@ -876,7 +876,7 @@ impl<'a, 'p, 's> FnLower<'a, 'p, 's> {
                 planned.lambda.span(),
                 "a member return over the impl's type variable",
                 "the returned runtime word's kind is the body's runtime fact; concrete return \
-                 words are the covered shape this round",
+                 words are the covered shape",
             ));
         }
         let mut this = Self {

@@ -313,8 +313,8 @@ where
         let mut broken = None;
         if site.args.len() != params.len() {
             broken = Some(
-                "a comptime call stages one plain argument per parameter this round; an omitted \
-                 or defaulted parameter refuses here"
+                "a comptime call stages one plain argument per parameter; an omitted or defaulted \
+                 parameter refuses here"
                     .to_owned(),
             );
         }
@@ -1184,8 +1184,8 @@ impl FenceVoice<'_> {
                     format!(
                         "the comptime function `{func}` calls `{module}`, which the comptime \
                          slice does not carry; a comptime function may call the pure builtins, \
-                         other comptime functions, and the helpers the fence admits this round (a \
-                         pure or trap-only row)"
+                         other comptime functions, and the helpers the fence admits (a pure or \
+                         trap-only row)"
                     )
                 };
                 comptime_refusal(
@@ -1590,13 +1590,13 @@ impl<'a> Reflection<'a> {
     fn stage_type(&mut self, arg: &Expr) -> Result<u8, String> {
         let Expr::Path { path, .. } = unparen(arg) else {
             return Err(
-                "a comptime argument names a declared type this round; anything else (a local, an \
-                 application like list[int], a type-typed value) is the evaluator's residual"
+                "a comptime argument names a declared type; anything else (a local, an \
+                 application like list[int], a type-typed value) refuses here"
                     .to_owned(),
             );
         };
         let [only] = path.segments.as_slice() else {
-            return Err("a comptime argument is one segment this round".to_owned());
+            return Err("a comptime argument is one segment".to_owned());
         };
         let file = only.span.file.as_u32() as usize;
         let Some(def) = self

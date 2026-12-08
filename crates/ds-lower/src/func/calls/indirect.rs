@@ -353,8 +353,8 @@ impl FnLower<'_, '_, '_> {
         self.guard_staged_count(staged.len())?;
         if staged.len() != expected {
             let reason = if staged.len() < expected {
-                "a defaulted parameter on a callable value has no staging path this round; pass \
-                 every argument explicitly"
+                "a defaulted parameter on a callable value has no staging path; pass every \
+                 argument explicitly"
             } else {
                 "the staged words disagree with the callee's parameter span; a union-typed \
                  parameter takes its member's whole region"

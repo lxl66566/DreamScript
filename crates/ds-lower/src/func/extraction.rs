@@ -130,7 +130,7 @@ impl FnLower<'_, '_, '_> {
                 "an extraction-family receiver",
                 "the payload side is several atoms (an enum inside the optional); the member \
                  entry ok_or's constructed result keys on is the sub-union's, which the family \
-                 does not synthesize yet",
+                 does not synthesize",
             ));
         };
         Ok(*elem)
@@ -801,7 +801,7 @@ impl FnLower<'_, '_, '_> {
                 return Err(LowerError::unsupported(
                     operand.span(),
                     "a `cancel` payload",
-                    "the error value must be a bare enum member this round",
+                    "the error value must be a bare enum member",
                 ));
             }
             self.seam_call(native, &[(addr.slot, SlotType::Tag)], &[SlotType::I64])?;

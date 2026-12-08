@@ -128,16 +128,16 @@ impl Bodies<'_> {
             let broken = if !on_fn_decl {
                 Some("a comptime parameter is a free-fn surface; nested lambdas take none")
             } else if !generics.is_empty() {
-                Some("a comptime function declares no type parameters this round")
+                Some("a comptime function declares no type parameters")
             } else if params
                 .iter()
                 .any(|p| !matches!(p.mode, ds_parse::ParamMode::Comptime(_)))
             {
-                Some("every parameter of a comptime function is comptime this round")
+                Some("every parameter of a comptime function is comptime")
             } else if params.iter().any(|p| !comptime_annotation(p.ty.as_ref())) {
                 Some(
                     "a comptime parameter is annotated `type` or one of the scalar atoms int, \
-                     float, bool, string this round",
+                     float, bool, string",
                 )
             } else {
                 None

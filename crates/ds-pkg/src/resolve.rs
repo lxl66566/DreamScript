@@ -346,7 +346,7 @@ impl core::fmt::Display for ResolveError {
             } => write!(
                 f,
                 "artifact `{name}` pinned at two identities: `{dependent}` pins {} at {}, \
-                 `{declarer}` declares {} at {}; one version per name this round",
+                 `{declarer}` declares {} at {}; one version per name",
                 pinned.ver,
                 targets_text(pinned),
                 found.ver,

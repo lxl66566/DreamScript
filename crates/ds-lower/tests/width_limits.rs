@@ -231,7 +231,7 @@ fn the_tag_mint_ceiling_refuses_past_the_platforms_reserved_top() {
         err.to_string(),
         "a union member is outside the M3 runtime contract (the module's distinct tag atoms \
          exceed the tag-id space below the platform's reserved top); the checker accepted it, the \
-         uop set does not cover it yet"
+         uop set does not cover it"
     );
 }
 

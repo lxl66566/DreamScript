@@ -398,7 +398,7 @@ impl FnLower<'_, '_, '_> {
             return Err(LowerError::unsupported(
                 span,
                 "an arithmetic operand",
-                "operands must be single-word scalars this round",
+                "operands must be single-word scalars",
             ));
         };
         match only.slot_ty {
@@ -569,7 +569,7 @@ impl FnLower<'_, '_, '_> {
             return Err(LowerError::unsupported(
                 span,
                 "a range membership over non-`int` widths",
-                "only the ambient `int` width lowers this round; conversions are explicit",
+                "only the ambient `int` width lowers; conversions are explicit",
             ));
         }
         let miss = self.label();

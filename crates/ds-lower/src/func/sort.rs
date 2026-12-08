@@ -343,7 +343,7 @@ impl FnLower<'_, '_, '_> {
                  a monomorphic body"
             } else {
                 "the solving impl's compare body did not plan (it spells no compare member, or a \
-                 linked impl's member body is outside this round's seam); report the construct"
+                 linked impl's member body does not plan); report the construct"
             };
             return Err(LowerError::unsupported(span, what, reason));
         };

@@ -1521,7 +1521,7 @@ impl<'a> FnLower<'a, '_, '_> {
                     span,
                     "a defaulted trait-member parameter",
                     "the call site checks the trait's declared default while the staging lowers \
-                     the impl body's own re-declared one; the two spellings disagree this round",
+                     the impl body's own re-declared one; the two spellings disagree",
                 ));
             }
         }

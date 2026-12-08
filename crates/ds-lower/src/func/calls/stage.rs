@@ -189,7 +189,7 @@ impl FnLower<'_, '_, '_> {
                             return Err(LowerError::unsupported(
                                 name.span,
                                 "a handler",
-                                "only `.err` and `.ok` are lowerable this round",
+                                "only `.err` and `.ok` are lowerable",
                             ))
                         },
                     }

@@ -1184,7 +1184,7 @@ impl FileResolver<'_> {
                                          it; its selection import keeps the same refusal"
                     .to_owned(),
                 ForeignKind::Fn => "a linked function serves through the alias at its call sites \
-                                    alone; a function value has no callable word this round"
+                                    alone; a function value has no callable word"
                     .to_owned(),
                 ForeignKind::Type => "a linked type is a type-namespace name; its selection \
                                       import binds the name in type position"

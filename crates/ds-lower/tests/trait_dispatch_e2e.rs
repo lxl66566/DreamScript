@@ -277,7 +277,7 @@ fn an_inherent_dot_call_lowers_through_the_local_callee_path() {
         &asts,
         &analyzed,
     )
-    .expect("inherent bodies lower this round");
+    .expect("inherent bodies lower");
     assert!(
         lowered.functions().contains(&"counter#peek".to_owned()),
         "the inherent mangle is two-part (table: {:?})",

@@ -26,7 +26,7 @@ pub enum ExportError {
         detail: String,
     },
     /// A 32-bit ELF library: the reader parses ELF64 alone.
-    #[error("a 32-bit ELF library refuses: this round reads ELF64 alone")]
+    #[error("a 32-bit ELF library refuses: the reader reads ELF64 alone")]
     Elf32,
     /// The format's export tables do not read: a length or offset that
     /// runs past the image.
@@ -76,24 +76,24 @@ pub fn enumerate(bytes: &[u8]) -> Result<Vec<String>, ExportError> {
     for (magic, detail) in [
         (
             MH_MAGIC_32,
-            "a 32-bit Mach-O image refuses: this round reads the 64-bit class",
+            "a 32-bit Mach-O image refuses: the reader reads the 64-bit class",
         ),
         (
             MH_CIGAM_64,
-            "a big-endian Mach-O image refuses: this round reads little-endian",
+            "a big-endian Mach-O image refuses: the reader reads little-endian",
         ),
         (
             MH_CIGAM_32,
-            "a big-endian 32-bit Mach-O image refuses: this round reads the 64-bit little-endian \
+            "a big-endian 32-bit Mach-O image refuses: the reader reads the 64-bit little-endian \
              class",
         ),
         (
             FAT_MAGIC,
-            "a universal (fat) Mach-O container refuses: this round reads one thin image",
+            "a universal (fat) Mach-O container refuses: the reader reads one thin image",
         ),
         (
             FAT_CIGAM,
-            "a universal (fat) Mach-O container refuses: this round reads one thin image",
+            "a universal (fat) Mach-O container refuses: the reader reads one thin image",
         ),
     ] {
         if bytes.starts_with(&magic) {
@@ -279,14 +279,14 @@ fn elf(bytes: &[u8]) -> Result<Vec<String>, ExportError> {
         ));
     }
     // the class/data pair: ELF64 little-endian reads, any 32-bit class
-    // refuses its round, a big-endian ELF64 names its endianness, and
-    // every other pair names itself
+    // refuses, a big-endian ELF64 names its endianness, and every other
+    // pair names itself
     match (bytes[4], bytes[5]) {
         (2, 1) => {},
         (1, _) => return Err(ExportError::Elf32),
         (2, 2) => {
             return Err(malformed(
-                "a big-endian ELF64 library refuses: this round reads little-endian alone"
+                "a big-endian ELF64 library refuses: the reader reads little-endian alone"
                     .to_owned(),
             ))
         },

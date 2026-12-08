@@ -585,7 +585,7 @@ impl FnLower<'_, '_, '_> {
             return Err(LowerError::unsupported(
                 span,
                 "a range over non-`int` widths",
-                "only the ambient `int` width lowers this round; conversions are explicit",
+                "only the ambient `int` width lowers; conversions are explicit",
             ));
         }
         let ind = self.temp_word(SlotType::I64)?;
@@ -838,7 +838,7 @@ impl FnLower<'_, '_, '_> {
                 return Err(LowerError::unsupported(
                     span,
                     "a destructuring for pattern",
-                    "plain names, tuple patterns, and `_` lower this round",
+                    "plain names, tuple patterns, and `_` lower",
                 ))
             },
         }

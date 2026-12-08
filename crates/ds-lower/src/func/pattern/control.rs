@@ -425,8 +425,7 @@ impl FnLower<'_, '_, '_> {
                 return Err(LowerError::unsupported(
                     arm.span,
                     "an annotated match arm",
-                    "annotations narrow through the member machinery; value arms stay unannotated \
-                     this round",
+                    "annotations narrow through the member machinery; value arms stay unannotated",
                 ));
             }
             match &arm.pat {
@@ -524,8 +523,7 @@ impl FnLower<'_, '_, '_> {
                 return Err(LowerError::unsupported(
                     arm.span,
                     "an annotated match arm",
-                    "annotations narrow through the member machinery; value arms stay unannotated \
-                     this round",
+                    "annotations narrow through the member machinery; value arms stay unannotated",
                 ));
             }
         }

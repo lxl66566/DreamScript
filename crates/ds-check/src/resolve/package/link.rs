@@ -693,8 +693,8 @@ impl Package {
                             && !self.foreign_type_defs.contains_key(&fact.enum_name)
                         {
                             format!(
-                                "its enum `{}` did not bind this round — the case registers only \
-                                 beside its enum",
+                                "its enum `{}` did not bind — the case registers only beside its \
+                                 enum",
                                 fact.enum_name
                             )
                         } else if self.lookup_type(&entry.name).is_some()

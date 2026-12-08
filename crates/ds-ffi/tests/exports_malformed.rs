@@ -216,9 +216,9 @@ fn an_elf64_gnu_hash_count_past_the_image_refuses() {
 
 /// An ELF32 class byte, a big-endian ELF64 class/data pair, an unknown
 /// class/data pair, and the Mach-O magics each refuse naming their
-/// round or their own bytes.
+/// shape or their own bytes.
 #[test]
-fn elf32_class_bytes_and_mach_o_magics_refuse_their_rounds() {
+fn elf32_class_bytes_and_mach_o_magics_refuse_their_shapes() {
     let mut elf32 = vec![0x7f, b'E', b'L', b'F', 1, 1];
     elf32.resize(16, 0);
     assert!(matches!(enumerate(&elf32), Err(ExportError::Elf32)));
@@ -229,7 +229,7 @@ fn elf32_class_bytes_and_mach_o_magics_refuse_their_rounds() {
     let error = enumerate(&be64).expect_err("a big-endian ELF64 refuses");
     assert_eq!(
         malformed_detail(error),
-        "a big-endian ELF64 library refuses: this round reads little-endian alone"
+        "a big-endian ELF64 library refuses: the reader reads little-endian alone"
     );
 
     // an unknown class byte with a little-endian data byte names its pair

@@ -349,7 +349,7 @@ impl FnLower<'_, '_, '_> {
                 return Err(LowerError::unsupported(
                     local.span,
                     "a destructuring binding pattern",
-                    "plain names, tuple patterns, and `_` lower this round",
+                    "plain names, tuple patterns, and `_` lower",
                 ))
             },
         }

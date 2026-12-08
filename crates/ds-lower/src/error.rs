@@ -13,7 +13,7 @@ pub enum LowerError {
     /// A construct with no runtime contract yet.
     #[error(
         "{what} is outside the M3 runtime contract ({reason}); the checker accepted it, the uop \
-         set does not cover it yet"
+         set does not cover it"
     )]
     Unsupported {
         /// Span of the offending node, for diagnostics.

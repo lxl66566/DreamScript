@@ -715,7 +715,7 @@ impl FnLower<'_, '_, '_> {
                 no_span(),
                 "a fallible native call",
                 "the checked result type's words and the native's payload disagree; list values \
-                 have no runtime shape yet",
+                 have no runtime shape",
             ));
         }
         self.overlay_fallible(staged, payload, fail_payload);
@@ -1581,7 +1581,7 @@ impl FnLower<'_, '_, '_> {
                     param.span,
                     "a mode on a handler parameter",
                     "the inlined handler binds its parameter as an alias of the payload word; the \
-                     extraction seam owns no claim hand-off yet",
+                     extraction seam owns no claim hand-off",
                 ));
             }
             self.binders.insert(param.name.span, Place {
@@ -1659,7 +1659,7 @@ impl FnLower<'_, '_, '_> {
                 param.span,
                 "a mode on a handler parameter",
                 "the inlined handler binds its parameter as an alias of the payload word; the \
-                 extraction seam owns no claim hand-off yet",
+                 extraction seam owns no claim hand-off",
             ));
         }
         let src_members = self.members(src_ty);

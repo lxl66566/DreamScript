@@ -66,7 +66,7 @@ impl FnLower<'_, '_, '_> {
                     return Err(LowerError::unsupported(
                         e.span(),
                         "a control statement",
-                        "defer statements have no lowering yet",
+                        "defer statements have no lowering",
                     ))
                 },
                 Expr::Lambda { .. } => self.lambda_value(e)?,

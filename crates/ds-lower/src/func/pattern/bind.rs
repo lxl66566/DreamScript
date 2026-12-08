@@ -993,8 +993,7 @@ impl FnLower<'_, '_, '_> {
                         return Err(LowerError::unsupported(
                             pattern_span(sub),
                             "an or-pattern alternative that is not one member test",
-                            "or-arms test tags this round; binding alternatives need their own \
-                             seam",
+                            "or-arms test tags; binding alternatives need their own seam",
                         ));
                     }
                     atoms.extend(sub_atoms);
