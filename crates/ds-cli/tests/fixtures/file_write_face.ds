@@ -4,7 +4,7 @@
 // repositioning absolutely and answering the new offset, the second
 // write landing at the seeked position, the closing deinit after the
 // explicit close staying clean, and the fresh read handle reading the
-// drained bytes back over fs_size's count.
+// drained bytes back over file_size's count.
 
 fn main() -> int {
   const w = open_write("probe.log")
@@ -39,7 +39,7 @@ fn main() -> int {
     return 2
   }
   close_file(w)
-  const size = fs_size("probe.log")
+  const size = file_size("probe.log")
   if size is io_err {
     println("size failed")
     return 2

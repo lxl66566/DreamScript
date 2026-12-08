@@ -120,7 +120,6 @@ static WORLD_CAPS: LazyLock<WorldCaps> = LazyLock::new(|| {
         .with("file_size", "fsys")
         .with("mkdir", "fsys")
         .with("remove", "fsys")
-        .with("fs_size", "fsys")
         .with("net_connect", "net")
         .with("net_send", "net")
         .with("net_recv", "net")
@@ -171,8 +170,8 @@ static WORLD_CAPS: LazyLock<WorldCaps> = LazyLock::new(|| {
 /// world-bearing platform.
 ///
 /// * `console`: the printing pair, the stderr twins, and the stdin read.
-/// * `fsys`: the file readers, writers, the path round (`mkdir`, `remove`, `fs_size`), and the
-///   handle face (`open_file`, `read_raw`, `close_raw`).
+/// * `fsys`: the file readers, writers, the path round (`mkdir`, `remove`), and the handle face
+///   (`open_file`, `read_raw`, `close_raw`).
 /// * `net`: the TCP surface, its linear handle face (`net_connect` answering `net_handle`, the
 ///   ds-source `send`/`recv`/`close_conn` handlers over it), the server half (`net_listen`
 ///   answering the `net_listener` handle with the ds-source `accept`/`close_listener` handlers over
@@ -565,7 +564,6 @@ static DECLARED_ROWS: LazyLock<DeclaredRows> = LazyLock::new(|| {
         .with("file_size", error | world)
         .with("mkdir", error | world)
         .with("remove", error | world)
-        .with("fs_size", error | world)
         .with("net_connect", error | world)
         .with("net_send", error | world)
         .with("net_recv", error | world)
@@ -699,7 +697,6 @@ mod tests {
             "exit",
             "mkdir",
             "remove",
-            "fs_size",
             "close_file",
             "net_connect",
             "send",
@@ -769,7 +766,7 @@ mod tests {
         assert_eq!(rows.row("write_file").render(), "error | world");
         assert_eq!(rows.row("fs_list").render(), "error | world");
         assert_eq!(rows.row("file_size").render(), "error | world");
-        for name in ["mkdir", "remove", "fs_size"] {
+        for name in ["mkdir", "remove"] {
             assert_eq!(
                 rows.row(name).render(),
                 "error | world",
@@ -839,7 +836,7 @@ mod tests {
             caps.bit("args"),
             "the deliberate status is a proc op"
         );
-        for name in ["mkdir", "remove", "fs_size"] {
+        for name in ["mkdir", "remove"] {
             assert_eq!(
                 caps.bit(name),
                 caps.bit("read_file"),

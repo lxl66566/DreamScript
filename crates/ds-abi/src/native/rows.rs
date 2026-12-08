@@ -1402,21 +1402,6 @@ pub const NATIVES: &[Native] = &[
             family: FailureClasses::Io,
         },
     },
-    // `fs_size` answers the entry's byte count — the same read as `file_size`, the caller
-    // branching on the missing path instead of halting
-    Native {
-        name: "fs_size",
-        routing: NativeRouting::Lowered,
-        module: NativeModule::Platform,
-        index: OP_FS_SIZE,
-        params: &[SlotType::Ref],
-        variadic: false,
-        shape: NativeShape::Fallible {
-            payload: SlotType::I64,
-            fail_payload: SlotType::Ref,
-            family: FailureClasses::Io,
-        },
-    },
     // the datetime face's one world touch (the time capability): the host's local UTC offset for
     // the timestamp, seconds east — total, the calendar math and formatting composing in @std ds
     // source over the word

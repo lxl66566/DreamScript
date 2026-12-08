@@ -587,25 +587,24 @@ pub const OP_NET_LOCAL_ADDR: u32 = 37;
 pub const OP_NET_ACCEPT_TLS: u32 = 38;
 pub const OP_MKDIR: u32 = 39;
 pub const OP_REMOVE: u32 = 40;
-pub const OP_FS_SIZE: u32 = 41;
-pub const OP_UTC_OFFSET: u32 = 42;
+pub const OP_UTC_OFFSET: u32 = 41;
 /// `net_send_raw(conn: int, data: bytes) -> () | net_err` — the binary
 /// send, the payload the bytes as they stand.
-pub const OP_NET_SEND_RAW: u32 = 43;
+pub const OP_NET_SEND_RAW: u32 = 42;
 /// `net_recv_raw(conn: int, max_bytes: int) -> bytes | net_err` — the
 /// binary read, one read of at most `max_bytes` bytes.
-pub const OP_NET_RECV_RAW: u32 = 44;
+pub const OP_NET_RECV_RAW: u32 = 43;
 /// `open_write(path: string) -> file_handle | io_err` — the write-mode
 /// open (create or truncate) over the handle face's own table.
-pub const OP_OPEN_WRITE: u32 = 45;
+pub const OP_OPEN_WRITE: u32 = 44;
 /// `write_raw(fd: int, data: bytes) -> () | io_err` — the write drain,
 /// the bytes whole at the handle's position.
-pub const OP_WRITE_RAW: u32 = 46;
+pub const OP_WRITE_RAW: u32 = 45;
 /// `flush_raw(fd: int) -> () | io_err` — the writer's buffer seam.
-pub const OP_FLUSH_RAW: u32 = 47;
+pub const OP_FLUSH_RAW: u32 = 46;
 /// `seek_raw(fd: int, pos: int) -> int | io_err` — the absolute seek,
 /// answering the new offset.
-pub const OP_SEEK_RAW: u32 = 48;
+pub const OP_SEEK_RAW: u32 = 47;
 
 /// The platform world-call ABI's width: the fixed op table's length.
-pub const OP_COUNT: u32 = 49;
+pub const OP_COUNT: u32 = 48;

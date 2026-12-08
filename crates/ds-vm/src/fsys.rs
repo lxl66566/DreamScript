@@ -1,6 +1,6 @@
 //! The fsys natives: the fsys half of the platform ABI's fixed op
 //! table — the handle face (`open_file`, `read_raw`, `close_raw`) and
-//! the path round (`mkdir`, `remove`, `fs_size`), the raw seams the
+//! the path round (`mkdir`, `remove`), the raw seams the
 //! stdlib's ds-source file face wraps (`open_file` answers the
 //! package-owned `file_handle` struct's one inline word directly;
 //! `read_raw`/`close_raw` take the handle word, because a native call
@@ -51,9 +51,8 @@
 //! outcome); `remove` removes one entry, whatever it is — a file or a
 //! link over `remove_file`, a directory over the empty-only
 //! `remove_dir` (a non-empty directory refuses on the `io_other` floor,
-//! the walk over `fs_list` emptying it first); `fs_size` answers the
-//! entry's byte count, the same read as the path face's `file_size`.
-//! Each failure lands on its `io_err` class like every fsys native.
+//! the walk over `fs_list` emptying it first). Each failure lands on its
+//! `io_err` class like every fsys native.
 
 use std::{fs::File, io};
 
@@ -391,25 +390,6 @@ pub(crate) fn remove_fn(
     })
 }
 
-/// `fs_size(path: string) -> int | io_err`: the entry's byte count, the
-/// same read as the path face's `file_size` — the caller branches on
-/// the missing path instead of halting.
-pub(crate) fn fs_size_fn(
-    heaps: &mut Heaps,
-    _out: &mut OutputSink,
-    args: &[Value],
-) -> Result<NativeResult, Trap> {
-    let path = heaps.str_at(ref_arg(args, 0)?)?.to_owned();
-    Ok(match std::fs::metadata(&path) {
-        // no filesystem carries a length past i64::MAX
-        Ok(meta) => NativeResult::Tag {
-            tag: PLATFORM_IO_OK,
-            payload: Value::I64(i64::try_from(meta.len()).expect("file size fits i64")),
-        },
-        Err(err) => io_err(heaps, "fs_size", &path, &err),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -528,10 +508,9 @@ mod tests {
     /// The path round: mkdir creates one level and answers
     /// already_exists over an existing entry, remove takes a file then
     /// the emptied directory (the entry itself deciding the pair) and
-    /// answers not_found over a missing path, and fs_size answers the
-    /// written byte count.
+    /// answers not_found over a missing path.
     #[test]
-    fn the_path_round_creates_removes_and_sizes() {
+    fn the_path_round_creates_and_removes() {
         with_store(|heaps, out| {
             let dir = probe_path("ds_vm_fsys_dirs").with_extension("");
             let _ = std::fs::remove_dir_all(&dir);
@@ -553,15 +532,6 @@ mod tests {
             let file = dir.join("probe.bin");
             std::fs::write(&file, b"abcde").expect("the fixture writes");
             let file_word = heaps.new_str(file.to_str().expect("a UTF-8 temp path").to_owned());
-            let NativeResult::Tag {
-                tag,
-                payload: Value::I64(size),
-            } = fs_size_fn(heaps, out, &[file_word]).expect("the call traps nothing")
-            else {
-                unreachable!("fs_size answers a span");
-            };
-            assert_eq!((tag, size), (PLATFORM_IO_OK, 5));
-
             let NativeResult::Tag { tag, .. } =
                 remove_fn(heaps, out, &[file_word]).expect("the call traps nothing")
             else {
@@ -578,12 +548,6 @@ mod tests {
                 remove_fn(heaps, out, &[dir_word]).expect("the call traps nothing")
             else {
                 unreachable!("remove answers a span");
-            };
-            assert_eq!(tag, PLATFORM_IO_NOT_FOUND);
-            let NativeResult::Tag { tag, .. } =
-                fs_size_fn(heaps, out, &[dir_word]).expect("the call traps nothing")
-            else {
-                unreachable!("fs_size answers a span");
             };
             assert_eq!(tag, PLATFORM_IO_NOT_FOUND);
         });

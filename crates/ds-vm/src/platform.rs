@@ -39,7 +39,7 @@ pub enum Capability {
     /// `eprintln`/`eprint`, and the stdin read `read_line`.
     Console,
     /// The file surface: the readers, writers, `fs_list`, and the path
-    /// round (`mkdir`, `remove`, `fs_size`) beside the handle face.
+    /// round (`mkdir`, `remove`) beside the handle face.
     Fsys,
     /// The TCP surface: connect/send/recv/close, the listener face
     /// (listen/accept/listener-close), `http_get`.
@@ -103,8 +103,8 @@ pub const EMBED_NAME: &str = "embed";
 // [`ds_abi::native`] rows carry, and the platform ABI's own width.
 pub use ds_abi::native::{
     OP_ARGS, OP_CLOSE_RAW, OP_COUNT, OP_ENV, OP_EPRINT, OP_EPRINTLN, OP_EXIT, OP_FILE_EXISTS,
-    OP_FILE_SIZE, OP_FLUSH_RAW, OP_FS_LIST, OP_FS_SIZE, OP_HTTP_GET, OP_HTTPS_GET, OP_MKDIR,
-    OP_MONO, OP_NET_ACCEPT, OP_NET_ACCEPT_TLS, OP_NET_CLOSE, OP_NET_CONNECT, OP_NET_LISTEN,
+    OP_FILE_SIZE, OP_FLUSH_RAW, OP_FS_LIST, OP_HTTP_GET, OP_HTTPS_GET, OP_MKDIR, OP_MONO,
+    OP_NET_ACCEPT, OP_NET_ACCEPT_TLS, OP_NET_CLOSE, OP_NET_CONNECT, OP_NET_LISTEN,
     OP_NET_LISTENER_CLOSE, OP_NET_LOCAL_ADDR, OP_NET_RECV, OP_NET_RECV_RAW, OP_NET_SEND,
     OP_NET_SEND_RAW, OP_OPEN_FILE, OP_OPEN_WRITE, OP_PRINT, OP_PRINTLN, OP_PROC_CLOSE,
     OP_PROC_CLOSE_IN, OP_PROC_READ, OP_PROC_READ_ERR, OP_PROC_RUN, OP_PROC_SPAWN, OP_PROC_TRY_WAIT,
@@ -165,7 +165,6 @@ const OPS: [Op; OP_COUNT as usize] = [
     Op { capability: Capability::Tls, func: crate::tls::net_accept_tls_fn },
     Op { capability: Capability::Fsys, func: crate::fsys::mkdir_fn },
     Op { capability: Capability::Fsys, func: crate::fsys::remove_fn },
-    Op { capability: Capability::Fsys, func: crate::fsys::fs_size_fn },
     Op { capability: Capability::Time, func: crate::tz::utc_offset_fn },
     Op { capability: Capability::Net, func: net::net_send_raw_fn },
     Op { capability: Capability::Net, func: net::net_recv_raw_fn },
@@ -235,7 +234,6 @@ unserved!(unserved_op_44 at 44);
 unserved!(unserved_op_45 at 45);
 unserved!(unserved_op_46 at 46);
 unserved!(unserved_op_47 at 47);
-unserved!(unserved_op_48 at 48);
 
 /// The reserved trap bodies, index-parallel to [`OPS`].
 #[rustfmt::skip]
@@ -252,7 +250,6 @@ const UNSERVED: [NativeFn; OP_COUNT as usize] = [
     unserved_op_36, unserved_op_37, unserved_op_38, unserved_op_39,
     unserved_op_40, unserved_op_41, unserved_op_42, unserved_op_43,
     unserved_op_44, unserved_op_45, unserved_op_46, unserved_op_47,
-    unserved_op_48,
 ];
 
 /// An installed platform handler: the world surface one named platform
@@ -425,7 +422,6 @@ mod tests {
             (OP_NET_ACCEPT_TLS, "net_accept_tls"),
             (OP_MKDIR, "mkdir"),
             (OP_REMOVE, "remove"),
-            (OP_FS_SIZE, "fs_size"),
             (OP_UTC_OFFSET, "utc_offset"),
         ] {
             let row =
@@ -500,7 +496,6 @@ mod tests {
             OP_CLOSE_RAW,
             OP_MKDIR,
             OP_REMOVE,
-            OP_FS_SIZE,
         ] {
             assert!(!console.serves(index), "a console platform refuses fsys");
         }
@@ -607,7 +602,6 @@ mod tests {
             OP_PROC_TRY_WAIT,
             OP_MKDIR,
             OP_REMOVE,
-            OP_FS_SIZE,
             OP_UTC_OFFSET,
         ] {
             assert!(

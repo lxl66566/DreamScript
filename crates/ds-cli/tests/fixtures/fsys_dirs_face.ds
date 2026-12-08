@@ -3,14 +3,14 @@
 // (already_exists the branchable outcome), remove's one-entry removal
 // (a file, then the emptied directory, the non-empty directory folding
 // into the io_other floor, the missing path answering not_found), and
-// fs_size's byte count (the annotated .err handler extracting the
+// file_size's byte count (the annotated .err handler extracting the
 // missing path's answer). Each failure answers the io_err union the
 // ambient owns, the is-narrowing reading its class, so a handled
 // failure neither prints nor halts. The script runs with the fixture's
 // directory as the working directory.
 
 write_file("fsys_dirs_probe.txt", "abcde")
-println("size ${fs_size("fsys_dirs_probe.txt").err((_: io_err) => -1)}")
+println("size ${file_size("fsys_dirs_probe.txt").err((_: io_err) => -1)}")
 const made = mkdir("fsys_dirs_probe.d")
 if made is io_err { println("dir failed") } else { println("dir made") }
 const again = mkdir("fsys_dirs_probe.d")
@@ -23,7 +23,7 @@ const dropped = remove("fsys_dirs_probe.txt")
 if dropped is io_err { println("file failed") } else { println("file removed") }
 const missing = remove("fsys_dirs_probe.txt")
 if missing is not_found { println("missing gone") } else { println("missing unexpected") }
-const back = fs_size("fsys_dirs_probe.txt")
+const back = file_size("fsys_dirs_probe.txt")
 if back is not_found { println("back gone") } else { println("back unexpected") }
 const inner_gone = remove("fsys_dirs_probe.d/inner")
 if inner_gone is io_err { println("inner still") } else { println("inner removed") }

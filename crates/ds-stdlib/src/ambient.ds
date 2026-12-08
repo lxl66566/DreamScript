@@ -1716,15 +1716,13 @@ pub extern fn file_size (path: string) -> int | io_err
 // The fsys path face: `mkdir` creates one directory a single level deep
 // (`already_exists` the branchable outcome), `remove` deletes one entry
 // whatever it is (a directory only once empty, the non-empty directory
-// answering the `io_other` floor), and `fs_size` answers the entry's byte
-// count — each failure landing on its io_err class.
+// answering the `io_other` floor) — each failure landing on its io_err
+// class.
 /// Creates one directory level; answers unit or the io failure.
 pub extern fn mkdir (path: string) -> () | io_err
 /// Deletes one entry (a directory only once empty); answers unit
 /// or the io failure.
 pub extern fn remove (path: string) -> () | io_err
-/// The entry's byte count, or its io failure.
-pub extern fn fs_size (path: string) -> int | io_err
 /// Opens the path's file, answering the linear handle or its io
 /// failure.
 pub extern fn open_file (path: string) -> file_handle | io_err
@@ -2055,24 +2053,24 @@ pub struct proc_handle: ~Copyable {
 /// answering its handle or its io failure.
 pub extern fn proc_spawn (cmd: string, args: list[string]) -> proc_handle | io_err
 /// Hands the child the text on its stdin, or the io failure.
-pub extern fn proc_write (pid: int, data: string) -> () | io_err
+pub extern fn proc_write (id: int, data: string) -> () | io_err
 /// Reads up to the byte count of the child's captured output,
 /// or the io failure.
-pub extern fn proc_read (pid: int, max_bytes: int) -> string | io_err
+pub extern fn proc_read (id: int, max_bytes: int) -> string | io_err
 /// Blocks for the child's exit status (-1 without one),
 /// answering idempotently.
-pub extern fn proc_wait (pid: int) -> int | io_err
+pub extern fn proc_wait (id: int) -> int | io_err
 /// Closes the child handle: kills and reaps a still-running
 /// child, idempotently.
-pub extern fn proc_close (pid: int) -> ()
+pub extern fn proc_close (id: int) -> ()
 /// Closes the child's stdin, its end-of-input, idempotently.
-pub extern fn proc_close_in (pid: int) -> ()
+pub extern fn proc_close_in (id: int) -> ()
 /// Reads up to the byte count of the child's captured
 /// diagnostics, or the io failure.
-pub extern fn proc_read_err (pid: int, max_bytes: int) -> string | io_err
+pub extern fn proc_read_err (id: int, max_bytes: int) -> string | io_err
 /// The reaped exit status without blocking, none while the
 /// child runs.
-pub extern fn proc_try_wait (pid: int) -> int | none
+pub extern fn proc_try_wait (id: int) -> int | none
 /// Hands the child the text on its stdin, or the io failure.
 pub fn write (p: proc_handle, data: string) -> () | io_err {
   const sent = proc_write(p.id, data)

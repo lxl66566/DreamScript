@@ -1,6 +1,6 @@
 //! End-to-end through the `ds` binary over the real ambient: the fsys
 //! path round — `mkdir`'s single-level create, `remove`'s one-entry
-//! removal, and `fs_size`'s byte count — each failure answering the
+//! removal, and `file_size`'s byte count — each failure answering the
 //! io_err union the ambient owns, the is-narrowing reading its class.
 
 use std::{

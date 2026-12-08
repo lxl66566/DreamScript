@@ -36,7 +36,7 @@ const PATH_MEMBER: &str = concat!(
     "  const emptied = remove(\"${dir}/inner\").ok((_: ()) => \"removed\").err((e: io_err) => \
      class(e))\n",
     "  const swept = remove(dir).ok((_: ()) => \"removed\").err((e: io_err) => class(e))\n",
-    "  const back = fs_size(dir).ok((n: int) => \"size ${n}\").err((e: io_err) => class(e))\n",
+    "  const back = file_size(dir).ok((n: int) => \"size ${n}\").err((e: io_err) => class(e))\n",
     "  \"${fresh} ${again} ${inner} ${full} ${emptied} ${swept} ${back}\"\n",
     "}\n",
 );

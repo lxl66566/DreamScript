@@ -683,14 +683,6 @@ The directory's entry names, sorted, or its io failure.
 pub extern fn fs_list(dir: string) -> list[string] | io_err
 ```
 
-#### `fs_size`
-
-The entry's byte count, or its io failure.
-
-```ds
-pub extern fn fs_size(path: string) -> int | io_err
-```
-
 #### `http_get`
 
 Fetches the URL over HTTP, answering the response record or its
@@ -918,7 +910,7 @@ Closes the child handle: kills and reaps a still-running
 child, idempotently.
 
 ```ds
-pub extern fn proc_close(pid: int) -> ()
+pub extern fn proc_close(id: int) -> ()
 ```
 
 #### `proc_close_in`
@@ -926,7 +918,7 @@ pub extern fn proc_close(pid: int) -> ()
 Closes the child's stdin, its end-of-input, idempotently.
 
 ```ds
-pub extern fn proc_close_in(pid: int) -> ()
+pub extern fn proc_close_in(id: int) -> ()
 ```
 
 #### `proc_read`
@@ -935,7 +927,7 @@ Reads up to the byte count of the child's captured output,
 or the io failure.
 
 ```ds
-pub extern fn proc_read(pid: int, max_bytes: int) -> string | io_err
+pub extern fn proc_read(id: int, max_bytes: int) -> string | io_err
 ```
 
 #### `proc_read_err`
@@ -944,7 +936,7 @@ Reads up to the byte count of the child's captured
 diagnostics, or the io failure.
 
 ```ds
-pub extern fn proc_read_err(pid: int, max_bytes: int) -> string | io_err
+pub extern fn proc_read_err(id: int, max_bytes: int) -> string | io_err
 ```
 
 #### `proc_run`
@@ -971,7 +963,7 @@ The reaped exit status without blocking, none while the
 child runs.
 
 ```ds
-pub extern fn proc_try_wait(pid: int) -> int | none
+pub extern fn proc_try_wait(id: int) -> int | none
 ```
 
 #### `proc_wait`
@@ -980,7 +972,7 @@ Blocks for the child's exit status (-1 without one),
 answering idempotently.
 
 ```ds
-pub extern fn proc_wait(pid: int) -> int | io_err
+pub extern fn proc_wait(id: int) -> int | io_err
 ```
 
 #### `proc_write`
@@ -988,7 +980,7 @@ pub extern fn proc_wait(pid: int) -> int | io_err
 Hands the child the text on its stdin, or the io failure.
 
 ```ds
-pub extern fn proc_write(pid: int, data: string) -> () | io_err
+pub extern fn proc_write(id: int, data: string) -> () | io_err
 ```
 
 #### `read_err`

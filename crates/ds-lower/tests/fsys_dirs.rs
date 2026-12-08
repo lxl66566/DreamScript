@@ -1,7 +1,7 @@
 //! The fsys path natives end to end: the fixture parses, checks clean,
 //! lowers, round-trips through the ds-mod writer, installs into the
 //! VM, and runs — `mkdir`'s single-level create, `remove`'s one-entry
-//! removal (a file, then the emptied directory), and `fs_size`'s byte
+//! removal (a file, then the emptied directory), and `file_size`'s byte
 //! count, each failure landing on the io_err member its class names
 //! (match, `?`, and the `.err` handler extracting, so a handled failure
 //! neither prints nor halts).

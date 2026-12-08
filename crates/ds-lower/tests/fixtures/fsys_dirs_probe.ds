@@ -5,7 +5,7 @@
 // match, ?, and the .err handler extract real members: mkdir's
 // single-level create (already_exists the branchable outcome), remove's
 // one-entry removal (a file, then the emptied directory, the missing
-// path answering not_found), and fs_size's byte count. A handled
+// path answering not_found), and file_size's byte count. A handled
 // failure neither prints nor halts.
 
 tag int
@@ -23,7 +23,7 @@ pub enum io_err {
 
 extern fn mkdir (dir: string) -> () | io_err
 extern fn remove (path: string) -> () | io_err
-extern fn fs_size (path: string) -> int | io_err
+extern fn file_size (path: string) -> int | io_err
 extern fn write_file (path: string, contents: string) -> ()
 
 // The mkdir state: 0 over the fresh path (the created unit member), 1
@@ -57,14 +57,14 @@ fn remove_state (path: string) -> int {
 
 // The full cycle over one directory: the create, the file inside it,
 // the byte count, the file's removal, the emptied directory's, and the
-// missing path's not_found read back through fs_size.
+// missing path's not_found read back through file_size.
 fn cycle (dir: string, file: string) -> bool | io_err {
   const made = mkdir(dir)?
   write_file(file, "abcde")
-  const size = fs_size(file)?
+  const size = file_size(file)?
   const dropped = remove(file)?
   const gone = remove(dir)?
-  const back = fs_size(file)
+  const back = file_size(file)
   match back {
     not_found => size == 5,
     permission_denied => false,
