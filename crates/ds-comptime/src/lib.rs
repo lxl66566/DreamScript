@@ -101,7 +101,7 @@ const COMPTIME_HEAP_WORDS: u64 = COMPTIME_FUEL / 64;
 /// compile at that site in the same voice the per-site refusal uses
 /// with the total fact stated. 64 full-budget sites is generous
 /// headroom over any realistic derive set, so a legitimate multi-site
-/// compile never touches the wall. (Machine ruling, 2026-12-06.)
+/// compile never touches the wall.
 const COMPTIME_TOTAL_STEPS: u64 = 64 * COMPTIME_FUEL;
 
 /// One evaluation drive's budgets: the fence charges the one site's

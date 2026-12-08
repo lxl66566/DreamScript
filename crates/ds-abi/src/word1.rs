@@ -216,14 +216,14 @@ pub mod native_call {
 /// `UnknownInstance` (a corrupted evidence word) — each payload one word,
 /// riding the record the seam maps exhaustively. The writers' staged words
 /// stay inside the kinds word's twelve nibbles. The checked reads
-/// (`list_get`, `list_first`, `map_get`) are covered under the answer-span
-/// ruling: their misses are honest answer words (the `none` discriminant
+/// (`list_get`, `list_first`, `map_get`) are covered answer-span rows: their
+/// misses are honest answer words (the `none` discriminant
 /// beside the index, key, or inert word — the record never grows), and the
 /// hit's width is a site fact the pool's `NativeCall` record carries, so
 /// the site's overlay and the writer's packed width solve it and the
 /// `Span` arm flattens as the discriminant plus the payload words, the
 /// same spelling the interpreted arm's overlay write answers. `num_abs` is
-/// covered under the answer-kind ruling: its `TotalByInstance` answer
+/// a covered answer-kind row: its `TotalByInstance` answer
 /// word's kind follows the instance, so the shim marshals it by the word's
 /// own spelling and the page carries it in the `Raw` wildcard register
 /// exactly as tier 1 does — no kind agreement exists to check at the

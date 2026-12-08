@@ -52,7 +52,7 @@ mod rows {
     pub const MAP_CONTAINS: u32 = ds_abi::native::BUILTIN_MAP_CONTAINS;
     /// `coll_len`, the one body per instance the evidence word selects.
     pub const COLL_LEN: u32 = ds_abi::native::BUILTIN_LEN;
-    /// The checked reads: the answer-span ruling's rows.
+    /// The checked reads: the answer-span rows.
     pub const LIST_FIRST: u32 = ds_abi::native::BUILTIN_FIRST;
     /// The numeric magnitude row: the one body per int/float instance.
     pub const NUM_ABS: u32 = ds_abi::native::BUILTIN_ABS;
@@ -5883,7 +5883,7 @@ fn tier_pair_generic_reentries_answer_identically() {
     );
 }
 
-// ---- the checked reads: the answer-span ruling's rows ----
+// ---- the checked reads: the answer-span rows ----
 //
 // `list_get`, `list_first`, and `map_get` answer union spans: the miss is
 // an honest answer word (the `none` discriminant beside the index, key,
@@ -6721,7 +6721,7 @@ fn tier_pair_the_generic_tail_site_stays_interpreted() {
     assert_tier_pair(MODULE, &[tailer], "tailer", &[], Some(&[NWord::I(1)]), &[]);
 }
 
-// ---- the answer-kind ruling's row and pin ----
+// ---- the answer-kind row and pin ----
 //
 // `num_abs` is the first covered row whose answer word's kind is a
 // runtime fact: the `TotalByInstance` shape answers the instance's own
@@ -6828,7 +6828,7 @@ fn tier_pair_num_abs_overflow_traps_identically() {
     ]);
 }
 
-/// The ruling's tier face: the function whose whole answer is the
+/// The answer-kind row's tier face: the function whose whole answer is the
 /// runtime-kind register stays interpreted in both tier states — the
 /// writer refusing it, the seam's unreachable decode never reached —
 /// while the sibling folding the same row's answer compiles, and both

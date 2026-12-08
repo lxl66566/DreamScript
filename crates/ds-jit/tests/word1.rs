@@ -2032,8 +2032,8 @@ mod ctx_probe {
 /// A covered builtin row's plain call compiles into the call-out stencil:
 /// the row rides the context's shim slot, the answer word lands in the
 /// destination slot, and an uncovered row beside it refuses with the
-/// instruction kinds. A covered row's tail transfer refuses with the same
-/// kinds — the span residual.
+/// instruction kinds. A covered row's tail transfer refuses with the
+/// same kinds — the span-shaped case.
 #[test]
 fn a_covered_native_call_compiles_and_an_uncovered_one_refuses() {
     if !stencils() {

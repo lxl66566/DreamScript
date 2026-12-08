@@ -72,7 +72,7 @@ pub enum ConstFuncRef {
     /// in the export enumeration, the return's marshaling word —
     /// the absent word or a scalar word — and each parameter's crossing
     /// shape, the parameters marshaling per the staged words' own kinds
-    /// beside a wide aggregate's platform-ruled envelope. The registry's
+    /// beside a wide aggregate's platform envelope. The registry's
     /// bound tier resolves it at issue time; a bound symbol is not a
     /// callable word, so no value path mints it.
     Bound {

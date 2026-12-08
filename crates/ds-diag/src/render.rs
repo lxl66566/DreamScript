@@ -230,7 +230,7 @@ fn gutter_width(diagnostic: &Diagnostic, files: &Files) -> usize {
     max_line.to_string().len().max(1)
 }
 
-/// Cells one tab advances to: the excerpt's canonical tab stop, ruled at 4.
+/// Cells one tab advances to: the excerpt's canonical tab stop, 4.
 /// The width is the human renderer's own display policy; no setting reads it.
 const TAB_CELLS: usize = 4;
 

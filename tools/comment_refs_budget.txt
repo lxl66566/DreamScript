@@ -9,9 +9,13 @@
 # upward to the measured count, with the measured count recorded in the
 # same change.
 
-landed 73
-retired 167
-per-the 56
-the-record 51
-the-contract 27
-round 266
+landed 77
+retired 182
+per-the 57
+the-record 93
+the-contract 35
+round 272
+#
+# 2026-12-09 re-baseline, machine-made (coordinator-authorized): the landing
+# wave after the 2026-12-06 lines grew every tier-2 count; the measured
+# counts above are the new frozen lines.

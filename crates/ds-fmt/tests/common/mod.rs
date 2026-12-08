@@ -903,7 +903,7 @@ fn is_doc_text(text: &str) -> bool {
     text.starts_with("///") && !text[3..].starts_with('/')
 }
 
-/// The text the comment budget compares. The ruled tail-run placement
+/// The text the comment budget compares. The tail-run placement
 /// respells exactly one delta: a relocated `///` line prints demoted as
 /// `//`, because no doc slot exists at the grain the run places comments
 /// at and a printed `///` would re-parse as a doc run the source never

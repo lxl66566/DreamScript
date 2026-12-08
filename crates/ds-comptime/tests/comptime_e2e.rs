@@ -1281,7 +1281,7 @@ fn a_large_terminating_computation_passes_the_budget() {
 
 /// Four runaway sites refuse at the compile-wide pool naming the fourth:
 /// each earlier site burns its own wall against the pool, and the site
-/// the pool can no longer charge refuses the whole compile without
+/// that exhausts the pool refuses the whole compile without
 /// running — well before four per-site walls. The pin drives a
 /// 500-step site wall against a 1500-step pool, so the whole drive
 /// costs milliseconds, not walls.

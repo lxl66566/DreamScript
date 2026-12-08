@@ -916,8 +916,8 @@ fn an_object_export_refuses_its_call_site_naming_the_kind() {
 }
 
 /// The linker-alias spelling: one exported function whose recorded ELF
-/// type reads `STT_NOTYPE` keeps binding and calling — the kind ruling
-/// admits the no-signal type on the declaration's own claim, so no
+/// type reads `STT_NOTYPE` keeps binding and calling — the kind admission
+/// accepts the no-signal type on the declaration's own claim, so no
 /// legitimately callable symbol gains a refusal.
 #[cfg(target_os = "linux")]
 #[test]

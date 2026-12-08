@@ -356,7 +356,7 @@ fn a_pt_load_with_unbounded_fields_refuses() {
 }
 
 /// The reader records the ELF symbol type beside each name: the
-/// classification vocabulary the kind ruling names, the name-only face
+/// classification vocabulary the kind enumeration names, the name-only face
 /// keeping the names alone, and the admission filter staying on the
 /// binding and definition so every recorded type keeps its row.
 #[test]

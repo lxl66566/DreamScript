@@ -332,7 +332,7 @@ impl DevSession {
     /// refuses. The borrows stay on disjoint fields: the watch's
     /// database on one hand, the VM on the other.
     fn reload(&mut self, watched: &str) -> Result<Option<()>> {
-        // the round's entry verdicts ride the install out: the answer
+        // a changed round's entry verdicts ride the install out: the answer
         // echo classifies through the same round that installed the
         // version, so a refused round keeps the installed version's own
         let installed = match &mut self.watch {

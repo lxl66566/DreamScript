@@ -651,8 +651,8 @@ mod kqueue_imp {
 impl Kqueue {
     const EBADF: i32 = 9;
     const EINTR: i32 = 4;
-    /// The errnos a delete or add answers for a row that no longer
-    /// stands: ENOENT (never registered, or the ident's knote died
+    /// The errnos a delete or add answers for a dead
+    /// row: ENOENT (never registered, or the ident's knote died
     /// with the fd) and EBADF (the fd itself closed). The same values
     /// both ABIs spell, the epoll driver's DEL tolerance the same;
     /// EINTR is the wait's empty answer.

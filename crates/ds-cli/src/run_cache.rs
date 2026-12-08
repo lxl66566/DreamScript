@@ -1880,7 +1880,7 @@ mod tests {
         );
     }
 
-    /// A poisoned tally lock no longer disables accounting: the note
+    /// A poisoned tally lock leaves accounting active: the note
     /// recovers the guard and still counts, the plain count map
     /// surviving a panic under the lock with at worst a stale count.
     /// The test clears the poison it planted.

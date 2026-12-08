@@ -45,8 +45,6 @@ QUALIFIED = re.compile(r"ErrorCode::(?P<variant>[A-Za-z_]\w*)")
 RESERVED = {
     "DS2024": "reserved: every entered derive family expands, so a name outside the table refuses as DS2025",
     "DS3003": "reserved: a second use of a `~Copyable` value refuses as DS3001, a window escape as DS3005",
-    "DS4005": "reserved: the resolution seam renders a cross-package cycle as a bare message",
-    "DS4006": "reserved: the resolution seam renders a missing dependency as a bare message",
     "DS4015": "reserved: the resolution seam renders an unsatisfiable version bound as a bare message",
     "DS4016": "reserved: the resolution seam renders a content-hash disagreement as a bare message",
 }

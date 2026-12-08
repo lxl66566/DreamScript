@@ -574,8 +574,8 @@ fn elf(bytes: &[u8]) -> Result<Vec<Export>, ExportError> {
 /// is the modern carrier; an image that predates it keeps the same trie
 /// in `LC_DYLD_INFO_ONLY`, which this leg reads as the fallback. The
 /// trie's terminal flags carry a coarse symbol kind this leg does not
-/// read: every row answers [`ExportKind::Unknown`], the unread flags a
-/// recorded residual beside the blind spot the PE leg shares.
+/// read: every row answers [`ExportKind::Unknown`], the flags staying
+/// unread beside the blind spot the PE leg shares.
 fn macho(bytes: &[u8]) -> Result<Vec<Export>, ExportError> {
     let read = Reader { bytes };
     let malformed = |detail: String| ExportError::Malformed {
