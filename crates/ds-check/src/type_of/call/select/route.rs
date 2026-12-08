@@ -132,7 +132,7 @@ impl Bodies<'_> {
         // A deferred ambiguity records inside the member call, over the
         // face the arguments refine to.
         if trait_id.is_some() && open.is_none() {
-            if self.wide_show_dispatch(method, recv_val.ty, selected, span) {
+            if self.wide_dispatch_gate(method, recv_val.ty, selected, span) {
                 for arg in args.iter().skip(1) {
                     self.expr(&arg.value, None);
                 }

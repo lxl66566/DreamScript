@@ -574,7 +574,7 @@ impl Bodies<'_> {
         }
         match (survivors.as_slice(), runtime.as_slice()) {
             ([only], []) => {
-                if self.wide_show_dispatch(*only, ty, None, span) {
+                if self.wide_dispatch_gate(*only, ty, None, span) {
                     return HoleShow::Reported;
                 }
                 self.record_solved_dispatch(*only, ty, None, span);

@@ -4,27 +4,28 @@
 use super::super::super::*;
 
 impl Bodies<'_> {
-    /// The show dispatch's one-word gate: a solved dispatch whose serving
-    /// body stages a substituted type as its single Raw word refuses at
-    /// the site's own span when that substitution spans more. The generic
-    /// impl body's element read and the keyed union chain's receiver word
-    /// are the two seams the lowerer guards at its entering sites, and
-    /// both demand a one-word span of what they stage. The width face
+    /// The dispatch's one-word gate: a solved dispatch whose serving body
+    /// stages a substituted type as its single Raw word refuses at the
+    /// site's own span when that substitution spans more. Two seams the
+    /// lowerer guards at its entering sites: the keyed union chain's
+    /// receiver word — every trait member's chain stages the receiver as
+    /// its one Tag word, so a covered union that certainly spans more
+    /// refuses naming the member — and the generic body's element read,
+    /// the show dispatch's own face (the render staging the interpolation
+    /// hole and the written show call serve through). The width face
     /// decides the tier vocabulary the checker shares with the lowerer's
     /// shape walk; where it cannot decide, the gate keeps its feet off and
     /// the lowerer's own voice stays. Returns whether the site refused
     /// (the diagnostic is already pushed), so the caller records no
     /// dispatch and seeds no body — the lowering door is unreachable.
-    pub(in crate::type_of) fn wide_show_dispatch(
+    pub(in crate::type_of) fn wide_dispatch_gate(
         &mut self,
         method: MethodId,
         recv: Ty,
         resolution: Option<&Resolution>,
         span: Span,
     ) -> bool {
-        if self.package.method(method).name != "show" {
-            return false;
-        }
+        let member = self.package.method(method).name.clone();
         match &self.package.method(method).owner {
             MethodOwner::Trait(def) => {
                 let Some(&trait_id) = self.decls.traits.get(def) else {
@@ -44,8 +45,9 @@ impl Bodies<'_> {
                             self.error(
                                 ErrorCode::TypeMismatch,
                                 format!(
-                                    "the `show` dispatch's keyed union chain stages the receiver \
-                                     as a single word; `{}` spans a tag word beside its payload",
+                                    "the `{member}` dispatch's keyed union chain stages the \
+                                     receiver as a single word; `{}` spans a tag word beside its \
+                                     payload",
                                     self.decls.universe.render(recv)
                                 ),
                                 span,
@@ -55,7 +57,9 @@ impl Bodies<'_> {
                         }
                         false
                     },
-                    Resolution::Unique(instance) | Resolution::Covered(instance) => {
+                    Resolution::Unique(instance) | Resolution::Covered(instance)
+                        if member == "show" =>
+                    {
                         // the entered body answers its declared bounds
                         // over the receiver's substitution: each demanded
                         // bound's substituted type is what the nested
@@ -135,8 +139,9 @@ impl Bodies<'_> {
                 }
             },
             // a generic inherent impl's body answers its declared bounds
-            // the same one-word way
-            MethodOwner::Inherent(_) => {
+            // the same one-word way; the seat stays the show dispatch's
+            // own, the free-generic seam its own card
+            MethodOwner::Inherent(_) if member == "show" => {
                 let Some(&impl_site) = self.decls.inherent_impls.get(&method) else {
                     return false;
                 };
@@ -152,6 +157,9 @@ impl Bodies<'_> {
                 };
                 self.wide_show_demands(&conditions, &subst, span)
             },
+            // a generic inherent body over another member keeps the
+            // lowerer's own voice
+            MethodOwner::Inherent(_) => false,
         }
     }
 

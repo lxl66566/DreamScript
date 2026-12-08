@@ -304,7 +304,7 @@ impl Bodies<'_> {
                 Some(candidates),
             );
         }
-        if self.wide_show_dispatch(method, recv_val.ty, resolution.as_ref(), span) {
+        if self.wide_dispatch_gate(method, recv_val.ty, resolution.as_ref(), span) {
             for arg in args {
                 self.expr(&arg.value, None);
             }

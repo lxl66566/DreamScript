@@ -1077,16 +1077,17 @@ fn generic_union_head_union_receiver_resolves_through_the_covering_group() {
     );
 }
 
-// the member steers off the `show` spelling: a member-keyed cover over
-// that name is the show dispatch's own face, and the one-word gate owns
-// it (a union whose span exceeds the staged word refuses at the hole)
+// the member steers off the `show` spelling: the all-unit member-keyed
+// cover is every trait member's served face (the keyed chain stages the
+// receiver as its one Tag word); a cover whose union certainly spans
+// more refuses at the gate, the face the next pin holds
 const DISTINCT_IMPLS_SOURCE: &str = concat!(
     "tag int\n",
     "tag string\n",
     "trait showable {\n",
     "  fn render(self) -> string\n",
     "}\n",
-    "enum mark { miss, hit(int) }\n",
+    "enum mark { miss, hit }\n",
     "impl showable for miss {\n",
     "  fn render(self) -> string { \"m\" }\n",
     "}\n",
@@ -1137,6 +1138,146 @@ fn union_members_covered_by_distinct_impls_record_the_member_table() {
         site.bounds.is_empty(),
         "a member-keyed cover names no bound"
     );
+}
+
+// the wide twin: the payloaded case spans a tag word beside its payload
+// word, the union exceeds the one Tag word the keyed chain stages
+const WIDE_DISTINCT_IMPLS_SOURCE: &str = concat!(
+    "tag int\n",
+    "tag string\n",
+    "trait showable {\n",
+    "  fn render(self) -> string\n",
+    "}\n",
+    "enum mark { miss, hit(int) }\n",
+    "impl showable for miss {\n",
+    "  fn render(self) -> string { \"m\" }\n",
+    "}\n",
+    "impl showable for hit {\n",
+    "  fn render(self) -> string { \"h\" }\n",
+    "}\n",
+    "fn calls(u: mark) -> () {\n",
+    "  u.render()\n",
+    "  ()\n",
+    "}\n",
+);
+
+/// A member-keyed cover whose union certainly spans more than the one
+/// Tag word the keyed chain stages refuses at the dot-call's own span,
+/// naming the member and the union — the checker's word agreeing with
+/// the lowerer's keyed-chain guard, the DS4009 door unreachable behind
+/// it.
+#[test]
+fn a_wide_member_keyed_cover_refuses_at_the_gate() {
+    let (_ast, analyzed) = analyze_source("wide_distinct_impls.ds", WIDE_DISTINCT_IMPLS_SOURCE);
+    assert_eq!(
+        analyzed.checked.diags.len(),
+        1,
+        "one refusal: {:?}",
+        analyzed.checked.diags
+    );
+    let diag = &analyzed.checked.diags[0];
+    assert_eq!(diag.code.as_str(), "DS2001");
+    assert!(
+        diag.message
+            .contains("`render` dispatch's keyed union chain")
+            && diag
+                .message
+                .contains("`miss | hit` spans a tag word beside its payload"),
+        "the refusal names the member and the union: {}",
+        diag.message
+    );
+}
+
+// the card face itself: a fn over a trait-typed parameter whose
+// instance set holds two struct heads
+const TRAIT_PARAM_DISPATCH_SOURCE: &str = concat!(
+    "tag int\n",
+    "trait draw_t {\n",
+    "  fn draw(self) -> int\n",
+    "}\n",
+    "struct widget { n: int }\n",
+    "struct gadget { k: int }\n",
+    "impl draw_t for widget {\n",
+    "  fn draw(self) -> int { self.n }\n",
+    "}\n",
+    "impl draw_t for gadget {\n",
+    "  fn draw(self) -> int { self.k }\n",
+    "}\n",
+    "fn use_draw(s: draw_t) -> int {\n",
+    "  s.draw()\n",
+    "}\n",
+);
+
+/// The trait-typed parameter's existential dispatch: the parameter
+/// solves to its trait's instance set, the body's member call dispatches
+/// over the heads' union, and a union spanning a tag word beside each
+/// struct's payload word refuses at the dispatch's own span — whether
+/// the fn is ever called or not, the checker's voice the lowerer's
+/// DS4009 door hides behind.
+#[test]
+fn a_trait_typed_parameter_over_two_heads_refuses_at_its_dispatch() {
+    let (_ast, analyzed) = analyze_source("trait_param_dispatch.ds", TRAIT_PARAM_DISPATCH_SOURCE);
+    assert_eq!(
+        analyzed.checked.diags.len(),
+        1,
+        "one refusal: {:?}",
+        analyzed.checked.diags
+    );
+    let diag = &analyzed.checked.diags[0];
+    assert_eq!(diag.code.as_str(), "DS2001");
+    assert!(
+        diag.message.contains("`draw` dispatch's keyed union chain")
+            && diag
+                .message
+                .contains("`widget | gadget` spans a tag word beside its payload"),
+        "the refusal names the member and the union: {}",
+        diag.message
+    );
+}
+
+// the served twin: unit heads keep the keyed cover checking clean
+// through the trait-typed parameter, the table recording one row per
+// head
+const TRAIT_PARAM_UNIT_COVER_SOURCE: &str = concat!(
+    "trait tone_t {\n",
+    "  fn tone(self)\n",
+    "}\n",
+    "enum mark { miss, hit }\n",
+    "impl tone_t for miss {\n",
+    "  fn tone(self) { () }\n",
+    "}\n",
+    "impl tone_t for hit {\n",
+    "  fn tone(self) { () }\n",
+    "}\n",
+    "fn use_tone(s: tone_t) {\n",
+    "  s.tone()\n",
+    "}\n",
+);
+
+/// The trait-typed parameter over an all-unit instance set keeps the
+/// served face: the cover checks clean and the dispatch records the
+/// per-member table its runtime dispatch reads.
+#[test]
+fn a_trait_typed_parameter_over_unit_heads_keeps_the_keyed_cover() {
+    let (ast, analyzed) =
+        analyze_source("trait_param_unit_cover.ds", TRAIT_PARAM_UNIT_COVER_SOURCE);
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the all-unit cover checks clean: {:?}",
+        analyzed.checked.diags
+    );
+    let universe = &analyzed.decls.universe;
+    let spans = call_spans(&ast);
+    let site = &analyzed.checked.trait_calls[&spans[0]];
+    let table = site
+        .member_table
+        .as_ref()
+        .expect("the member-keyed cover records its table");
+    let heads: Vec<String> = table
+        .iter()
+        .map(|id| universe.render(analyzed.decls.instances.head(*id).expect("a server head")))
+        .collect();
+    assert_eq!(heads, ["miss", "hit"], "one row per instance head");
 }
 
 const UNCOVERED_MEMBER_SOURCE: &str = concat!(
@@ -1387,10 +1528,10 @@ fn the_same_row_set_twice_still_overlaps() {
     );
 }
 
-// the member steers off the `show` spelling: a member-keyed cover over
-// that name is the show dispatch's own face, and the one-word gate owns
-// it (a wide union receiver refuses at the hole's span, never records
-// the table)
+// the member steers off the `show` spelling: the mixed-head cover's
+// receiver claims a Ref word beside the tag for every member, past the
+// one Tag word the keyed chain stages — the gate owns the face at the
+// check, never recording the table
 const MIXED_HEAD_COVER_SOURCE: &str = concat!(
     "tag int\n",
     "tag string\n",
@@ -1410,47 +1551,119 @@ const MIXED_HEAD_COVER_SOURCE: &str = concat!(
     "}\n",
 );
 
-/// A member-keyed cover whose groups are a decomposed union head beside a
-/// second written head: the per-member table names the branch that serves
-/// the member, never the group's first branch (the `int` sibling covers
-/// nothing of this receiver).
+/// The mixed-head cover over heap-ref members refuses at the gate: the
+/// keyed chain stages the receiver as its one Tag word and every member
+/// claims its Ref word beside it, so the dot-call refuses naming the
+/// member and the union at its own span.
 #[test]
-fn a_member_keyed_table_entry_serves_its_own_member() {
-    let (ast, analyzed) = analyze_source("mixed_head_cover.ds", MIXED_HEAD_COVER_SOURCE);
-    assert!(
-        analyzed.checked.diags.is_empty(),
-        "the mixed cover checks clean: {:?}",
+fn a_mixed_head_cover_over_heap_members_refuses_at_the_gate() {
+    let (_ast, analyzed) = analyze_source("mixed_head_cover.ds", MIXED_HEAD_COVER_SOURCE);
+    assert_eq!(
+        analyzed.checked.diags.len(),
+        1,
+        "one refusal: {:?}",
         analyzed.checked.diags
     );
-    let universe = &analyzed.decls.universe;
+    let diag = &analyzed.checked.diags[0];
+    assert_eq!(diag.code.as_str(), "DS2001");
+    assert!(
+        diag.message
+            .contains("`render` dispatch's keyed union chain")
+            && diag
+                .message
+                .contains("`string | list[string]` spans a tag word beside its payload"),
+        "the refusal names the member and the union: {}",
+        diag.message
+    );
+}
+
+// the single-instance face of the trait-typed parameter over a head a
+// second trait also covers: the dot-call is a true two-trait ambiguity
+// (the member name answers two traits, both instantiated for the head),
+// never a priority order
+const TWO_TRAIT_COLLISION_SOURCE: &str = concat!(
+    "tag string\n",
+    "trait show {\n",
+    "  fn show(self) -> string\n",
+    "}\n",
+    "trait shows {\n",
+    "  fn show(self) -> string\n",
+    "}\n",
+    "struct doc { s: string }\n",
+    "impl show for doc {\n",
+    "  fn show(self) -> string { self.s }\n",
+    "}\n",
+    "impl shows for doc {\n",
+    "  fn show(self) -> string { self.s }\n",
+    "}\n",
+    "fn use_shows(s: shows) -> () {\n",
+    "  s.show()\n",
+    "  ()\n",
+    "}\n",
+);
+
+/// A trait-typed parameter whose single instance head a second trait's
+/// same-named member also covers refuses the dot-call as the true
+/// two-trait ambiguity it is: the parameter solves to its instance set,
+/// the head carries both traits' members, and the survivors name both
+/// traits with the qualification escape.
+#[test]
+fn a_trait_typed_parameter_over_a_shared_head_names_the_two_traits() {
+    let (_ast, analyzed) = analyze_source("two_trait_collision.ds", TWO_TRAIT_COLLISION_SOURCE);
+    assert_eq!(
+        analyzed.checked.diags.len(),
+        1,
+        "one refusal: {:?}",
+        analyzed.checked.diags
+    );
+    let diag = &analyzed.checked.diags[0];
+    assert_eq!(diag.code.as_str(), "DS2014");
+    assert!(
+        diag.message
+            .contains("truly ambiguous between `show` and `shows`")
+            && diag.message.contains("qualify with `Trait::show`"),
+        "the refusal names both traits and the escape: {}",
+        diag.message
+    );
+}
+
+// the escape: the qualified spelling selects the trait, and the
+// trait-typed parameter's body serves through the sole instance
+const QUALIFIED_TRAIT_PARAM_SOURCE: &str = concat!(
+    "tag string\n",
+    "trait shows {\n",
+    "  fn show(self) -> string\n",
+    "}\n",
+    "struct doc { s: string }\n",
+    "impl shows for doc {\n",
+    "  fn show(self) -> string { self.s }\n",
+    "}\n",
+    "fn use_shows(s: shows) -> string {\n",
+    "  shows::show(s)\n",
+    "}\n",
+);
+
+/// The qualified spelling through a trait-typed parameter keeps the
+/// served face: the selection narrows the member to one vocabulary slot,
+/// the sole instance answers, and the site records the static dispatch
+/// (no member table, the declaring impl item named).
+#[test]
+fn the_qualified_selection_serves_the_trait_typed_parameter() {
+    let (ast, analyzed) = analyze_source("qualified_trait_param.ds", QUALIFIED_TRAIT_PARAM_SOURCE);
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the qualified body checks clean: {:?}",
+        analyzed.checked.diags
+    );
     let spans = call_spans(&ast);
     let site = &analyzed.checked.trait_calls[&spans[0]];
-    let table = site
-        .member_table
-        .as_ref()
-        .expect("the member-keyed cover records its table");
-    let members: Vec<String> = universe
-        .render(site.recv)
-        .split(" | ")
-        .map(str::to_owned)
-        .collect();
-    assert_eq!(
-        members,
-        ["string", "list[string]"],
-        "the receiver's members"
-    );
-    let heads: Vec<String> = table
-        .iter()
-        .map(|id| universe.render(analyzed.decls.instances.head(*id).expect("a server head")))
-        .collect();
-    assert_eq!(table.len(), members.len(), "one row per receiver member");
-    assert_eq!(
-        heads[0], members[0],
-        "the concrete member's row is the head that serves it"
+    assert!(
+        site.member_table.is_none(),
+        "the sole instance answers without a member table"
     );
     assert!(
-        heads[1].starts_with("list["),
-        "the generic sibling names the list member's row, never the `int` branch: {heads:?}"
+        site.impl_site.is_some(),
+        "the declaring impl item names the dispatch"
     );
 }
 

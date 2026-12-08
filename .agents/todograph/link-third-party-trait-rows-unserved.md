@@ -1,13 +1,13 @@
 ---
 id: link-third-party-trait-rows-unserved
 description: A mid package's trait impl for an origin head never serves a dependent (DS2013 no instance); two such rows never refuse DS2048
-status: open
+status: in_progress
 priority: 2
 type: task
 tags: [link, diag]
-assignee: lane-linkprobe
+assignee: lane-tprows
 created_at: 2026-12-07T22:02:39.843357031Z
-updated_at: 2026-12-07T22:02:39.843357031Z
+updated_at: 2026-12-07T22:37:10.287928718Z
 ---
 Minimal repro: probes/lane-linkprobe/d2c-one-mid (origin declares trait paint + head bead with NO impl; mid1 impls paint for bead; app deps both and dispatches b.paint()) and d2b-two-linked (mid1 AND mid2 both impl paint for bead; root impls nothing).
 

@@ -30,8 +30,7 @@ use ds_mod::{Hash128, Module, ReadError, read};
 use ds_vm::{
     ArenaMisuse, ArenaPackError, ConstKind, FIBER_ROOT, FramePc, LoadError as VmLoadError,
     MissedRange, ModuleBuildError, ModuleRegistry, ModuleVersion, ReentrancyDoor, ReplEntry,
-    StagedSite,
-    StagedUnion, StaleReferenceCause, Trap, Value, Vm,
+    StagedSite, StagedUnion, StaleReferenceCause, Trap, Value, Vm,
     abi::{DecodeError, InstDecodeError, RcDecodeError, SlideError, SlotType},
     native::{PLATFORM_NONE, PLATFORM_PARSE_ERR, PLATFORM_UTF8_ERR, is_io_class, is_net_class},
     platform::Platform,
