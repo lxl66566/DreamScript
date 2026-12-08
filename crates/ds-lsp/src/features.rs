@@ -9,9 +9,7 @@ use ds_check::{
     MemberSurface, MethodId, MethodOwner, Res,
 };
 use ds_diag::{FileId, Span};
-use ds_query::{
-    Analyzed, BlockIndex, Expanded, PackageId, ParseFile, QueryError, Resolve, ScopeIndex,
-};
+use ds_query::{Analyzed, BlockIndex, Expanded, ParseFile, QueryError, Resolve, ScopeIndex};
 use rustc_hash::FxHashSet;
 use tower_lsp::lsp_types as lsp;
 
@@ -544,11 +542,11 @@ impl Session {
                 return Ok(CrossOutcome::NotCross);
             }
         }
-        // the link pass over the session's own trees: one served entry
-        // per binding row, the declaring span it carries minting the
-        // linked def the uses resolve to. The pass reads the current
-        // text alone, so a recorded use is exactly a use.
-        let expanded = self.db.get::<Expanded>(PackageId::new(0))?;
+        // the link pass over the document's own root's trees: one
+        // served entry per binding row, the declaring span it carries
+        // minting the linked def the uses resolve to. The pass reads
+        // the current text alone, so a recorded use is exactly a use.
+        let expanded = self.db.get::<Expanded>(self.package_of(file))?;
         let declaring_file = self.docs.get(&declaration.path).map(|doc| doc.file);
         let served_span = Span::new(
             declaring_file.unwrap_or_else(|| FileId::new(u32::MAX)),
@@ -1024,7 +1022,7 @@ impl Session {
         }
         let parse = self.db.get::<ParseFile>(file)?;
         if let Some(ast) = &parse.ast {
-            let resolved = self.db.get::<Resolve>(PackageId::new(0))?;
+            let resolved = self.db.get::<Resolve>(self.package_of(file))?;
             if let Some(vars) = completion::type_vars(ast, &resolved.package, file, offset) {
                 let frames = self.db.get::<ScopeIndex>(file)?.frames;
                 let entries =
@@ -1060,7 +1058,7 @@ impl Session {
             }
         }
         let frames = self.db.get::<ScopeIndex>(file)?.frames;
-        let resolved = self.db.get::<Resolve>(PackageId::new(0))?;
+        let resolved = self.db.get::<Resolve>(self.package_of(file))?;
         let entries = ds_check::scope::visible_at(&frames, &resolved.package, self.ambient, offset);
         let mut items: Vec<lsp::CompletionItem> = entries
             .iter()
@@ -1116,7 +1114,7 @@ impl Session {
         link: &str,
     ) -> Result<Vec<lsp::CompletionItem>, QueryError> {
         if link == "@std" {
-            let resolved = self.db.get::<Resolve>(PackageId::new(0))?;
+            let resolved = self.db.get::<Resolve>(self.package_of(file))?;
             return Ok(resolved
                 .package
                 .defs()
@@ -1782,8 +1780,8 @@ impl Session {
             return Ok(Vec::new());
         };
         // The shared walk's constructor probes decide only how a bracketed
-        // argument traverses; the resolved package answers that probe.
-        let resolved = self.db.get::<Resolve>(PackageId::new(0))?;
+        // argument traverses; the document's own package answers that probe.
+        let resolved = self.db.get::<Resolve>(self.package_of(file))?;
         Ok(crate::folding::ranges(
             self.db.files(),
             ast,
@@ -1925,11 +1923,12 @@ impl Session {
         let Some(ast) = &parse.ast else {
             return Ok(Vec::new());
         };
-        let resolved = self.db.get::<Resolve>(PackageId::new(0))?;
+        let package = self.package_of(file);
+        let resolved = self.db.get::<Resolve>(package)?;
         let Some(index) = resolved.package.file_position(file) else {
             return Ok(Vec::new());
         };
-        let analyzed = self.db.get::<Analyzed>(PackageId::new(0))?.analyzed;
+        let analyzed = self.db.get::<Analyzed>(package)?.analyzed;
         let fn_defs: FxHashSet<PackageDef> = analyzed.decls.fns.iter().map(|(id, _)| *id).collect();
         let frames = self.db.get::<ScopeIndex>(file)?.frames;
         self.token_walks += 1;

@@ -18,12 +18,14 @@ use tower_lsp::lsp_types as lsp;
 
 use crate::{ImportProvider, LinkNamesProvider, Providers, SurfaceProvider, convert};
 
-/// The linked package a session's answers read: the derive-expanded trees
-/// with the import surfaces' link pass run over them, so a name one of the
-/// held documents imports resolves exactly as a run of the same graph
-/// resolves it — diagnostics, hover, definition, signature help,
-/// references, and rename read this one resolution instead of the
-/// package-free query values.
+/// The linked package one root's answers read: the root's own
+/// derive-expanded trees with the import surfaces' link pass run over
+/// them, so a name one of the root's held documents imports resolves
+/// exactly as a run of the same graph resolves it — diagnostics, hover,
+/// definition, signature help, references, and rename read this one
+/// resolution instead of the package-free query values. Another root's
+/// documents join neither the trees nor the namespace: each session
+/// root answers its own package context.
 pub(super) struct Linking {
     /// The package namespace the link pass registered the linked members'
     /// exported definitions into.
@@ -146,6 +148,17 @@ pub(super) struct Session {
     linking_order: VecDeque<Option<PathBuf>>,
     /// The revision the held linking entries were built at.
     linking_rev: Option<Revision>,
+    /// The minted package context per package root: the session's
+    /// package namespaces, one per held document's parent directory —
+    /// the linking cache's own key. Each root's package holds the
+    /// ambient beside every held document the root's member walk
+    /// admits, so the root's tables are exactly what its own run
+    /// composes, and another root's names never join them. Ids mint
+    /// from 1 upward; the default 0 holds the ambient's own
+    /// registration alone.
+    packages: FxHashMap<Option<PathBuf>, PackageId>,
+    /// The next package id a fresh root mints.
+    next_package: u32,
     /// The position encoding the handshake negotiated: the column unit
     /// every client position speaks, folded at the protocol boundary
     /// alone. The worker starts on the protocol's default (UTF-16) and
@@ -223,6 +236,8 @@ impl Session {
             linking_cache: FxHashMap::default(),
             linking_order: VecDeque::default(),
             linking_rev: None,
+            packages: FxHashMap::default(),
+            next_package: 1,
             encoding: convert::Encoding::default(),
         }
     }
@@ -237,6 +252,50 @@ impl Session {
     /// The file id of an open (or once-opened) document.
     pub(super) fn file(&self, path: &Path) -> Option<FileId> {
         self.docs.get(path).map(|doc| doc.file)
+    }
+
+    /// The package context the document's answers read: its parent
+    /// directory's minted id — the linking cache's own key. A file the
+    /// document table never held (the ambient) answers the default
+    /// package.
+    pub(super) fn package_of(&self, file: FileId) -> PackageId {
+        let root = self
+            .path(file)
+            .and_then(Path::parent)
+            .map(Path::to_path_buf);
+        self.packages
+            .get(&root)
+            .copied()
+            .unwrap_or_else(|| PackageId::new(0))
+    }
+
+    /// The minted id of one package root, creating the root's package
+    /// context on first demand: the ambient joins, beside every held
+    /// document the root's member walk admits — the composition a run
+    /// of the root walks, so the root's tables hold its own members and
+    /// never another root's names.
+    fn package_for(&mut self, root: Option<&Path>) -> PackageId {
+        let key = root.map(Path::to_path_buf);
+        if let Some(&package) = self.packages.get(&key) {
+            return package;
+        }
+        let package = PackageId::new(self.next_package);
+        self.next_package += 1;
+        self.db.add_member_in(package, self.ambient);
+        let held: Vec<(FileId, PathBuf)> = self
+            .by_file
+            .iter()
+            .map(|(&file, held)| (file, held.clone()))
+            .collect();
+        for (file, held) in held {
+            if let Some(root) = root
+                && walked_member(root, &held)
+            {
+                self.db.add_member_in(package, file);
+            }
+        }
+        self.packages.insert(key, package);
+        package
     }
 
     /// The on-disk path of one file id, when the document was ever
@@ -302,11 +361,25 @@ impl Session {
             evicted = Some(uri);
         }
         let name = path.to_string_lossy();
+        let package = self.package_for(path.parent());
         let file = if reads_as_script(path) {
-            self.db.add_entry_file(name, text)
+            self.db.add_entry_file_in(package, name, text)
         } else {
-            self.db.add_file(name, text)
+            self.db.add_file_in(package, name, text)
         };
+        // The document joins every minted root whose member walk admits
+        // its path: the composition grain the enclosing roots' link
+        // passes read (a nested member resolves in the enclosing root's
+        // pass exactly as a run of the package composes it). Its own
+        // root's registration above already seated it there; the join
+        // is a no-op in that package.
+        for (root, &held) in &self.packages {
+            if let Some(root) = root.as_deref()
+                && walked_member(root, path)
+            {
+                self.db.add_member_in(held, file);
+            }
+        }
         self.docs.insert(path.to_owned(), Doc { file, uri });
         self.by_file.insert(file, path.to_owned());
         self.open_order.push_back(path.to_owned());
@@ -357,8 +430,8 @@ impl Session {
     }
 
     /// The document's diagnostics: the parse, resolve-and-link, check,
-    /// affine, platform, and pooled classes out of the one linked
-    /// package the session answers over (the query values' own package
+    /// affine, platform, and pooled classes out of the document's own
+    /// root's linked package (the query values of the root's package id
     /// on a graphless session, the same resolution), each class's set
     /// filtered to this file's labels (a linked member's own labels
     /// answer no document and drop out), sorted by range.
@@ -429,6 +502,7 @@ impl Session {
             .path(file)
             .and_then(Path::parent)
             .map(Path::to_path_buf);
+        let package = self.package_for(root.as_deref());
         let revision = self.db.revision();
         if self.linking_rev != Some(revision) {
             self.linking_rev = Some(revision);
@@ -443,36 +517,17 @@ impl Session {
         let imports = self.import_graph(file)?;
         let linking = Arc::new(if imports.is_empty() {
             Linking {
-                resolved: self.db.get::<ds_query::Resolve>(PackageId::new(0))?,
-                analyzed: self
-                    .db
-                    .get::<ds_query::Analyzed>(PackageId::new(0))?
-                    .analyzed,
-                check_diags: self
-                    .db
-                    .get::<CheckedPackage>(PackageId::new(0))?
-                    .diags
-                    .to_vec(),
-                linear: self
-                    .db
-                    .get::<PackageLinearity>(PackageId::new(0))?
-                    .diags
-                    .clone(),
-                platform: self
-                    .db
-                    .get::<PlatformCheck>(PackageId::new(0))?
-                    .diags
-                    .clone(),
-                pooled: self.db.get::<PooledCheck>(PackageId::new(0))?.diags.clone(),
-                effects: self
-                    .db
-                    .get::<PackageEffects>(PackageId::new(0))?
-                    .effects
-                    .clone(),
+                resolved: self.db.get::<ds_query::Resolve>(package)?,
+                analyzed: self.db.get::<ds_query::Analyzed>(package)?.analyzed,
+                check_diags: self.db.get::<CheckedPackage>(package)?.diags.to_vec(),
+                linear: self.db.get::<PackageLinearity>(package)?.diags.clone(),
+                platform: self.db.get::<PlatformCheck>(package)?.diags.clone(),
+                pooled: self.db.get::<PooledCheck>(package)?.diags.clone(),
+                effects: self.db.get::<PackageEffects>(package)?.effects.clone(),
                 imports,
             }
         } else {
-            self.link(imports)?
+            self.link(package, imports)?
         });
         // The import graph's provider may register display files
         // mid-build — a real input change — so the fresh stamp absorbs
@@ -498,9 +553,13 @@ impl Session {
     /// resolution family, and one bidirectional run, the same order a run
     /// of the document's own graph takes.
     #[allow(clippy::arc_with_non_send_sync)]
-    fn link(&mut self, imports: ds_check::ImportGraph) -> Result<Linking, QueryError> {
+    fn link(
+        &mut self,
+        package: PackageId,
+        imports: ds_check::ImportGraph,
+    ) -> Result<Linking, QueryError> {
         self.link_passes += 1;
-        let expanded = self.db.get::<ds_query::Expanded>(PackageId::new(0))?;
+        let expanded = self.db.get::<ds_query::Expanded>(package)?;
         let (package, resolutions, diags) =
             ds_check::resolve_package_linked(&expanded.asts, &imports);
         let uses = Arc::new(ds_check::UseIndex::build(&resolutions));
@@ -557,13 +616,16 @@ impl Session {
     /// set is the run's own composition read over the held documents:
     /// every open document below the root the walk admits, so a nested
     /// member resolves in the root's link pass exactly as a run of the
-    /// package composes it.
+    /// package composes it. The trees read the root's own package id —
+    /// another root's members sit in their own packages and join
+    /// neither these trees nor the graph.
     fn import_graph(&mut self, file: FileId) -> Result<ds_check::ImportGraph, QueryError> {
         let Some(path) = self.path(file).map(Path::to_path_buf) else {
             return Ok(ds_check::ImportGraph::new());
         };
         let root = path.parent().map(Path::to_path_buf);
-        let expanded = self.db.get::<ds_query::Expanded>(PackageId::new(0))?;
+        let package = self.package_for(root.as_deref());
+        let expanded = self.db.get::<ds_query::Expanded>(package)?;
         let mut asts: Vec<Arc<ds_parse::Ast>> = Vec::new();
         if let Some(ambient) = expanded.asts.iter().find(|ast| ast.file == self.ambient) {
             asts.push(Arc::clone(ambient));

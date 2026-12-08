@@ -470,6 +470,89 @@ fn the_linked_composition_admits_nested_members() {
     assert_eq!(locations[1].range.start.line, 0);
 }
 
+/// Two package roots in one session hold separate package contexts: a
+/// same-named declaration in each root is no duplicate (each root's
+/// diagnostics stay its own), a use's definition in one root answers
+/// that root's table and never the other root's member, a name only
+/// the other root declares answers no definition here, and the other
+/// root's hover serves its own signature line beside the same-named
+/// pair.
+#[test]
+fn two_roots_answer_their_own_tables_and_never_each_others() {
+    let mut session = Session::new();
+    // Root A: the harness manifest root. `solo` names a member root A
+    // never declares; `probe` names one both roots declare.
+    let a = open(
+        &mut session,
+        "main.ds",
+        "pub fn probe() -> int { 1 }\nconst pick = solo()\nconst own = probe()\n",
+    );
+    // Root B: the alternation's other folder, the same names beside
+    // one only B declares.
+    let other = staged_library_root();
+    let b = open_under(
+        &mut session,
+        &other,
+        "main.ds",
+        concat!(
+            "pub fn solo() -> int { 1 }\n",
+            "pub fn probe() -> int { 2 }\n",
+            "const pick = solo()\n",
+            "const own = probe()\n",
+        ),
+    );
+    // Each root's diagnostics stay its own: A reports exactly the
+    // unknown `solo` (never a duplicate of B's `probe`), B reports
+    // nothing at all.
+    let da = session.diagnostics(a).expect("the first root's pass runs");
+    let db_ = session.diagnostics(b).expect("the second root's pass runs");
+    assert!(
+        da.iter().any(|diag| diag.message.contains("solo")),
+        "the unknown name refuses: {da:?}"
+    );
+    assert!(
+        da.iter().all(|diag| diag.message.contains("solo")),
+        "every refusal is A's own unknown name, never B's duplicate: {da:?}"
+    );
+    assert!(db_.is_empty(), "{db_:?}");
+    // A definition of `solo` in root A answers nothing: B's member
+    // never leaks in.
+    let solo_in_a = session.definition(a, 1, 15).expect("the pass runs");
+    assert!(solo_in_a.is_empty(), "{solo_in_a:?}");
+    // A definition of `probe` in root A answers A's declaration (its
+    // file's line 0); the same use in root B answers B's declaration
+    // (its file's line 1) — neither root reads the other's table.
+    let probe_in_a = session.definition(a, 2, 15).expect("the pass runs");
+    assert_eq!(probe_in_a.len(), 1, "{probe_in_a:?}");
+    assert_eq!(probe_in_a[0].range.start.line, 0);
+    assert_eq!(probe_in_a[0].range.start.character, 7);
+    let probe_in_b = session.definition(b, 3, 15).expect("the pass runs");
+    assert_eq!(probe_in_b.len(), 1, "{probe_in_b:?}");
+    assert_eq!(probe_in_b[0].range.start.line, 1);
+    assert_eq!(probe_in_b[0].range.start.character, 7);
+    // Root B's hover over its `solo` use serves B's own signature line.
+    let answer = session
+        .hover(&other.join("main.ds"), b, 2, 15)
+        .expect("the pass runs")
+        .expect("the declared name covers the position");
+    assert!(
+        answer.contents.contains("pub fn solo() -> int"),
+        "{}",
+        answer.contents
+    );
+    // Root A's hover over its `probe` use serves A's own signature
+    // line, the checked answer riding the same root's tables.
+    let own = session
+        .hover(&doc_path("main.ds"), a, 2, 15)
+        .expect("the pass runs")
+        .expect("the declared name covers the position");
+    assert!(
+        own.contents.contains("pub fn probe() -> int"),
+        "{}",
+        own.contents
+    );
+}
+
 /// A nested member opened directly composes every held document below
 /// its own directory — the sibling beside it and the member one level
 /// deeper — never the package above it: the deeper sibling's import

@@ -285,3 +285,65 @@ fn a_package_id_the_engine_does_not_hold_refuses() {
     assert!(db.get::<TypeOf>(def(0, 1)).is_ok());
     assert!(db.get::<Resolve>(PackageId::new(0)).is_ok());
 }
+
+/// A host serving several packages keeps the namespaces apart: the same
+/// name declared in each package's own member is no duplicate inside
+/// either id, a use in one package never resolves into another's
+/// member, a member join seats the file in the joining package's set,
+/// and an id no registration minted still refuses.
+#[test]
+fn two_minted_packages_answer_their_own_tables() {
+    let mut db = Db::new();
+    let _a = db.add_file_in(
+        PackageId::new(1),
+        "a.ds",
+        "const probe = 1\nconst missing = solo()\n",
+    );
+    let _b = db.add_file_in(
+        PackageId::new(2),
+        "b.ds",
+        "const probe = 2\nconst solo = 3\n",
+    );
+    let ra = db.get::<Resolve>(PackageId::new(1)).unwrap();
+    let rb = db.get::<Resolve>(PackageId::new(2)).unwrap();
+    // Each id walks its own member set: the same-named `probe` pair is
+    // no duplicate inside either package, and a's use of b's `solo` is
+    // an unknown name there — the member never leaks across the ids.
+    assert!(
+        ra.diags.iter().any(|diag| diag.message.contains("solo")),
+        "{:?}",
+        ra.diags
+    );
+    assert!(
+        ra.diags.iter().all(|diag| !diag.message.contains("probe")),
+        "{:?}",
+        ra.diags
+    );
+    assert!(rb.diags.is_empty(), "{:?}", rb.diags);
+    // The per-package check family answers per id beside the resolve.
+    assert!(db.get::<Analyzed>(PackageId::new(1)).is_ok());
+    assert!(db.get::<Analyzed>(PackageId::new(2)).is_ok());
+    // A member join seats the file in the joining package's set, so the
+    // joined namespace grows by the joined member's declarations while
+    // the home package stays as it was.
+    let c = db.add_file_in(PackageId::new(1), "c.ds", "const only_c = 4\n");
+    db.add_member_in(PackageId::new(2), c);
+    assert_eq!(rb.package.len(), 2, "the join invalidates the held value");
+    let joined = db.get::<Resolve>(PackageId::new(2)).unwrap();
+    assert_eq!(
+        joined.package.len(),
+        3,
+        "b's two declarations plus c's joined one"
+    );
+    assert!(
+        joined.diags.is_empty(),
+        "the joined member's name is no duplicate: {:?}",
+        joined.diags
+    );
+    // An id no registration ever minted still refuses.
+    let ghost = PackageId::new(3);
+    assert_eq!(
+        db.get::<Resolve>(ghost).unwrap_err(),
+        QueryError::UnknownPackage(ghost)
+    );
+}

@@ -72,6 +72,19 @@ fn open(session: &mut Session, path: &str, text: &str) -> FileId {
         .expect("the open registers the document")
 }
 
+/// Opens one harness document under a chosen staged root: the two-root
+/// pins stage the alternation's other folder through a fresh
+/// [`staged_library_root`], whose manifest reads that folder's
+/// documents the package grammar beside them.
+pub(crate) fn open_under(session: &mut Session, root: &Path, name: &str, text: &str) -> FileId {
+    let uri = lsp::Url::parse("file:///tmp/ds_lsp_session.ds").expect("the test URI parses");
+    let full = root.join(name);
+    session.open(&full, uri, text).expect("the document opens");
+    session
+        .file(&full)
+        .expect("the open registers the document")
+}
+
 /// The absolute path of one bare harness document: flat under the
 /// system tmp, where no `ds.pkg` sits beside, so the entry reading owns
 /// the file's answers — the reading the file's own run takes.

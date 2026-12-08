@@ -246,11 +246,12 @@ impl Backend {
         ship(&self.client, &self.tx, &mut gate, uri, version).await;
     }
 
-    /// Republishes the diagnostics of every open document but `skip`: all
-    /// open documents are one package namespace, so an open or a close
-    /// moves the verdicts of the documents still open (a name two of them
-    /// declare reports in both) and a marker must not outlive the event
-    /// that caused it. Each publish rides its own gate at the newest
+    /// Republishes the diagnostics of every open document but `skip`: each
+    /// root's open documents are one package namespace, so an open or a
+    /// close moves the verdicts of the same root's documents still open (a
+    /// name two of them declare reports in both) and a marker must not
+    /// outlive the event that caused it; the other roots' documents
+    /// re-ship their unchanged verdicts. Each publish rides its own gate at the newest
     /// version the document reported — the diagnostics pull the current
     /// text, which that tag names, so a change still inside its debounce
     /// window is not re-tagged with the last version shipped — and the

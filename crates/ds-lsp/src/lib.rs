@@ -86,12 +86,14 @@
 //!
 //! # Honest boundaries
 //!
-//! * One package is all open documents (one shared namespace): a duplicate name across two open
-//!   files is reported in both, which is correct package semantics, not a server defect. An open, a
-//!   close, or a change therefore republishes the other open documents' diagnostics — the verdicts
-//!   a name's arrival or departure moves — each through its own gate at the newest version the
-//!   document reported, the change's fanout riding the same debounce window the edited document's
-//!   own publish rides.
+//! * One package context per workspace root: the documents a root's member walk admits are one
+//!   shared namespace, so a duplicate name across two of them is reported in both, which is
+//!   correct package semantics, not a server defect; documents of different roots answer their
+//!   own roots' tables and never each other's names (a root's diagnostics stay its own). An open,
+//!   a close, or a change therefore republishes the open documents' diagnostics — the same root's
+//!   verdicts a name's arrival or departure moves, the other roots' re-shipped unchanged — each
+//!   through its own gate at the newest version the document reported, the change's fanout riding
+//!   the same debounce window the edited document's own publish rides.
 //! * A malformed frame (a non-JSON body, invalid UTF-8 in a frame, a broken header block, a
 //!   `Content-Length` no byte count can hold) answers the JSON-RPC `-32700` parse error and the
 //!   session stays alive; the frame guard's body check mirrors the pinned tower-lsp message shape,

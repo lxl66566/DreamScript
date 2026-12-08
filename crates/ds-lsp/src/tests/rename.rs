@@ -745,11 +745,22 @@ fn rename_serves_the_selection_when_the_declaring_member_is_open() {
     session
         .open(&lib, lib_uri.clone(), "pub fn pick(n: int) -> int { n }\n")
         .expect("the declaring member opens");
-    let (file, uri) = open_uri(
-        &mut session,
-        "main.ds",
-        "import @lib (pick)\n\nconst base = 1\nfn uses() -> int {\n  base + pick(3)\n}\n",
-    );
+    // The importing document sits beside the declaring member: one
+    // root, one package namespace, the ordinary flow the pin protects
+    // (a declaring member of another root binds through the import row
+    // instead, and both positions ride the cross-package pass).
+    let main = dir.join("main.ds");
+    let uri = lsp::Url::from_file_path(&main).expect("the document URI parses");
+    session
+        .open(
+            &main,
+            uri.clone(),
+            "import @lib (pick)\n\nconst base = 1\nfn uses() -> int {\n  base + pick(3)\n}\n",
+        )
+        .expect("the document opens");
+    let file = session
+        .file(&main)
+        .expect("the open registers the document");
     // the use renames through the ordinary flow: the declaration and
     // the use alone, the selection row untouched
     match session.rename(file, 4, 10, "take").expect("the pass runs") {

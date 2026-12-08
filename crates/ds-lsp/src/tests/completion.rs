@@ -146,7 +146,7 @@ fn member_positions_answer_the_same_through_tree_and_scan() {
     let file = open(&mut session, "a.ds", source);
     let analyzed = session
         .db
-        .get::<ds_query::Analyzed>(ds_query::PackageId::new(0))
+        .get::<ds_query::Analyzed>(session.package_of(file))
         .expect("the package analyzes")
         .analyzed;
     let ast = session

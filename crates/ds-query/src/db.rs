@@ -8,7 +8,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     error::QueryError,
-    key::{Dependency, InputKey, QueryKey, QueryKind},
+    key::{Dependency, InputKey, PackageId, QueryKey, QueryKind},
     query::Query,
     value::{FileReading, QueryValue},
 };
@@ -113,11 +113,21 @@ pub struct Db {
     /// the display name: the parse compute reads it as registration
     /// metadata, not as a tracked input.
     readings: Vec<FileReading>,
-    /// The package members, in registration order: the file ids every
-    /// package-grain query walks. A display file (a linked member's
-    /// source an import surface's spans address) lives in the same
-    /// registry but is no member.
-    members: Vec<FileId>,
+    /// The members per package, in registration order: the file ids each
+    /// package-grain query walks under its own id. The default id 0 is
+    /// every plain registration's home (the single-package hosts'
+    /// grain); a multi-package host mints one id per package root, and
+    /// a file may sit in several packages' sets (the ambient stdlib in
+    /// every served package, a held document in the enclosing roots it
+    /// sits below). A display file (a linked member's source an import
+    /// surface's spans address) lives in the same registry but is no
+    /// member.
+    packages: FxHashMap<PackageId, Vec<FileId>>,
+    /// The one package each file registered into: the home the
+    /// file-grain queries route their package-grain reads to. A file
+    /// joining other packages' member sets keeps this first
+    /// registration.
+    member_of: FxHashMap<FileId, PackageId>,
     /// The display files by the name they registered under: a surface
     /// rebuilt mid-session re-uses its member's file id instead of
     /// growing the registry.
@@ -231,7 +241,22 @@ impl Db {
     ///
     /// Panics if the file count overflows `u32`.
     pub fn add_file(&mut self, name: impl Into<String>, content: &str) -> FileId {
-        self.register(name, content, FileReading::Library)
+        self.add_file_in(PackageId::new(0), name, content)
+    }
+
+    /// [`Db::add_file`] under `package`: the member joins that package's
+    /// set instead of the default one, minting the id on first use.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the file count overflows `u32`.
+    pub fn add_file_in(
+        &mut self,
+        package: PackageId,
+        name: impl Into<String>,
+        content: &str,
+    ) -> FileId {
+        self.register(package, name, content, FileReading::Library)
     }
 
     /// Registers `content` under `name` in the entry reading: the parse
@@ -246,15 +271,62 @@ impl Db {
     ///
     /// Panics if the file count overflows `u32`.
     pub fn add_entry_file(&mut self, name: impl Into<String>, content: &str) -> FileId {
-        self.register(name, content, FileReading::EntryScript)
+        self.add_entry_file_in(PackageId::new(0), name, content)
+    }
+
+    /// [`Db::add_entry_file`] under `package`, like
+    /// [`Db::add_file_in`] beside [`Db::add_file`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if the file count overflows `u32`.
+    pub fn add_entry_file_in(
+        &mut self,
+        package: PackageId,
+        name: impl Into<String>,
+        content: &str,
+    ) -> FileId {
+        self.register(package, name, content, FileReading::EntryScript)
+    }
+
+    /// Adds one registered file to another package's member set: the
+    /// ambient stdlib joining every served package, and a held document
+    /// joining the enclosing package roots its path sits below. The
+    /// file's home package (its first registration) never moves. A file
+    /// the package already holds is a no-op: no revision bump, nothing
+    /// invalidated.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the file was never registered.
+    pub fn add_member_in(&mut self, package: PackageId, file: FileId) {
+        assert!(
+            self.is_registered(file),
+            "the joining member was never registered"
+        );
+        let members = self.packages.entry(package).or_default();
+        if members.contains(&file) {
+            return;
+        }
+        members.push(file);
+        self.revision = Revision(self.revision.as_u64() + 1);
+        self.file_set_changed_at = self.revision;
+        self.invalidate_from(Dependency::Input(InputKey::FileSet));
     }
 
     /// The registration common body: mint the file id, record its
-    /// reading, and bump the file-set input.
-    fn register(&mut self, name: impl Into<String>, content: &str, reading: FileReading) -> FileId {
+    /// reading and its home package, and bump the file-set input.
+    fn register(
+        &mut self,
+        package: PackageId,
+        name: impl Into<String>,
+        content: &str,
+        reading: FileReading,
+    ) -> FileId {
         let file = self.files.add_source(name, content);
         self.readings.push(reading);
-        self.members.push(file);
+        self.packages.entry(package).or_default().push(file);
+        self.member_of.entry(file).or_insert(package);
         self.revision = Revision(self.revision.as_u64() + 1);
         self.file_set_changed_at = self.revision;
         self.changed_at.push(self.revision);
@@ -478,22 +550,46 @@ impl Ctx<'_> {
         self.db.is_registered(file)
     }
 
-    /// Whether the file is a package member. Registration-time metadata
-    /// (the member set only grows, and an evicted document stays a member
-    /// with empty content), so no dependency is recorded: the file-set
-    /// input is what invalidates the package-grain walks.
+    /// Whether the file is a package member (of any package).
+    /// Registration-time metadata (the member sets only grow, and an
+    /// evicted document stays a member with empty content), so no
+    /// dependency is recorded: the file-set input is what invalidates
+    /// the package-grain walks.
     #[must_use]
     pub fn is_member(&self, file: FileId) -> bool {
-        self.db.members.contains(&file)
+        self.db.member_of.contains_key(&file)
     }
 
-    /// The package members' file ids, in registration order — the package
-    /// grain of the checker queries — recording the file-set dependency
-    /// like every input read: registering another member invalidates the
-    /// caller.
-    pub fn members(&mut self) -> Vec<FileId> {
+    /// The package the file registered into — its home, the grain its
+    /// file-grain queries route their package-grain reads to. A file
+    /// that joined other packages' member sets keeps this first
+    /// registration. Registration-time metadata like the reading, so no
+    /// dependency is recorded. A file the registry never saw answers
+    /// the default package (callers guard membership first).
+    #[must_use]
+    pub fn member_package(&self, file: FileId) -> PackageId {
+        self.db
+            .member_of
+            .get(&file)
+            .copied()
+            .unwrap_or_else(|| PackageId::new(0))
+    }
+
+    /// Whether a package's member set exists (the id was minted by a
+    /// registration or a member join). Registration-shape metadata, so
+    /// no dependency is recorded: the member sets only grow.
+    #[must_use]
+    pub fn has_package(&self, package: PackageId) -> bool {
+        self.db.packages.contains_key(&package)
+    }
+
+    /// One package's member file ids, in registration order — the
+    /// package grain of the checker queries — recording the file-set
+    /// dependency like every input read: registering or joining another
+    /// member invalidates the caller.
+    pub fn members(&mut self, package: PackageId) -> Vec<FileId> {
         self.record(Dependency::Input(InputKey::FileSet));
-        self.db.members.clone()
+        self.db.packages.get(&package).cloned().unwrap_or_default()
     }
 
     /// The declared effect rows the effects pass reads: the

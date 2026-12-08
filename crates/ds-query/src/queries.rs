@@ -93,12 +93,15 @@ use crate::{
     },
 };
 
-/// The engine's one package: every package-grain compute walks the whole
-/// registered member set, so any other id would be answered this package's
-/// value under the caller's key — a wrong answer at the wrong grain, refused
-/// instead.
-fn single_package(package: PackageId) -> Result<(), QueryError> {
-    if package == PackageId::new(0) {
+/// The door of the package-grain computes: the default package always
+/// answers (every plain registration's home, the single-package hosts'
+/// grain), and a minted package — an id some registration or member join
+/// created — answers its own member set. An id no registration ever
+/// minted refuses: answering another package's value under the caller's
+/// key would be a wrong answer at the wrong grain, and the value itself
+/// never says which package it came from.
+fn open_package(ctx: &Ctx<'_>, package: PackageId) -> Result<(), QueryError> {
+    if package == PackageId::new(0) || ctx.has_package(package) {
         return Ok(());
     }
     Err(QueryError::UnknownPackage(package))
@@ -119,11 +122,11 @@ fn member(ctx: &Ctx<'_>, file: FileId, grain: Grain) -> Result<(), QueryError> {
     Ok(())
 }
 
-/// The parsed trees of every package member, in file order; a file
+/// The parsed trees of one package's members, in file order; a file
 /// whose parse failed contributes no tree (its declarations are absent).
-fn package_asts(ctx: &mut Ctx<'_>) -> Result<Vec<Arc<Ast>>, QueryError> {
+fn package_asts(ctx: &mut Ctx<'_>, package: PackageId) -> Result<Vec<Arc<Ast>>, QueryError> {
     let mut asts = Vec::new();
-    for file in ctx.members() {
+    for file in ctx.members(package) {
         if let Some(ast) = &ctx.get::<ParseFile>(file)?.ast {
             asts.push(Arc::clone(ast));
         }
@@ -144,8 +147,8 @@ pub(crate) fn expanded(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, Q
     let QueryKey::Expanded(package) = key else {
         return Err(QueryError::KindMismatch(key));
     };
-    single_package(package)?;
-    let asts = package_asts(ctx)?;
+    open_package(ctx, package)?;
+    let asts = package_asts(ctx, package)?;
     let (asts, diags) = ds_meta::expand_owned(asts, &[]);
     Ok(QueryValue::Expanded(ExpandedOutput {
         asts: asts.into(),
@@ -161,9 +164,9 @@ pub(crate) fn expanded(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, Q
 /// tables' reverse edge (`UseIndex::build` in the same compute): uses
 /// are fully materialized at this grain, so the def-to-uses index costs
 /// one walk here and every reference request after is one lookup. The
-/// [`PackageId`] key is the package grain: one package holds every
-/// registered file, so the id is ignored until package loading mints real
-/// identity.
+/// [`PackageId`] key is the package grain: the id names the member
+/// set the resolution walks, the real identity package loading mints
+/// later.
 // Package is a single-threaded collection; the Arc is the query value
 // cache's shared-handle shape
 #[allow(clippy::arc_with_non_send_sync)]
@@ -171,7 +174,7 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, Qu
     let QueryKey::Resolve(package) = key else {
         return Err(QueryError::KindMismatch(key));
     };
-    single_package(package)?;
+    open_package(ctx, package)?;
     let expanded = ctx.get::<crate::query::Expanded>(package)?;
     let (package, resolutions, diags) = ds_check::resolve_package(&expanded.asts);
     let uses = Arc::new(ds_check::UseIndex::build(&resolutions));
@@ -205,8 +208,9 @@ pub(crate) fn scope_index(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue
         return Err(QueryError::KindMismatch(key));
     };
     member(ctx, file, Grain::File)?;
-    let expanded = ctx.get::<crate::query::Expanded>(PackageId::new(0))?;
-    let resolved = ctx.get::<crate::query::Resolve>(PackageId::new(0))?;
+    let package = ctx.member_package(file);
+    let expanded = ctx.get::<crate::query::Expanded>(package)?;
+    let resolved = ctx.get::<crate::query::Resolve>(package)?;
     let frames = expanded
         .asts
         .iter()
@@ -260,7 +264,7 @@ pub(crate) fn checked_package(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryV
     let QueryKey::CheckedPackage(package) = key else {
         return Err(QueryError::KindMismatch(key));
     };
-    single_package(package)?;
+    open_package(ctx, package)?;
     let resolved = ctx.get::<crate::query::Resolve>(package)?;
     let expanded = ctx.get::<crate::query::Expanded>(package)?;
     let bundle = ds_check::analyze_resolved(
@@ -291,7 +295,7 @@ pub(crate) fn analyzed(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, Q
     let QueryKey::Analyzed(package) = key else {
         return Err(QueryError::KindMismatch(key));
     };
-    single_package(package)?;
+    open_package(ctx, package)?;
     // The expansion read is the identity anchor, not a data source: the
     // bundle below may renew against an unchanged identity while a
     // span-keyed fact moved, so the recompute keys on the expansion's
@@ -318,7 +322,7 @@ pub(crate) fn type_of(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, Qu
         return Err(QueryError::KindMismatch(key));
     };
     let (block, _) = def_block(ctx, def)?;
-    let checked = ctx.get::<crate::query::CheckedPackage>(PackageId::new(0))?;
+    let checked = ctx.get::<crate::query::CheckedPackage>(ctx.member_package(block.file))?;
     let types = checked
         .facts
         .defs
@@ -371,7 +375,7 @@ pub(crate) fn package_linearity(
     let QueryKey::PackageLinearity(package) = key else {
         return Err(QueryError::KindMismatch(key));
     };
-    single_package(package)?;
+    open_package(ctx, package)?;
     // The expansion read is the identity anchor, not a data source: the
     // bundle below may renew against an unchanged identity while a
     // span-keyed fact moved, so the recompute keys on the expansion's
@@ -454,9 +458,10 @@ pub(crate) fn package_linearity(
 /// rows by the definition's package index ([`DefIndex`](crate::DefIndex)),
 /// the grain distinct from its block key.
 ///
-/// Package grain: every registered file is the package, so an
-/// edit anywhere — or a file registered mid-session — moves the row
-/// memo's value and every reader re-derives. One limit stays for the
+/// Package grain: the package's member set is the row table's input,
+/// so an edit anywhere in it — or a member registered or joined
+/// mid-session — moves the row memo's value and every reader
+/// re-derives. One limit stays for the
 /// `PackageConfig` seam: the ambient row table (`ds_check::DeclaredRows`)
 /// is fixed when the database is built, so world rows flow only once the
 /// platform declaration supplies it.
@@ -464,6 +469,10 @@ pub(crate) fn effects_of(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue,
     let QueryKey::EffectsOf(def) = key else {
         return Err(QueryError::KindMismatch(key));
     };
+    // The row table is per package and this key carries no package id
+    // (the definition's package index is its only payload), so it
+    // answers the default package's table — the single-package hosts'
+    // grain. A multi-package host reads the package's own value.
     let effects = ctx.get::<crate::query::PackageEffects>(PackageId::new(0))?;
     effects
         .effects
@@ -486,7 +495,7 @@ pub(crate) fn package_effects(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryV
     let QueryKey::PackageEffects(package) = key else {
         return Err(QueryError::KindMismatch(key));
     };
-    single_package(package)?;
+    open_package(ctx, package)?;
     let resolved = ctx.get::<crate::query::Resolve>(package)?;
     let expanded = ctx.get::<crate::query::Expanded>(package)?;
     let analyzed = ctx.get::<crate::query::Analyzed>(package)?;
@@ -574,7 +583,7 @@ pub(crate) fn platform_check(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryVa
     let QueryKey::PlatformCheck(package) = key else {
         return Err(QueryError::KindMismatch(key));
     };
-    single_package(package)?;
+    open_package(ctx, package)?;
     let effects = ctx.get::<crate::query::PackageEffects>(package)?;
     let expanded = ctx.get::<crate::query::Expanded>(package)?;
     let diags = ds_check::check_platform(&expanded.asts[..], &effects.effects);
@@ -597,7 +606,7 @@ pub(crate) fn pooled_check(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValu
     let QueryKey::PooledCheck(package) = key else {
         return Err(QueryError::KindMismatch(key));
     };
-    single_package(package)?;
+    open_package(ctx, package)?;
     let analyzed = ctx.get::<crate::query::Analyzed>(package)?;
     let diags = ds_check::check_pooled_bodies(&analyzed.analyzed, ctx.declared_rows());
     Ok(QueryValue::PooledCheck(PooledCheckOutput {
@@ -668,7 +677,7 @@ pub(crate) fn linearity_check(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryV
         return Err(QueryError::KindMismatch(key));
     };
     let (block, _) = def_block(ctx, def)?;
-    let lin = ctx.get::<crate::query::PackageLinearity>(PackageId::new(0))?;
+    let lin = ctx.get::<crate::query::PackageLinearity>(ctx.member_package(block.file))?;
     let diags = lin
         .facts
         .diags
