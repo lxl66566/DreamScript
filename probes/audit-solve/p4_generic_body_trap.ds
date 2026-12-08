@@ -1,0 +1,23 @@
+// Probe: the p1 finding through the bound-assumption path, escalated
+// one level. Inside `[t: enc]` the body's `x.val(w)` types the same
+// silent unit (the application generic `d` binds from nothing), and the
+// fn's written return `t` then binds to that unit — the call site still
+// solves `t` from its own arguments, so the whole file checks clean,
+// but the planned body's frame disagrees with the staged words and the
+// run traps: `slot 2 holds a reference word where an i64 word is
+// required`. The int-only variant runs by accidental layout agreement
+// (int is an i64 word too), so only the reference-word shape exposes it.
+
+trait enc[d] {
+  fn val(self, w: d) -> d
+}
+impl enc[string] for string {
+  fn val(self, w: string) -> string { w + "!" }
+}
+fn use[t: enc](x: t, w: t) -> t {
+  x.val(w)
+}
+fn main() -> () {
+  const b = use("x", "y")
+  println("$b")
+}
