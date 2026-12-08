@@ -2257,6 +2257,7 @@ fn linked_surface(
             ty,
             link: 0,
             origin: None,
+            via: None,
             func,
             std: false,
         }
@@ -2336,6 +2337,7 @@ fn origin_surface(
         ty: facts.get(&def).cloned(),
         link: 0,
         origin: None,
+        via: None,
         func: lowered
             .functions()
             .iter()
@@ -2418,6 +2420,7 @@ fn middle_surface(
             ty: entry.ty.clone(),
             link: ORIGIN_POS,
             origin: Some(ORIGIN_MODULE.to_owned()),
+            via: Some(ORIGIN_POS),
             func: entry.func,
             std: false,
         });
@@ -2441,6 +2444,7 @@ fn middle_surface(
         ty: None,
         link: MID_POS,
         origin: None,
+        via: None,
         func: lowered
             .functions()
             .iter()
@@ -2496,6 +2500,7 @@ fn std_surface(pkg: &ds_check::Analyzed, map: &HashMap<FileId, FileId>) -> Membe
             ty,
             link: 0,
             origin: None,
+            via: None,
             func: None,
             std: true,
         });
@@ -2989,6 +2994,7 @@ pub fn exercise_program(program: Program) -> ProgramOutcome {
             // fires at the tag seeding before any FuncRef addresses it
             link: ORIGIN_POS + 1,
             origin: None,
+            via: None,
             func: None,
             std: false,
         };

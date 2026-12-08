@@ -60,6 +60,7 @@ fn build_vm() -> (Vm, Lowered) {
     let ty_entry = |name: &str, ty: ds_check::TypeFact| ds_check::ForeignEntry {
         name: name.to_owned(),
         origin: None,
+        via: None,
         vis: ds_check::Vis::Pub,
         kind: ds_check::ForeignKind::Type,
         generic: false,

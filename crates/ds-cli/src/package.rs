@@ -1427,7 +1427,9 @@ impl Graph {
     /// writer records, so both derive from the same first-occurrence
     /// walk. A `pub import` re-export's origin package joins the same
     /// walk after the source's own names, so a transitive entry's FuncRef
-    /// addresses the origin's dep slot; the recorded order rides the
+    /// addresses the origin's dep slot, and every re-exporter on the
+    /// selected chain joins beside it, so the chain's own impl rows
+    /// ride under their own dep slots; the recorded order rides the
     /// graph for the dep-list writer to reuse. An import nothing links
     /// gains no entry and stays declarative.
     pub(crate) fn surfaces(
@@ -1545,7 +1547,10 @@ impl Graph {
     /// (`pub import` upstream) binds its ORIGIN package's position —
     /// assigned here in first-occurrence order after the source's own
     /// names — so the call lowering addresses the module whose table
-    /// holds the body.
+    /// holds the body, and each re-exporter on the selected entry's
+    /// chain folds its own impl and inherent rows under its own
+    /// position, so a dispatch over the re-exported declarations
+    /// serves the chain's rows like the origin's.
     #[allow(clippy::too_many_lines)]
     fn surface_of(
         &self,
@@ -1665,12 +1670,12 @@ impl Graph {
         // ride beside them — the shared tag mapping's identity, seeded
         // into the consuming compile's own table at lowering.
         let mut entries = Vec::new();
-        // The origins whose re-exported declarations the selector let
-        // enter the entries above, in first-occurrence order: the impl
-        // fold below serves exactly these — an origin none of the
-        // selected exports names stays out, so a selector's narrow
+        // The chain packages whose own rows the impl fold below serves,
+        // in first-occurrence order: every origin the selected exports
+        // named and every re-exporter on its chain. An origin none of
+        // the selected exports names stays out, so a selector's narrow
         // grain keeps the unselected members' impl rows out too.
-        let mut fold_origins: Vec<String> = Vec::new();
+        let mut row_sources: Vec<String> = Vec::new();
         for export in &package.exports {
             let old = export.decl_span.file;
             if !rebase.contains_key(&old) {
@@ -1726,13 +1731,59 @@ impl Graph {
                 }),
                 link,
                 origin: origin.clone(),
+                via: origin.as_deref().map(|_| position),
                 func: export.func,
                 std: std_pkg,
             });
             if let Some(origin) = origin.as_deref()
-                && !fold_origins.iter().any(|seen| seen == origin)
+                && !row_sources.iter().any(|seen| seen == origin)
             {
-                fold_origins.push(origin.to_owned());
+                row_sources.push(origin.to_owned());
+            }
+            // The re-export chain's intermediate packages — each hop
+            // the direct re-exporter the entry's origin composed over —
+            // join the fold under their own link positions, so the dep
+            // list carries them and their rows dispatch. The walk reads
+            // each hop's own export of the same name for the next hop,
+            // so exactly the chain the selected export named folds; a
+            // hop already holding a link position (its own import row,
+            // or an origin the entry pass positioned) adds no new
+            // position — its rows ride that position's own surface —
+            // but the walk still drills through it so the deeper hops
+            // fold here.
+            if let Some(origin) = origin.as_deref()
+                && export.via.is_some()
+            {
+                let mut walked: Vec<String> = Vec::new();
+                let mut hop = export.via.clone();
+                while let Some(hop_name) = hop.as_deref()
+                    && hop_name != origin
+                    && hop_name != name
+                    && !walked.iter().any(|seen| seen == hop_name)
+                {
+                    walked.push(hop_name.to_owned());
+                    if !positions.contains_key(hop_name) {
+                        let link =
+                            u32::try_from(positions.len()).expect("link position count fits u32");
+                        positions.insert(hop_name.to_owned(), link);
+                        order.push(hop_name.to_owned());
+                        row_sources.push(hop_name.to_owned());
+                    }
+                    let Some(hop_package) = self.linked(hop_name, dep_dsi)? else {
+                        break;
+                    };
+                    let Some(next) = hop_package
+                        .exports
+                        .iter()
+                        .find(|candidate| candidate.name == export.name)
+                    else {
+                        break;
+                    };
+                    if next.origin.as_deref() != Some(origin) {
+                        break;
+                    }
+                    hop.clone_from(&next.via);
+                }
             }
         }
         // The impl rows ride the surface beside the entries: each
@@ -1783,52 +1834,51 @@ impl Graph {
                 pkg: pkg.clone(),
             })
             .collect();
-        // The re-exported origins' impl rows fold beside the direct
-        // package's own: a consumer importing only a re-exporter sees
-        // the trait and the type through the entries above but none of
-        // the origin's impl rows, and every dispatch over them refuses
-        // DS2013. Each origin the selected exports named, in
-        // first-occurrence order, folds its own impl and inherent
-        // lists with ITS OWN link position (the one the entries ride)
-        // and its own `name@version` stamp: the folded row is still the
-        // origin's row, so the link layering and the fact dedup see the
-        // origin, never the re-exporter. The origin's members register
-        // under the same display rule so the folded spans render, and
-        // the same-origin collection keeps a surface that reaches one
-        // origin through two re-export rows folding once. The
-        // re-exporter's OWN impls over the origin's declarations stay
-        // out: they are the re-exporter's rows, not the origin's, and a
-        // consumer importing the re-exporter alone never selected its
-        // surface for them.
-        for origin in &fold_origins {
-            let origin = origin.as_str();
-            if origin == name {
+        // The selected re-export chains' own rows fold beside the
+        // direct package's: a consumer importing only a re-exporter
+        // sees the re-exported trait and head through the entries above
+        // but none of the chain's own impl rows, and every dispatch
+        // over them refuses DS2013. Each chain package — every origin
+        // the selected exports named and every re-exporter between it
+        // and the imported package, in first-occurrence order — folds
+        // its own impl and inherent lists with ITS OWN link position
+        // (the one its entries and rows address) and its own
+        // `name@version` stamp: the folded row is still its package's
+        // row, so the link layering and the fact dedup see the
+        // declaring package, never the importer. Each package's
+        // members register under the same display rule so the folded
+        // spans render, and the first-occurrence collection keeps a
+        // surface that reaches one package through two re-export rows
+        // folding once.
+        for source in &row_sources {
+            let source = source.as_str();
+            if source == name {
                 continue;
             }
-            let Some(origin_package) = self.linked(origin, dep_dsi)? else {
+            let Some(source_package) = self.linked(source, dep_dsi)? else {
                 continue;
             };
-            let origin_ambient = source::package_ambient_files(self.no_ambient, origin);
-            let mut origin_rebase: HashMap<FileId, FileId> = HashMap::new();
-            for (at, member) in origin_package.members.iter().enumerate() {
+            let source_ambient = source::package_ambient_files(self.no_ambient, source);
+            let mut source_rebase: HashMap<FileId, FileId> = HashMap::new();
+            for (at, member) in source_package.members.iter().enumerate() {
                 let old =
-                    FileId::new(u32::try_from(at + origin_ambient).expect("file count fits u32"));
-                let display = format!("@{}/{}", origin.trim_start_matches('@'), member.path);
+                    FileId::new(u32::try_from(at + source_ambient).expect("file count fits u32"));
+                let display = format!("@{}/{}", source.trim_start_matches('@'), member.path);
                 let new = files.link_source(&display, &member.text);
-                origin_rebase.insert(old, new);
+                source_rebase.insert(old, new);
             }
-            // The entry pass above assigned every fold origin its
+            // The entry pass above assigned every chain package its
             // link position at the export that first named it.
             let link = positions
-                .get(origin)
+                .get(source)
                 .copied()
-                .expect("the entry pass assigned the origin's link");
-            let origin_pkg = self.versions.get(origin).map_or_else(
-                || origin.to_owned(),
-                |version| format!("{origin}@{version}"),
+                .expect("the entry pass assigned the chain package's link");
+            let source_pkg = self.versions.get(source).map_or_else(
+                || source.to_owned(),
+                |version| format!("{source}@{version}"),
             );
             impls.extend(
-                origin_package
+                source_package
                     .impls
                     .iter()
                     .map(|fact| ds_check::import::ImplFact {
@@ -1837,14 +1887,14 @@ impl Graph {
                         head: fact.head.clone(),
                         trait_args: fact.trait_args.clone(),
                         members: fact.members.clone(),
-                        span: rebase_span(fact.span, &origin_rebase),
+                        span: rebase_span(fact.span, &source_rebase),
                         link,
-                        pkg: origin_pkg.clone(),
+                        pkg: source_pkg.clone(),
                         exercised: fact.exercised,
                         ambient_trait: fact.ambient_trait,
                     }),
             );
-            inherent.extend(origin_package.inherent.iter().map(|fact| {
+            inherent.extend(source_package.inherent.iter().map(|fact| {
                 ds_check::import::InherentFact {
                     target: fact.target.clone(),
                     members: fact
@@ -1852,14 +1902,14 @@ impl Graph {
                         .iter()
                         .map(|member| ds_check::import::InherentMemberFact {
                             name: member.name.clone(),
-                            span: rebase_span(member.span, &origin_rebase),
-                            sig: rebase_sig(&member.sig, &origin_rebase),
+                            span: rebase_span(member.span, &source_rebase),
+                            sig: rebase_sig(&member.sig, &source_rebase),
                             func: member.func,
                         })
                         .collect(),
-                    span: rebase_span(fact.span, &origin_rebase),
+                    span: rebase_span(fact.span, &source_rebase),
                     link,
-                    pkg: origin_pkg.clone(),
+                    pkg: source_pkg.clone(),
                 }
             }));
         }

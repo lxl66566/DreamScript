@@ -107,6 +107,7 @@ fn build_vm() -> (Vm, Lowered) {
     let const_entry = |name: &str, value: ds_check::ConstFact| ds_check::ForeignEntry {
         name: name.to_owned(),
         origin: None,
+        via: None,
         vis: ds_check::Vis::Pub,
         kind: ds_check::ForeignKind::Binding,
         generic: false,
@@ -124,6 +125,7 @@ fn build_vm() -> (Vm, Lowered) {
     let ty_entry = |name: &str, ty: ds_check::TypeFact| ds_check::ForeignEntry {
         name: name.to_owned(),
         origin: None,
+        via: None,
         vis: ds_check::Vis::Pub,
         kind: ds_check::ForeignKind::Type,
         generic: false,
@@ -451,6 +453,7 @@ fn build_trait_vm() -> (Vm, Lowered) {
     let ty_entry = |name: &str, ty: ds_check::TypeFact| ds_check::ForeignEntry {
         name: name.to_owned(),
         origin: None,
+        via: None,
         vis: ds_check::Vis::Pub,
         kind: ds_check::ForeignKind::Type,
         generic: false,
@@ -688,6 +691,7 @@ fn build_default_vm() -> (Vm, Lowered) {
     let ty_entry = |name: &str, ty: ds_check::TypeFact| ds_check::ForeignEntry {
         name: name.to_owned(),
         origin: None,
+        via: None,
         vis: ds_check::Vis::Pub,
         kind: ds_check::ForeignKind::Type,
         generic: false,
@@ -948,6 +952,7 @@ fn build_union_vm() -> (Vm, Lowered) {
     let ty_entry = |name: &str, ty: ds_check::TypeFact| ds_check::ForeignEntry {
         name: name.to_owned(),
         origin: None,
+        via: None,
         vis: ds_check::Vis::Pub,
         kind: ds_check::ForeignKind::Type,
         generic: false,
@@ -1221,6 +1226,7 @@ fn build_union_default_vm() -> (Vm, Lowered) {
     let ty_entry = |name: &str, ty: ds_check::TypeFact| ds_check::ForeignEntry {
         name: name.to_owned(),
         origin: None,
+        via: None,
         vis: ds_check::Vis::Pub,
         kind: ds_check::ForeignKind::Type,
         generic: false,

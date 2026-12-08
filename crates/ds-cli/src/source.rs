@@ -153,6 +153,10 @@ fn exports_of(
                 let origin = deps
                     .get(usize::try_from(entry.link).expect("link position fits usize"))
                     .map(|dep| dep.name.clone());
+                let via = entry.via.and_then(|via| {
+                    deps.get(usize::try_from(via).expect("link position fits usize"))
+                        .map(|dep| dep.name.clone())
+                });
                 exports.push(Export {
                     name: (*name).to_owned(),
                     vis: entry.vis,
@@ -169,6 +173,7 @@ fn exports_of(
                     ty: entry.ty.clone(),
                     func: entry.func,
                     origin,
+                    via,
                     row: entry.row,
                     caps: entry.caps,
                 });
@@ -228,6 +233,7 @@ fn exports_of(
             ty,
             func: func.map(|func| u32::try_from(func).expect("function index fits u32")),
             origin: None,
+            via: None,
             row: effects.of(id).unwrap_or_default(),
             caps: caps_of(id),
         });
@@ -527,6 +533,13 @@ pub struct Export {
     /// origin's position, so the body's own module serves the call.
     /// `None` for the package's own declarations.
     pub origin: Option<String>,
+    /// The direct re-export source's link name when this export
+    /// re-exports (the `pub import` row's own package): the first hop of
+    /// the re-export chain, so a dependent folds the re-exporter's own
+    /// impl and inherent rows beside the origin's. Equal to `origin`
+    /// when the row re-exported the origin's own member. `None` for the
+    /// package's own declarations.
+    pub via: Option<String>,
     /// The definition's solved effect row.
     pub row: EffectRow,
     /// The definition's world-capability bits.
@@ -1453,8 +1466,9 @@ pub(crate) fn script_module_name(path: &Path) -> Result<String> {
 /// artifact names its deps and a walk over it never re-derives them from
 /// source. A compile with import surfaces records the surfaces' own
 /// link-name walk instead — the source's names in first-occurrence order
-/// plus the re-export origins the surfaces introduce (`pub import`), so a
-/// transitive entry's FuncRef position names a dep this list carries.
+/// plus the re-export chains the surfaces introduce (`pub import`: the
+/// origin and every re-exporter on its chain), so a transitive entry's
+/// FuncRef position names a dep this list carries.
 ///
 /// An `@`-sigil path links its package stem with the sigil kept
 /// (`@std/csv` links `@std`): the sigil space is the registry's package

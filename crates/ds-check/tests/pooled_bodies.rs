@@ -123,6 +123,7 @@ fn linked_fn(
         ty: None,
         link: 0,
         origin: None,
+        via: None,
         func: Some(0),
         std: false,
     }

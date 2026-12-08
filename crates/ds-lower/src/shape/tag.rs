@@ -380,6 +380,7 @@ mod tests {
             ty: fact.map(std::sync::Arc::new),
             link: 0,
             origin: None,
+            via: None,
             func: None,
             std: false,
         };
@@ -591,6 +592,7 @@ mod tests {
             ty: fact.map(std::sync::Arc::new),
             link: 0,
             origin: None,
+            via: None,
             func: None,
             std: true,
         };

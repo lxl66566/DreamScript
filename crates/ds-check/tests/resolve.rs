@@ -1129,6 +1129,7 @@ fn a_linked_const_binds_through_its_literal_fact() {
             ty: None,
             link: 0,
             origin: None,
+            via: None,
             func: Some(0),
             std: false,
         }
@@ -1287,6 +1288,7 @@ fn a_linked_type_registers_before_selections_validate() {
         ty: None,
         link: 0,
         origin: None,
+        via: None,
         func: Some(0),
         std: false,
     };
@@ -1304,6 +1306,7 @@ fn a_linked_type_registers_before_selections_validate() {
         ty: fact.map(std::sync::Arc::new),
         link: 0,
         origin: None,
+        via: None,
         func: Some(0),
         std: false,
     };
@@ -1412,6 +1415,7 @@ fn a_linked_zero_field_struct_binds_through_its_empty_layout() {
         entries: vec![ds_check::ForeignEntry {
             name: "ticket".to_owned(),
             origin: None,
+            via: None,
             vis: ds_check::Vis::Pub,
             kind: ds_check::ForeignKind::Type,
             generic: false,
@@ -1514,6 +1518,7 @@ fn the_widened_link_shapes_bind_at_the_walk() {
         ds_check::ForeignEntry {
             name: name.to_owned(),
             origin: None,
+            via: None,
             vis: ds_check::Vis::Pub,
             kind: if value.is_some() {
                 ds_check::ForeignKind::Binding
@@ -1724,6 +1729,7 @@ fn a_linked_enum_case_named_none_registers_through_the_reserved_atom() {
         ty: fact.map(std::sync::Arc::new),
         link: 0,
         origin: None,
+        via: None,
         func: None,
         std: false,
     };
@@ -1789,6 +1795,7 @@ fn a_linked_enum_case_named_none_registers_through_the_reserved_atom() {
                 ty: None,
                 link: 0,
                 origin: None,
+                via: None,
                 func: Some(0),
                 std: false,
             },
@@ -1892,6 +1899,7 @@ fn resolve_over_linked_cell(source: &str) -> Vec<Diagnostic> {
             })),
             link: 0,
             origin: None,
+            via: None,
             func: None,
             std: false,
         }],
@@ -2021,6 +2029,7 @@ fn a_linked_enum_registers_its_cases_beside_it() {
         ty: None,
         link: 0,
         origin: None,
+        via: None,
         func: Some(0),
         std: false,
     };
@@ -2038,6 +2047,7 @@ fn a_linked_enum_registers_its_cases_beside_it() {
         ty: fact.map(std::sync::Arc::new),
         link: 0,
         origin: None,
+        via: None,
         func: None,
         std: false,
     };
@@ -2234,6 +2244,7 @@ fn tree_surface(node_word: ds_check::import::TypeWord) -> ds_check::MemberSurfac
         ty: fact.map(std::sync::Arc::new),
         link: 0,
         origin: None,
+        via: None,
         func: None,
         std: false,
     };
@@ -2302,6 +2313,7 @@ fn tree_surface(node_word: ds_check::import::TypeWord) -> ds_check::MemberSurfac
                 ty: None,
                 link: 0,
                 origin: None,
+                via: None,
                 func: Some(0),
                 std: false,
             },
@@ -2569,6 +2581,7 @@ fn resolve_pub_import(source: &str) -> (Package, Vec<Diagnostic>) {
             ty: None,
             link: 0,
             origin: None,
+            via: None,
             func,
             std: false,
         };
@@ -2798,6 +2811,7 @@ fn a_second_import_dedups_to_one_inherent_fact_row() {
         ty: Some(std::sync::Arc::new(cell_fact)),
         link: 0,
         origin: None,
+        via: None,
         func: None,
         std: false,
     };
@@ -2815,6 +2829,7 @@ fn a_second_import_dedups_to_one_inherent_fact_row() {
         ty: None,
         link: 0,
         origin: None,
+        via: None,
         func: Some(0),
         std: false,
     };

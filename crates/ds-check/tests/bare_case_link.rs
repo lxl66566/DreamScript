@@ -34,6 +34,7 @@ fn surface() -> ds_check::MemberSurface {
             ty: fact.map(Arc::new),
             link: 0,
             origin: None,
+            via: None,
             func: None,
             std: false,
         }

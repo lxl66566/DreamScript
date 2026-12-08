@@ -188,6 +188,7 @@ fn consumer_lowered(
             ty: None,
             link: 0,
             origin: None,
+            via: None,
             func: None,
             std: false,
         }

@@ -30,6 +30,7 @@ fn surface() -> ds_check::MemberSurface {
         ty: fact.map(Arc::new),
         link: 0,
         origin: None,
+        via: None,
         func: None,
         std: false,
     };
@@ -292,6 +293,7 @@ fn the_linked_tag_family_picks_its_own_declaration_qualified() {
         ty: Some(Arc::new(fact)),
         link: 0,
         origin: None,
+        via: None,
         func: None,
         std: false,
     };

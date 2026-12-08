@@ -180,6 +180,11 @@ pub struct ForeignEntry {
     /// over package chains. `None` for a direct member of the linked
     /// package.
     pub origin: Option<String>,
+    /// The import row's own link position when this entry re-exports:
+    /// the position of the package the row named — the direct
+    /// re-exporter, the first hop of the chain the entry's `origin`
+    /// closes. `None` for a direct member of the linked package.
+    pub via: Option<u32>,
     /// The function's index inside the linked module's table; `None`
     /// for a bodiless declaration (an extern), whose callee is the
     /// native the consumer's own lowering answers by name — the
@@ -342,6 +347,7 @@ impl PartialEq for ForeignEntry {
             && self.ty == other.ty
             && self.link == other.link
             && self.origin == other.origin
+            && self.via == other.via
             && self.func == other.func
             && self.std == other.std
     }

@@ -849,6 +849,7 @@ fn struct_import_session() -> Session {
                     ty: Some(std::sync::Arc::new(fact)),
                     link: 0,
                     origin: None,
+                    via: None,
                     func: None,
                     std: false,
                 }],

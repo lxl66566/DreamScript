@@ -336,6 +336,7 @@ fn linked_collision() -> (Analyzed, Span) {
             ty: None,
             link: 0,
             origin: None,
+            via: None,
             func: Some(0),
             std: false,
         }],

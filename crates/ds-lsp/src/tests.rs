@@ -205,6 +205,7 @@ pub(crate) fn member_import_session_where(
                 ty: None,
                 link: 0,
                 origin: None,
+                via: None,
                 func: None,
                 std: false,
             };

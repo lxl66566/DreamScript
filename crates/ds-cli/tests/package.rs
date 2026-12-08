@@ -9208,6 +9208,172 @@ fn an_origin_impl_takes_a_third_party_trait_row_over_a_private_head() {
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 
+/// A facade re-exporting a mid's re-export folds the mid's own impl row
+/// under the mid's own link position and `name@version` stamp: a
+/// consumer importing only the facade dispatches the mid's body — the
+/// facade's own compile never served the mid's rows, so the fold walks
+/// the selected re-export chain, and the dep list carries every chain
+/// package it folds.
+#[test]
+fn a_facade_only_consumer_serves_a_chained_re_exporter_impl_row() {
+    let work = temp_dir("trait-facade-serve");
+    let cache = work.join("cache");
+    fs::create_dir_all(&cache).expect("the private cache creates");
+    write_layer_pkg(
+        &work,
+        "@origin",
+        &[],
+        concat!(
+            "pub trait paint {\n",
+            "  fn paint(self) -> int\n",
+            "}\n",
+            "\n",
+            "pub struct bead {\n",
+            "  n: int\n",
+            "}\n",
+        ),
+    );
+    write_layer_pkg(
+        &work,
+        "@mid",
+        &["@origin"],
+        concat!(
+            "pub import @origin (paint, bead)\n",
+            "\n",
+            "impl paint for bead {\n",
+            "  fn paint(self) -> int {\n",
+            "    100\n",
+            "  }\n",
+            "}\n",
+        ),
+    );
+    write_layer_pkg(
+        &work,
+        "@facade",
+        &["@mid"],
+        "pub import @mid (paint, bead)\n",
+    );
+    let root = work.join("root");
+    write_pkg(&root, &layer_root_manifest(&["@facade"]), &[(
+        "app.ds",
+        concat!(
+            "import @facade (paint, bead)\n",
+            "import @std/io (println)\n",
+            "\n",
+            "fn main() -> () {\n",
+            "  println(\"${bead { n: 6 }.paint()}\")\n",
+            "}\n",
+        ),
+    )]);
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("temp path is UTF-8");
+    let (ok, out, err) = ds_env(&cache, None, &["run", "--print-result", entry]);
+    assert!(
+        ok,
+        "the chained re-exporter's row serves the facade-only dispatch (stderr: {err})"
+    );
+    assert_eq!(out, "100\n", "the mid package's impl answers the dispatch");
+    assert!(
+        !err.contains("DS2013") && !err.contains("DS2047") && !err.contains("DS2048"),
+        "a lone chained row serves with no layering diagnostic: {err}"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// Two chained re-exporters' impls of one origin head refuse the link
+/// naming both `name@version`: the mid re-exports the rival's
+/// re-export and both declare their own impl over the origin's head,
+/// the facade's own compile carries only the mid's row (its own root
+/// over the rival's third-party rows), and the facade-only consumer's
+/// fold carries both rows into one third-party layer — no
+/// package-identity layer separates them, so the link takes neither.
+#[test]
+fn two_chained_re_exporter_impls_of_one_head_refuse_naming_both() {
+    let work = temp_dir("trait-facade-tie");
+    let cache = work.join("cache");
+    fs::create_dir_all(&cache).expect("the private cache creates");
+    write_layer_pkg(
+        &work,
+        "@origin",
+        &[],
+        concat!(
+            "pub trait paint {\n",
+            "  fn paint(self) -> int\n",
+            "}\n",
+            "\n",
+            "pub struct bead {\n",
+            "  n: int\n",
+            "}\n",
+        ),
+    );
+    write_layer_pkg(
+        &work,
+        "@rival",
+        &["@origin"],
+        concat!(
+            "pub import @origin (paint, bead)\n",
+            "\n",
+            "impl paint for bead {\n",
+            "  fn paint(self) -> int {\n",
+            "    300\n",
+            "  }\n",
+            "}\n",
+        ),
+    );
+    write_layer_pkg(
+        &work,
+        "@mid",
+        &["@rival"],
+        concat!(
+            "pub import @rival (paint, bead)\n",
+            "\n",
+            "impl paint for bead {\n",
+            "  fn paint(self) -> int {\n",
+            "    100\n",
+            "  }\n",
+            "}\n",
+        ),
+    );
+    write_layer_pkg(
+        &work,
+        "@facade",
+        &["@mid"],
+        "pub import @mid (paint, bead)\n",
+    );
+    let root = work.join("root");
+    write_pkg(&root, &layer_root_manifest(&["@facade"]), &[(
+        "app.ds",
+        concat!(
+            "import @facade (paint, bead)\n",
+            "import @std/io (println)\n",
+            "\n",
+            "fn main() -> () {\n",
+            "  println(\"${bead { n: 6 }.paint()}\")\n",
+            "}\n",
+        ),
+    )]);
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("temp path is UTF-8");
+    let (ok, _, err) = ds_env(&cache, None, &["run", "--print-result", entry]);
+    assert!(
+        !ok,
+        "two chained re-exporter rows refuse the link (stderr: {err})"
+    );
+    assert!(
+        err.contains("DS2048"),
+        "the refusal is the layer conflict's own code: {err}"
+    );
+    assert!(
+        err.contains("@mid@1.0.0") && err.contains("@rival@1.0.0"),
+        "the refusal names both chain packages' name@version: {err}"
+    );
+    assert!(
+        err.contains("both declare impls of `paint` for `bead`"),
+        "the refusal names the trait and the head: {err}"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
 /// A dependent package's own inherent impl over a linked (non-ambient)
 /// type serves that package's own call sites: the middle package's body
 /// wins each member name it spells inside its own compile, the

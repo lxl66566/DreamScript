@@ -704,6 +704,7 @@ fn the_named_word_gates_on_the_re_export_row() {
         })),
         link: 0,
         origin: None,
+        via: None,
         func: None,
         std: false,
     };
@@ -1338,6 +1339,7 @@ fn the_union_word_and_the_alias_body_mint_on_the_consumer() {
         ty: Some(std::sync::Arc::new(ty)),
         link: 0,
         origin: None,
+        via: None,
         func: None,
         std: false,
     };
@@ -1550,6 +1552,7 @@ fn the_tuple_word_mints_on_the_consumer() {
         ty: Some(std::sync::Arc::new(ty)),
         link: 0,
         origin: None,
+        via: None,
         func: None,
         std: false,
     };
