@@ -482,3 +482,151 @@ fn a_tuple_formal_instantiates_and_answers_its_first_element() {
         vm.objects().len()
     );
 }
+
+/// The instance key `(def, solved_args)` keeps every entering site's
+/// evidence words its own: one bounded generic fn whose body dispatches
+/// a member through its bound variable (the assumption form at the
+/// declaration walk — the checker records no static dispatch there)
+/// plans ONE body over the shapes' shared layout, and each entering
+/// site stages the evidence word naming its own serving member, the
+/// body's runtime dispatch reading it per call — the member side's
+/// clause-segment key planning one body per member beside it. Two
+/// same-layout shapes sharing the body must each answer through their
+/// own member, never the first site's baked choice. The plan-level
+/// face of the member-typing fix: before it the body's dispatch typed
+/// the unit fallback and the written return swallowed it, so the
+/// planned frame disagreed with the staged words.
+#[test]
+fn an_argument_bound_body_dispatch_stages_its_evidence_per_site() {
+    let source = concat!(
+        "tag int\n",
+        "struct pa { n: int }\n",
+        "struct pb { n: int }\n",
+        "trait enc[d] {\n",
+        "  fn val(self, w: d) -> d\n",
+        "}\n",
+        "impl enc[pa] for pa {\n",
+        "  fn val(self, w: pa) -> pa { w }\n",
+        "}\n",
+        "impl enc[pb] for pb {\n",
+        "  fn val(self, w: pb) -> pb { w }\n",
+        "}\n",
+        "fn lift[t: enc] (x: t) -> t { x.val(x) }\n",
+        "fn main() -> int {\n",
+        "  lift(pa { n: 7 }).n + lift(pb { n: 9 }).n\n",
+        "}\n",
+    );
+    let mut files = Files::new();
+    let id = files.add_source("probe.ds", source);
+    let asts = [parse(&files, id).expect("the probe parses")];
+    let analyzed = analyze(&files, &asts);
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the surface checks clean: {}",
+        analyzed
+            .checked
+            .diags
+            .iter()
+            .map(|diag| human(diag, &files))
+            .collect::<String>()
+    );
+    let lowered = lower(
+        "probe",
+        Hash128::compute(source.as_bytes()),
+        &asts,
+        &analyzed,
+    )
+    .expect("the two shapes plan their own instances");
+    // The fn side plans one body per layout shape; the member side
+    // plans one body per clause segment — both serving members exist,
+    // and the entering sites' evidence words pick between them.
+    let functions = lowered.functions();
+    assert_eq!(
+        functions
+            .iter()
+            .filter(|name| name.starts_with("lift@"))
+            .count(),
+        1,
+        "one planned body per layout shape: {functions:?}"
+    );
+    assert!(
+        functions.iter().any(|name| name.contains("pa#val"))
+            && functions.iter().any(|name| name.contains("pb#val")),
+        "both serving members planned: {functions:?}"
+    );
+    let mut vm = run_lowered(&lowered);
+    assert_eq!(
+        vm.run("probe", "main", &[]),
+        Ok(FrameAnswer::one(Value::I64(16))),
+        "each entering site's evidence word dispatches its own member"
+    );
+    assert!(
+        vm.objects().is_empty(),
+        "the heap drains when the run ends ({} live)",
+        vm.objects().len()
+    );
+}
+
+/// The p4 probe's own shape end to end: a bounded generic fn whose body
+/// dispatches through a bare bound returns a reference word — the
+/// shape whose planned frame disagrees with the staged words when the
+/// body's dispatch types the unit fallback (an int-only variant runs
+/// by accidental word agreement). The body's dispatch types its bound
+/// variable, the written return plans the reference word, and the run
+/// answers and drains.
+#[test]
+fn a_reference_word_through_an_argument_bound_body_answers() {
+    let source = concat!(
+        "tag int\n",
+        "tag string\n",
+        "extern fn println (s: string) -> ()\n",
+        "trait enc[d] {\n",
+        "  fn val(self, w: d) -> d\n",
+        "}\n",
+        "impl enc[string] for string {\n",
+        "  fn val(self, w: string) -> string { w }\n",
+        "}\n",
+        "fn use_it[t: enc] (x: t, w: t) -> t { x.val(w) }\n",
+        "fn main() -> int {\n",
+        "  println(use_it(\"a\", \"b\"))\n",
+        "  0\n",
+        "}\n",
+    );
+    let mut files = Files::new();
+    let id = files.add_source("probe.ds", source);
+    let asts = [parse(&files, id).expect("the probe parses")];
+    let analyzed = analyze(&files, &asts);
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the surface checks clean: {}",
+        analyzed
+            .checked
+            .diags
+            .iter()
+            .map(|diag| human(diag, &files))
+            .collect::<String>()
+    );
+    let lowered = lower(
+        "probe",
+        Hash128::compute(source.as_bytes()),
+        &asts,
+        &analyzed,
+    )
+    .expect("the reference-word shape lowers");
+    let mut vm = run_lowered(&lowered);
+    assert_eq!(
+        vm.run("probe", "main", &[]),
+        Ok(FrameAnswer::one(Value::I64(0))),
+        "the planned frame agrees with the staged words"
+    );
+    assert_eq!(
+        vm.captured_output(),
+        "b\n".as_bytes(),
+        "the body's answer crosses the call boundary"
+    );
+    assert!(
+        vm.objects().is_empty(),
+        "the heap drains when the run ends ({} live)",
+        vm.objects().len()
+    );
+}

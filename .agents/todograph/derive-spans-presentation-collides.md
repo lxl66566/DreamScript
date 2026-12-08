@@ -1,14 +1,16 @@
 ---
 id: derive-spans-presentation-collides
 description: "derive part spans mint two same-span member calls: the resolve use-uniqueness assert fires and the json corpus run refuses DS4009 at an optional list field"
-status: in_progress
+status: done
 priority: 2
 type: task
 tags: [derive, check]
 assignee: lane-derive
 created_at: 2026-12-06T05:44:50.404538555Z
-updated_at: 2026-12-06T19:11:01.71903285Z
+updated_at: 2026-12-06T19:32:37.494050518Z
+done_at: 2026-12-06T19:32:37.494050518Z
 ---
 Facts: the derive part-span round (original lane cb1ed747, replayed as 0d164930, reverted as bcee9f9f) makes the json pair and default families present missing-member calls through presenting_span/member_call_at over the part's own written extent. Replayed onto a main that carried the rest of the landing round, two same-span default calls appear inside one tree: ds check conformance/derive_default_union.ds trips the resolve package.rs debug_assert (dup use span FileId(1) 652..653, Dot(Static candidates [MethodId(4)]), the enclosing item a synthesized impl whose minted 579..659 span sits in the ambient file's leading comment region — the minted-span space and the presenting claims overlap there), and ds run conformance/json_derive_roundtrip.ds refuses DS4009 (M3 single-word contract) at json_derive_roundtrip.ds:12:18 over struct soft { name: string, rows: list[int]? }. Both reproduce only with the full round's combination; the lane's own scoped verification (ds-meta tests) never ran the ds-cli corpus gates, which is how it shipped red. First bad commit by bisect: 0d164930; reverting it greens both repros.
 
 Next slice: re-derive the presentation discipline so a byte claim is unique across the whole file (one forbidden set shared per file, or presenting spans reserved out of the minted space), then re-land cb1ed747's span goal with the ds-cli conformance and corpus gates in the lane's verification set. Probes: conformance/derive_default_union.ds and conformance/json_derive_roundtrip.ds are the minimal repro pair; the instrumented runs printed the duplicate uses pair (both Dot(Static) MethodId(4)) and identical resolve backtraces (file.rs static_use via dot_use), so two same-span call nodes exist in one expanded tree rather than one node walked twice.
+Landed 2026-12-07 (lane lane-derive): both faces die at the re-derived presentation discipline, committed as 424cfcd0 plus 43b3b788. The dup use (FileId(1) 652..653, Dot(Static)) came from two items' per-item claim sets reaching one written extent: `holder`'s default walk inlines tone's annotated member and presents inside tone's field bytes while tone's own walk claims the same first free byte through its own mint; the fix is the per-file claim ledger (`mint::Claims`, one per tree), and the new pin `two_families_reaching_one_extent_claim_its_bytes_once` reproduces the resolve use-uniqueness assert (package.rs:517) red on a per-item ledger and greens under the shared one. The DS4009 face was the same round's per-node defect: one presenting byte stamped on four of the decode walk's call nodes put several rows into the span-keyed expression-type table; each presented node now claims its own byte. The ledger's containment clause (no minted span covers a presented byte, no presented byte sits inside a minted span) keeps the already-reported suppression from killing a synthesized signature's solve, so the plain DS2004 stays alone on the real ambient (verified against std: label at 2:39, offset 62, over `keep`). Gates: both repros green (`ds check conformance/derive_default_union.ds`, `ds run conformance/json_derive_roundtrip.ds`), ds-cli conformance/check corpus and json derive suites 82/82, ds-lower derive suites 58/58, ds-meta 26/26, clippy -D warnings clean.

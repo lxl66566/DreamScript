@@ -1,13 +1,13 @@
 ---
 id: lspaudit2-residuals
 description: "dsi/lsp audit residuals: the duplicate-open gate freeze, the stat-memo window, the None-keys row"
-status: open
+status: in_progress
 priority: 3
 type: task
 tags: [audit, lsp, dsi]
-assignee: lane-audit-lsp2
+assignee: lane-lsp
 created_at: 2026-12-06T00:07:28.141194276Z
-updated_at: 2026-12-06T00:07:28.141194276Z
+updated_at: 2026-12-06T19:39:37.528331686Z
 ---
 Near-misses and read-only verdicts from the fresh-eyes audit of the dsi format, the linked tier, the publish cycle, and the session state machine (lane audit-lsp2, branch lane/audit-lsp2). The one confirmed defect landed as a fix with its pin: a didChange that moves another open document's verdict never republished that document — the open and the close fan out, a change only scheduled its own document's publish, so renaming away a duplicate in one file left the other file's DS2005 marker on the client until an open/close/save touched it again (red-checked over the wire harness, `crates/ds-lsp/tests/edit_fanout.rs`; fix in `Backend::schedule_republish` beside `did_change`, `crates/ds-lsp/src/server.rs`).
 

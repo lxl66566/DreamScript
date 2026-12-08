@@ -1542,3 +1542,381 @@ fn a_member_keyed_cover_records_every_row_it_checked() {
         "each row carries its member's `Self` and its substituted parameter"
     );
 }
+
+const ARG_BOUND_INSTANCE_SOURCE: &str = concat!(
+    "tag int\n",
+    "tag word\n",
+    "struct cell[e] { n: int }\n",
+    "trait item[e] {\n",
+    "  fn head(self, w: e) -> e\n",
+    "}\n",
+    "impl[e] item[e] for cell[int] {\n",
+    "  fn head(self, w: e) -> e { w }\n",
+    "}\n",
+    "fn probe(xs: cell[int], t: word) -> () {\n",
+    "  xs.head(5)\n",
+    "  xs.head(t)\n",
+    "  ()\n",
+    "}\n",
+);
+
+/// A unique instance whose head never mentions the trait's generic (the
+/// polymorphic `impl[e] item[e] for cell[int]`) leaves the application
+/// generic to the call's arguments: each site's written parameter binds
+/// from its own argument type, the walk rechecks containment under the
+/// binding, and the result carries the substituted type instead of the
+/// unit fallback — `head(5)` is an `int` call and `head(t)` a `word`
+/// call over the same receiver.
+#[test]
+fn an_argument_bound_trait_generic_types_every_written_parameter() {
+    let (ast, analyzed) = analyze_source("arg_bound.ds", ARG_BOUND_INSTANCE_SOURCE);
+    let rendered: Vec<String> = analyzed
+        .checked
+        .diags
+        .iter()
+        .map(|d| d.message.clone())
+        .collect();
+    assert!(rendered.is_empty(), "both calls check clean: {rendered:?}");
+    let universe = &analyzed.decls.universe;
+    let spans = call_spans(&ast);
+    assert_eq!(spans.len(), 2, "the two member calls");
+    let params: Vec<String> = spans
+        .iter()
+        .map(|span| {
+            let site = analyzed
+                .checked
+                .member_call_params
+                .get(span)
+                .expect("every written parameter solved under the argument binding");
+            site.iter()
+                .map(|ty| universe.render(*ty))
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .collect();
+    assert_eq!(
+        params,
+        ["cell[int], int", "cell[int], word"],
+        "each site's substitution binds the receiver, then its own argument's type: {params:?}"
+    );
+    let results: Vec<String> = spans
+        .iter()
+        .map(|span| universe.render(analyzed.checked.expr_types[span].ty))
+        .collect();
+    assert_eq!(
+        results,
+        ["int", "word"],
+        "the results carry the substituted trait generic, never the unit fallback"
+    );
+    for span in &spans {
+        assert!(
+            analyzed.checked.trait_calls.contains_key(span),
+            "the unique instance records its dispatch"
+        );
+    }
+}
+
+const RECEIVER_BOUND_ARGUMENT_SOURCE: &str = concat!(
+    "tag int\n",
+    "tag word\n",
+    "struct box { n: int }\n",
+    "trait item[e] {\n",
+    "  fn head(self, w: e) -> e\n",
+    "}\n",
+    "impl item[int] for box {\n",
+    "  fn head(self, w: int) -> int { w }\n",
+    "}\n",
+    "fn probe(xs: box, t: word) -> () {\n",
+    "  xs.head(5)\n",
+    "  xs.head(t)\n",
+    "  ()\n",
+    "}\n",
+);
+
+/// A generic the impl's own application names is bound by the site's
+/// substitution before the walk, so a mismatched argument refuses at the
+/// walk and the argument-driven binding adds nothing: the containment
+/// refusal names the argument's and the substitution's types.
+#[test]
+fn a_receiver_bound_generic_keeps_its_containment_refusal() {
+    let (ast, analyzed) = analyze_source("receiver_bound.ds", RECEIVER_BOUND_ARGUMENT_SOURCE);
+    assert_eq!(
+        analyzed.checked.diags.len(),
+        1,
+        "one refusal, the mismatched argument: {:?}",
+        analyzed.checked.diags
+    );
+    let diag = &analyzed.checked.diags[0];
+    assert_eq!(diag.code.as_str(), "DS2001");
+    assert!(
+        diag.message.contains("`word`") && diag.message.contains("`int`"),
+        "the refusal names both types: {}",
+        diag.message
+    );
+    let spans = call_spans(&ast);
+    assert_eq!(spans.len(), 2);
+    let site = analyzed
+        .checked
+        .member_call_params
+        .get(&spans[0])
+        .expect("the clean site records its substitution");
+    assert_eq!(
+        analyzed.decls.universe.render(site[1]),
+        "int",
+        "the clean site's parameter is the substitution's own"
+    );
+    // The refused site's row was recorded before the walk refused it: the
+    // substitution's own contract is what the containment check read.
+    let refused = analyzed
+        .checked
+        .member_call_params
+        .get(&spans[1])
+        .expect("the refusal names the substitution's own contract");
+    assert_eq!(
+        analyzed.decls.universe.render(refused[1]),
+        "int",
+        "the refused site's parameter is the substitution's own"
+    );
+}
+
+const ASSUMPTION_BODY_SOURCE: &str = concat!(
+    "tag int\n",
+    "tag word\n",
+    "trait enc[d] {\n",
+    "  fn val(self, w: d) -> d\n",
+    "}\n",
+    "impl enc[word] for word {\n",
+    "  fn val(self, w: word) -> word { w }\n",
+    "}\n",
+    "fn use_it[t: enc](x: t, w: t) -> t {\n",
+    "  x.val(w)\n",
+    "}\n",
+    "fn caller(a: word, b: word) -> word {\n",
+    "  use_it(a, b)\n",
+    "}\n",
+);
+
+/// A bare trait bound stages no application arguments, so the generic
+/// body's dispatch binds the trait's generic from the call's own
+/// arguments: the body's call types the bound variable (never the unit
+/// fallback the written return would swallow), the site records its
+/// substitution, and the caller's instantiation answers the written
+/// return type — the frame the lowerer plans agrees with the words the
+/// call stages.
+#[test]
+fn an_assumption_satisfied_body_binds_from_its_arguments() {
+    let (ast, analyzed) = analyze_source("assumption_body.ds", ASSUMPTION_BODY_SOURCE);
+    let rendered: Vec<String> = analyzed
+        .checked
+        .diags
+        .iter()
+        .map(|d| d.message.clone())
+        .collect();
+    assert!(
+        rendered.is_empty(),
+        "the generic body and its caller check clean: {rendered:?}"
+    );
+    let universe = &analyzed.decls.universe;
+    let spans = call_spans(&ast);
+    assert_eq!(spans.len(), 2, "the body call, then the caller's");
+    let body = &analyzed.checked.expr_types[&spans[0]];
+    let body_ty = universe.render(body.ty);
+    assert!(
+        body_ty.starts_with('$'),
+        "the body's call types the bound variable: {body_ty}"
+    );
+    let site = analyzed
+        .checked
+        .member_call_params
+        .get(&spans[0])
+        .expect("the assumption path records its solved parameters");
+    let rendered_params: Vec<String> = site.iter().map(|ty| universe.render(*ty)).collect();
+    assert!(
+        rendered_params.iter().all(|ty| ty.starts_with('$')),
+        "every parameter solves to the bound variable: {rendered_params:?}"
+    );
+    assert!(
+        !analyzed.checked.trait_calls.contains_key(&spans[0]),
+        "the assumption-satisfied site records no static dispatch"
+    );
+    let solved = analyzed
+        .checked
+        .generic_calls
+        .get(&spans[1])
+        .expect("the caller's instantiation solved");
+    assert_eq!(
+        universe.render(solved[0]),
+        "word",
+        "the caller solves its own variable from its arguments"
+    );
+    assert_eq!(
+        universe.render(analyzed.checked.expr_types[&spans[1]].ty),
+        "word",
+        "the caller's result is the written return over the solved variable"
+    );
+}
+
+const HEAD_BOUND_GENERIC_SOURCE: &str = concat!(
+    "tag int\n",
+    "struct cell[e] { n: int }\n",
+    "trait item[e] {\n",
+    "  fn head(self, w: e) -> e\n",
+    "}\n",
+    "impl[e] item[e] for cell[e] {\n",
+    "  fn head(self, w: e) -> e { w }\n",
+    "}\n",
+    "fn probe(xs: cell[int]) -> () {\n",
+    "  xs.head(5)\n",
+    "  ()\n",
+    "}\n",
+);
+
+/// A generic the receiver's own head pattern binds stays the
+/// substitution's business: the argument walk checks against the bound
+/// type, the argument-driven binding adds nothing, and the site resolves
+/// as before.
+#[test]
+fn a_head_bound_generic_keeps_its_substitution() {
+    let (ast, analyzed) = analyze_source("head_bound.ds", HEAD_BOUND_GENERIC_SOURCE);
+    let rendered: Vec<String> = analyzed
+        .checked
+        .diags
+        .iter()
+        .map(|d| d.message.clone())
+        .collect();
+    assert!(
+        rendered.is_empty(),
+        "the head-bound call checks clean: {rendered:?}"
+    );
+    let universe = &analyzed.decls.universe;
+    let spans = call_spans(&ast);
+    assert_eq!(spans.len(), 1);
+    let site = analyzed
+        .checked
+        .member_call_params
+        .get(&spans[0])
+        .expect("the head-bound substitution solves every parameter");
+    assert_eq!(
+        universe.render(site[1]),
+        "int",
+        "the parameter is the receiver's own binding"
+    );
+    assert_eq!(
+        universe.render(analyzed.checked.expr_types[&spans[0]].ty),
+        "int",
+        "the result is the substituted trait generic"
+    );
+    assert!(
+        analyzed.checked.trait_calls.contains_key(&spans[0]),
+        "the head-bound instance records its dispatch"
+    );
+}
+
+const TWO_GENERIC_HEADS_SOURCE: &str = concat!(
+    "tag int\n",
+    "struct cell[e] { n: int }\n",
+    "trait item[e] {\n",
+    "  fn head(self, w: e) -> e\n",
+    "}\n",
+    "impl[e] item[e] for cell[int] {\n",
+    "  fn head(self, w: e) -> e { w }\n",
+    "}\n",
+    "impl[e] item[e] for cell[e] {\n",
+    "  fn head(self, w: e) -> e { w }\n",
+    "}\n",
+    "fn probe(xs: cell[int]) -> int {\n",
+    "  xs.head(0)\n",
+    "}\n",
+);
+
+/// Two generic heads both eating one concrete receiver stay the honest
+/// ambiguity: the call reports DS2010 naming both instance heads, the
+/// call's own argument types decide nothing (each face accepts every
+/// binding), and no dispatch records.
+#[test]
+fn two_generic_heads_over_one_receiver_refuse_at_the_call() {
+    let (ast, analyzed) = analyze_source("two_heads.ds", TWO_GENERIC_HEADS_SOURCE);
+    let ambiguity = analyzed
+        .checked
+        .diags
+        .iter()
+        .find(|d| d.code.as_str() == "DS2010")
+        .expect("the call reports the honest ambiguity");
+    assert!(
+        ambiguity
+            .message
+            .contains("2 impls of `item` accept receiver `cell[int]`"),
+        "the ambiguity names the trait and receiver: {}",
+        ambiguity.message
+    );
+    for head in ["cell[int]", "cell[$"] {
+        assert!(
+            ambiguity.message.contains(head)
+                || ambiguity
+                    .labels
+                    .iter()
+                    .any(|label| label.label.contains(head)),
+            "both instance heads stay named: {}",
+            ambiguity.message
+        );
+    }
+    let spans = call_spans(&ast);
+    assert_eq!(spans.len(), 1);
+    assert!(
+        !analyzed.checked.trait_calls.contains_key(&spans[0]),
+        "the undecided call records no dispatch"
+    );
+    assert!(
+        !analyzed.checked.member_call_params.contains_key(&spans[0]),
+        "the undecided call binds no parameters"
+    );
+}
+
+const FACE_SPLIT_SOURCE: &str = concat!(
+    "tag int\n",
+    "tag jdoc\n",
+    "trait enc[d] {\n",
+    "  fn val(self, w: d) -> d\n",
+    "}\n",
+    "impl[e] enc[e] for int {\n",
+    "  fn val(self, w: e) -> e { w }\n",
+    "}\n",
+    "impl enc[jdoc] for int {\n",
+    "  fn val(self, w: jdoc) -> jdoc { w }\n",
+    "}\n",
+    "fn probe(x: int, v: jdoc) -> jdoc {\n",
+    "  x.val(v)\n",
+    "}\n",
+);
+
+/// The same-head different-face pair defers to the call (the coherence
+/// lexicon never silently picks), and the call keeps the honest refusal:
+/// DS2010 naming both rows, the argument types deciding nothing — the
+/// generic row's face accepts every binding beside the concrete one.
+#[test]
+fn a_face_split_pair_still_refuses_at_the_call() {
+    let (ast, analyzed) = analyze_source("face_split.ds", FACE_SPLIT_SOURCE);
+    let ambiguity = analyzed
+        .checked
+        .diags
+        .iter()
+        .find(|d| d.code.as_str() == "DS2010")
+        .expect("the call reports the honest ambiguity");
+    assert!(
+        ambiguity
+            .message
+            .contains("2 impls of `enc` accept receiver `int`"),
+        "the ambiguity names the trait and receiver: {}",
+        ambiguity.message
+    );
+    let spans = call_spans(&ast);
+    assert_eq!(spans.len(), 1);
+    assert!(
+        !analyzed.checked.trait_calls.contains_key(&spans[0]),
+        "the undecided call records no dispatch"
+    );
+    assert!(
+        !analyzed.checked.member_call_params.contains_key(&spans[0]),
+        "the undecided call binds no parameters"
+    );
+}

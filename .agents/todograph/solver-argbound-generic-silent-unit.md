@@ -1,13 +1,14 @@
 ---
 id: solver-argbound-generic-silent-unit
 description: A member call binds trait-application generics from its arguments only on the Ambiguous path; elsewhere params check untyped and the result silently types unit
-status: in_progress
+status: done
 priority: 2
 type: task
 tags: [solver, audit]
 assignee: lane-solver
 created_at: 2026-12-06T05:23:05.506569134Z
-updated_at: 2026-12-06T19:11:00.711117568Z
+updated_at: 2026-12-06T19:40:20.658129382Z
+done_at: 2026-12-06T19:40:20.658129382Z
 ---
 ## Facts
 
@@ -30,4 +31,13 @@ updated_at: 2026-12-06T19:11:00.711117568Z
 - Root seam: crates/ds-check/src/type_of/call/select/member.rs — `refine_ambiguous` only under `open`; the ret unit fallback; `trait_generic_bindings` / `substituted_trait_args` dropping receiver-unbound generics.
 
 
-Audit residuals for the fix round (from the lane summary, 2026-12-06): after the member.rs fix lands, retest the free-generic fn instance key `(def, solved_args)` (plan/table.rs instance_target) for per-site evidence words — the member side keys with the clause segment and the two must stay distinguishable; the unread pin faces (ds-check solve_refusals.rs, method_selections.rs, linearity.rs, trait_calls.rs past line 1400, ds-lower dispatch_e2e.rs, derive_show_cover_e2e.rs) get their pass in the fix round; the structural exclusion of the default-slot/evidence-row divergence (b) needs one explicit fixture if it is to be sealed empirically. Probe lessons: exclusive probe names (a std-clashing name floods the ambient with DS2001), `while true {}` no longer diverges by itself (write `fn spin() -> never { spin() }`), param-carrying probes beat divergence helpers, `list[t]()` constructs while `list[int].of` does not exist.
+- Probe lessons: exclusive probe names (a std-clashing name floods the ambient with DS2001), `while true {}` no longer diverges by itself (write `fn spin() -> never { spin() }`), param-carrying probes beat divergence helpers, `list[t]()` constructs while `list[int].of` does not exist.
+
+## Landed (2026-12-07, lane-solver, machine)
+
+- Fix shape: `member_call` (crates/ds-check/src/type_of/call/select/member.rs) marks the Unique/Covered and bound-assumption dispatch paths `arg_open`, and after the argument walk `bind_free_generics_from_arguments` matches the member's written parameter types against the walked argument types structurally (the `refine_ambiguous` binding), each name the receiver's substitution left free extending the active scope: the substitution's parameter types re-solve and re-record, the containment checks the walk could not run fire after (the `solved_then` pattern), and the result solves under the extended scope instead of the `unit` fallback. A name the receiver already bound never rebinds (the walk checked against it); the member-keyed cover rows keep their own substitutions; the Ambiguous/`open` path and its refusals are untouched.
+- Pins (crates/ds-check/tests/trait_calls.rs): instance-path argument binding (`an_argument_bound_trait_generic_types_every_written_parameter`, params `cell[int], int` then `cell[int], word`, results int then word); receiver-bound containment refusal stays (`a_receiver_bound_generic_keeps_its_containment_refusal`, DS2001 naming both types); assumption-path body typing (`an_assumption_satisfied_body_binds_from_its_arguments`, the body call types `$t`, records its params, the caller solves `word`); head-bound substitution stays (`a_head_bound_generic_keeps_its_substitution`); two generic heads over one receiver keep DS2010 naming both heads (`two_generic_heads_over_one_receiver_refuse_at_the_call`); the face-split pair keeps DS2010 at the call (`a_face_split_pair_still_refuses_at_the_call`). The two fix pins fail on the stashed fix; the four exclusion pins hold in both states.
+- Probes: `p1_item_overlap.ds` checks clean with both calls correctly typed (int / string, was silent unit); `p4_generic_body_trap.ds` runs clean printing `y!` (was the slot-2 reference-word/i64 trap); p2 and p3 keep their DS2010 refusals, exit 1.
+- Lowering pins (crates/ds-lower/tests/free_generic_e2e.rs): `a_reference_word_through_an_argument_bound_body_answers` — the p4 shape end to end, fails pre-fix with the same face (`SlotTypeMismatch { slot: 2, expected: I64, actual: Ref }`), runs and drains post-fix. `an_argument_bound_body_dispatch_stages_its_evidence_per_site` seals the `(def, solved_args)` key residual: one planned body over the shapes' shared layout, both serving members planned under the member side's clause-segment key, each entering site's evidence word dispatching its own member.
+- Residual kept open: the default-slot/evidence-row divergence (b) does not seal as a clean-run fixture — a trait with only a declared default body serves the body's dispatch but creates no instance row, so the call-site bound proof refuses honestly (DS2013 naming the site). Sealing it green would widen bound satisfaction to default bodies, a design change beyond this card.
+- Verification: `cargo fmt --check` clean; `cargo clippy -p ds-check -p ds-lower --all-targets -- -D warnings` clean; `cargo nextest run -p ds-check -p ds-lower -j 4` 1744 passed (1 pre-existing skip); branch lane/solverarg.

@@ -95,6 +95,15 @@ impl Bodies<'_> {
         // member the value carries at runtime, so every row keeps its own
         // substitution and its own `Self`.
         let mut rows: Vec<(FxHashMap<String, Ty>, Ty)> = Vec::new();
+        // Whether the site's dispatch leaves any of the trait's declared
+        // generics free for the call's arguments to bind: a solved
+        // instance's substitution and a bound assumption stage what the
+        // receiver names, and a generic the receiver head does not mention
+        // stays open until the argument walk (a bare trait bound stages no
+        // application at all). The member-keyed cover stays out: one
+        // static argument feeds whichever row's member the value carries,
+        // so its rows keep their own substitutions alone.
+        let mut arg_open: Option<DefId> = None;
         if let Some((def, Some(trait_id))) = owner_trait {
             let resolved;
             let resolution = if let Some(resolution) = resolution {
@@ -146,13 +155,17 @@ impl Bodies<'_> {
                 for (name, ty) in self.trait_generic_bindings(def, instance, recv_ty) {
                     vars.insert(name, ty);
                 }
+                arg_open = Some(def);
             } else if let Some(bound) = self.covering_assumption(trait_id, recv_ty) {
                 // A generic impl body's dispatch over its own bound
                 // variable: no instance serves the variable, so the bound's
-                // trait application stages the trait's generics.
+                // trait application stages the trait's generics. A bare
+                // bound (`[t: enc]`) stages none, so every application
+                // generic arrives here free.
                 for (name, ty) in self.bound_generic_bindings(def, &bound.args) {
                     vars.insert(name, ty);
                 }
+                arg_open = Some(def);
             }
         }
         // A generic inherent impl's head pattern binds its variables at
@@ -334,6 +347,41 @@ impl Bodies<'_> {
         } else if let Some(slots) = self.arg_slots(None, skip, args, trailing, &sig.params, span) {
             self.check_mut_window_args(&slots[skip..], &sig.params[skip..]);
             let walked = self.check_slots(&slots[skip..], &sig.params[skip..], &param_tys[skip..]);
+            // The dispatch's free trait generics bind from the walked
+            // arguments: the member's written parameter types match the
+            // argument types structurally, each name the receiver's
+            // substitution left free carries the argument its written
+            // parameter names, and a call binding nothing keeps the walk
+            // as it ran. The substitution's own parameter types re-solve
+            // and the containment checks the walk could not run (the
+            // parameters whose written types only solve once the binding
+            // holds) fire after, exactly as the refined ambiguity's
+            // re-entry does; the result then solves under the extended
+            // scope instead of falling to unit.
+            if let Some(def) = arg_open {
+                let solved_then: Vec<bool> = param_tys.iter().map(Option::is_some).collect();
+                if self.bind_free_generics_from_arguments(def, sig, skip, &walked) {
+                    param_tys = self.member_param_tys(sig, skip, primary_self);
+                    if param_tys.iter().all(Option::is_some) {
+                        self.record_member_params(
+                            span,
+                            param_tys.iter().filter_map(|ty| *ty).collect(),
+                        );
+                    }
+                    for (((slot, val), param_ty), solved_at_walk) in slots[skip..]
+                        .iter()
+                        .zip(walked.iter())
+                        .zip(param_tys[skip..].iter())
+                        .zip(solved_then.iter())
+                    {
+                        if let (Some(arg), Some(val), Some(ty)) = (slot, *val, *param_ty)
+                            && !*solved_at_walk
+                        {
+                            self.expect_contains(val, ty, arg.span(), "argument");
+                        }
+                    }
+                }
+            }
             self.check_row_arguments(
                 &slots[skip..],
                 skip,
@@ -463,5 +511,72 @@ impl Bodies<'_> {
             return Vec::new();
         };
         names.iter().cloned().zip(args.iter().copied()).collect()
+    }
+
+    /// Binds the dispatch's still-free trait generics from the walked
+    /// arguments: the member's written parameter types match the argument
+    /// types (the generic call's structural binding), each free name
+    /// carrying the type its written parameter names, and a name the
+    /// receiver's substitution already bound never rebinds — the walk
+    /// checked that argument against the bound substitution, so the
+    /// agreement already held or refused. An errored argument's empty type
+    /// binds nothing, keeping the cascade under its root cause. The active
+    /// scope extends in place; `true` when a name gained a binding, so the
+    /// caller re-solves the substitution's own parameter types.
+    fn bind_free_generics_from_arguments(
+        &mut self,
+        def: DefId,
+        sig: &FnSig,
+        skip: usize,
+        walked: &[Option<Val>],
+    ) -> bool {
+        let names = self
+            .decls
+            .trait_generics
+            .get(&def)
+            .cloned()
+            .unwrap_or_default();
+        if names.is_empty() {
+            return false;
+        }
+        let scope = self
+            .type_vars
+            .last()
+            .expect("member_call pushed its substitution scope");
+        let free: Vec<GenericParam> = names
+            .iter()
+            .filter(|name| !scope.contains_key(*name))
+            .map(|name| GenericParam {
+                name: name.clone(),
+                span: sig
+                    .params
+                    .first()
+                    .map_or(Span::new(FileId::new(0), 0, 0), |p| p.span),
+                bound: None,
+            })
+            .collect();
+        if free.is_empty() {
+            return false;
+        }
+        let mut subst = FxHashMap::default();
+        for (param, val) in sig.params.iter().skip(skip).zip(walked.iter()) {
+            let (Some(written), Some(val)) = (&param.ty, val) else {
+                continue;
+            };
+            if self.decls.universe.is_empty(val.ty) {
+                continue;
+            }
+            self.match_param(written, val.ty, &free, &mut subst);
+        }
+        if subst.is_empty() {
+            return false;
+        }
+        let mut scope = self
+            .type_vars
+            .pop()
+            .expect("member_call pushed its substitution scope");
+        scope.extend(subst);
+        self.type_vars.push(scope);
+        true
     }
 }
