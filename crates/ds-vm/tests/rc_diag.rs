@@ -979,35 +979,32 @@ fn witness_seed_program(seed: u64) -> FunctionDef {
             nargs: 0
         });
         op!(Uop::Mov { dst: 0, src: 3 });
-        for _ in 0..(1 + rng.next() % 2) {
-            match rng.next() % 2 {
-                0 => {
-                    // the push: the staged element rides the window, its
-                    // claim decs after the call, the member result's own
-                    // count decs at the overlay
-                    op!(Uop::Mov { dst: 3, src: 0 });
-                    op!(Uop::Kstr {
-                        dst: 1,
-                        kidx: k(if rng.next() % 2 == 0 { 0 } else { 1 })
-                    });
-                    op!(Uop::Mov { dst: 4, src: 1 });
-                    op!(Uop::Call {
-                        callee: k(3),
-                        nargs: 2
-                    });
-                    op!(RcOp::Dec { src: 3 });
-                    op!(RcOp::Dec { src: 1 });
-                },
-                _ => {
-                    // the generic len read: the window stages the list alone,
-                    // the evidence word naming the list instance
-                    op!(Uop::Mov { dst: 3, src: 0 });
-                    op!(Uop::Kimm { dst: 4, kidx: k(5) });
-                    op!(Uop::Callg {
-                        callee: k(4),
-                        nargs: 1
-                    });
-                },
+        for _ in 0..=(rng.next() % 2) {
+            if rng.next() % 2 == 0 {
+                // the push: the staged element rides the window, its
+                // claim decs after the call, the member result's own
+                // count decs at the overlay
+                op!(Uop::Mov { dst: 3, src: 0 });
+                op!(Uop::Kstr {
+                    dst: 1,
+                    kidx: k(u16::from(rng.next() % 2 != 0))
+                });
+                op!(Uop::Mov { dst: 4, src: 1 });
+                op!(Uop::Call {
+                    callee: k(3),
+                    nargs: 2
+                });
+                op!(RcOp::Dec { src: 3 });
+                op!(RcOp::Dec { src: 1 });
+            } else {
+                // the generic len read: the window stages the list alone,
+                // the evidence word naming the list instance
+                op!(Uop::Mov { dst: 3, src: 0 });
+                op!(Uop::Kimm { dst: 4, kidx: k(5) });
+                op!(Uop::Callg {
+                    callee: k(4),
+                    nargs: 1
+                });
             }
         }
         // the killing dec: the cascade's deaths meet whatever rows later

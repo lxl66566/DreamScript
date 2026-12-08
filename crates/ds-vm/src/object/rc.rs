@@ -850,10 +850,14 @@ impl Objects {
                 }
             }
         } else {
-            // survivors clear their mark; a garbage member dies with its
-            // block, whose next allocation resets the header flags
+            // a survivor clears its mark: the buffer drained whole, so a
+            // marked survivor outside it would never re-buffer (the
+            // registration dedups on the mark) and every later scan would
+            // skip it as an already-in-scan member — the cycle it forms
+            // next would leak past every pass. A garbage member dies with
+            // its block, whose next allocation resets the header flags.
             for (at, &(id, _)) in scan.iter().enumerate() {
-                if !flags[at]
+                if flags[at]
                     && let Ok(header) = self.header_of(id)
                 {
                     self.heap.clear_candidate(header);

@@ -407,3 +407,55 @@ fn back_to_back_passes_keep_their_buffers_clean() {
         "the survivor keeps its own claim only"
     );
 }
+
+/// A container that survives a garbage-collecting pass leaves the pass
+/// unmarked: the buffer drained whole, so a survivor keeping the candidate
+/// bit would never re-buffer (the registration dedups on the mark) and every
+/// later scan would skip it as an already-in-scan member — the cycle it
+/// forms next would leak past every pass.
+#[test]
+fn a_pass_survivor_re_buffers_and_collects_its_later_cycle() {
+    let mut current = Objects::new(FIBER_ROOT);
+    // the frame holds the survivor; the two-cell cycle holds it too, so
+    // the pass scans it beside the garbage and frees only the cycle
+    let survivor = current.alloc_list(vec![Value::I64(7)]);
+    current.inc(survivor).expect("the cycle's edge acquire");
+    let a = current.alloc_cell(vec![], None);
+    current.inc(a).expect("the edge b will hold");
+    let b = current.alloc_cell(
+        vec![
+            Value::Ref(RefId::new(FIBER_ROOT, a)),
+            Value::Ref(RefId::new(FIBER_ROOT, survivor)),
+        ],
+        None,
+    );
+    current
+        .set_cell(a, &[Value::Ref(RefId::new(FIBER_ROOT, b))], None)
+        .expect("the back edge stores");
+    current.dec(a).expect("the binding drops");
+    current.dec(b).expect("the binding drops");
+    force_scan(&mut current);
+    assert_eq!(current.len(), 1, "only the survivor lives");
+    assert_eq!(
+        current.rc_at(survivor),
+        Ok(1),
+        "the frame claim alone kept it"
+    );
+    // the survivor's own cycle: the push's acquire takes the self edge,
+    // the claim's dec leaves it — and the nonzero dec re-buffers it
+    let word = RefId::new(FIBER_ROOT, survivor);
+    current
+        .push_list(survivor, &[Value::Ref(word)])
+        .expect("the self edge stores");
+    current.dec(survivor).expect("the claim drops");
+    assert_eq!(
+        current.candidates_buffered(),
+        1,
+        "the survivor's nonzero dec re-buffered it"
+    );
+    force_scan(&mut current);
+    assert!(
+        current.is_empty() && current.queued() == 0,
+        "the later cycle collected"
+    );
+}

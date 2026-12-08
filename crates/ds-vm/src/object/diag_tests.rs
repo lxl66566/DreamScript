@@ -35,7 +35,9 @@ fn dangle(heaps: &mut Heaps, _out: &mut OutputSink, args: &[Value]) -> Result<Na
 }
 
 /// The clean twin: a body that touches no count, so the window's row
-/// must come back empty at the flush.
+/// must come back empty at the flush. The native row's fn type carries
+/// the Result, so the constant answer keeps the wrap.
+#[allow(clippy::unnecessary_wraps)]
 fn innocent(
     _heaps: &mut Heaps,
     _out: &mut OutputSink,
