@@ -23,14 +23,17 @@
 //! leaves it standing like the caller record words, and the call stencil
 //! forwards it into the callee region beside the staged arguments, so a
 //! chain of pages rides one entry's context. The heap stencils (a
-//! borrowing string load and the two string comparisons) call the one
-//! shim their op names through the context's per-op table, each joining
-//! the call stencil's calling class: one indirect call, the persistent
-//! registers restored around it, the paste stack-neutral. Only the borrow
-//! shape compiles: a compiled body claims no count and moves none across
-//! its boundary, so a claiming load refuses (`Refused::ClaimedLoad`) and
-//! a `Ref`-kind parameter slot refuses with the slot kinds (`Refused::SlotKind`)
-//! — the seam stages no `Ref` word.
+//! borrowing string load, the two string comparisons, and the placed RC
+//! pair) call the one shim their op names through the context's per-op
+//! table, each joining the call stencil's calling class: one indirect
+//! call, the persistent registers restored around it, the paste
+//! stack-neutral. Only the borrow shape compiles: a compiled body claims
+//! no count and moves none across its boundary, so a claiming load
+//! refuses (`Refused::ClaimedLoad`) and a `Ref`-kind parameter slot
+//! refuses with the slot kinds (`Refused::SlotKind`) — the seam stages no
+//! `Ref` word. The RC pair moves counts inside the body only: the shims
+//! enter and leave the running fiber's own ledger rows through the heap
+//! face tier 1 routes, and no count crosses the seam boundary.
 //!
 //! # The covered subset
 //!
@@ -41,14 +44,16 @@
 //! edges (add/sub/mul overflow, divide and remainder over zero and
 //! `MIN / -1`, the shifts past the bit width) and the f64-to-i64
 //! conversion's range trap, branches, the one-word return, the tag
-//! discriminant word's construction and its two tests, and intra-module
+//! discriminant word's construction and its two tests, the placed RC pair
+//! over a `Ref`-kind operand register (the count move rides the
+//! context's RC shims), and intra-module
 //! calls whose callee compiled: a plain call reaches the callee's page
 //! through the pasted call stencil, its staged arguments riding the
 //! caller's own scratch array, and a tail call transfers into the callee's
 //! body with the caller's array, keeping this page's frame (see the tail
 //! transfer below). A call whose callee refused, a plain call cycle, a tail
 //! cycle of distinct functions, native and generic callees, callable words,
-//! strings, heap words, placed RC counts, and the error mark refuse: the
+//! claiming loads, and the error mark refuse: the
 //! function stays interpreted, its entry descriptor never flips, and the
 //! refusal is invisible except as speed. Frame slots hold i64, f64, bool,
 //! or tag words only — any other slot kind refuses the whole function,
@@ -246,7 +251,10 @@ pub enum Refused {
     Callee,
     /// A frame slot kind outside the covered subset. `Ref` slots compile
     /// for the borrow shape; a `Ref`-kind parameter slot stays out — the
-    /// seam stages no `Ref` word past the record — and so do the rest.
+    /// seam stages no `Ref` word past the record — and so do the rest. A
+    /// placed RC word over a non-`Ref` operand slot refuses here too:
+    /// tier 1's strict read traps the kind mismatch at runtime, and a
+    /// compiled page carries no slot kinds to check the word against.
     SlotKind,
     /// A claiming string load: the count face is not the context's yet, so
     /// a compiled body claims no count and moves none across its boundary.
@@ -579,6 +587,21 @@ fn compile_x64(
     // holds are the ones its own borrowing loads mint)
     if f.slot_tys[..f.params_len].contains(&SlotType::Ref) {
         return Err(Refused::SlotKind);
+    }
+    // the placed RC words: a count move serves a `Ref`-kind register —
+    // tier 1's strict read — resolved through the lowering's environment
+    // like every operand. A scalar or `Raw` operand kind refuses with the
+    // slot kinds (tier 1 traps the mismatch at runtime; a `Raw` slot
+    // refuses in the gate above), and a body with no RC word compiles on
+    // unchanged
+    for block in &f.blocks {
+        for ins in &block.insts {
+            if let Ins::Rc { src, .. } = ins {
+                if f.ty(*src) != SlotType::Ref {
+                    return Err(Refused::SlotKind);
+                }
+            }
+        }
     }
     // the answer kind: every return path agrees, or the function refuses
     let mut answer: Option<SlotType> = None;
@@ -1188,6 +1211,37 @@ impl Emitter<'_> {
                     ],
                 );
             },
+            Ins::Rc { op, src, pc } => {
+                // the count move: the operand register's kind is the
+                // pre-pass's `Ref`, so its word is the counted word the
+                // shim routes by owner — the same face tier 1's routed
+                // inc/dec runs, and the same version the lowering handed
+                // every other operand. The shim answers no result word:
+                // the count effect is the whole op, the trap arm carrying
+                // the payload the shim left in the answer word.
+                let (slot, shim_at, id) = match op {
+                    ds_abi::RcOp::Inc { .. } => (
+                        self.scratch_of[src.0 as usize],
+                        ds_abi::word1::ctx::RC_INC,
+                        RC_INC,
+                    ),
+                    ds_abi::RcOp::Dec { .. } => (
+                        self.scratch_of[src.0 as usize],
+                        ds_abi::word1::ctx::RC_DEC,
+                        RC_DEC,
+                    ),
+                };
+                self.paste_trap(id, &[(Role::Lhs, slot)], &[
+                    // the table word's byte offset: the hole patches
+                    // the addressing's exact immediate
+                    (
+                        Role::Shim,
+                        u64::try_from(shim_at * 8).expect("a byte offset fits u64"),
+                    ),
+                    (Role::Pc, u64::from(pc)),
+                    (Role::Fn, u64::from(self.func)),
+                ]);
+            },
             Ins::Call {
                 callee: Callee::Native(_) | Callee::GenericNative(_),
                 ..
@@ -1195,7 +1249,6 @@ impl Emitter<'_> {
             | Ins::LoadFunc { .. }
             | Ins::CallSpan { .. }
             | Ins::CallGeneric { .. }
-            | Ins::Rc(_)
             | Ins::ErrMark => return Err(Refused::Instruction),
         }
         Ok(())
@@ -1340,6 +1393,8 @@ mod pins {
             stencil::RET_ONE,
             stencil::CALL,
             stencil::KSTR_BORROW,
+            stencil::RC_INC,
+            stencil::RC_DEC,
             stencil::TRAP_TAKE,
             stencil::TRAP_EXIT,
         ] {

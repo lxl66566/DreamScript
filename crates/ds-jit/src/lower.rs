@@ -805,9 +805,17 @@ impl Lowerer<'_> {
     ) -> Result<Option<Term>, LowerError> {
         let uop = match inst {
             Inst::Uop(uop) => uop,
-            // an RC word: count effect, no dataflow, order kept
+            // an RC word: count effect, no dataflow, order kept. The
+            // operand reads like every other one (the slot's current
+            // register), no kind want — a `Raw` slot's runtime fact stays
+            // the reader's, and the writer refuses the frame kinds it
+            // does not compile
             Inst::Rc(op) => {
-                insts.push(Ins::Rc(op));
+                let src = match op {
+                    ds_abi::RcOp::Inc { src } | ds_abi::RcOp::Dec { src } => src,
+                };
+                let src = self.read(env, pc, src, None)?;
+                insts.push(Ins::Rc { op, src, pc });
                 return Ok(None);
             },
         };

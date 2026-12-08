@@ -33,7 +33,8 @@
 //! A sealed page bakes no fiber id, object id, or heap address: every heap
 //! word a page touches routes through the context pointer at the record's
 //! seventh word. This seam builds one [`ds_abi::word1::Ctx`] on its own
-//! frame — the running fiber's intern face and the entered function's pool
+//! frame — the running fiber's intern and count faces, the cross-heap
+//! routing table with its claim ledgers, and the entered function's pool
 //! — stamps the pointer into the staged record, and enters; the entry
 //! stencil leaves the word standing and a page-to-page call forwards it
 //! beside the staged arguments, so a chain of pages rides one entry's
@@ -339,6 +340,11 @@ impl Faces {
         self.word(word1::ctx::CTX_LIVE) != 0
     }
 
+    /// The pool's length, the claim ledgers' too (they run parallel).
+    fn pool_len(&self) -> usize {
+        usize::try_from(self.word(word1::ctx::FIBERS_LEN)).unwrap_or(0)
+    }
+
     /// The entered function's constant pool.
     ///
     /// # Safety
@@ -564,17 +570,134 @@ unsafe extern "C" fn shim_str_eq_core(
     code
 }
 
+/// The count-move body behind the pair's pointers: the operand decodes to
+/// the counted slot's own `RefId` (the owner in the high half, the id in
+/// the low half — the slot kind gate proves a counted operand holds one),
+/// and the router moves the count exactly as the interpreter's routed
+/// inc/dec does: the running fiber's ledger row, the owner store, the
+/// cross-heap queues settled to quiescence. The mode word rides the sixth
+/// operand register — the one persistent register past the four the
+/// convention carries is r9, so the pair's mode joins the string pair's
+/// negate word there (zero incs, nonzero decs). A refusal answers the
+/// bogus-id kind with the object id — the payload the calling stencil
+/// forwards through the trap record.
+///
+/// # Safety
+///
+/// [`intern_borrow_body`]'s contract.
+#[inline(never)]
+unsafe extern "C" fn rc_move_body(
+    ctx: *const Ctx,
+    out: *mut u64,
+    a: u64,
+    _b: u64,
+    _r8: u64,
+    dec: u64,
+) -> u64 {
+    let faces = unsafe { Faces::of(ctx) };
+    #[allow(clippy::cast_possible_truncation)]
+    let word = RefId::new(FiberId((a >> 32) as u32), a as u32);
+    // the faces are the seam's stamping, read back through raw casts: the
+    // fiber confinement makes this router the only mutator of the stores
+    // it names for the shim's duration, and the ledgers run parallel to
+    // the pool (the pool's length sizes them)
+    let current = unsafe { &mut *(faces.word(word1::ctx::OBJECTS) as *mut Objects) };
+    let fibers = unsafe {
+        std::slice::from_raw_parts_mut(
+            faces.word(word1::ctx::FIBERS) as *mut Fiber,
+            faces.pool_len(),
+        )
+    };
+    let claims = unsafe {
+        std::slice::from_raw_parts_mut(
+            faces.word(word1::ctx::CLAIMS) as *mut ClaimTable,
+            faces.pool_len(),
+        )
+    };
+    let mut heaps = Heaps::new(faces.current(), current, fibers, claims, faces.ctx_live());
+    let moved = if dec == 0 { heaps.inc(word) } else { heaps.dec(word) };
+    match moved {
+        Ok(()) => 0,
+        Err(Trap::UnknownObject { obj }) => {
+            unsafe { *out = u64::from(obj) };
+            TrapKind::UnknownObject as u64
+        },
+        // the router's count face refuses only with the bogus-id arm
+        // today; any future variant still traps here (named by the word it
+        // refused) rather than skipping the count move silently
+        Err(_) => {
+            unsafe { *out = u64::from(word.id()) };
+            TrapKind::UnknownObject as u64
+        },
+    }
+}
+
+/// `RCINC`'s shim pointer: the wrapper preserving the paste's persistent
+/// registers around [`rc_move_body`], one call at the SysV alignment.
+///
+/// # Safety
+///
+/// [`rc_move_body`]'s contract.
+unsafe extern "C" fn shim_rc_inc(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+    unsafe { shim_rc_move_core(ctx, out, a, b, 0) }
+}
+
+/// `RCDEC`'s shim pointer.
+///
+/// # Safety
+///
+/// [`rc_move_body`]'s contract.
+unsafe extern "C" fn shim_rc_dec(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+    unsafe { shim_rc_move_core(ctx, out, a, b, 1) }
+}
+
+/// The preserving wrapper the pair shares.
+///
+/// # Safety
+///
+/// [`rc_move_body`]'s contract.
+unsafe extern "C" fn shim_rc_move_core(
+    ctx: *const Ctx,
+    out: *mut u64,
+    a: u64,
+    b: u64,
+    dec: u64,
+) -> u64 {
+    let code;
+    unsafe {
+        std::arch::asm!(
+            "push r11",
+            "push r10",
+            "push r8",
+            "call {body}",
+            "pop r8",
+            "pop r10",
+            "pop r11",
+            body = sym rc_move_body,
+            in("rdi") ctx,
+            in("rsi") out,
+            in("rdx") a,
+            in("rcx") b,
+            in("r9") dec,
+            out("rax") code,
+        );
+    }
+    code
+}
+
 /// Builds the per-entry heap context a compiled page reaches through the
-/// record's context word: the running fiber's intern face, the cross-heap
-/// routing faces, and the entered function's pool. The parts come in
-/// field-split, so a call site holding an unrelated staging borrow can
-/// still stamp one; the caller keeps the answer on its own frame for the
-/// call — the pages it starts never outlive that frame.
+/// record's context word: the running fiber's intern and count faces, the
+/// cross-heap routing faces with their claim ledgers, and the entered
+/// function's pool. The parts come in field-split, so a call site holding
+/// an unrelated staging borrow can still stamp one; the caller keeps the
+/// answer on its own frame for the call — the pages it starts never
+/// outlive that frame.
 #[must_use]
 pub(super) fn word1_ctx(
     registry: &ModuleRegistry,
     objects: &Objects,
     fibers: &[Fiber],
+    claims: &[ClaimTable],
     current: FiberId,
     ctx_live: bool,
     version: VersionIdx,
@@ -589,10 +712,13 @@ pub(super) fn word1_ctx(
         .with_shim(word1::ctx::INTERN_BORROW, shim_intern_borrow)
         .with_shim(word1::ctx::EQ_STR, shim_str_eq)
         .with_shim(word1::ctx::NEQ_STR, shim_str_neq)
+        .with_shim(word1::ctx::RC_INC, shim_rc_inc)
+        .with_shim(word1::ctx::RC_DEC, shim_rc_dec)
         .with_word(word1::ctx::POOL, pool.as_ptr() as u64)
         .with_word(word1::ctx::POOL_LEN, pool.len() as u64)
         .with_word(word1::ctx::FIBERS, fibers.as_ptr() as u64)
         .with_word(word1::ctx::FIBERS_LEN, fibers.len() as u64)
+        .with_word(word1::ctx::CLAIMS, claims.as_ptr() as u64)
         .with_word(word1::ctx::OBJECTS, objects as u64)
         .with_word(word1::ctx::CURRENT, u64::from(current.0))
         .with_word(word1::ctx::CTX_LIVE, u64::from(ctx_live))

@@ -27,25 +27,34 @@ pub mod ctx {
     pub const EQ_STR: usize = 1;
     /// The string-inequality shim (`NEQSTR`'s op).
     pub const NEQ_STR: usize = 2;
+    /// The count-increment shim (`RCINC`'s op).
+    pub const RC_INC: usize = 3;
+    /// The count-decrement shim (`RCDEC`'s op).
+    pub const RC_DEC: usize = 4;
     /// The entered function's constant pool base: the `Const` slice the
     /// string loads index, carried here because the lowering's module
     /// carries no pool and the writer stays pool-agnostic.
-    pub const POOL: usize = 3;
+    pub const POOL: usize = 5;
     /// The entered function's constant pool length.
-    pub const POOL_LEN: usize = 4;
+    pub const POOL_LEN: usize = 6;
     /// The fiber pool base, the cross-heap routing table a word's owner
     /// half indexes.
-    pub const FIBERS: usize = 5;
-    /// The fiber pool length.
-    pub const FIBERS_LEN: usize = 6;
+    pub const FIBERS: usize = 7;
+    /// The fiber pool length; the claim ledgers run parallel to it, so it
+    /// sizes the claim slice too.
+    pub const FIBERS_LEN: usize = 8;
     /// The running fiber's object store, the intern face's receiver.
-    pub const OBJECTS: usize = 7;
+    pub const OBJECTS: usize = 9;
     /// The running fiber's id.
-    pub const CURRENT: usize = 8;
+    pub const CURRENT: usize = 10;
     /// Whether the store face is live (the seam runs only while it is).
-    pub const CTX_LIVE: usize = 9;
+    pub const CTX_LIVE: usize = 11;
+    /// The claim ledgers' base, parallel to the fiber pool: the count
+    /// moves' bookkeeping — the row an inc enters, the row a dec leaves,
+    /// and the gated foreign-dec check's reading.
+    pub const CLAIMS: usize = 12;
     /// The context's word count.
-    pub const WORDS: usize = 10;
+    pub const WORDS: usize = 13;
 }
 
 /// One heap shim: the context pointer, the answer word's address, two
@@ -117,5 +126,20 @@ mod tests {
         let word_ctx = built.with_word(ctx::CURRENT, 7);
         assert_eq!(word_ctx.word(ctx::CURRENT), 7);
         assert_eq!(word_ctx.word(ctx::EQ_STR), probe as usize as u64);
+    }
+
+    /// The RC pair appends past the string table: indices 0-2 are the
+    /// spellings every earlier page baked (the writer patches byte
+    /// offsets `index * 8` as stencil immediates), the two count shims
+    /// take 3 and 4, and the faces follow.
+    #[test]
+    fn the_rc_shims_append_past_the_string_table() {
+        assert_eq!(ctx::INTERN_BORROW, 0);
+        assert_eq!(ctx::EQ_STR, 1);
+        assert_eq!(ctx::NEQ_STR, 2);
+        assert_eq!(ctx::RC_INC, 3, "the increment shim rides index 3");
+        assert_eq!(ctx::RC_DEC, 4, "the decrement shim rides index 4");
+        assert_eq!(ctx::POOL, ctx::RC_DEC + 1, "the faces follow the table");
+        assert_eq!(ctx::CLAIMS, ctx::WORDS - 1);
     }
 }

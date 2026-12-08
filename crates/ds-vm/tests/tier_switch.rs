@@ -544,3 +544,109 @@ fn the_switch_rides_the_deps_walk() {
         assert!(lowered.is_some(), "{name} lowered behind the switch");
     }
 }
+
+/// The count-move seam leg: the placed RC word over a borrowed word runs
+/// through the compiled page's RC shim, and the heap's count is asserted
+/// before and after through the objects seam — both switch states. The
+/// host's claim holds the object past the run and the intern pin releases
+/// at the root's death, so the shim's inc is the one count that survives:
+/// one before the run, two after, the same number the interpreted arm
+/// leaves.
+fn rc_move_module() -> Module {
+    let leaf = Function::new(
+        "rcmove",
+        layout(&[Ref, I64], 0, 0),
+        vec![Constant::Str("x".to_owned()), Constant::I64(7)],
+        vec![
+            Uop::Funcf { frame_slots: 2 }.into(), // 0
+            Uop::KstrBorrow { dst: 0, kidx: k(0) }.into(), /* 1: the pinned
+                                                   * canonical word */
+            ds_vm::abi::Inst::Rc(ds_vm::abi::uop::RcOp::Inc { src: 0 }), // 2: the count in
+            Uop::Kimm { dst: 1, kidx: k(1) }.into(),                     // 3
+            Uop::Ret { src: 1 }.into(),                                  // 4
+        ],
+    )
+    .expect("valid function");
+    let main = Function::new(
+        "main",
+        layout(&[I64], 0, 1),
+        vec![Constant::FuncRef {
+            key: FuncRefKey::Dep(0),
+            func: 0,
+        }],
+        vec![
+            Uop::Funcf { frame_slots: 1 }, // 0
+            Uop::Call {
+                callee: k(0),
+                nargs: 0,
+            }, // 1
+            Uop::Halt { slot: 0 },         // 2: the answer overlays the staged word
+        ],
+    )
+    .expect("valid function");
+    Module::new("rcmove", TargetClass::Bytecode, Hash128::compute(b"rcmove"))
+        .with_function(leaf)
+        .with_function(main)
+}
+
+#[test]
+fn the_compiled_rc_shim_moves_the_count_the_interpreted_arm_moves() {
+    // tier 1 first: the same numbers the compiled arm must answer
+    let mut off = Vm::new(ModuleRegistry::new());
+    off.install_dsmod(rc_move_module())
+        .expect("module installs");
+    let off_text = off.intern_str("x"); // the host's claim: the count at one
+    let Value::Ref(off_id) = off_text else {
+        panic!("an interned string ref")
+    };
+    assert_eq!(
+        off.objects().rc_at(off_id.id()),
+        Ok(1),
+        "the host claim alone before the run"
+    );
+    assert_eq!(
+        off.run("rcmove", "main", &[]),
+        Ok(FrameAnswer::one(Value::I64(7)))
+    );
+    assert_eq!(
+        off.objects().rc_at(off_id.id()),
+        Ok(2),
+        "the interpreted inc is the count that survived the run"
+    );
+
+    let mut on = Vm::new(ModuleRegistry::new());
+    on.enable_tier2();
+    let row = on.install_dsmod(rc_move_module()).expect("module installs");
+    let version = on.registry().version(row).expect("the row is live");
+    if ds_jit::word1::available() {
+        let leaf = &version.functions()[0];
+        assert_eq!(
+            leaf.entry.tier(),
+            Tier::Compiled,
+            "the count-move leaf flips"
+        );
+        let facts = version
+            .word1(0)
+            .expect("the leaf's facts row rode the flip");
+        assert_eq!(facts.answer, I64);
+        assert!(facts.scratch <= ds_jit::word1::SCRATCH_SLOTS);
+    }
+    let on_text = on.intern_str("x");
+    let Value::Ref(on_id) = on_text else {
+        panic!("an interned string ref")
+    };
+    assert_eq!(
+        on.objects().rc_at(on_id.id()),
+        Ok(1),
+        "the host claim alone before the run"
+    );
+    assert_eq!(
+        on.run("rcmove", "main", &[]),
+        Ok(FrameAnswer::one(Value::I64(7)))
+    );
+    assert_eq!(
+        on.objects().rc_at(on_id.id()),
+        Ok(2),
+        "the shim's inc is the count that survived the run: it moved through the context"
+    );
+}

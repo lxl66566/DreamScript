@@ -660,6 +660,28 @@ const STENCILS: &[StencilSpec] = &[
         checked: true,
         calls: true,
     },
+    // The placed RC pair: the shim moves the count the operand word
+    // carries (routed by owner, the claim ledger, the cross-heap
+    // settling) and answers no result word — the count effect is the
+    // whole op. The same checked shape carries the shim's failure: a
+    // nonzero code writes the record (the payload riding the answer
+    // word) and exits; the clean arm falls through having moved the
+    // count. Appended past the string pair, so every baked table offset
+    // stays stable.
+    StencilSpec {
+        name: "rc_inc",
+        end: End::Goto,
+        ops: &["LHS", "SHIM", "PC", "FN", "EXIT", "ALT"],
+        checked: true,
+        calls: true,
+    },
+    StencilSpec {
+        name: "rc_dec",
+        end: End::Goto,
+        ops: &["LHS", "SHIM", "PC", "FN", "EXIT", "ALT"],
+        checked: true,
+        calls: true,
+    },
     // The post-call trap take: reads the callee's record where its scratch
     // array sits (the caller's region words), copies it verbatim into this
     // page's own record, records the callee base's offset as the chain

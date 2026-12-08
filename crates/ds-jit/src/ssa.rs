@@ -311,8 +311,12 @@ pub enum Ins {
     LoadZero { dst: Vreg },
     /// A placed RC word: a count effect with no results and no dataflow.
     /// The ordering stays in the block (dup/drop balance is an effect
-    /// ordering), and an interpreting reader skips it.
-    Rc(RcOp),
+    /// ordering), and an interpreting reader skips it. `src` is the
+    /// counted slot's current register — the version the count move
+    /// serves, resolved through the same environment every operand reads
+    /// — and `pc` the word index in the tier-1 stream, the position a
+    /// shim failure's trap edge reports.
+    Rc { op: RcOp, src: Vreg, pc: u32 },
     /// The error trace mark: tier 1 records the raise's hop in the fiber's
     /// error ring. No result and no dataflow, but an ordered effect —
     /// impure and never movable, so it keeps its place in the block, and

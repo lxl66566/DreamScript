@@ -915,7 +915,7 @@ fn trap_kind_codes_round_trip() {
 /// wrappers do: a plain body would clobber them past the call.
 #[cfg(target_arch = "x86_64")]
 mod ctx_probe {
-    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
     use ds_abi::word1::Ctx;
 
@@ -930,6 +930,10 @@ mod ctx_probe {
     static SEEN_CTX: AtomicUsize = AtomicUsize::new(0);
     static INTERN_CALLS: AtomicU32 = AtomicU32::new(0);
     static FAIL_NOW: AtomicBool = AtomicBool::new(false);
+    static RC_INCS: AtomicU32 = AtomicU32::new(0);
+    static RC_DECS: AtomicU32 = AtomicU32::new(0);
+    static RC_WORD: AtomicU64 = AtomicU64::new(0);
+    static RC_FAIL: AtomicBool = AtomicBool::new(false);
 
     /// The toy intern: one id per distinct content, owner-stamped. A set
     /// `FAIL_NOW` answers `UnknownObject` with a fixed payload, driving
@@ -1065,18 +1069,85 @@ mod ctx_probe {
         code
     }
 
+    /// The toy RC pair: one body over both pointers, the mode word riding
+    /// the sixth register. The body records the operand word it served and
+    /// can be forced to fail with a fixed payload, driving the trap path.
+    unsafe extern "C" fn toy_rc_body(
+        _ctx: *const Ctx,
+        out: *mut u64,
+        a: u64,
+        _b: u64,
+        _r8: u64,
+        _dec: u64,
+    ) -> u64 {
+        RC_WORD.store(a, Ordering::SeqCst);
+        if RC_FAIL.load(Ordering::SeqCst) {
+            unsafe { *out = 77 };
+            return TrapKind::UnknownObject as u64;
+        }
+        0
+    }
+
+    /// The wrapper: the paste's persistent registers survive the Rust
+    /// body, three pushes keeping the SysV alignment, the mode word in
+    /// the sixth register.
+    unsafe extern "C" fn toy_rc_move(
+        ctx: *const Ctx,
+        out: *mut u64,
+        a: u64,
+        b: u64,
+        dec: u64,
+    ) -> u64 {
+        let code;
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym toy_rc_body,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                in("r9") dec,
+                out("rax") code,
+            );
+        }
+        code
+    }
+
+    unsafe extern "C" fn toy_rc_inc(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+        RC_INCS.fetch_add(1, Ordering::SeqCst);
+        unsafe { toy_rc_move(ctx, out, a, b, 0) }
+    }
+
+    unsafe extern "C" fn toy_rc_dec(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+        RC_DECS.fetch_add(1, Ordering::SeqCst);
+        unsafe { toy_rc_move(ctx, out, a, b, 1) }
+    }
+
     /// The toy context, the same word spellings the seam stamps.
     fn toy_ctx() -> Ctx {
-        ds_abi::word1::Ctx::zeroed()
+        Ctx::zeroed()
             .with_shim(ds_abi::word1::ctx::INTERN_BORROW, toy_intern)
             .with_shim(ds_abi::word1::ctx::EQ_STR, toy_str_eq)
             .with_shim(ds_abi::word1::ctx::NEQ_STR, toy_str_neq)
+            .with_shim(ds_abi::word1::ctx::RC_INC, toy_rc_inc)
+            .with_shim(ds_abi::word1::ctx::RC_DEC, toy_rc_dec)
     }
 
     fn reset_probe() {
         SEEN_CTX.store(0, Ordering::SeqCst);
         INTERN_CALLS.store(0, Ordering::SeqCst);
         FAIL_NOW.store(false, Ordering::SeqCst);
+        RC_INCS.store(0, Ordering::SeqCst);
+        RC_DECS.store(0, Ordering::SeqCst);
+        RC_WORD.store(0, Ordering::SeqCst);
+        RC_FAIL.store(false, Ordering::SeqCst);
     }
 
     /// A frame: one borrowed load answered raw, the intern map's pinned
@@ -1412,6 +1483,244 @@ mod ctx_probe {
         assert!(
             word1::compile_module(&lowered).iter().all(Option::is_none),
             "the refusal flips nothing"
+        );
+    }
+
+    /// A count-move frame: one borrowed load, the placed RC pair over its
+    /// word, a scalar answer. The body mixes uops with placed RC words.
+    fn rc_leaf() -> Module {
+        let leaf = Function::new(
+            "rcleaf",
+            FrameLayout::new(vec![SlotType::Ref, SlotType::I64], 0, 1).expect("fixture layout"),
+            vec![Constant::Str("abc".to_owned()), Constant::I64(5)],
+            vec![
+                Uop::Funcf { frame_slots: 2 }.into(), // 0
+                Uop::KstrBorrow {
+                    dst: 0,
+                    kidx: ConstIdx(0),
+                }
+                .into(), // 1: the canonical word
+                ds_abi::Inst::Rc(ds_abi::uop::RcOp::Inc { src: 0 }), // 2
+                ds_abi::Inst::Rc(ds_abi::uop::RcOp::Dec { src: 0 }), // 3
+                Uop::Kimm {
+                    dst: 1,
+                    kidx: ConstIdx(1),
+                }
+                .into(), // 4
+                Uop::Ret { src: 1 }.into(),           // 5
+            ],
+        )
+        .expect("fixture function");
+        Module::new("w1rcleaf", TargetClass::Bytecode, Hash128::ZERO).with_function(leaf)
+    }
+
+    /// A caller over the count-move leaf: the answer overlays the frame's
+    /// one outgoing slot, the same kind the callee's answer names.
+    fn rc_caller_over() -> Module {
+        let entry = Function::new(
+            "entry",
+            FrameLayout::new(vec![SlotType::I64, SlotType::I64], 0, 1).expect("fixture layout"),
+            vec![Constant::FuncRef {
+                key: FuncRefKey::Dep(0),
+                func: 0,
+            }],
+            vec![
+                Uop::Funcf { frame_slots: 2 }, // 0
+                Uop::Call {
+                    callee: ConstIdx(0),
+                    nargs: 0,
+                }, // 1
+                Uop::Mov { dst: 0, src: 1 },   // 2
+                Uop::Ret { src: 0 },           // 3
+            ],
+        )
+        .expect("fixture function");
+        rc_leaf().with_function(entry)
+    }
+
+    /// The placed RC pair compiles and moves both words through the
+    /// context's table: the pair's shims serve the borrowed canonical word
+    /// exactly once each (the inc through index 3, the dec through index
+    /// 4 — the spellings every earlier page baked stay 0-2), and the body
+    /// answers its scalar with the record zero.
+    #[test]
+    fn an_rc_pair_moves_the_counted_words_through_the_context() {
+        if !stencils() {
+            return;
+        }
+        reset_probe();
+        assert_eq!(
+            ds_abi::word1::ctx::INTERN_BORROW,
+            0,
+            "the baked string-table offsets stay stable"
+        );
+        let lowered = lower(&rc_leaf()).expect("the fixture lowers");
+        let (body, facts) = word1::compile(&lowered.functions[0], 0).expect("the rc leaf compiles");
+        assert_eq!(facts.answer, SlotType::I64);
+        let ctx = toy_ctx();
+        let mut scratch = vec![0u64; facts.scratch];
+        scratch[word1::TRAP_CTX_SLOT] = std::ptr::from_ref(&ctx) as u64;
+        let mut answer = 0u64;
+        unsafe {
+            enter(
+                body.code_ptr(),
+                scratch.as_mut_ptr(),
+                scratch.len(),
+                std::ptr::from_mut(&mut answer),
+            );
+        }
+        assert_eq!(
+            RC_INCS.load(Ordering::SeqCst),
+            1,
+            "the increment shim served once, through its table slot"
+        );
+        assert_eq!(
+            RC_DECS.load(Ordering::SeqCst),
+            1,
+            "the decrement shim served once, through its table slot"
+        );
+        assert_eq!(
+            RC_WORD.load(Ordering::SeqCst),
+            (u64::from(FIBER) << 32) | 1,
+            "the shims saw the borrowed canonical word"
+        );
+        assert_eq!(answer.cast_signed(), 5, "the body answers its scalar");
+        assert_eq!(
+            scratch[TRAP_KIND_SLOT], 0,
+            "a clean pair leaves the record zero"
+        );
+    }
+
+    /// An RC shim failure traps through the record with its kind and
+    /// payload across the page hop: the caller's take forwards the word
+    /// the shim left in the answer pointer, the record naming the leaf's
+    /// own trapping word.
+    #[test]
+    fn an_rc_failure_traps_through_the_record_across_the_hop() {
+        if !stencils() {
+            return;
+        }
+        reset_probe();
+        RC_FAIL.store(true, Ordering::SeqCst);
+        let lowered = lower(&rc_caller_over()).expect("the fixture lowers");
+        let bodies = word1::compile_module(&lowered);
+        assert!(bodies.iter().all(Option::is_some), "both pages compile");
+        let (caller_body, caller_facts) = bodies[1].as_ref().expect("the caller compiles");
+        let ctx = toy_ctx();
+        let mut scratch = vec![0u64; caller_facts.scratch];
+        scratch[word1::TRAP_CTX_SLOT] = std::ptr::from_ref(&ctx) as u64;
+        let mut answer = 0u64;
+        unsafe {
+            enter(
+                caller_body.code_ptr(),
+                scratch.as_mut_ptr(),
+                scratch.len(),
+                std::ptr::from_mut(&mut answer),
+            );
+        }
+        assert_eq!(
+            scratch[TRAP_KIND_SLOT],
+            TrapKind::UnknownObject as u64,
+            "the kind code propagated through the take"
+        );
+        assert_eq!(answer, 77, "the payload rode the forwarded answer word");
+        assert_eq!(
+            scratch[TRAP_FN_SLOT], 0,
+            "the record names the trapping page's function"
+        );
+        assert_eq!(
+            scratch[TRAP_PC_SLOT], 2,
+            "the record names the increment's word index"
+        );
+    }
+
+    /// The RC operand's kind boundary: a scalar-kind operand register
+    /// refuses with the slot kinds (tier 1's strict read would trap the
+    /// mismatch at runtime, and the compiled shim carries no kinds to
+    /// check the word against); an operand the environment never bound —
+    /// a never-written local, or an index past the body span — refuses
+    /// the lowering, like every unbound read.
+    #[test]
+    fn an_rc_operand_outside_the_counted_kinds_refuses_the_writer() {
+        if !stencils() {
+            return;
+        }
+        let scalar = Function::new(
+            "rcscalar",
+            FrameLayout::new(vec![SlotType::I64, SlotType::I64], 0, 1).expect("fixture layout"),
+            vec![Constant::I64(1), Constant::I64(0)],
+            vec![
+                Uop::Funcf { frame_slots: 2 }.into(), // 0
+                Uop::Kimm {
+                    dst: 0,
+                    kidx: ConstIdx(0),
+                }
+                .into(), // 1
+                ds_abi::Inst::Rc(ds_abi::uop::RcOp::Inc { src: 0 }), // 2
+                Uop::Ret { src: 0 }.into(),           // 3
+            ],
+        )
+        .expect("fixture function");
+        let module =
+            Module::new("w1rcscalar", TargetClass::Bytecode, Hash128::ZERO).with_function(scalar);
+        let lowered = lower(&module).expect("the scalar rc body lowers");
+        assert_eq!(
+            word1::compile(&lowered.functions[0], 0).err(),
+            Some(word1::Refused::SlotKind),
+            "the scalar operand refuses with the slot kinds"
+        );
+
+        // a `Raw` slot refuses in the frame gate first (its kind is a
+        // runtime fact the strict compiled read cannot carry)
+        let raw = Function::new(
+            "rcraw",
+            FrameLayout::new(vec![SlotType::Raw, SlotType::I64], 0, 1).expect("fixture layout"),
+            vec![Constant::I64(0)],
+            vec![
+                Uop::Funcf { frame_slots: 2 }.into(),                // 0
+                ds_abi::Inst::Rc(ds_abi::uop::RcOp::Dec { src: 0 }), // 1
+                Uop::Kimm {
+                    dst: 1,
+                    kidx: ConstIdx(0),
+                }
+                .into(), // 2
+                Uop::Ret { src: 1 }.into(),                          // 3
+            ],
+        )
+        .expect("fixture function");
+        let module =
+            Module::new("w1rcraw", TargetClass::Bytecode, Hash128::ZERO).with_function(raw);
+        let lowered = lower(&module).expect("the raw rc body lowers");
+        assert_eq!(
+            word1::compile(&lowered.functions[0], 0).err(),
+            Some(word1::Refused::SlotKind),
+            "the Raw slot refuses in the frame gate"
+        );
+
+        let span = Function::new(
+            "rcspan",
+            FrameLayout::new(vec![SlotType::Ref, SlotType::Ref], 0, 1).expect("fixture layout"),
+            vec![Constant::Str("abc".to_owned())],
+            vec![
+                Uop::Funcf { frame_slots: 2 }.into(), // 0
+                Uop::KstrBorrow {
+                    dst: 0,
+                    kidx: ConstIdx(0),
+                }
+                .into(), // 1
+                ds_abi::Inst::Rc(ds_abi::uop::RcOp::Inc { src: 1 }), // 2: the outgoing word
+                Uop::Ret { src: 0 }.into(),           // 3
+            ],
+        )
+        .expect("fixture function");
+        let module =
+            Module::new("w1rcspan", TargetClass::Bytecode, Hash128::ZERO).with_function(span);
+        assert!(
+            matches!(
+                lower(&module),
+                Err(ds_jit::lower::LowerError::UndefSlotRead { .. })
+            ),
+            "the out-of-span operand refuses the lowering"
         );
     }
 }

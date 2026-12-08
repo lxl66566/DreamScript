@@ -3980,3 +3980,157 @@ fn tier_pair_tail_trap_reuses_the_frame() {
         &["boom", "entry"],
     );
 }
+
+/// The placed RC pair over a borrowed word: the count moves ride the
+/// context's RC shims (the running fiber's own ledger rows, the heap face
+/// tier 1 routes), the inc and the dec balance, and the body answers the
+/// interpreted answer with the pair's page flipped.
+#[test]
+fn tier_pair_the_rc_pair_moves_counts_identically() {
+    let defs = vec![fix_insts(
+        "rcpair",
+        &[SlotType::Ref, SlotType::I64],
+        0,
+        0,
+        vec![Pool::Str("abc"), Pool::Int(7)],
+        vec![
+            Uop::Funcf { frame_slots: 2 }.into(), // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }
+            .into(), // 1: the pinned canonical word
+            Inst::Rc(RcOp::Inc { src: 0 }),       // 2: the count in
+            Inst::Rc(RcOp::Dec { src: 0 }),       // 3: the count out
+            kimm(1, 1).into(),                    // 4
+            ret(1).into(),                        // 5
+        ],
+    )];
+    assert_tier_pair(MODULE, &defs, "rcpair", &[], Some(&[NWord::I(7)]), &[
+        "rcpair",
+    ]);
+}
+
+/// The RC shim's failure across a page hop: a double dec of the pinned
+/// word frees the object at the first dec and traps at the second — the
+/// same UnknownObject, at the same word, with the same payload, both
+/// tiers, the interpreted entry riding the compiled leaf's trap.
+#[test]
+fn tier_pair_an_rc_failure_traps_identically_across_the_hop() {
+    let leaf = fix_insts(
+        "rcboom",
+        &[SlotType::Ref, SlotType::I64],
+        0,
+        0,
+        vec![Pool::Str("dying"), Pool::Int(0)],
+        vec![
+            Uop::Funcf { frame_slots: 2 }.into(), // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }
+            .into(), // 1: the pin holds the only count
+            Inst::Rc(RcOp::Dec { src: 0 }),       // 2: the pin's own count: freed
+            Inst::Rc(RcOp::Dec { src: 0 }),       // 3: the freed id: UnknownObject
+            kimm(1, 1).into(),                    // 4
+            ret(1).into(),                        // 5
+        ],
+    );
+    let entry = fix(
+        "entry",
+        &[SlotType::I64, SlotType::I64],
+        0,
+        1,
+        vec![Pool::Callee("rcboom")],
+        vec![
+            Uop::Funcf { frame_slots: 2 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1
+            mov(0, 1),                     // 2
+            ret(0),                        // 3
+        ],
+    );
+    let defs = vec![leaf, entry];
+    // both pages flip: the shim failure rides the page-to-page hop, the
+    // take forwarding the kind and payload out of the callee's record
+    assert_tier_trap_pair(MODULE, &defs, "entry", &[], &["rcboom", "entry"]);
+}
+
+/// The claiming load keeps its refusal over an RC-bearing body: the claim
+/// face is not the context's, so the mixed body compiles nothing and both
+/// tier states answer identically — the RC words stay with the
+/// interpreted arm.
+#[test]
+fn tier_pair_the_claim_refusal_covers_an_rc_body() {
+    let defs = vec![fix_insts(
+        "mixed",
+        &[SlotType::Ref, SlotType::Ref, SlotType::I64],
+        0,
+        0,
+        vec![Pool::Str("abc"), Pool::Str("abc"), Pool::Int(7)],
+        vec![
+            Uop::Funcf { frame_slots: 3 }.into(), // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }
+            .into(), // 1: no count claim
+            Uop::Kstr {
+                dst: 1,
+                kidx: ConstIdx(1),
+            }
+            .into(), // 2: the claim shape
+            Inst::Rc(RcOp::Inc { src: 0 }),       // 3
+            Inst::Rc(RcOp::Dec { src: 0 }),       // 4
+            kimm(2, 2).into(),                    // 5
+            ret(2).into(),                        // 6
+        ],
+    )];
+    assert_tier_pair(MODULE, &defs, "mixed", &[], Some(&[NWord::I(7)]), &[]);
+}
+
+/// The Raw operand stays the interpreter's: the writer's gate refuses the
+/// frame, and the runtime-typed read (a `Raw` slot's kind is a runtime
+/// fact) moves the staged reference's count identically in both switch
+/// states.
+#[test]
+fn tier_pair_a_raw_rc_operand_stays_interpreted() {
+    let rawrc = fix_insts(
+        "rawrc",
+        &[SlotType::Raw, SlotType::I64],
+        1,
+        1,
+        vec![Pool::Int(7)],
+        vec![
+            Uop::Funcf { frame_slots: 2 }.into(), // 0
+            Inst::Rc(RcOp::Inc { src: 0 }),       // 1
+            Inst::Rc(RcOp::Dec { src: 0 }),       // 2
+            kimm(1, 0).into(),                    // 3
+            ret(1).into(),                        // 4
+        ],
+    );
+    let entry = fix(
+        "entry",
+        &[SlotType::Ref, SlotType::I64, SlotType::Raw],
+        0,
+        1,
+        vec![Pool::Str("host"), Pool::Callee("rawrc")],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }, // 1
+            mov(2, 0),                     // 2: the word into the Raw outgoing slot
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }, // 3: the answer overlays the staged word
+            ret(2),                        // 4
+        ],
+    );
+    let defs = vec![rawrc, entry];
+    assert_tier_pair(MODULE, &defs, "entry", &[], Some(&[NWord::I(7)]), &[]);
+}

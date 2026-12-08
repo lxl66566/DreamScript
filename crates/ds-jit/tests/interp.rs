@@ -437,7 +437,7 @@ impl Machine {
             // ordered effects the walk skips: a placed RC word (the
             // dup/drop balance) and the error trace mark (the ring record
             // is tier-1 state)
-            Ins::Rc(_) | Ins::ErrMark => {},
+            Ins::Rc { .. } | Ins::ErrMark => {},
         }
         Ok(Flow::Next)
     }

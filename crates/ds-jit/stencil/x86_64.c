@@ -574,6 +574,42 @@ void s_neq_str(void) {
     goto *(void *)M(neq_str, ALT);
 }
 
+// The placed RC pair: the shim moves the count the operand word carries
+// through the routing face (the owner axis, the claim ledger, the
+// cross-heap settling) — exactly the interpreter's routed inc/dec — and
+// answers no result word, the count effect being the whole op. The
+// operand is the slot kind's own word: a counted slot holds a counted
+// word by the lowering's proof, so the shim decodes and moves it. A
+// nonzero code writes the record (the payload riding the answer word)
+// and exits; the clean arm falls through having moved the count.
+void s_rc_inc(void) {
+    const void *ctx = (const void *)slots[TRAP_CTX_SLOT];
+    shim_t shim = SHIM_OF(ctx, rc_inc);
+    uint64_t code;
+    SHIM_CALL(code, shim, ctx, ans, slots[M(rc_inc, LHS)], 0);
+    if (code != 0) {
+        slots[TRAP_KIND_SLOT] = code;
+        slots[TRAP_PC_SLOT] = M(rc_inc, PC);
+        slots[TRAP_FN_SLOT] = M(rc_inc, FN);
+        goto *(void *)M(rc_inc, EXIT);
+    }
+    goto *(void *)M(rc_inc, ALT);
+}
+
+void s_rc_dec(void) {
+    const void *ctx = (const void *)slots[TRAP_CTX_SLOT];
+    shim_t shim = SHIM_OF(ctx, rc_dec);
+    uint64_t code;
+    SHIM_CALL(code, shim, ctx, ans, slots[M(rc_dec, LHS)], 0);
+    if (code != 0) {
+        slots[TRAP_KIND_SLOT] = code;
+        slots[TRAP_PC_SLOT] = M(rc_dec, PC);
+        slots[TRAP_FN_SLOT] = M(rc_dec, FN);
+        goto *(void *)M(rc_dec, EXIT);
+    }
+    goto *(void *)M(rc_dec, ALT);
+}
+
 // The post-call trap take: reads the callee's record where its scratch
 // array sits (the caller's region words), copies it verbatim into this
 // page's own record so the innermost position stands through the chain,

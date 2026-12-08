@@ -237,7 +237,7 @@ fn ins_name(ins: &Ins) -> &'static str {
         Ins::CallSpan { .. } => "CallSpan",
         Ins::CallGeneric { .. } => "CallGeneric",
         Ins::LoadZero { .. } => "LoadZero",
-        Ins::Rc(_) => "Rc",
+        Ins::Rc { .. } => "Rc",
         Ins::ErrMark => "ErrMark",
     }
 }

@@ -283,7 +283,7 @@ fn check_inst(func: &SsaFunction, inst: &Ins) {
                 "a frame-entry zero word is defined for a zeroable kind, found {kind:?}"
             );
         },
-        Ins::Rc(_) | Ins::ErrMark => {},
+        Ins::Rc { .. } | Ins::ErrMark => {},
     }
 }
 
