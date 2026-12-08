@@ -71,7 +71,7 @@ The tutorial's [Types are sets](tutorial.md#types-are-sets) section teaches the 
 | `DS2034` | The comptime evaluator's honest refusals: an argument shape it does not stage, a result it cannot embed, a trap the fenced run raised, or a call reaching a bodiless `fn` signature with no collected body to drive. |
 | `DS2035` | A pooled fork-join child's body reaches a sibling-addressing fiber control native. |
 | `DS2036` | A pooled fork-join child's body reaches the world surface. |
-| `DS2037` | The comptime fence's callee admission refuses a runtime callee: an impure effect row, a generic body's evidence seam, or a member call with no planned body. |
+| `DS2037` | The comptime fence's admission refuses what the evaluation slice cannot plan: a runtime callee with an impure effect row, a generic body's evidence seam, a member call with no planned body, or a deinit-carrying construction the slice plans no hooks for. |
 | `DS2038` | The `#[default]` union-member annotation's refusals: a second annotated member of one union, an annotation no default derivation reads, or one outside an enum case. |
 | `DS2039` | A `return` in a value-consumed position: an early exit is a statement, so a block whose value feeds a binding, an argument, or a join arm refuses it. |
 | `DS2040` | A written type application disagrees with its head declaration: a generic applied with the wrong number of type arguments, or a head that takes none (a tag, a case, a value-namespace name, a non-generic declaration). |

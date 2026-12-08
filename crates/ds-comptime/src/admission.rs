@@ -561,7 +561,8 @@ impl<'a> Admission<'a> {
     /// One struct literal of a deinit-carrying struct: the slice
     /// plans no deinit hooks, so the value's death would silently skip
     /// the hook inside the fence — the literal refuses here, inside the
-    /// comptime fn's own body or inside the helper `via` names.
+    /// comptime fn's own body or inside the helper `via` names, under
+    /// the owner's own admission code.
     fn deinit_literal(
         &self,
         expr: &Expr,
@@ -587,7 +588,7 @@ impl<'a> Admission<'a> {
         };
         Some(
             Diagnostic::error(
-                ErrorCode::ComptimeEvalRefusal,
+                owner.code,
                 format!(
                     "the {} `{}` reaches a deinit-carrying `{name}` construction{inside}, and the \
                      evaluation slice plans no deinit hooks; deinit-carrying parts refuse inside \

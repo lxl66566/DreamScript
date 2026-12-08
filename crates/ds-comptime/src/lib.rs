@@ -391,7 +391,7 @@ where
                 // lowering stages each element literal from it); the host
                 // seam answers the span whole, so every word reaches here
                 let call_ty = analyzed.checked.expr_types.get(&site.span).map(|v| v.ty);
-                match embed(answer.as_slice(), call_ty, analyzed, &vm) {
+                match embed(answer.as_slice(), call_ty, analyzed, &vm, EmbedSite::Call) {
                     Ok(constant) => values.insert(site.span, constant),
                     Err(message) => diags.push(
                         Diagnostic::error(ErrorCode::ComptimeEvalRefusal, message)
@@ -668,7 +668,7 @@ fn run_const_site(
             "the initializer answers no word: a unit-typed const carries no value fact, so \
              nothing embeds here",
         )),
-        Ok(answer) => match embed(answer.as_slice(), ty, analyzed, vm) {
+        Ok(answer) => match embed(answer.as_slice(), ty, analyzed, vm, EmbedSite::Const) {
             Ok(constant) => match const_fact(&constant) {
                 Some(fact) => {
                     facts.insert(site.def, fact);
@@ -974,11 +974,14 @@ fn const_fact_refusal(constant: &ComptimeConst) -> String {
 }
 
 /// One evaluation site's refusal: the initializer primary, the binding
-/// secondary, the const's own error code.
+/// secondary naming the const, the const's own error code.
 fn site_refusal(site: &ConstSite, message: &str) -> Diagnostic {
     Diagnostic::error(ErrorCode::LinkedConstEvalRefusal, message.to_owned())
         .with_primary(site.span, "the const's initializer")
-        .with_secondary(site.decl_span, "the exported const")
+        .with_secondary(
+            site.decl_span,
+            format!("the exported const `{}`", site.name),
+        )
 }
 
 /// The compile-wide pool's refusal at one comptime call: the per-site
@@ -1196,16 +1199,25 @@ impl FenceVoice<'_> {
         }
     }
 
-    /// The load-error fallback: the const voice parks the first site's
-    /// initializer; the comptime voice the body a module build check names,
-    /// else the first call site.
+    /// The load-error fallback: each voice parks the body the error
+    /// names — the const voice the named site's initializer, the comptime
+    /// voice the body a module build check names — falling back to the
+    /// first site's own span when the error names no body the slice
+    /// carries.
     fn install_refusal(&self, error: &LoadError) -> Diagnostic {
         match self {
-            FenceVoice::Const(sites) => Diagnostic::error(
-                ErrorCode::LinkedConstEvalRefusal,
-                format!("the evaluation slice does not install: {error:?}"),
-            )
-            .with_primary(sites[0].span, "the const's initializer"),
+            FenceVoice::Const(sites) => {
+                let named = match error {
+                    LoadError::Build(build) => build_error_func(build),
+                    _ => None,
+                };
+                let site = named.map_or(&sites[0], |func| named_site(sites, func));
+                Diagnostic::error(
+                    ErrorCode::LinkedConstEvalRefusal,
+                    format!("the evaluation slice does not install: {error:?}"),
+                )
+                .with_primary(site.span, "the const's initializer")
+            },
             FenceVoice::Comptime { fns, sites, .. } => comptime_refusal(
                 ErrorCode::ComptimeEvalRefusal,
                 format!("the comptime slice does not install: {error:?}"),
@@ -1776,27 +1788,77 @@ fn parse_int_word(text: &str, negative: bool) -> Option<i64> {
     i64::try_from(magnitude).ok()
 }
 
-/// The embeddable answer vocabulary, one clause for every embed refusal.
+/// The embeddable answer vocabulary, the clause every embed refusal's
+/// tail names.
 const EMBEDDABLE: &str = "the embeddable answers are int, float, bool, string, a list over \
-                          embeddable elements, and a tuple over embeddable scalars; a comptime \
-                          function answering anything else refuses here";
+                          embeddable elements, and a tuple over embeddable scalars";
+
+/// The evaluation site an embed answer lands at: the voice the embed
+/// refusals answer in — the comptime call naming its call machinery, the
+/// dep const naming its initializer — over the same gates and the same
+/// vocabulary. One wording source, both paths.
+#[derive(Clone, Copy)]
+enum EmbedSite {
+    /// The comptime call: the answer embeds at the call over the call's
+    /// checked type.
+    Call,
+    /// The dep-side const: the answer embeds at the initializer over the
+    /// const's checked type.
+    Const,
+}
+
+impl EmbedSite {
+    /// Where the answer embeds.
+    fn at(self) -> &'static str {
+        match self {
+            Self::Call => "at the call",
+            Self::Const => "at the initializer",
+        }
+    }
+
+    /// The checked type clause the gate read: the rendered type named in
+    /// this voice, or the site's own type line when no type crossed.
+    fn checked_type(self, rendered: Option<String>) -> String {
+        match self {
+            Self::Call => rendered.map_or_else(
+                || "the call's own type".to_owned(),
+                |ty| format!("the call's checked type `{ty}`"),
+            ),
+            Self::Const => rendered.map_or_else(
+                || "the const's own type".to_owned(),
+                |ty| format!("the const's checked type `{ty}`"),
+            ),
+        }
+    }
+
+    /// The vocabulary line's answering clause: this site's own answerer.
+    fn vocabulary(self) -> String {
+        let answerer = match self {
+            Self::Call => "a comptime function answering anything else refuses here",
+            Self::Const => "an initializer answering anything else refuses here",
+        };
+        format!("{EMBEDDABLE}; {answerer}")
+    }
+}
 
 /// One embedded answer: the embeddable results are the scalar atoms,
 /// string, a list over embeddable elements, and a tuple over embeddable
-/// scalars (each staged at the call site as the literal a user would
-/// have written). Every answer embeds over the call's own checked type —
-/// a scalar answer whose call site checks as anything wider (a tuple, a
-/// unit, a wider union) refuses here, never the lowering, and a
-/// multi-word answer embeds only as a tuple whose arity and element
-/// types match the call's checked tuple element for element.
+/// scalars (each staged at the site as the literal a user would have
+/// written). Every answer embeds over the site's own checked type — a
+/// scalar answer whose site checks as anything wider (a tuple, a unit,
+/// a wider union) refuses here, never the lowering, and a multi-word
+/// answer embeds only as a tuple whose arity and element types match
+/// the site's checked tuple element for element. The refusals answer
+/// in the site's own voice ([`EmbedSite`]).
 fn embed(
     words: &[Value],
     call_ty: Option<Ty>,
     analyzed: &Analyzed,
     vm: &Vm,
+    site: EmbedSite,
 ) -> Result<ComptimeConst, String> {
     if words.len() > 1 {
-        return embed_tuple(words, call_ty, analyzed, vm);
+        return embed_tuple(words, call_ty, analyzed, vm, site);
     }
     let value = words
         .first()
@@ -1804,37 +1866,42 @@ fn embed(
         .expect("a drive answer carries a word");
     match value {
         Value::I64(word) => {
-            gate_scalar_answer(call_ty, "int", analyzed)?;
+            gate_scalar_answer(call_ty, "int", analyzed, site)?;
             Ok(ComptimeConst::Int(word))
         },
         Value::F64(word) => {
-            gate_scalar_answer(call_ty, "float", analyzed)?;
+            gate_scalar_answer(call_ty, "float", analyzed, site)?;
             Ok(ComptimeConst::Float(word))
         },
         Value::Bool(word) => {
-            gate_scalar_answer(call_ty, "bool", analyzed)?;
+            gate_scalar_answer(call_ty, "bool", analyzed, site)?;
             Ok(ComptimeConst::Bool(word))
         },
         Value::Ref(word) => {
             let objects = vm.objects();
             if let Ok((elems, stride)) = objects.list_parts(word.id()) {
-                return embed_list(elems, stride, call_ty, analyzed, objects);
+                return embed_list(elems, stride, call_ty, analyzed, objects, site);
             }
             let text = objects
                 .str_at(word.id())
                 .map_err(|_| "the answer is not a string".to_owned())?;
-            gate_scalar_answer(call_ty, "string", analyzed)?;
+            gate_scalar_answer(call_ty, "string", analyzed, site)?;
             Ok(ComptimeConst::Str(text.to_owned()))
         },
-        Value::Tag(_) | Value::Fn(_) | Value::Arena(_) => Err(EMBEDDABLE.to_owned()),
+        Value::Tag(_) | Value::Fn(_) | Value::Arena(_) => Err(site.vocabulary()),
     }
 }
 
-/// One scalar answer's gate: the call's checked type must be exactly the
+/// One scalar answer's gate: the site's checked type must be exactly the
 /// scalar atom the answer is, so a wider return (a tuple's head word, a
 /// unit word) refuses at the embed instead of recording a truncated
 /// answer the runtime lowering cannot stage.
-fn gate_scalar_answer(call_ty: Option<Ty>, atom: &str, analyzed: &Analyzed) -> Result<(), String> {
+fn gate_scalar_answer(
+    call_ty: Option<Ty>,
+    atom: &str,
+    analyzed: &Analyzed,
+    site: EmbedSite,
+) -> Result<(), String> {
     let names = |ty: Ty| -> Option<String> {
         let members = analyzed.decls.universe.members(ty);
         match members {
@@ -1852,13 +1919,12 @@ fn gate_scalar_answer(call_ty: Option<Ty>, atom: &str, analyzed: &Analyzed) -> R
         Some(name) if name == atom => Ok(()),
         _ => {
             let rendered = call_ty.map(|ty| analyzed.decls.universe.render(ty));
-            let where_ = rendered.map_or_else(
-                || "the call's own type".to_owned(),
-                |ty| format!("the call's checked type `{ty}`"),
-            );
+            let where_ = site.checked_type(rendered);
             Err(format!(
-                "a scalar answer embeds only over its own scalar type at the call; {where_} is \
-                 wider, so the scalar's word does not embed there — {EMBEDDABLE}"
+                "a scalar answer embeds only over its own scalar type {}; {where_} is wider, so \
+                 the scalar's word does not embed there — {}",
+                site.at(),
+                site.vocabulary(),
             ))
         },
     }
@@ -1878,7 +1944,7 @@ fn tuple_elem_name(elem: TypeId, analyzed: &Analyzed) -> Option<String> {
 }
 
 /// One multi-word answer: embeddable only as a tuple over the four
-/// scalar atoms, the call's own checked type a tuple of the same arity
+/// scalar atoms, the site's own checked type a tuple of the same arity
 /// with each element gated against its position's element type word for
 /// word — the runtime lowering stages the tuple literal a user would
 /// have written from exactly these facts.
@@ -1887,6 +1953,7 @@ fn embed_tuple(
     call_ty: Option<Ty>,
     analyzed: &Analyzed,
     vm: &Vm,
+    site: EmbedSite,
 ) -> Result<ComptimeConst, String> {
     let rendered = call_ty.map(|ty| analyzed.decls.universe.render(ty));
     let elems = call_ty.and_then(|ty| {
@@ -1904,24 +1971,22 @@ fn embed_tuple(
         }
     });
     let Some(elems) = elems else {
-        let where_ = rendered.map_or_else(
-            || "the call's own type".to_owned(),
-            |ty| format!("the call's checked type `{ty}`"),
-        );
+        let where_ = site.checked_type(rendered);
         return Err(format!(
-            "a multi-word answer embeds only as a tuple over scalars at the call; {where_} is not \
-             a tuple type — {EMBEDDABLE}"
+            "a multi-word answer embeds only as a tuple over scalars {}; {where_} is not a tuple \
+             type — {}",
+            site.at(),
+            site.vocabulary(),
         ));
     };
     if elems.len() != words.len() {
-        let where_ = rendered.map_or_else(
-            || "the call's own type".to_owned(),
-            |ty| format!("the call's checked type `{ty}`"),
-        );
+        let where_ = site.checked_type(rendered);
+        let at = site.at();
+        let vocabulary = site.vocabulary();
         return Err(format!(
-            "a multi-word answer embeds only as a tuple of the same arity at the call; {where_} \
-             takes {} element(s), the answer carries {words_len} — {EMBEDDABLE}",
-            elems.len(),
+            "a multi-word answer embeds only as a tuple of the same arity {at}; {where_} takes \
+             {elems_len} element(s), the answer carries {words_len} — {vocabulary}",
+            elems_len = elems.len(),
             words_len = words.len(),
         ));
     }
@@ -1939,14 +2004,12 @@ fn embed_tuple(
                     .to_owned(),
             ),
             _ => {
-                let where_ = rendered.map_or_else(
-                    || "the call's own type".to_owned(),
-                    |ty| format!("the call's checked type `{ty}`"),
-                );
+                let where_ = site.checked_type(rendered);
                 return Err(format!(
-                    "a tuple answer embeds one scalar per element over its own element type at \
-                     the call; {where_} names an element the answer's word does not match — \
-                     {EMBEDDABLE}"
+                    "a tuple answer embeds one scalar per element over its own element type {}; \
+                     {where_} names an element the answer's word does not match — {}",
+                    site.at(),
+                    site.vocabulary(),
                 ));
             },
         };
@@ -1956,7 +2019,7 @@ fn embed_tuple(
 }
 
 /// One list answer: embeddable when every element is one embeddable word
-/// and the call's own checked type is the list application (the runtime
+/// and the site's own checked type is the list application (the runtime
 /// lowering stages each element literal from that type's argument, so
 /// the gate refusing here is what keeps the embed inside the literal
 /// vocabulary).
@@ -1966,6 +2029,7 @@ fn embed_list(
     call_ty: Option<Ty>,
     analyzed: &Analyzed,
     objects: &ds_vm::object::Objects,
+    site: EmbedSite,
 ) -> Result<ComptimeConst, String> {
     if stride > 1 {
         return Err(
@@ -1988,11 +2052,15 @@ fn embed_list(
             })
     });
     if !is_list_application {
-        return Err(
-            "a list answer embeds over the call's own list type; a comptime function answering a \
-             list through a wider return type refuses here"
+        return Err(match site {
+            EmbedSite::Call => "a list answer embeds over the call's own list type; a comptime \
+                                function answering a list through a wider return type refuses here"
                 .to_owned(),
-        );
+            EmbedSite::Const => "a list answer embeds over the const's own list type; an \
+                                 initializer answering a list through a wider declared type \
+                                 refuses here"
+                .to_owned(),
+        });
     }
     let mut items = Vec::with_capacity(elems.len());
     for elem in elems {
@@ -2504,5 +2572,20 @@ mod tests {
             "the reached const"
         );
         assert_eq!(diagnostic.labels[1].span, consts[1].decl_span);
+
+        // the const voice's own load-error fallback parks the named const's
+        // initializer too: a module build check names the body it refused,
+        // never the first const the slice happens to carry
+        let build = LoadError::Build(ds_vm::ModuleBuildError::FrameTooWide {
+            func: "step".to_owned(),
+            slots: 300,
+        });
+        let diagnostic = fence_load_refusal(&build, &FenceVoice::Const(&consts));
+        assert_eq!(diagnostic.code, ErrorCode::LinkedConstEvalRefusal);
+        assert_eq!(
+            diagnostic.labels[0].span, consts[1].span,
+            "the refused const's initializer"
+        );
+        assert_eq!(diagnostic.labels[0].label, "the const's initializer");
     }
 }

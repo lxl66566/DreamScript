@@ -207,7 +207,7 @@ error_codes! {
     PooledControlNative => "DS2035", Type,
     /// A pooled fork-join child's body reaches the world surface.
     PooledWorldCall => "DS2036", Type,
-    /// The comptime fence's callee admission refuses a runtime callee: an impure effect row, a generic body's evidence seam, or a member call with no planned body.
+    /// The comptime fence's admission refuses what the evaluation slice cannot plan: a runtime callee with an impure effect row, a generic body's evidence seam, a member call with no planned body, or a deinit-carrying construction the slice plans no hooks for.
     ComptimeCalleeRefusal => "DS2037", Type,
     /// The `#[default]` union-member annotation's refusals: a second annotated member of one union, an annotation no default derivation reads, or one outside an enum case.
     DeriveMemberAnnotation => "DS2038", Type,

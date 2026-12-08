@@ -1077,10 +1077,60 @@ fn a_deinit_carrying_helper_refuses_at_the_slice() {
         )),
     );
     assert!(
-        rendered.contains("DS2034")
+        rendered.contains("DS2037")
             && rendered.contains("deinit-carrying")
             && rendered.contains("inside `use_res`"),
         "the deinit-carrying helper refuses at the fence: {rendered}"
+    );
+}
+
+/// A deinit-carrying construction inside an exported const's initializer
+/// refuses under the const's own admission code: the const answers as the
+/// dep-side owner its siblings answer as, never the comptime evaluator's
+/// own code.
+#[test]
+fn a_deinit_carrying_const_refuses_under_the_const_s_own_code() {
+    let rendered = const_refused(
+        "const_deinit",
+        &source(concat!(
+            "struct res: ~Copyable {\n",
+            "  id: int\n",
+            "  deinit { println(\"dying\") }\n",
+            "}\n",
+            "pub const r = res { id: 1 }\n",
+        )),
+    );
+    assert!(
+        rendered.contains("DS2043")
+            && rendered.contains("deinit-carrying")
+            && rendered.contains("the exported const `r`"),
+        "the deinit-carrying const refuses as the const: {rendered}"
+    );
+    assert!(
+        !rendered.contains("DS2034"),
+        "the const never borrows the comptime evaluator's code: {rendered}"
+    );
+}
+
+/// An exported const whose initializer's answer the embed gate refuses
+/// answers in the const's own voice: the gate names the const's checked
+/// type and the initializer, never the comptime call machinery a const
+/// initializer names none of.
+#[test]
+fn a_const_answer_the_embed_gate_refuses_answers_in_the_const_s_voice() {
+    let rendered = const_refused("const_wide_answer", &source("pub const u: () = { }\n"));
+    assert!(
+        rendered.contains("DS2043")
+            && rendered.contains("at the initializer")
+            && rendered.contains("the const's checked type `()` is wider")
+            && rendered.contains("an initializer answering anything else refuses here"),
+        "the embed gate answers as the const: {rendered}"
+    );
+    assert!(
+        !rendered.contains("at the call")
+            && !rendered.contains("the call's checked type")
+            && !rendered.contains("a comptime function answering"),
+        "the const never borrows the comptime call's voice: {rendered}"
     );
 }
 
