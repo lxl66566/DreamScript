@@ -148,10 +148,11 @@ fn a_mutable_binding_over_the_type_variable_lands() {
 /// two-word struct, while the body's nested dispatch stages the
 /// variable's single runtime word — before the guard, the serving body's
 /// `self` silently took its missing word from a staged evidence rider (a
-/// function-table index read as a field). The entering site refuses
-/// naming the one-word instantiation boundary; the concrete spelling
-/// (iterating `list[point]` directly) lowers honestly through the
-/// stride-aware element span and runs in `multiword_instantiation_e2e`.
+/// function-table index read as a field). The checker's wide dispatch
+/// gate owns the boundary now and refuses at checking; the lowerer's
+/// per-site guard stays defense-in-depth behind it. The concrete
+/// spelling (iterating `list[point]` directly) lowers honestly through
+/// the stride-aware element span and runs in `multiword_instantiation_e2e`.
 #[test]
 fn a_multi_word_instantiated_pair_variable_refuses() {
     let source = format!(
@@ -186,7 +187,10 @@ fn a_multi_word_instantiated_pair_variable_refuses() {
             "}\n",
         )
     );
-    refuses_with(&source, "the substituted type spans more than one word");
+    checker_refuses_with(
+        &source,
+        "the `sum` dispatch enters one generic body that stages the bound element as a single word",
+    );
 }
 
 /// A checked read whose ok/none union would carry the variable's runtime

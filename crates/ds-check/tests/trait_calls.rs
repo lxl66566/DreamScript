@@ -2140,3 +2140,247 @@ fn a_face_split_pair_still_refuses_at_the_call() {
         "the undecided call binds no parameters"
     );
 }
+
+// The stub ambient the wide pins sit beside: the first file the gate
+// reads as the compose-first face, carrying the container and the
+// ord-routed bodiless sort the serving shapes below spell through.
+const WIDE_STUB_AMBIENT: &str = concat!(
+    "pub tag int\n",
+    "pub tag string\n",
+    "pub struct list[t]\n",
+    "pub trait ord {\n",
+    "  fn compare(self, other: Self) -> int\n",
+    "}\n",
+    "impl [t: ord] list[t] {\n",
+    "  fn sort (self) -> list[t]\n",
+    "}\n",
+);
+
+/// The two-file layout the wide member pins need: the user file beside
+/// the stub ambient, so its written bodies walk the demand scan the
+/// lowerer's pair walk reads — the single-file layout would read the
+/// user impls as the ambient's own and keep their declared bounds.
+fn analyze_beside_ambient(name: &str, source: &str) -> (Ast, Analyzed) {
+    let mut files = Files::new();
+    let ambient = files.add_source("ambient.ds", WIDE_STUB_AMBIENT);
+    let id = files.add_source(name, source);
+    let ambient_ast = parse(&files, ambient).expect("parses");
+    let ast = parse(&files, id).expect("parses");
+    let analyzed = analyze(&files, &[&ambient_ast, &ast]);
+    (ast, analyzed)
+}
+
+// The telling family the wide member pins share: the shows bound with
+// its scalar, union-member, tuple, and wide-struct instances, and the
+// tells member the generic container impl serves through.
+const TELL_DECLS: &str = concat!(
+    "trait shows { fn show(self) -> string }\n",
+    "impl shows for int { fn show(self) -> string { \"i\" } }\n",
+    "impl shows for string { fn show(self) -> string { \"s\" } }\n",
+    "impl shows for none { fn show(self) -> string { \"n\" } }\n",
+    "impl shows for (int, string) { fn show(self) -> string { \"t\" } }\n",
+    "struct w { a: int, b: int }\n",
+    "impl shows for w { fn show(self) -> string { \"w\" } }\n",
+    "trait tells { fn tell(self) -> string }\n",
+);
+
+// The serving body that renders each element through the bound member:
+// the for-loop's written member call stages the element as its single
+// evidence word.
+const TELL_BODY: &str = concat!(
+    "impl [t: shows] tells for list[t] {\n",
+    "  fn tell(self) -> string {\n",
+    "    var acc = \"[\"\n",
+    "    for x in self {\n",
+    "      acc = \"${acc}${x.show()},\"\n",
+    "    }\n",
+    "    acc + \"]\"\n",
+    "  }\n",
+    "}\n",
+);
+
+/// The gate's every-member seat: a non-show member's dispatch into a
+/// generic trait body that renders each element through the bound
+/// member refuses when the substitution certainly spans more than the
+/// one word the body's own member call stages — here a tuple element, a
+/// word per part. The refusal lands at the call's own span, the
+/// checker's gate owning the seam the DS4009 door opened alone before.
+#[test]
+fn a_tell_dispatch_over_a_tuple_element_refuses_at_the_gate() {
+    let source = format!(
+        "{TELL_DECLS}{TELL_BODY}{}\n",
+        "fn probe() -> string { \"${[(1, \"a\"), (2, \"b\")].tell()}\" }\n",
+    );
+    let (_ast, analyzed) = analyze_beside_ambient("tell_tuple.ds", &source);
+    assert_eq!(
+        analyzed.checked.diags.len(),
+        1,
+        "one refusal: {:?}",
+        analyzed.checked.diags
+    );
+    let diag = &analyzed.checked.diags[0];
+    assert_eq!(diag.code.as_str(), "DS2001");
+    assert!(
+        diag.message.contains(
+            "`tell` dispatch enters one generic body that stages the bound element as a single \
+             word"
+        ) && diag
+            .message
+            .contains("`(int, string)` spans more than one word"),
+        "the refusal names the member and the element: {}",
+        diag.message
+    );
+}
+
+/// The same seat over a union element: the union's tag word beside its
+/// payload spans more than the staged word, whatever the render order
+/// of its members.
+#[test]
+fn a_tell_dispatch_over_a_union_element_refuses_at_the_gate() {
+    let source = format!(
+        "{TELL_DECLS}{TELL_BODY}{}\n",
+        concat!(
+            "fn probe() -> string {\n",
+            "  const xs: list[int | none] = [1, none]\n",
+            "  \"${xs.tell()}\"\n",
+            "}\n",
+        )
+    );
+    let (_ast, analyzed) = analyze_beside_ambient("tell_union.ds", &source);
+    assert_eq!(
+        analyzed.checked.diags.len(),
+        1,
+        "one refusal: {:?}",
+        analyzed.checked.diags
+    );
+    let diag = &analyzed.checked.diags[0];
+    assert_eq!(diag.code.as_str(), "DS2001");
+    assert!(
+        diag.message.contains(
+            "`tell` dispatch enters one generic body that stages the bound element as a single \
+             word"
+        ) && diag.message.contains("spans more than one word"),
+        "the refusal names the member: {}",
+        diag.message
+    );
+}
+
+/// The same seat over a wide struct element: the struct spans its
+/// fields' two words.
+#[test]
+fn a_tell_dispatch_over_a_wide_struct_element_refuses_at_the_gate() {
+    let source = format!(
+        "{TELL_DECLS}{TELL_BODY}{}\n",
+        "fn probe() -> string { \"${[w { a: 1, b: 2 }].tell()}\" }\n",
+    );
+    let (_ast, analyzed) = analyze_beside_ambient("tell_wide.ds", &source);
+    assert_eq!(
+        analyzed.checked.diags.len(),
+        1,
+        "one refusal: {:?}",
+        analyzed.checked.diags
+    );
+    let diag = &analyzed.checked.diags[0];
+    assert_eq!(diag.code.as_str(), "DS2001");
+    assert!(
+        diag.message.contains(
+            "`tell` dispatch enters one generic body that stages the bound element as a single \
+             word"
+        ) && diag.message.contains("`w` spans more than one word"),
+        "the refusal names the member and the struct: {}",
+        diag.message
+    );
+}
+
+/// The inherent arm's every-member seat: a generic inherent impl body
+/// that renders its field through the bound member refuses the wide
+/// substitution the same way — the field read and the nested member
+/// call each carry the bound's one staged word.
+#[test]
+fn an_inherent_tell_dispatch_over_a_wide_substitution_refuses_at_the_gate() {
+    let source = format!(
+        "{TELL_DECLS}{}\n{}\n",
+        concat!(
+            "struct pair[t] { first: t, second: t }\n",
+            "impl [t: shows] pair[t] {\n",
+            "  fn tell(self) -> string { return \"p(${self.first.show()})\" }\n",
+            "}\n",
+        ),
+        concat!(
+            "fn probe() -> string {\n",
+            "  const p: pair[w] = pair { first: w { a: 1, b: 2 }, second: w { a: 3, b: 4 } }\n",
+            "  \"${p.tell()}\"\n",
+            "}\n",
+        )
+    );
+    let (_ast, analyzed) = analyze_beside_ambient("inherent_wide.ds", &source);
+    assert_eq!(
+        analyzed.checked.diags.len(),
+        1,
+        "one refusal: {:?}",
+        analyzed.checked.diags
+    );
+    let diag = &analyzed.checked.diags[0];
+    assert_eq!(diag.code.as_str(), "DS2001");
+    assert!(
+        diag.message.contains(
+            "`tell` dispatch enters one generic body that stages the bound element as a single \
+             word"
+        ) && diag.message.contains("`w` spans more than one word"),
+        "the refusal names the member and the substitution: {}",
+        diag.message
+    );
+}
+
+/// The serving side of the demand scan: a wrapper body that dispatches
+/// nothing over the bound stages no word, so the wide element keeps
+/// checking clean — the gate seats demands, never the member's name.
+#[test]
+fn a_tell_wrapper_body_that_dispatches_nothing_stays_clean() {
+    let source = format!(
+        "{TELL_DECLS}{}\n{}\n",
+        concat!(
+            "impl [t: shows] tells for list[t] {\n",
+            "  fn tell(self) -> string { return \"list\" }\n",
+            "}\n",
+        ),
+        "fn probe() -> string { \"${[w { a: 1, b: 2 }].tell()}\" }\n",
+    );
+    let (_ast, analyzed) = analyze_beside_ambient("tell_plain.ds", &source);
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the wrapper body keeps clean: {:?}",
+        analyzed.checked.diags
+    );
+}
+
+/// The ambient bodiless member stages nothing: the ord-routed sort
+/// declares its bound as the routing and lowers the comparator word,
+/// never the element span, so a wide element's sort keeps checking
+/// clean through the same gate.
+#[test]
+fn a_wide_element_sort_stays_clean_under_the_bodiless_ambient_member() {
+    let source = format!(
+        "{}\n{}\n",
+        concat!(
+            "struct w { a: int, b: int }\n",
+            "impl ord for w {\n",
+            "  fn compare(self, other: Self) -> int {\n",
+            "    if self.a != other.a { self.a - other.a } else { self.b - other.b }\n",
+            "  }\n",
+            "}\n",
+        ),
+        concat!(
+            "fn probe() -> list[w] {\n",
+            "  var xs: list[w] = [w { a: 2, b: 1 }, w { a: 1, b: 5 }]\n",
+            "  xs.sort()\n",
+            "}\n",
+        )
+    );
+    let (_ast, analyzed) = analyze_beside_ambient("sort_wide.ds", &source);
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the wide sort keeps clean: {:?}",
+        analyzed.checked.diags
+    );
+}

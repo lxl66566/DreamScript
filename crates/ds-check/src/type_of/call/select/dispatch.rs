@@ -11,8 +11,9 @@ impl Bodies<'_> {
     /// receiver word — every trait member's chain stages the receiver as
     /// its one Tag word, so a covered union that certainly spans more
     /// refuses naming the member — and the generic body's element read,
-    /// the show dispatch's own face (the render staging the interpolation
-    /// hole and the written show call serve through). The width face
+    /// every member's face (a generic impl body, trait or inherent,
+    /// staging its bound's substitution as the one word its element
+    /// reads, binders, and nested dispatches carry). The width face
     /// decides the tier vocabulary the checker shares with the lowerer's
     /// shape walk; where it cannot decide, the gate keeps its feet off and
     /// the lowerer's own voice stays. Returns whether the site refused
@@ -57,9 +58,7 @@ impl Bodies<'_> {
                         }
                         false
                     },
-                    Resolution::Unique(instance) | Resolution::Covered(instance)
-                        if member == "show" =>
-                    {
+                    Resolution::Unique(instance) | Resolution::Covered(instance) => {
                         // the entered body answers its declared bounds
                         // over the receiver's substitution: each demanded
                         // bound's substituted type is what the nested
@@ -88,60 +87,15 @@ impl Bodies<'_> {
                         ) else {
                             return false;
                         };
-                        // The demand reads the body's own dispatches
-                        // where their records live: a bound is a demand
-                        // exactly when the body dispatches over the
-                        // variable — the recorded entries the lowerer's
-                        // walk collects beside it. The compose-first
-                        // ambient's bodies check with their records in
-                        // scratch tables that never join this compile's
-                        // map, so its declared bounds are the demands
-                        // (the ambient container family dispatches its
-                        // element bound — the face the lowering door
-                        // names); an impl with no spelling here keeps
-                        // the same reading.
-                        let ambient_file = self.package.files().next();
-                        let demanded: Vec<Condition<Ty>> = if Some(impl_site.file) == ambient_file {
-                            conditions
-                        } else {
-                            let spelling = self.member_decl_at(impl_site, "show");
-                            match spelling.as_ref() {
-                                Some((_, MemberDecl::Impl { fn_decl, .. })) => {
-                                    let member = fn_decl.span;
-                                    conditions
-                                        .iter()
-                                        .filter(|condition| {
-                                            let members =
-                                                self.decls.universe.members(condition.ty).to_vec();
-                                            let [bound_var] = members.as_slice() else {
-                                                return false;
-                                            };
-                                            self.trait_calls.iter().any(|(site, call)| {
-                                                site.file == member.file
-                                                    && site.start >= member.start
-                                                    && site.end <= member.end
-                                                    && self.decls.universe.members(call.recv)
-                                                        == [*bound_var]
-                                            })
-                                        })
-                                        .cloned()
-                                        .collect()
-                                },
-                                _ => conditions,
-                            }
-                        };
-                        if demanded.is_empty() {
-                            return false;
-                        }
-                        self.wide_show_demands(&demanded, &subst, span)
+                        self.wide_member_demands(&member, impl_site, conditions, &subst, span)
                     },
                     _ => false,
                 }
             },
             // a generic inherent impl's body answers its declared bounds
-            // the same one-word way; the seat stays the show dispatch's
-            // own, the free-generic seam its own card
-            MethodOwner::Inherent(_) if member == "show" => {
+            // the same one-word way, every member's seat beside the trait
+            // arm's
+            MethodOwner::Inherent(_) => {
                 let Some(&impl_site) = self.decls.inherent_impls.get(&method) else {
                     return false;
                 };
@@ -149,29 +103,320 @@ impl Bodies<'_> {
                     return false;
                 };
                 let conditions = record.conditions.clone();
-                let head = record.head;
-                let Some(subst) =
-                    crate::instance_solve::pattern_substitution(&self.decls.universe, head, recv)
-                else {
+                if conditions.is_empty() {
+                    return false;
+                }
+                let Some(subst) = crate::instance_solve::pattern_substitution(
+                    &self.decls.universe,
+                    record.head,
+                    recv,
+                ) else {
                     return false;
                 };
-                self.wide_show_demands(&conditions, &subst, span)
+                self.wide_member_demands(&member, impl_site, conditions, &subst, span)
             },
-            // a generic inherent body over another member keeps the
-            // lowerer's own voice
-            MethodOwner::Inherent(_) => false,
         }
+    }
+
+    /// The demand reading both arms share: which of the entered body's
+    /// declared bounds this dispatch actually demands. A bound is a
+    /// demand exactly when the body dispatches over the variable — the
+    /// recorded entries the lowerer's walk collects beside it. The
+    /// compose-first ambient's bodies check with their records in
+    /// scratch tables that never join this compile's map, so a bodied
+    /// ambient member keeps its declared bounds as the demands (the
+    /// ambient container family dispatches its element bound — the face
+    /// the lowering door names); an ambient bodiless member stages
+    /// nothing (the ord-routed sort stages the comparator word, never
+    /// the element span); a written body reads its own recorded
+    /// dispatches over the variable inside its spelling's span, and an
+    /// impl with no spelling here keeps the declared bounds.
+    fn wide_member_demands(
+        &mut self,
+        member: &str,
+        impl_site: Span,
+        conditions: Vec<Condition<Ty>>,
+        subst: &[(TypeId, Vec<TypeId>)],
+        span: Span,
+    ) -> bool {
+        let ambient_file = self.package.files().next();
+        let demanded: Vec<Condition<Ty>> = if Some(impl_site.file) == ambient_file {
+            let bodied = matches!(
+                self.member_decl_at(impl_site, member),
+                Some((_, MemberDecl::Impl { fn_decl, .. })) if fn_decl.body.is_some()
+            );
+            if bodied { conditions } else { Vec::new() }
+        } else {
+            let spelling = self.member_decl_at(impl_site, member);
+            match spelling.as_ref() {
+                Some((_, MemberDecl::Impl { fn_decl, .. })) => {
+                    let body = fn_decl.body.as_ref();
+                    conditions
+                        .into_iter()
+                        .filter(|condition| {
+                            let members = self.decls.universe.members(condition.ty).to_vec();
+                            let [bound_var] = members.as_slice() else {
+                                return false;
+                            };
+                            let Some(var) = crate::instance_solve::var_param_name(
+                                &self.decls.universe,
+                                *bound_var,
+                            ) else {
+                                return false;
+                            };
+                            body.as_ref().is_some_and(|body| {
+                                self.body_demands_bound(&var, condition.trait_id, body)
+                            })
+                        })
+                        .collect()
+                },
+                _ => conditions,
+            }
+        };
+        if demanded.is_empty() {
+            return false;
+        }
+        self.wide_demands(&demanded, subst, span, member)
+    }
+
+    /// Whether the written body demands the bound: the same face the
+    /// lowerer's pair walk reads. A body-internal dispatch over a bare
+    /// variable is the runtime-evidence form that records no solved
+    /// call, so this walk reads the name resolutions and the checked
+    /// receiver types beside the spelling instead of the solved-call
+    /// table: a member-call site whose candidates carry the bound trait
+    /// and whose receiver's checked type peels to the bound variable
+    /// (the variable itself or a single-argument constructor chain over
+    /// it), and the interpolation holes beside it whose hole record
+    /// names a member of the bound trait and no solved dispatch rode
+    /// the hole. The callee-demand face (a call into another generic
+    /// body composing its demands here) stays the lowerer's own walk;
+    /// this scan's skips keep the lowerer's voice.
+    fn body_demands_bound(&self, var: &str, trait_id: TraitId, body: &BlockExpr) -> bool {
+        body.stmts.iter().any(|stmt| match &stmt.kind {
+            ds_parse::StmtKind::Local(local) => self.expr_demands_bound(var, trait_id, &local.init),
+            ds_parse::StmtKind::Fn(f) => f
+                .body
+                .as_ref()
+                .is_some_and(|nested| self.body_demands_bound(var, trait_id, nested)),
+            ds_parse::StmtKind::Expr(expr) => self.expr_demands_bound(var, trait_id, expr),
+        })
+    }
+
+    fn expr_demands_bound(&self, var: &str, trait_id: TraitId, e: &Expr) -> bool {
+        match e {
+            Expr::Literal { .. }
+            | Expr::RawStr { .. }
+            | Expr::Break(_)
+            | Expr::Continue(_)
+            | Expr::FnType { .. }
+            | Expr::Path { .. }
+            | Expr::Invalid(_) => false,
+            Expr::Spawn { body, .. } | Expr::Nursery { body, .. } | Expr::Defer { body, .. } => {
+                self.block_demands_bound(var, trait_id, body)
+            },
+            Expr::Lambda { body, .. } => self.expr_demands_bound(var, trait_id, body),
+            Expr::Str { parts, .. } => parts.iter().any(|part| match part {
+                StrPart::Text { .. } => false,
+                StrPart::Expr { span, expr } => {
+                    self.hole_demands_bound(var, trait_id, *span, expr.span())
+                        || self.expr_demands_bound(var, trait_id, expr)
+                },
+                StrPart::Ident { span, name } => {
+                    self.hole_demands_bound(var, trait_id, *span, name.span)
+                },
+            }),
+            Expr::Paren { inner, .. }
+            | Expr::Try { expr: inner, .. }
+            | Expr::Unary { expr: inner, .. }
+            | Expr::Is { expr: inner, .. } => self.expr_demands_bound(var, trait_id, inner),
+            Expr::Block(inner) => self.block_demands_bound(var, trait_id, inner),
+            Expr::Struct { fields, .. } => fields.iter().any(|(_, value)| {
+                value
+                    .as_ref()
+                    .is_some_and(|value| self.expr_demands_bound(var, trait_id, value))
+            }),
+            Expr::Tuple { items, .. } | Expr::List { items, .. } => items
+                .iter()
+                .any(|item| self.expr_demands_bound(var, trait_id, item)),
+            Expr::Call {
+                callee,
+                args,
+                trailing,
+                ..
+            } => {
+                let demand = if let Expr::Field { recv, .. } = &**callee {
+                    self.call_demands_bound(var, trait_id, callee, recv)
+                        || self.expr_demands_bound(var, trait_id, recv)
+                } else {
+                    self.expr_demands_bound(var, trait_id, callee)
+                };
+                demand
+                    || args
+                        .iter()
+                        .any(|arg| self.expr_demands_bound(var, trait_id, &arg.value))
+                    || trailing
+                        .as_ref()
+                        .is_some_and(|block| self.expr_demands_bound(var, trait_id, block))
+            },
+            Expr::Field { recv, .. } | Expr::FieldKey { recv, .. } => {
+                self.expr_demands_bound(var, trait_id, recv)
+            },
+            Expr::Index { recv, index, .. }
+            | Expr::Binary {
+                left: recv,
+                right: index,
+                ..
+            }
+            | Expr::Assign {
+                left: recv,
+                right: index,
+                ..
+            } => {
+                self.expr_demands_bound(var, trait_id, recv)
+                    || self.expr_demands_bound(var, trait_id, index)
+            },
+            Expr::MapApply { key, value, .. }
+            | Expr::Range {
+                start: key,
+                end: value,
+                ..
+            } => {
+                self.expr_demands_bound(var, trait_id, key)
+                    || self.expr_demands_bound(var, trait_id, value)
+            },
+            Expr::If {
+                cond, then, else_, ..
+            } => {
+                self.expr_demands_bound(var, trait_id, cond)
+                    || self.block_demands_bound(var, trait_id, then)
+                    || else_
+                        .as_ref()
+                        .is_some_and(|else_expr| self.expr_demands_bound(var, trait_id, else_expr))
+            },
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                self.expr_demands_bound(var, trait_id, scrutinee)
+                    || arms.iter().any(|arm| {
+                        arm.guard
+                            .as_ref()
+                            .is_some_and(|guard| self.expr_demands_bound(var, trait_id, guard))
+                            || self.expr_demands_bound(var, trait_id, &arm.body)
+                    })
+            },
+            Expr::While { cond, body, .. } => {
+                self.expr_demands_bound(var, trait_id, cond)
+                    || self.block_demands_bound(var, trait_id, body)
+            },
+            Expr::For { iter, body, .. } => {
+                self.expr_demands_bound(var, trait_id, iter)
+                    || self.expr_demands_bound(var, trait_id, body)
+            },
+            Expr::Return { expr, .. } => expr
+                .as_ref()
+                .is_some_and(|inner| self.expr_demands_bound(var, trait_id, inner)),
+        }
+    }
+
+    fn block_demands_bound(&self, var: &str, trait_id: TraitId, block: &BlockExpr) -> bool {
+        self.body_demands_bound(var, trait_id, block)
+    }
+
+    /// One member-call site: the bound demands a word exactly when a
+    /// candidate of the bound trait wins the name and the receiver's
+    /// checked type peels to the bound variable — the staged receiver
+    /// word the evidence chain carries.
+    fn call_demands_bound(&self, var: &str, trait_id: TraitId, callee: &Expr, recv: &Expr) -> bool {
+        let Expr::Field { name, .. } = callee else {
+            return false;
+        };
+        // a type-keyed member call carries no receiver value, so no
+        // frame variable demands an evidence word through it
+        let Some(Res::Dot(DotRes::Methods { candidates })) = self.res.get(name.span) else {
+            return false;
+        };
+        if !candidates.iter().any(|&method| {
+            matches!(
+                &self.package.method(method).owner,
+                MethodOwner::Trait(def) if self.decls.traits.get(def) == Some(&trait_id)
+            )
+        }) {
+            return false;
+        }
+        let Some(val) = self.expr_types.get(&recv.span()) else {
+            return false;
+        };
+        let [only] = self.decls.universe.members(val.ty) else {
+            return false;
+        };
+        self.peeled_param_name(*only)
+            .is_some_and(|param| param == var)
+    }
+
+    /// One interpolation hole: the hole record names the dispatched
+    /// member, and a hole a solved dispatch rode stages its own words —
+    /// only the assumption form demands the evidence word.
+    fn hole_demands_bound(
+        &self,
+        var: &str,
+        trait_id: TraitId,
+        part_span: Span,
+        operand_span: Span,
+    ) -> bool {
+        let Some(&method) = self.hole_show_dispatches.get(&part_span) else {
+            return false;
+        };
+        if self.trait_calls.contains_key(&part_span) || self.inherent_calls.contains_key(&part_span)
+        {
+            return false;
+        }
+        let MethodOwner::Trait(def) = &self.package.method(method).owner else {
+            return false;
+        };
+        if self.decls.traits.get(def) != Some(&trait_id) {
+            return false;
+        }
+        let Some(val) = self.expr_types.get(&operand_span) else {
+            return false;
+        };
+        let [only] = self.decls.universe.members(val.ty) else {
+            return false;
+        };
+        self.peeled_param_name(*only)
+            .is_some_and(|param| param == var)
+    }
+
+    /// The written parameter name one single-atom receiver covers: the
+    /// atom's own variable name, else the name at the deepest
+    /// single-argument constructor chain inside it (`list[t]` demands on
+    /// `t` the same word the element read stages). Union receivers and
+    /// variable-free atoms cover nothing.
+    fn peeled_param_name(&self, atom: TypeId) -> Option<String> {
+        if let Some(name) = crate::instance_solve::var_param_name(&self.decls.universe, atom) {
+            return Some(name);
+        }
+        let decl = self.decls.universe.atom_decl(atom).ok()?;
+        let AtomKind::Apply(_, args) = &decl.kind else {
+            return None;
+        };
+        let [only] = args.as_ref() else {
+            return None;
+        };
+        let member = self.decls.universe.members(*only).first().copied()?;
+        self.peeled_param_name(member)
     }
 
     /// The demand half of the gate: each demanded bound's substituted
     /// type is what the entered body's nested dispatch stages as the
     /// serving body's single Raw word, so a certainly-wide substitution
     /// under a demand refuses naming the type.
-    fn wide_show_demands(
+    fn wide_demands(
         &mut self,
         conditions: &[Condition<Ty>],
         subst: &[(TypeId, Vec<TypeId>)],
         span: Span,
+        member: &str,
     ) -> bool {
         for condition in conditions {
             let members = self.decls.universe.members(condition.ty).to_vec();
@@ -183,13 +428,22 @@ impl Bodies<'_> {
             };
             let target = self.decls.universe.set_ty(bound);
             if super::width::spans_one_word(self.decls, target) == Some(false) {
-                self.error(
-                    ErrorCode::TypeMismatch,
+                let head = if member == "show" {
                     format!(
                         "the `show` dispatch renders through one generic body that stages the \
                          element as a single word; `{}` spans more than one word",
                         self.decls.universe.render(target)
-                    ),
+                    )
+                } else {
+                    format!(
+                        "the `{member}` dispatch enters one generic body that stages the bound \
+                         element as a single word; `{}` spans more than one word",
+                        self.decls.universe.render(target)
+                    )
+                };
+                self.error(
+                    ErrorCode::TypeMismatch,
+                    head,
                     span,
                     "the substituted span exceeds the staged word",
                 );

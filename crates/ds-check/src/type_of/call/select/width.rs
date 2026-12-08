@@ -1,5 +1,5 @@
 //! The one-word width face: whether a solved type's value span is one
-//! frame word, the fact the show dispatch's generic-body staging and its
+//! frame word, the fact a generic-body dispatch's element staging and the
 //! keyed union chain both demand of what they carry as a single Raw
 //! word. The tier vocabulary mirrors the lowerer's shape walk
 //! tier-for-tier — primitives and unit tags one word, a part-less
