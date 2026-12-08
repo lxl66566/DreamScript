@@ -255,7 +255,9 @@ pub(crate) fn file_size_fn(
     })
 }
 
-#[cfg(test)]
+/// The fs_list fixture's home: every test answers the unix-only
+/// non-UTF-8 entry names, so the module rides the same gate.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::{
@@ -309,7 +311,6 @@ mod tests {
     /// An entry name no string carries refuses its listing instead of a
     /// lossy spelling the caller cannot address back; the decodable names
     /// beside it list as before once the entry is gone.
-    #[cfg(unix)]
     #[test]
     fn an_unrepresentable_entry_name_refuses_the_listing() {
         use std::os::unix::ffi::OsStrExt;

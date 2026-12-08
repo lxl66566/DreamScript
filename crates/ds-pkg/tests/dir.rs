@@ -299,7 +299,7 @@ fn a_member_name_outside_utf8_refuses_naming_the_real_file() {
         }
         #[cfg(windows)]
         {
-            use std::os::windows::ffi::OsStrExt;
+            use std::os::windows::ffi::OsStringExt;
             // an ill-formed WTF-16 spelling (an unpaired surrogate where
             // a UTF-16 unit of the name would sit); a filesystem that
             // refuses it skips the pin
