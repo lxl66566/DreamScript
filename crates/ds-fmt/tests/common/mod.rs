@@ -897,6 +897,23 @@ thread_local! {
     static GAPS: RefCell<Vec<Vec<(u32, u32)>>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Whether a comment's text is the `///` doc spelling: `////` and longer
+/// are the ordinary separator form, never a doc.
+fn is_doc_text(text: &str) -> bool {
+    text.starts_with("///") && !text[3..].starts_with('/')
+}
+
+/// The text the comment budget compares. The ruled tail-run placement
+/// respells exactly one delta: a relocated `///` line prints demoted as
+/// `//`, because no doc slot exists at the grain the run places comments
+/// at and a printed `///` would re-parse as a doc run the source never
+/// attached. Both sides normalize that spelling, so the gate still fails
+/// on a drop, an invention, a move across declarations, or any other text
+/// change; the promotion direction rides [`Probe::doc_lines`].
+fn budget_text(text: &str) -> String {
+    if is_doc_text(text) { format!("//{}", &text[3..]) } else { text.to_owned() }
+}
+
 /// Records one trivia run under the current owner, then drops it.
 fn drop_trivia(t: &mut Vec<Trivia>) {
     let owner = OWNER.get();
@@ -911,8 +928,15 @@ fn drop_trivia(t: &mut Vec<Trivia>) {
 pub struct Probe {
     /// The normalized `Ast` dump the AST-preservation gate compares.
     pub shape: String,
-    /// Comments sorted by declaration, then text: the comment budget's input.
+    /// Comments sorted by declaration, then normalized text: the comment
+    /// budget's input. A `///` doc spelling compares as its plain `//`
+    /// form ([`budget_text`]) — the one delta the tail-run placement may
+    /// make.
     pub comments: Vec<(CommentOwner, String)>,
+    /// How many comments carry the `///` doc spelling. The placement may
+    /// demote a relocated line to `//`, never the reverse, so the
+    /// formatted side's count must not exceed the source's.
+    pub doc_lines: usize,
     /// Blank-line flags between consecutive elements of every element run:
     /// the source's own layout budget, which the formatter may collapse to
     /// one blank line but must neither drop nor invent.
@@ -942,6 +966,10 @@ pub fn probe(name: &str, src: &str) -> Probe {
     // The `///` slot repeats trivia the leading run already carries.
     found.sort_unstable_by_key(|&(owner, s)| (owner, s.start, s.end));
     found.dedup_by_key(|&mut (owner, s)| (owner, s.start, s.end));
+    let doc_lines = found
+        .iter()
+        .filter(|(_, s)| is_doc_text(&src[s.start as usize..s.end as usize]))
+        .count();
     let mut comments: Vec<(CommentOwner, String)> = found
         .into_iter()
         .map(|(owner, s)| {
@@ -961,7 +989,7 @@ pub fn probe(name: &str, src: &str) -> Probe {
                 },
                 CommentOwner::Item(..) => owner,
             };
-            (owner, src[s.start as usize..s.end as usize].to_owned())
+            (owner, budget_text(&src[s.start as usize..s.end as usize]))
         })
         .collect();
     comments.sort();
@@ -983,6 +1011,7 @@ pub fn probe(name: &str, src: &str) -> Probe {
     Probe {
         shape: format!("{ast:?}"),
         comments,
+        doc_lines,
         blanks,
     }
 }
@@ -1019,6 +1048,11 @@ pub fn check(name: &str, src: &str) {
         a.comments, b.comments,
         "{name}: comment budget changed (dropped, invented, or moved across declarations)\n--- \
          src:\n{src}\n--- output:\n{out}"
+    );
+    assert!(
+        b.doc_lines <= a.doc_lines,
+        "{name}: a plain comment was promoted to a doc spelling\n--- src:\n{src}\n--- \
+         output:\n{out}"
     );
     assert_eq!(
         a.blanks, b.blanks,

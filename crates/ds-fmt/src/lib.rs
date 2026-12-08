@@ -69,7 +69,10 @@
 //! or field slot inside the body owns it, so the item's head prints it between the attributes and
 //! the declaration, where it stood — a body printed folded onto its declaration's line has no doc
 //! site for it, and the tail migration would otherwise move or drop it. Blank-line runs between
-//! elements collapse to at most one blank line. `##` separators
+//! elements collapse to at most one blank line, member lists (struct fields,
+//! enum cases, trait and impl members, match arms) following the statement
+//! rule: a blank the source puts between two members keeps as one, and the
+//! list's start and end carry none. `##` separators
 //! are recovered verbatim from the source (text and column preserved) and a blank line around a
 //! separator is preserved; in a script entry they keep their place too — the
 //! entry renders in its script shape with the separators between its statement
@@ -80,9 +83,14 @@
 //! preserved, but content never disappears and the declaration keeps its comments. Block comments
 //! print first there, then at most one line comment (it ends its line), so a block comment behind
 //! a line comment moves ahead of it; the line comments that cannot share the
-//! tail print directly above the declaration. A comment the parser sees inside
-//! an interpolation hole is already part of the literal's bytes and prints
-//! once.
+//! tail print directly above the declaration. Every line the tail run
+//! relocates off the line the author wrote prints a `///` spelling demoted to
+//! the plain `//` form — no doc slot exists at that grain, and the printed
+//! `///` would re-parse as the declaration's doc run, an attachment `ds doc`
+//! and the LSP hover render that the formatter must not fabricate; a comment
+//! that already shared the element's last line keeps its spelling. A comment
+//! the parser sees inside an interpolation hole is already part of the
+//! literal's bytes and prints once.
 //!
 //! ```
 //! use ds_diag::{FileId, Files};
@@ -111,8 +119,8 @@ use ctx::Ctx;
 use ds_diag::{FileId, Files};
 use ds_parse::{Ast, Block, Expr, Item, ItemKind, LocalDecl, Pattern, Stmt, Trivia};
 use expr::{
-    ElemStream, push_comment, splice_above, stmt_span_end, stmt_span_start, tail_run,
-    write_stmt_elem,
+    ElemStream, push_comment, push_tail_comment, splice_above, stmt_span_end, stmt_span_start,
+    tail_run, write_stmt_elem,
 };
 
 /// Formats one parsed file. Zero options: layout follows the canonical form
@@ -460,9 +468,12 @@ fn render_item(
             .filter(|t| !ctx.doc_claimed(t.span))
             .chain(extra.iter().copied()),
     );
+    // A comment that starts on the item's own last line rides where it
+    // stood; a deep line relocated onto the tail demotes its doc spelling.
+    let tail_line = ctx.line_of(item.span.end);
     for t in &tail.inline {
         out.push(' ');
-        ctx.push_verbatim(out, t.span);
+        push_tail_comment(ctx, out, t, ctx.line_of(t.span.start) != tail_line);
     }
     if !tail.above.is_empty() {
         splice_above(ctx, out, at, 0, &tail.above);

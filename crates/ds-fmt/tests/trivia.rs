@@ -4,10 +4,10 @@
 
 mod common;
 
-use common::fmt_once;
+use common::{check, fmt_once};
 use ds_diag::Files;
 use ds_fmt::{format_source, format_source_tracked};
-use ds_parse::parse;
+use ds_parse::{Expr, ItemKind, TriviaKind, parse};
 
 #[test]
 fn line_comment_attaches_to_following_item() {
@@ -55,6 +55,92 @@ fn no_blank_between_adjacent_lines() {
     assert_eq!(
         fmt_once("t.ds", "tag a // x\ntag b\n"),
         "tag a // x\ntag b\n"
+    );
+}
+
+/// Member lists follow the statement blank-line rule: at most one blank
+/// line between members, kept when the source separates them, dropped at
+/// the list's start and end. Struct fields, impl members, enum cases,
+/// trait members, and match arms all ride the same element stream.
+#[test]
+fn member_lists_keep_the_statement_blank_rule() {
+    // One blank kept where the source separates members.
+    assert_eq!(
+        fmt_once("t.ds", "struct s {\n  x: int\n\n  y: int\n}\n"),
+        "struct s {\n  x: int\n\n  y: int\n}\n"
+    );
+    // A run of blanks between members collapses to one.
+    assert_eq!(
+        fmt_once("t.ds", "struct s {\n  x: int\n\n\n\n  y: int\n}\n"),
+        "struct s {\n  x: int\n\n  y: int\n}\n"
+    );
+    // Adjacent members stay tight.
+    assert_eq!(
+        fmt_once("t.ds", "struct s {\n  x: int\n  y: int\n}\n"),
+        "struct s {\n  x: int\n  y: int\n}\n"
+    );
+    // No blank at the list's start or end.
+    assert_eq!(
+        fmt_once("t.ds", "struct s {\n\n  x: int\n  y: int\n\n}\n"),
+        "struct s {\n  x: int\n  y: int\n}\n"
+    );
+    // A blank above a member's doc run is the members' separation, kept
+    // before the run that opens the member's print.
+    assert_eq!(
+        fmt_once(
+            "t.ds",
+            "struct s {\n  x: int\n\n  /// the y field\n  y: int\n}\n"
+        ),
+        "struct s {\n  x: int\n\n  /// the y field\n  y: int\n}\n"
+    );
+    // A loose comment between members migrates to the declaration's
+    // tail, so its line never reads as the members' separation; a blank
+    // above it is still the members' separation and keeps one blank.
+    assert_eq!(
+        fmt_once("t.ds", "struct s {\n  x: int\n  // note\n  y: int\n}\n"),
+        "struct s {\n  x: int\n  y: int\n} // note\n"
+    );
+    // Impl members answer the same rule.
+    assert_eq!(
+        fmt_once(
+            "t.ds",
+            "impl t for s {\n  fn a(self) -> int { 0 }\n\n\n  fn b(self) -> int { 0 }\n\n}\n"
+        ),
+        "impl t for s {\n  fn a(self) -> int { 0 }\n\n  fn b(self) -> int { 0 }\n}\n"
+    );
+    // Enum cases, trait members, and match arms share the mechanism.
+    assert_eq!(
+        fmt_once("t.ds", "enum e {\n  a\n\n\n  b(int)\n}\n"),
+        "enum e {\n  a\n\n  b(int)\n}\n"
+    );
+    assert_eq!(
+        fmt_once(
+            "t.ds",
+            "trait t {\n  fn a(self) -> int\n\n  fn b(self) -> int\n}\n"
+        ),
+        "trait t {\n  fn a(self) -> int\n\n  fn b(self) -> int\n}\n"
+    );
+    assert_eq!(
+        fmt_once(
+            "t.ds",
+            "fn f() {\n  match x {\n    a => 1\n\n    _ => 0\n  }\n}\n"
+        ),
+        "fn f() {\n  match x {\n    a => 1\n\n    _ => 0\n  }\n}\n"
+    );
+    // The rule is a fixed point: every shape above re-formats unchanged
+    // (check also re-parses and holds the comment and blank-line budgets).
+    check("member_blank_keep", "struct s {\n  x: int\n\n  y: int\n}\n");
+    check(
+        "member_blank_collapse",
+        "struct s {\n  x: int\n\n\n\n  y: int\n}\n",
+    );
+    check(
+        "member_blank_edges",
+        "struct s {\n\n  x: int\n  y: int\n\n}\n",
+    );
+    check(
+        "member_blank_impl",
+        "impl t for s {\n  fn a(self) -> int { 0 }\n\n  fn b(self) -> int { 0 }\n}\n",
     );
 }
 
@@ -221,7 +307,7 @@ fn only_attached_member_docs_print_in_place() {
     );
     assert_eq!(
         fmt_once("t.ds", "struct point {\n/// loose\n\nx: int\n}\n"),
-        "struct point {\n  x: int\n} /// loose\n"
+        "struct point {\n  x: int\n} // loose\n"
     );
     // A same-line comment after the closing brace still trails the item,
     // past the member docs that printed inside.
@@ -232,7 +318,7 @@ fn only_attached_member_docs_print_in_place() {
     // Members without a slot keep the migration for their docs.
     assert_eq!(
         fmt_once("t.ds", "struct s {\n/// no slot\ndeinit { 0\n}\n}\n"),
-        "struct s {\n  deinit {\n    0\n  }\n} /// no slot\n"
+        "struct s {\n  deinit {\n    0\n  }\n} // no slot\n"
     );
 }
 
@@ -272,10 +358,11 @@ fn bare_case_docs_print_on_their_cases() {
         "enum plain {\n  a\n  b\n}\n"
     );
     // The run rules are the parse layer's: a doc a blank line cut loose
-    // and a plain interior comment keep the interior-comment migration.
+    // and a plain interior comment keep the interior-comment migration,
+    // the cut-loose doc line printing in the demoted plain spelling.
     assert_eq!(
         fmt_once("t.ds", "enum e {\n/// loose\n\na\n}\n"),
-        "enum e {\n  a\n} /// loose\n"
+        "enum e {\n  a\n} // loose\n"
     );
     assert_eq!(
         fmt_once("t.ds", "enum e {\n// note\na\n}\n"),
@@ -485,7 +572,7 @@ fn tag_payload_field_docs_open_the_payload() {
     // attached: the payload folds and the run keeps the tail migration.
     assert_eq!(
         fmt_once("t.ds", "tag t {\n/// loose\n\na: int,\n}\n"),
-        "tag t { a: int } /// loose\n"
+        "tag t { a: int } // loose\n"
     );
     assert_eq!(
         fmt_once("t.ds", "tag t {\n// note\na: int,\n}\n"),
@@ -553,7 +640,7 @@ fn fn_parameter_docs_open_the_signature() {
     // and the run keeps the tail migration.
     assert_eq!(
         fmt_once("t.ds", "fn f(\n/// loose\n\na: int,\n) -> int { a }\n"),
-        "fn f(a: int) -> int { a } /// loose\n"
+        "fn f(a: int) -> int { a } // loose\n"
     );
     assert_eq!(
         fmt_once("t.ds", "fn f(\n// note\na: int,\n) -> int { a }\n"),
@@ -638,7 +725,7 @@ fn docs_between_an_attribute_and_its_item_print_on_the_declaration() {
     // keeps the deep-trivia migration to the item's tail.
     assert_eq!(
         fmt_once("t.ds", "#[foo]\n/// loose\n\ntag u\n"),
-        "#[foo]\ntag u /// loose\n"
+        "#[foo]\ntag u // loose\n"
     );
 }
 
@@ -725,6 +812,60 @@ fn deep_trivia_rides_the_element_tail() {
         fmt_once("t.ds", "const x = g(1, // one\n  /* two */ 2)\n"),
         "const x = g(1, 2) /* two */ // one\n"
     );
+}
+
+/// A deep `///` line the tail run relocates prints in the plain `//`
+/// spelling: no doc slot exists at the grain the run places comments at,
+/// and a printed `///` would re-parse as the declaration's doc run — an
+/// attachment `ds doc` and the LSP hover render that the splice must not
+/// fabricate. The re-parsed item carries no doc from the splice, and the
+/// statement grain keeps the relocated line a plain comment too.
+#[test]
+fn a_migrated_doc_line_demotes_to_a_plain_comment() {
+    let src = "const x = g(1, /// one\n  /// two\n  2)\n";
+    let out = fmt_once("t.ds", src);
+    assert_eq!(out, "// one\nconst x = g(1, 2) // two\n");
+    // The splice fabricates no attachment: the migrated line is plain
+    // leading trivia and the item's doc run stays empty.
+    let mut files = Files::new();
+    let file = files.add_source("t.ds", &out);
+    let ast = parse(&files, file).expect("formatted output parses");
+    let item = &ast.blocks[0].items[0];
+    assert!(item.doc.is_empty(), "the splice promoted a doc run");
+    let lead = &item.leading_trivia;
+    assert_eq!(lead.len(), 1);
+    assert_eq!(lead[0].kind, TriviaKind::Line);
+    let text = &files.source(file)[lead[0].span.start as usize..lead[0].span.end as usize];
+    assert_eq!(text, "// one");
+    // The demoted line prints where the splice put it: the second pass is
+    // a fixed point.
+    assert_eq!(fmt_once("t.ds", &out), out);
+    // The statement grain has no doc slot either: the relocated run lands
+    // in the statement's leading trivia, still a plain comment.
+    let src = "fn f() {\n  g(1, /// one\n    /// two\n    2)\n}\n";
+    let out = fmt_once("t.ds", src);
+    assert_eq!(out, "fn f() {\n  // one\n  g(1, 2) // two\n}\n");
+    let mut files = Files::new();
+    let file = files.add_source("t.ds", &out);
+    let ast = parse(&files, file).expect("formatted output parses");
+    let item = &ast.blocks[0].items[0];
+    assert!(item.doc.is_empty(), "the fn item gained a doc run");
+    // A bodied fn item converts onto one lambda binding.
+    let ItemKind::Local(local) = &item.kind else {
+        panic!("the fn item should parse as a binding")
+    };
+    let Expr::Lambda { body, .. } = &local.init else {
+        panic!("the fn binding should hold a lambda")
+    };
+    let Expr::Block(block_body) = body.as_ref() else {
+        panic!("the lambda body should be a block")
+    };
+    let stmt = &block_body.stmts[0];
+    assert_eq!(stmt.leading_trivia.len(), 1);
+    assert_eq!(stmt.leading_trivia[0].kind, TriviaKind::Line);
+    let text = &files.source(file)
+        [stmt.leading_trivia[0].span.start as usize..stmt.leading_trivia[0].span.end as usize];
+    assert_eq!(text, "// one");
 }
 
 #[test]

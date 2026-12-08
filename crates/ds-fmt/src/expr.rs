@@ -57,6 +57,20 @@ impl ElemStream {
         }
     }
 
+    /// Opens a member-list element starting at `start`: the statement
+    /// rule's separator, with one refinement — the rendering context's
+    /// homeless interior trivia punctures the source gap ([`Self::begin`]
+    /// reads the raw bytes).
+    pub(crate) fn begin_member(&mut self, ctx: &Ctx, out: &mut String, start: u32) {
+        match self.prev_end {
+            Some(p) => {
+                out.push_str(if member_blank_between(ctx, p, start) { "\n\n" } else { "\n" })
+            },
+            None if self.leading => out.push('\n'),
+            None => {},
+        }
+    }
+
     /// Closes the element written since [`Self::begin`], which ends at `end`.
     pub(crate) fn end(&mut self, end: u32) {
         self.prev_end = Some(end);
@@ -66,6 +80,40 @@ impl ElemStream {
     pub(crate) fn is_empty(&self) -> bool {
         self.prev_end.is_none()
     }
+}
+
+/// A member-list element's blank-line probe anchors: an attached `///` doc
+/// run opens the member's rendered group, so the next member measures its
+/// source gap from the run's first line — a blank the author put above the
+/// run is the members' separation, kept like a statement run's — and the
+/// element's own end is the declaration span. The parse attaches only
+/// adjacent runs, so no blank can stand between the run and the member it
+/// documents.
+pub(crate) fn member_gap_span(doc: &[Trivia], span: Span) -> (u32, u32) {
+    let start = doc
+        .first()
+        .map_or(span.start, |t| t.span.start.min(span.start));
+    (start, span.end)
+}
+
+/// Whether a blank line separates two members of one list: the statement
+/// rule over the surviving bytes. A loose comment between members migrates
+/// to the declaration's tail — its interior position is not preserved — so
+/// the rendering context's homeless trivia punctures the gap and its line
+/// never reads as the members' separation; an attached doc run opens the
+/// member's own anchor and never lies inside the gap.
+pub(crate) fn member_blank_between(ctx: &Ctx, prev_end: u32, next_start: u32) -> bool {
+    let mut seg_start = prev_end;
+    for t in ctx.doc_pool().iter() {
+        if t.span.end <= seg_start || t.span.start >= next_start {
+            continue;
+        }
+        if t.span.start > seg_start && ctx.blank_between(seg_start, t.span.start) {
+            return true;
+        }
+        seg_start = seg_start.max(t.span.end);
+    }
+    ctx.blank_between(seg_start, next_start)
 }
 
 /// One comment line at `indent`: its separator plus the verbatim comment text.
@@ -99,7 +147,11 @@ pub(crate) fn stmt_span_start(stmt: &Stmt) -> u32 {
 /// comment ends its line, so the line carries at most one, and the others
 /// print on their own lines directly above the element. Block comments print
 /// first so the line comment comes last; comments a verbatim literal already
-/// carries (an interpolation hole's) print nowhere.
+/// carries (an interpolation hole's) print nowhere. Every line the run
+/// relocates off the line the author wrote prints a `///` doc spelling
+/// demoted to the plain `//` form ([`push_tail_comment`]): the placement
+/// grain has no doc slot, and a printed `///` would re-parse as the
+/// declaration's doc run, an attachment the formatter must not fabricate.
 pub(crate) struct TailRun<'a> {
     /// Own lines directly above the element; content order preserved.
     pub(crate) above: Vec<&'a Trivia>,
@@ -129,11 +181,31 @@ pub(crate) fn tail_run<'a>(ctx: &Ctx, trailing: impl Iterator<Item = &'a Trivia>
     run
 }
 
-/// One comment on its own line at `indent`, appended after the caller has
-/// already written the element's leading separator.
+/// One tail-run comment's text: the source bytes verbatim, except a
+/// doc-spelled line the placement relocated. The run moves a deep comment
+/// off the line the author wrote (an interior position the render does not
+/// preserve), and the relocated `///` would re-parse into a doc run the
+/// source never attached, which `ds doc` and the LSP hover render — it
+/// prints demoted to the plain spelling instead, because no doc slot
+/// exists at the grain the tail run places comments at. A demoted line is
+/// formatter-authored bytes, so no verbatim range records it: a tracked
+/// range must name source text present in the output.
+pub(crate) fn push_tail_comment(ctx: &Ctx, out: &mut String, t: &Trivia, relocated: bool) {
+    if relocated && ds_parse::doc::is_doc_line(ctx.src(), t) {
+        let text = ctx.text(t.span);
+        out.push_str(&text[..2]);
+        out.push_str(&text[3..]);
+        return;
+    }
+    ctx.push_verbatim(out, t.span);
+}
+
+/// One relocated comment on its own line at `indent`, appended after the
+/// caller has already written the element's leading separator; a doc
+/// spelling demotes ([`push_tail_comment`]).
 pub(crate) fn push_comment_line(ctx: &Ctx, out: &mut String, indent: usize, t: &Trivia) {
     push_indent(out, indent);
-    ctx.push_verbatim(out, t.span);
+    push_tail_comment(ctx, out, t, true);
     out.push('\n');
 }
 
@@ -141,7 +213,8 @@ pub(crate) fn push_comment_line(ctx: &Ctx, out: &mut String, indent: usize, t: &
 /// written: the comments render into a side buffer, so the verbatim
 /// ranges the buffer and the element itself recorded rebase onto the
 /// spliced output — the tracked ranges must keep naming the bytes they
-/// were recorded for.
+/// were recorded for. Every above line is relocated, so a `///` among
+/// them prints demoted.
 pub(crate) fn splice_above(
     ctx: &Ctx,
     out: &mut String,
@@ -192,9 +265,13 @@ pub(crate) fn write_stmt_elem(
             .filter(|t| !ctx.doc_claimed(t.span))
             .chain(extra.iter().copied()),
     );
+    // A comment that starts on the statement's own last line rides where
+    // it stood; a deep line relocated onto the tail demotes its doc
+    // spelling.
+    let tail_line = ctx.line_of(stmt.span.end);
     for t in &tail.inline {
         out.push(' ');
-        ctx.push_verbatim(out, t.span);
+        push_tail_comment(ctx, out, t, ctx.line_of(t.span.start) != tail_line);
     }
     if !tail.above.is_empty() {
         splice_above(ctx, out, at, indent, &tail.above);
@@ -874,11 +951,15 @@ fn write_match(ctx: &Ctx, out: &mut String, base: usize, e: &Expr) {
     out.push_str(" {");
     let arm_indent = base + 1;
     // Newline separation is canonical for arms of any body shape [6.1];
-    // no commas in the multiline form.
+    // no commas in the multiline form. Arms follow the statement
+    // blank-line rule like every member list: one blank kept where the
+    // source separates arms, none at the list's start or end.
+    let mut stream = ElemStream::new(true);
     for arm in arms {
-        out.push('\n');
+        stream.begin_member(ctx, out, arm.span.start);
         push_indent(out, arm_indent);
         write_arm(ctx, out, arm_indent, arm);
+        stream.end(arm.span.end);
     }
     out.push('\n');
     push_indent(out, base);

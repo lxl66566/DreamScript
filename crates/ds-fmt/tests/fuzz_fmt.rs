@@ -145,6 +145,11 @@ fn hold_gates(name: &str, src: &str) -> bool {
         "{name}: comment budget changed (dropped, invented, or moved across declarations)\n--- \
          src:\n{src}\n--- output:\n{once}"
     );
+    assert!(
+        b.doc_lines <= a.doc_lines,
+        "{name}: a plain comment was promoted to a doc spelling\n--- src:\n{src}\n--- \
+         output:\n{once}"
+    );
     true
 }
 

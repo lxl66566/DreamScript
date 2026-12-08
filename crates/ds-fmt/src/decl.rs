@@ -33,7 +33,7 @@ use ds_parse::{
 
 use crate::{
     ctx::Ctx,
-    expr::{push_indent, write_block, write_expr, write_local},
+    expr::{ElemStream, member_gap_span, push_indent, write_block, write_expr, write_local},
     ty::{write_generics, write_param, write_params, write_path, write_ty, write_type_ref},
 };
 
@@ -339,15 +339,24 @@ fn write_struct(ctx: &Ctx, out: &mut String, base: usize, s: &StructDecl) {
         }
         out.push_str(" }");
     } else {
-        out.push_str(" {\n");
+        // Member lists follow the statement blank-line rule: one blank
+        // kept where the source separates members, runs collapsing to
+        // one, none at the list's start or end.
+        out.push_str(" {");
+        let mut stream = ElemStream::new(true);
         for m in &s.members {
-            if let StructMember::Field(f) = m {
-                push_doc(ctx, out, base + 1, &f.doc);
-            }
+            let doc = match m {
+                StructMember::Field(f) => &f.doc[..],
+                StructMember::Deinit { .. } => &[],
+            };
+            let (start, end) = member_gap_span(doc, struct_member_span(m));
+            stream.begin_member(ctx, out, start);
+            push_doc(ctx, out, base + 1, doc);
             push_indent(out, base + 1);
             write_struct_member(ctx, out, base + 1, m);
-            out.push('\n');
+            stream.end(end);
         }
+        out.push('\n');
         push_indent(out, base);
         out.push('}');
     }
@@ -471,6 +480,15 @@ pub(crate) fn param_docs(
         .collect()
 }
 
+/// A struct member's own span: the field's `name: type` or the deinit's
+/// whole form.
+fn struct_member_span(m: &StructMember) -> Span {
+    match m {
+        StructMember::Field(f) => f.span,
+        StructMember::Deinit { span, .. } => *span,
+    }
+}
+
 fn write_struct_member(ctx: &Ctx, out: &mut String, base: usize, m: &StructMember) {
     match m {
         StructMember::Field(f) => write_field(ctx, out, f),
@@ -519,13 +537,17 @@ fn write_enum(ctx: &Ctx, out: &mut String, base: usize, e: &EnumDecl, case_docs:
         }
         out.push_str(" }");
     } else {
-        out.push_str(" {\n");
+        out.push_str(" {");
+        let mut stream = ElemStream::new(true);
         for (c, doc) in e.cases.iter().zip(case_docs) {
+            let (start, end) = member_gap_span(doc, c.span);
+            stream.begin_member(ctx, out, start);
             push_doc(ctx, out, base + 1, doc);
             push_indent(out, base + 1);
             write_enum_case(ctx, out, base + 1, c);
-            out.push('\n');
+            stream.end(end);
         }
+        out.push('\n');
         push_indent(out, base);
         out.push('}');
     }
@@ -660,8 +682,14 @@ fn write_trait(ctx: &Ctx, out: &mut String, base: usize, t: &TraitDecl, deep: &[
         write_trait_member(ctx, out, base + 1, &t.members[0], &[]);
         out.push_str(" }");
     } else {
-        out.push_str(" {\n");
+        out.push_str(" {");
+        let mut stream = ElemStream::new(true);
         for m in &t.members {
+            let (start, end) = match m {
+                TraitMember::Fn(f) => member_gap_span(&f.doc, f.span),
+                TraitMember::AssocType { span, .. } => (span.start, span.end),
+            };
+            stream.begin_member(ctx, out, start);
             let docs = match m {
                 TraitMember::Fn(f) => {
                     push_doc(ctx, out, base + 1, &f.doc);
@@ -671,8 +699,9 @@ fn write_trait(ctx: &Ctx, out: &mut String, base: usize, t: &TraitDecl, deep: &[
             };
             push_indent(out, base + 1);
             write_trait_member(ctx, out, base + 1, m, &docs);
-            out.push('\n');
+            stream.end(end);
         }
+        out.push('\n');
         push_indent(out, base);
         out.push('}');
     }
@@ -716,8 +745,11 @@ fn write_impl(ctx: &Ctx, out: &mut String, base: usize, i: &ImplDecl, deep: &[Tr
         write_fn(ctx, out, base + 1, &i.fns[0], &[]);
         out.push_str(" }");
     } else {
-        out.push_str(" {\n");
+        out.push_str(" {");
+        let mut stream = ElemStream::new(true);
         for f in &i.fns {
+            let (start, end) = member_gap_span(&f.doc, f.span);
+            stream.begin_member(ctx, out, start);
             push_doc(ctx, out, base + 1, &f.doc);
             push_indent(out, base + 1);
             write_fn(
@@ -727,8 +759,9 @@ fn write_impl(ctx: &Ctx, out: &mut String, base: usize, i: &ImplDecl, deep: &[Tr
                 f,
                 &param_docs(ctx, deep, &f.params, f.span.start),
             );
-            out.push('\n');
+            stream.end(end);
         }
+        out.push('\n');
         push_indent(out, base);
         out.push('}');
     }
