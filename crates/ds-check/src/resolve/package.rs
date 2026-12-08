@@ -140,6 +140,16 @@ pub struct Package {
     /// a same-file redeclaration (refused, both namespaces) from a
     /// cross-file tag shadow (kept distinct).
     pub(super) collecting_file: Option<ds_diag::FileId>,
+    /// The bare call-form callees this compile's own text spells: each
+    /// collected file contributes its own shapes ahead of its claims,
+    /// and the serve path seeds the served trees (the member compile
+    /// never walks them through [`Package::add_file`]). The inventory
+    /// the call-formed-value gate reads — a type claim over a name the
+    /// text call-forms while the value namespace carries it would turn
+    /// every written call form ambiguous. Derived from the trees, so it
+    /// rides no namespace identity and no base tier: a compile's
+    /// inventory is its own text's, recomputed per compile.
+    pub(super) call_forms: FxHashSet<String>,
 }
 
 /// The collected namespace tables a checked-ambient serve parks per
@@ -483,6 +493,7 @@ impl Package {
     pub fn add_file(&mut self, ast: &Ast) -> Vec<Diagnostic> {
         self.files.push(ast.file);
         self.collecting_file = Some(ast.file);
+        self.note_call_forms(ast);
         let mut diags = Vec::new();
         for block in &ast.blocks {
             for item in &block.items {
@@ -491,6 +502,15 @@ impl Package {
         }
         self.collecting_file = None;
         diags
+    }
+
+    /// Notes one file's bare call-form callees into the inventory,
+    /// ahead of collecting the file's own claims — a file's own call
+    /// shapes speak at its own claims, exactly as its declarations do.
+    pub fn note_call_forms(&mut self, ast: &Ast) {
+        ds_parse::call_forms(ast, &mut |name| {
+            self.call_forms.insert(name.to_owned());
+        });
     }
 
     /// Resolves one parsed file's name uses against the complete package
@@ -587,6 +607,9 @@ impl Package {
                 if self.refuse_reserved_conversion(&s.name, diags) {
                     return;
                 }
+                if self.refuse_call_formed_value(&s.name, "a struct", diags) {
+                    return;
+                }
                 self.declare(&s.name, DefKind::Struct, vis, diags);
             },
             ItemKind::Enum(e) => {
@@ -594,6 +617,9 @@ impl Package {
                     return;
                 }
                 if self.refuse_reserved_conversion(&e.name, diags) {
+                    return;
+                }
+                if self.refuse_call_formed_value(&e.name, "an enum", diags) {
                     return;
                 }
                 self.declare(&e.name, DefKind::Enum, vis, diags);
@@ -651,6 +677,9 @@ impl Package {
                 if self.refuse_reserved_conversion(&a.name, diags) {
                     return;
                 }
+                if self.refuse_call_formed_value(&a.name, "a type alias", diags) {
+                    return;
+                }
                 self.declare(&a.name, DefKind::TypeAlias, vis, diags);
             },
             ItemKind::Trait(t) => {
@@ -658,6 +687,9 @@ impl Package {
                     return;
                 }
                 if self.refuse_reserved_conversion(&t.name, diags) {
+                    return;
+                }
+                if self.refuse_call_formed_value(&t.name, "a trait", diags) {
                     return;
                 }
                 let id = self.declare(&t.name, DefKind::Trait, vis, diags);
@@ -741,6 +773,50 @@ impl Package {
             )
             .with_secondary(first_span, "first defined here")
             .with_primary(name.span, "redefined here"),
+        );
+        true
+    }
+
+    /// The call-formed-value gate every type-namespace head reads
+    /// beside the reserved-conversion one: a name the compile's own
+    /// text spells as a bare call form cannot carry both namespaces
+    /// while the value namespace holds it — the resolver's call-form
+    /// door consults the value and type namespaces together, so every
+    /// already-written call form turns ambiguous (DS2014), the
+    /// refusals landing at the readers' sites (the ambient's own
+    /// bodies included) while the only offense is the claim. The gate
+    /// reads the collection-time inventory of the trees' call shapes
+    /// ([`Package::call_forms`]) — never a measured-name table — so a
+    /// name the text merely declares (the ambient's `println`,
+    /// `fields`) claims nothing here and the cross-namespace
+    /// coexistence keeps its clean face. Without a value of the name,
+    /// or without any call form of it, the claim collides with nothing
+    /// and the gate stays silent. `what` carries the family's article
+    /// and noun for the message.
+    fn refuse_call_formed_value(
+        &self,
+        name: &Ident,
+        what: &str,
+        diags: &mut Vec<Diagnostic>,
+    ) -> bool {
+        if !self.call_forms.contains(name.name.as_str()) {
+            return false;
+        }
+        let Some(value) = self.lookup_value(&name.name) else {
+            return false;
+        };
+        let first_span = self.def(value).span;
+        diags.push(
+            Diagnostic::error(
+                ErrorCode::DuplicateDefinition,
+                format!(
+                    "`{}` is already defined; the compile's own text call-forms the name, so \
+                     {what} claiming it would leave every call form ambiguous",
+                    name.name
+                ),
+            )
+            .with_secondary(first_span, "first defined here")
+            .with_primary(name.span, "the claim over a call-formed value"),
         );
         true
     }

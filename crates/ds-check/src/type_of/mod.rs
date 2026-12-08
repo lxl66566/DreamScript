@@ -822,6 +822,14 @@ fn analyze_served_over(
         resolutions.len() <= asts.len(),
         "one served resolution table per leading served tree, at most one per tree"
     );
+    // The served trees never walk `add_file` in the member compile:
+    // their own call shapes seed the inventory ahead of the member
+    // files' collection, the call-formed-value gate's read spanning the
+    // ambient's text too. The fresh fallback below re-collects every
+    // tree through `add_file`, whose own seeding covers them there.
+    for ast in &asts[..resolutions.len()] {
+        package.note_call_forms(ast);
+    }
     for ast in &asts[resolutions.len()..] {
         diags.extend(package.add_file(ast));
     }

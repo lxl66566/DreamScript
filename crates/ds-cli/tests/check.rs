@@ -1157,3 +1157,70 @@ fn a_duplicate_claim_against_the_ambient_refuses_at_the_user_line_only() {
         );
     }
 }
+
+/// The call-formed-value claim's regression pin: a user type-namespace
+/// claim over an ordinary ambient fn the ambient's own text call-forms
+/// — `struct panic` over the abort the assert family spells five times
+/// — used to register cleanly (the name coexists across namespaces by
+/// design) and flood DS2014 at every call form the ambient's own
+/// bodies spell, the primary spans inside the ambient's file while the
+/// claim rode free. The inventory gate refuses the claim at its own
+/// line instead: one DS2005, the ambient's declaration riding only the
+/// first-defined evidence, the ambient's call forms reading the value
+/// alone. A call form beside the claim (the user's own) stays refused
+/// the same way — the claim refuses, the call form reads the value.
+/// The contrast faces stay clean: the ambient declares `println` and
+/// `fields` but never call-forms them in its own bodies, so their
+/// claims keep the coexistence.
+#[test]
+fn a_claim_over_an_ambient_call_formed_value_refuses_at_the_claim() {
+    // the flood's exact face: exactly one diagnostic, at the user's span
+    let (code, stderr) = ambient_check("ds-cli-check-call-formed-", "struct panic { x: int }\n");
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(
+        stderr.matches("error[").count(),
+        1,
+        "the refusal stands alone: {stderr}"
+    );
+    assert!(stderr.contains("DS2005"), "{stderr}");
+    assert!(
+        !stderr.contains("DS2014"),
+        "no call-form ambiguity rides the refusal: {stderr}"
+    );
+    assert!(
+        stderr.contains("probe.ds"),
+        "the refusal stands at the user's line: {stderr}"
+    );
+    assert_eq!(
+        stderr.matches("ambient.ds").count(),
+        1,
+        "the ambient rides only the first-defined evidence: {stderr}"
+    );
+    // the claim beside its own call form: the claim refuses, the call
+    // form reads the value alone — the flood family collapses to the one
+    // refusal
+    let (code, stderr) = ambient_check(
+        "ds-cli-check-call-formed-",
+        "struct panic { x: int }\nfn fire() { panic(\"x\") }\n",
+    );
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(
+        stderr.matches("error[").count(),
+        1,
+        "the refusal stands alone beside the call form: {stderr}"
+    );
+    assert!(stderr.contains("DS2005"), "{stderr}");
+    assert!(!stderr.contains("DS2014"), "{stderr}");
+    // the contrast faces: declared but never call-formed claims clean
+    for (label, source) in [
+        ("struct over println", "struct println { x: int }\n"),
+        ("struct over fields", "struct fields { x: int }\n"),
+    ] {
+        let (code, stderr) = ambient_check("ds-cli-check-call-formed-", source);
+        assert_eq!(code, 0, "{label}: {stderr}");
+        assert_eq!(
+            stderr, "",
+            "{label}: the contrast face stays clean: {stderr}"
+        );
+    }
+}

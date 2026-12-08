@@ -2948,3 +2948,50 @@ fn a_duplicate_claim_refuses_at_the_claim_alone() {
         );
     }
 }
+
+/// The call-formed-value gate's unit pin: the first file declares a
+/// value and call-forms it in its own body; the second file's type
+/// claim over that name refuses at its own line — the claim would turn
+/// the first file's call form ambiguous (DS2014), the refusal landing
+/// in a file that never spelled the claim. The refused claim declares
+/// nothing, so the first file's call form and the second file's own
+/// both read the value alone. The contrast: a name the first file
+/// declares but never call-forms keeps the cross-namespace
+/// coexistence, its struct beside the value clean.
+#[test]
+fn a_claim_over_a_call_formed_value_refuses_at_the_claim() {
+    let first = concat!(
+        "pub tag int\n",
+        "pub tag string\n",
+        "pub extern fn boom (m: string) -> string\n",
+        "pub fn fire () -> string { boom(\"x\") }\n",
+        "pub extern fn quiet (m: string) -> string\n",
+    );
+    let second = concat!(
+        "struct boom { x: int }\n",
+        "struct quiet { x: int }\n",
+        "fn use_boom () -> string { boom(\"y\") }\n",
+    );
+    let mut files = Files::new();
+    let one = files.add_source("first.ds", first);
+    let two = files.add_source("second.ds", second);
+    let ast_one = parse(&files, one).unwrap_or_else(|diags| panic!("should parse: {diags:?}"));
+    let ast_two = parse(&files, two).unwrap_or_else(|diags| panic!("should parse: {diags:?}"));
+    let diags = type_check(&files, &[ast_one, ast_two]).diags;
+    assert_eq!(
+        diags.len(),
+        1,
+        "the call-formed claim refuses once, every call form reads the value: {diags:?}"
+    );
+    assert_eq!(diags[0].code.as_str(), "DS2005", "{:?}", diags[0]);
+    let primary = diags[0]
+        .labels
+        .iter()
+        .find(|label| label.style == ds_diag::LabelStyle::Primary)
+        .expect("the refusal names its claim");
+    assert_eq!(
+        primary.span.file, two,
+        "the refusal stands at the claim's own line: {:?}",
+        diags[0]
+    );
+}

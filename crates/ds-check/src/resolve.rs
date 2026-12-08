@@ -55,7 +55,7 @@ use ds_parse::{
     Ast, BinaryOp, EnumPayload, Expr, FnDecl, Ident, Item, ItemKind, Param, Path, Pattern, Stmt,
     StmtKind, StructMember, TraitMember, Type, TypeParam,
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 pub(crate) use crate::import::is_reference_word;
 use crate::import::{ForeignEntry, ForeignKind, ImportGraph, ImportSurface, MemberSurface};

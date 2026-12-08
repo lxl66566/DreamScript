@@ -57,6 +57,7 @@
 
 mod arrowbudget;
 mod ast;
+mod callforms;
 mod cond;
 mod convert;
 pub mod doc;
@@ -88,6 +89,7 @@ pub use ast::{
     TraitDecl, TraitMember, Trivia, TriviaKind, Type, TypeAliasDecl, TypeParam, TypeRef, UnaryOp,
     Vis,
 };
+pub use callforms::call_forms;
 pub use cond::{ImportCond, import_cond};
 pub(crate) use pest_gen::{DsParser, Rule};
 
