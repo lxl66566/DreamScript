@@ -12,7 +12,6 @@ const AMBIENT: &str = concat!(
     "pub tag int\n",
     "pub tag string\n",
     "pub tag bool\n",
-    "pub tag none\n",
     "pub enum net_err {\n",
     "  timeout\n",
     "  refused\n",

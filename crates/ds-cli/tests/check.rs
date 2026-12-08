@@ -983,3 +983,38 @@ fn a_payloaded_none_case_refuses_at_the_user_line_only() {
         "the ambient stays out of the report: {stderr}"
     );
 }
+
+/// The tag-side reserved-label flood's regression pin: a tag spelling
+/// `none` refuses once, at the tag's own line, and the ambient stays
+/// clean. A tag claims its label in the type namespace whatever its
+/// payload — the bare face included, unlike a bare enum case, which
+/// restates its own enum's unit atom — so every face used to flip the
+/// ambient's `none` sentinels, and the ambient's own `t | none` unions
+/// answered the private tag instead, flooding the report with dozens of
+/// diagnostics pointing into the ambient's files (59 bare, 176 brace,
+/// 177 tuple). All three faces pin the same isolation.
+#[test]
+fn a_none_tag_refuses_at_the_user_line_only() {
+    for (label, source) in [
+        ("bare", "tag none\n"),
+        ("named payload", "tag none { x: int }\n"),
+        ("tuple payload", "tag none(int)\n"),
+    ] {
+        let (code, stderr) = ambient_check("ds-cli-check-none-tag-", source);
+        assert_eq!(code, 1, "{label}: {stderr}");
+        assert_eq!(
+            stderr.matches("error[").count(),
+            1,
+            "{label}: the refusal stands alone: {stderr}"
+        );
+        assert!(stderr.contains("DS2022"), "{label}: {stderr}");
+        assert!(
+            stderr.contains("probe.ds"),
+            "{label}: the excerpt points at the user's line: {stderr}"
+        );
+        assert!(
+            !stderr.contains("ambient.ds"),
+            "{label}: the ambient stays out of the report: {stderr}"
+        );
+    }
+}

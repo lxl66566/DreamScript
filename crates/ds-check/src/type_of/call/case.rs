@@ -204,7 +204,7 @@ impl Bodies<'_> {
             .and_then(|&a| self.decls.universe.atom_ty(a).ok())
         else {
             self.error(
-                ErrorCode::NonePayloadCase,
+                ErrorCode::ReservedNoneName,
                 "`none` is the predeclared unit atom; a case named `none` cannot carry a payload"
                     .to_owned(),
                 name.span,

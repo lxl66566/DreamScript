@@ -1,12 +1,13 @@
 ---
 id: ambient-headname-binder-leak
 description: A private enum head sharing an ambient member-match binder's name leaks DS4017 into that arm through the head-arm override path
-status: open
+status: in_progress
 priority: 2
 type: task
 tags: [check, diag]
+assignee: lane-headname
 created_at: 2026-12-07T03:23:58.792584107Z
-updated_at: 2026-12-07T03:23:58.792584107Z
+updated_at: 2026-12-07T20:28:21.955964255Z
 ---
 Found 2026-12-07 by lane/nonecase's ambient probe, held out of that lane's gate as an orthogonal face.
 

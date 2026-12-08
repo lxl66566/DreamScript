@@ -646,6 +646,40 @@ fn a_bare_none_case_stays_transparent() {
     ));
 }
 
+/// A tag spelling `none` refuses at its own declaration on every face.
+/// Unlike a bare enum case — which restates an existing unit atom of its
+/// own enum and stays transparent — a tag mints a fresh nominal atom and
+/// claims the label in the type namespace whatever its payload, the bare
+/// face included: all three faces claim the predeclared atom's label and
+/// would flip the package's `none` sentinels and `t | none` unions.
+#[test]
+fn a_tag_named_none_refuses_at_its_declaration() {
+    for (label, source) in [
+        ("bare", "tag int\ntag none\n"),
+        ("named payload", "tag int\ntag none { x: int }\n"),
+        ("tuple payload", "tag int\ntag none(int)\n"),
+    ] {
+        let found = codes(source);
+        assert_eq!(
+            found.len(),
+            1,
+            "{label}: the declaration's refusal stands alone: {found:?}"
+        );
+        let (code, message) = &found[0];
+        assert_eq!(*code, "DS2022", "{label}: the refusal code pins");
+        assert!(
+            message.contains("`none` is the predeclared unit atom"),
+            "{label}: the refusal names the unit-atom seam: {message}"
+        );
+    }
+    // The refused tag claims no namespace entry: the `none` sentinel
+    // keeps resolving to the predeclared atom, so a use beside the
+    // refusal hears the declaration's refusal alone.
+    let found = codes("tag int\ntag none\nfn f(x: int?) -> int | none { x }\n");
+    assert_eq!(found.len(), 1, "the refusal stands alone: {found:?}");
+    assert_eq!(found[0].0, "DS2022", "{found:?}");
+}
+
 /// A payloaded case with a minted atom types the binding with the case's
 /// own atom — the union member carrying its payload span — so the match
 /// arm binds the payload and the construction stays clean.

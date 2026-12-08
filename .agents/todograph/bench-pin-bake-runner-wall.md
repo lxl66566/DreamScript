@@ -5,9 +5,8 @@ status: open
 priority: 3
 type: task
 tags: [M9, performance]
-assignee: lane-benchpar
 created_at: 2026-12-04T14:30:00.986741462Z
-updated_at: 2026-12-04T14:30:00.986741462Z
+updated_at: 2026-12-07T20:28:30.47900655Z
 ---
 `bench-pin-bake-parallel` landed the bounded harness and a per-kernel-budget `slow-timeout`: nine kernels, one child per core, so the two-core runner pays five waves of a 120s per-kernel budget (600s period). Both numbers rest on the dev host's measurement (worst kernel 48.7s, serial sum 218.4s, cell 49.5s at nine in flight / 112.3s at two) scaled by a 2.5x margin for the runner class's slower shared clock.
 

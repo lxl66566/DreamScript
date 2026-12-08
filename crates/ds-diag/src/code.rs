@@ -177,8 +177,8 @@ error_codes! {
     ImplMemberDefaultWithoutTrait => "DS2020", Type,
     /// A trait or impl member's signature declares no receiver; the first parameter is `self` or `mut self`, typed `Self`.
     MemberWithoutReceiver => "DS2021", Type,
-    /// An enum case named `none` carries a payload; `none` is the predeclared unit atom, so the declaration refuses at the case's own span before the def can claim the name and flip every `none` sentinel in the package.
-    NonePayloadCase => "DS2022", Type,
+    /// A declaration claims the reserved `none` label: a payloaded enum case, or a tag of any payload face; `none` is the predeclared unit atom, so the declaration refuses at its own span before the def can claim the name and flip every `none` sentinel in the package.
+    ReservedNoneName => "DS2022", Type,
     /// A trait impl provides no body for a trait member that declares no default body; dispatch would have no body to plan.
     ImplMemberWithoutBody => "DS2023", Type,
     /// Reserved (no minting site): a derive family in the vocabulary with no expansion. Every entered family expands today, and a name outside the vocabulary refuses as DS2025.
@@ -396,7 +396,7 @@ mod tests {
             ("ImplMemberDefaultRedeclared", "DS2019", ErrorClass::Type),
             ("ImplMemberDefaultWithoutTrait", "DS2020", ErrorClass::Type),
             ("MemberWithoutReceiver", "DS2021", ErrorClass::Type),
-            ("NonePayloadCase", "DS2022", ErrorClass::Type),
+            ("ReservedNoneName", "DS2022", ErrorClass::Type),
             ("ImplMemberWithoutBody", "DS2023", ErrorClass::Type),
             ("DeriveUnimplemented", "DS2024", ErrorClass::Type),
             ("DeriveUnknown", "DS2025", ErrorClass::Type),

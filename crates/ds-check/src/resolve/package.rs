@@ -584,7 +584,7 @@ impl Package {
                     if case.name.name == "none" && !matches!(case.payload, EnumPayload::None) {
                         diags.push(
                             Diagnostic::error(
-                                ErrorCode::NonePayloadCase,
+                                ErrorCode::ReservedNoneName,
                                 "`none` is the predeclared unit atom; a case named `none` cannot \
                                  carry a payload"
                                     .to_owned(),
@@ -597,6 +597,29 @@ impl Package {
                 }
             },
             ItemKind::Tag(t) => {
+                // A tag mints a fresh nominal atom and claims its label
+                // in the type namespace whatever its payload — unlike a
+                // bare enum case, which restates an existing unit atom
+                // of its own enum and maps onto the predeclared `none`
+                // transparently. A tag spelling `none` therefore claims
+                // the predeclared atom's label on every face: every
+                // `none` sentinel in the package flips on the claim and
+                // all the ambient's `t | none` unions stop solving, the
+                // flood pointing into files that never spelled the tag.
+                // The declaration refuses here, ahead of the namespace
+                // claim, so the poisoned universe never forms and the
+                // refusal stands at the tag's own line.
+                if t.name.name == "none" {
+                    diags.push(
+                        Diagnostic::error(
+                            ErrorCode::ReservedNoneName,
+                            "`none` is the predeclared unit atom; a tag cannot claim the name"
+                                .to_owned(),
+                        )
+                        .with_primary(t.name.span, "the reserved unit atom"),
+                    );
+                    return;
+                }
                 self.declare(&t.name, DefKind::Tag, vis, diags);
             },
             ItemKind::TypeAlias(a) => {

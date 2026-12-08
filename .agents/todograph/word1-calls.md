@@ -1,11 +1,11 @@
 ---
 id: word1-calls
-description: "The word-1 writer's call and trap lanes: intra-module calls, the trap report path, and the chain rows landed; the chained remainders recorded"
+description: "Word-1 call lanes: calls, trap reports, chain rows, builtin native call-outs landed; generic-native re-entry stub, callable-word bodies, claiming faces remain"
 status: open
 priority: 1
 type: task
 created_at: 2026-12-04T05:24:14.959241583Z
-updated_at: 2026-12-04T14:26:02.000000000Z
+updated_at: 2026-12-07T20:28:44.890428178Z
 ---
 # Word-1 calls: the writer's covered subset over plain intra-module calls
 
@@ -84,3 +84,14 @@ Remainder:
 - Verified on the real gate: forced `touch crates/ds-jit/build.rs`, read `AVAILABLE = true`, `STENCIL_TARGET = true`, 49 table rows and no stencil-build warning; ds-jit's suites and ds-vm's `tier_switch` (7 legs) green; clippy `-D warnings` clean. `emit_table` emits the role rows byte-identically through `writeln!`, which also clears the current toolchain's `format_push_string`/`write_with_newline` pair on the build script.
 
 Target gate follow-up (coordinator, round of 2026-12-04): the unconditional `libc` dependency made every non-Linux target warn `unused dependency` (`cargo::unused_dependencies`), which CI's off-Linux clippy arms turn red under `-D warnings`, so the page's syscall crate keeps Cargo's own target predicate. The two spellings stay held together by the compile-time assertion and by the missing dependency failing to compile when the gate alone grows an arch.
+## Coordinator reconciliation, 2026-12-08 (machine)
+
+The body's chained remainders are stale against the landed call-out seam. Landed since the last body note: the fiber-route ruling (word1-fiber-route done 2026-12-06) and the call-out shim family — covered builtin native calls over a per-row call-out shim (dc5ff5b3), span call-outs over hooked list-store pushes (9590ef88), the mutation-row call-out firing the elision trigger (839388ef), its count-door pin (149ba09b).
+
+Remaining faces, reframed against the writer's refusal set today:
+- Generic natives: `Callee::GenericNative` refuses — the re-entry stub (construct a tier-1 frame, bounce into the interpreter) is the next well-defined slice.
+- Callable-word bodies: the LoadFunc mint refuses, so a CALLS body refuses before its call shape matters.
+- Claiming loads: `Refused::ClaimedLoad` stands; the claim faces would join the context word (word1-kstr-claim's scope).
+- Ref/Raw slot kinds: `Refused::SlotKind` stands; staging-count faces are the gate.
+- Answer shapes: `RetSpan`/`Halt` terms refuse (`Refused::AnswerShape`).
+- Scratch budget: unchanged watch item; the ctx word and call-out staging spent part of the headroom.

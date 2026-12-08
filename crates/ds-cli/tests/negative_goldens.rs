@@ -36,8 +36,10 @@
 //! `parse_script` and is pinned in ds-parse's unit suite instead.
 //! DS1019 (two comparison operators over one operand list) joins the
 //! parse-side pins, and DS2022 pins the reserved-label gate: a payloaded
-//! case named `none` refuses at the case's own declaration span. DS2056/DS2057/DS2058 pin the
-//! checked reference's three refusal classes: a write through a `deref` place (assignment,
+//! case named `none` refuses at the case's own declaration span, and a
+//! tag of any face spelling the label refuses at the tag's own span
+//! (pinned in check.rs, the tag faces sharing the class's one fixture). DS2056/DS2057/DS2058 pin
+//! the checked reference's three refusal classes: a write through a `deref` place (assignment,
 //! store, `mut`-receiving member call), a reference crossing a fiber
 //! boundary (spawn capture, channel payload, fork-join answer, nursery
 //! failure payload), and a `ref[t]` over a `~Copyable` element.

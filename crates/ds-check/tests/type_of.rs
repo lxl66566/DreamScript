@@ -2268,20 +2268,13 @@ fn always_false_is_tests_report_only_in_value_position() {
 }
 
 /// The universe predeclares `none` as its distinguished unit atom; a
-/// `tag none` (or a unit enum case `none`) restates that atom instead of
-/// minting a second — every written `none`, in type and value position,
-/// keeps solving. Before the alias the refused mint silently orphaned the
-/// declaration's def and `int | none` / `is none` stopped solving.
+/// bare unit enum case `none` restates that atom instead of minting a
+/// second — every written `none`, in type and value position, keeps
+/// solving. A tag spelling `none` refuses instead: a tag mints a fresh
+/// nominal atom and claims the label whatever its payload, so the
+/// restatement reading never applies to it.
 #[test]
 fn none_restatement_maps_onto_the_predeclared_atom() {
-    clean(concat!(
-        "tag none\n",
-        "fn f(x: int | none) -> int {\n",
-        "  if x is none { 0 } else { x }\n",
-        "}\n",
-        "const a = none\n",
-        "fn g() -> none { a }\n",
-    ));
     clean(concat!(
         "enum opt { none, some }\n",
         "fn f(x: int | none) -> int {\n",
@@ -2291,7 +2284,12 @@ fn none_restatement_maps_onto_the_predeclared_atom() {
         "fn g() -> none { a }\n",
     ));
     // Optional sugar still meets the predeclared member.
-    clean("tag none\nfn f(x: int?) -> int | none { x }\n");
+    clean("fn f(x: int?) -> int | none { x }\n");
+    // A tag cannot restate: the declaration refuses on every face, at
+    // the tag's own span, ahead of the namespace claim.
+    assert_eq!(check("tag none\n"), ["DS2022 `none` is the predeclared \
+                                      unit atom; a tag cannot claim the \
+                                      name"],);
 }
 
 /// A field whose type solves to the `none` atom alone refuses at the

@@ -5,9 +5,8 @@ status: open
 priority: 3
 type: task
 tags: [tests, nextest, measurement]
-assignee: lane-nextestwin
 created_at: 2026-12-04T15:44:53.869549Z
-updated_at: 2026-12-04T15:44:53.869549Z
+updated_at: 2026-12-07T20:28:30.517903161Z
 ---
 The ds-rt slow bound derives from this host's Miri walls (122.974s, 216.607s, 286.191s under the default borrow model; 114.251s, 172.286s, 284.967s under tree borrows) scaled by the pin-bake budget's 2.5x runner-class factor: the worst pin is 715.5s, so the period is 720s with a 1440s kill. The factor is another lane's benchmark assumption; the miri lane's own per-test wall is unrecorded.
 

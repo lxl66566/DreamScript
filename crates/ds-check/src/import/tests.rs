@@ -990,7 +990,8 @@ fn the_fact_is_the_enum_s_tag_rows() {
 }
 
 /// A lone tag's fact is its unit atom's identity; a tag restating
-/// the predeclared `none` carries none.
+/// the predeclared `none` refuses at its declaration and claims no
+/// namespace entry at all.
 #[test]
 fn the_fact_is_the_tag_s_unit_atom() {
     let source = concat!(
@@ -1014,10 +1015,9 @@ fn the_fact_is_the_tag_s_unit_atom() {
         facts.get(&def).map(|fact| (**fact).clone())
     };
     assert_eq!(tag_fact("mark"), Some(super::TypeFact::Tag));
-    assert_eq!(
-        tag_fact("none"),
-        None,
-        "a tag restating the predeclared none carries no fact"
+    assert!(
+        analyzed.package.lookup_type("none").is_none(),
+        "a tag restating the predeclared none claims no namespace entry"
     );
 }
 
@@ -1026,7 +1026,7 @@ fn the_fact_is_the_tag_s_unit_atom() {
 /// declaration — a field naming a same-member declared type riding
 /// the Named word; a tuple payload refuses (the shape gate minted
 /// no atom for the spelling) and the payloaded restatement of
-/// `none` refuses with it.
+/// `none` refuses at its declaration, claiming no namespace entry.
 #[test]
 fn the_fact_is_the_payloaded_tag_s_field_signature() {
     let source = concat!(
@@ -1080,10 +1080,9 @@ fn the_fact_is_the_payloaded_tag_s_field_signature() {
         None,
         "a tuple payload refuses: the shape gate minted no atom"
     );
-    assert_eq!(
-        tag_fact("none"),
-        None,
-        "a payloaded restatement of the predeclared none carries no fact"
+    assert!(
+        analyzed.package.lookup_type("none").is_none(),
+        "a payloaded restatement of the predeclared none claims no namespace entry"
     );
 }
 
