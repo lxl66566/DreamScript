@@ -659,6 +659,17 @@ impl Bodies<'_> {
                 diverges: false,
                 poisoned: false,
             }
+        } else if self.package.name_poisoned(name.span.file, &name.name) {
+            // Refusal-poisoned: the import row's refusal owns the
+            // diagnostic, this use answers empty and echoes nothing, and
+            // the poisoned value keeps every enclosing position from
+            // re-reporting the miss (the call or operator over it is
+            // the same downstream echo).
+            Val {
+                ty: self.empty(),
+                diverges: false,
+                poisoned: true,
+            }
         } else {
             self.error(
                 ErrorCode::InferenceFailed,

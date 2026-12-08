@@ -286,9 +286,9 @@ error_codes! {
     ModuleVersionUnsupported => "DS4003", Module,
     /// Bytecode stream failed structural validation.
     BytecodeMalformed => "DS4004", Module,
-    /// Reserved (no minting site): a cross-package dependency cycle. The resolution seam renders the refusal as a bare message, `cross-package dependency cycle: a -> b -> a`.
+    /// A cross-package dependency cycle: the resolution front renders the refusal through the diagnostic writer, the cycle's names repeated first and last in the message (`cross-package dependency cycle: a -> b -> a`).
     CrossPackageCycle => "DS4005", Module,
-    /// Reserved (no minting site): a declared dependency the provider does not serve. The resolution seam renders the refusal as a bare message naming the dependent, the name, and the demanded version.
+    /// A declared dependency the provider does not serve: the resolution front renders the refusal through the diagnostic writer, the message naming the dep and the demand (for a path dep, the directory and the read's own refusal).
     MissingDependency => "DS4006", Module,
     /// dsmod target-class byte is not a member of the target enum.
     ModuleBadTargetClass => "DS4007", Module,

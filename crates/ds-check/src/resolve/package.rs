@@ -150,6 +150,53 @@ pub struct Package {
     /// rides no namespace identity and no base tier: a compile's
     /// inventory is its own text's, recomputed per compile.
     pub(super) call_forms: FxHashSet<String>,
+    /// The names an import row refused to bind, keyed by the importing
+    /// file: the refusal-poisoned set. The row's own diagnostic names
+    /// the import, so every per-use site naming a poisoned name stays
+    /// silent — one root cause answers once, never once per use. A use
+    /// failing independently of every poison (a different name, or a
+    /// row that never refused) reports as always: the set is exact-name,
+    /// per file.
+    pub(super) poisoned_names: FxHashMap<ds_diag::FileId, FxHashSet<String>>,
+    /// The import rows that refused wholesale (a module or member
+    /// segment naming nothing): the surface the row's selections would
+    /// validate against does not exist, so the selection checks skip
+    /// these rows — the segment refusal is the one diagnostic.
+    pub(super) refused_rows: FxHashSet<Span>,
+}
+
+impl Package {
+    /// Records one name an import row refused to bind into the file's
+    /// refusal-poisoned set.
+    pub(crate) fn poison_name(&mut self, file: ds_diag::FileId, name: &str) {
+        self.poisoned_names
+            .entry(file)
+            .or_default()
+            .insert(name.to_owned());
+    }
+
+    /// Whether the file's use of this name sits under an import row's
+    /// refusal: the per-use echo stays silent, the row's own diagnostic
+    /// naming the import.
+    #[must_use]
+    pub(crate) fn name_poisoned(&self, file: ds_diag::FileId, name: &str) -> bool {
+        self.poisoned_names
+            .get(&file)
+            .is_some_and(|set| set.contains(name))
+    }
+
+    /// Records one import row the link pass refused wholesale.
+    pub(crate) fn poison_row(&mut self, span: Span) {
+        self.refused_rows.insert(span);
+    }
+
+    /// Whether this import row refused wholesale (a module or member
+    /// segment naming nothing): its selections validate against a
+    /// surface that does not exist and echo nothing.
+    #[must_use]
+    pub(crate) fn row_refused(&self, span: Span) -> bool {
+        self.refused_rows.contains(&span)
+    }
 }
 
 /// The collected namespace tables a checked-ambient serve parks per
@@ -402,6 +449,11 @@ where
     for ast in asts {
         diags.extend(package.add_file(ast.borrow()));
     }
+    let borrowed: Vec<&Ast> = asts.iter().map(std::borrow::Borrow::borrow).collect();
+    // No link pass runs here (no import graph): the merged-ambient
+    // rows' own refusal poison still collects ahead of the walk, so a
+    // row-level refusal silences its uses' echoes.
+    package.poison_merged_refusals(&borrowed);
     let mut resolutions = Vec::with_capacity(asts.len());
     for ast in asts {
         let (uses, mut file_diags) = package.resolve(ast.borrow());

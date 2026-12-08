@@ -122,8 +122,8 @@ The tutorial's [Modules and script mode](tutorial.md#modules-and-script-mode) se
 | `DS4002` | File does not start with the dsmod magic. |
 | `DS4003` | dsmod format version not supported. |
 | `DS4004` | Bytecode stream failed structural validation. |
-| `DS4005` | Reserved (no minting site): a cross-package dependency cycle. The resolution seam renders the refusal as a bare message, `cross-package dependency cycle: a -> b -> a`. |
-| `DS4006` | Reserved (no minting site): a declared dependency the provider does not serve. The resolution seam renders the refusal as a bare message naming the dependent, the name, and the demanded version. |
+| `DS4005` | A cross-package dependency cycle: the resolution front renders the refusal through the diagnostic writer, the cycle's names repeated first and last in the message (`cross-package dependency cycle: a -> b -> a`). |
+| `DS4006` | A declared dependency the provider does not serve: the resolution front renders the refusal through the diagnostic writer, the message naming the dep and the demand (for a path dep, the directory and the read's own refusal). |
 | `DS4007` | dsmod target-class byte is not a member of the target enum. |
 | `DS4008` | dsmod section directory broken: unknown kind, duplicate or missing section, or a range outside the file. |
 | `DS4009` | A checked construct the lowering contract does not cover. |

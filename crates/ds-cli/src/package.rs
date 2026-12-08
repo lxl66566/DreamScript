@@ -33,7 +33,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use ds_check::{ForeignEntry, ForeignKind, ImportGraph, ImportSurface, MemberSurface};
-use ds_diag::{FileId, Files};
+use ds_diag::{Diagnostic, ErrorCode, FileId, Files};
 use ds_mod::{Hash128, Module};
 use ds_parse::ItemKind;
 use ds_pkg::{
@@ -288,14 +288,14 @@ fn resolve_front<'a>(
             Demand::Registry { ver, pin } => default_std_or(&store, &mut provider, name, ver, pin),
             Demand::Path { dir } => path_demand(&store, name, dir),
         })
-        .map_err(|error| refuse(&error, true))?
+        .map_err(|error| refuse(&error, true, error_format))?
     } else {
         let mut provider = StoreProvider::cached(&store);
         resolve(&manifest, &root_dir, |name, demand| match demand {
             Demand::Registry { ver, pin } => default_std_or(&store, &mut provider, name, ver, pin),
             Demand::Path { dir } => path_demand(&store, name, dir),
         })
-        .map_err(|error| refuse(&error, false))?
+        .map_err(|error| refuse(&error, false, error_format))?
     };
     Ok(Some(Front {
         store,
@@ -843,7 +843,7 @@ pub(crate) fn member_files(target: &Path) -> Result<Vec<PathBuf>> {
 /// fold `ds info` and `ds doc` share over a target whose member refuses
 /// to parse.
 pub(crate) fn rendered_refusal(
-    diags: &[ds_diag::Diagnostic],
+    diags: &[Diagnostic],
     files: &Files,
     format: ErrorFormat,
 ) -> anyhow::Error {
@@ -975,14 +975,40 @@ pub(crate) fn read_manifest(path: &Path, error_format: ErrorFormat) -> Result<Ma
     }
 }
 
+/// The diagnostics one resolution refusal reports: the classes the
+/// error-code table documents mint their codes — a cross-package cycle
+/// its DS4005, a refused path dep its DS4006 — the taxonomy's own
+/// message riding verbatim, no span existing at the graph grain. The
+/// classes with no code stay plain text.
+fn refusal_diagnostics(error: &ResolveError) -> Vec<Diagnostic> {
+    match error {
+        ResolveError::Cycle { cycle } => vec![Diagnostic::error(
+            ErrorCode::CrossPackageCycle,
+            format!("cross-package dependency cycle: {}", cycle.join(" -> ")),
+        )],
+        ResolveError::PathRefused { name, dir, message } => vec![Diagnostic::error(
+            ErrorCode::MissingDependency,
+            format!("`{name}` at {}: {message}", dir.display()),
+        )],
+        _ => Vec::new(),
+    }
+}
+
 /// The refusal for a resolution the installed store cannot finish: the
 /// taxonomy's own message plus where the fill comes from — `ds save` or
 /// a registry behind `$DS_REGISTRY` (a local index root or a git remote
 /// URL). A registry that answered carries its own taxonomy in the
 /// message, and a hard refusal (an index whose served bytes fail
 /// verification, a remote the git client cannot clone) names its own
-/// specifics already.
-fn refuse(error: &ResolveError, remote: bool) -> anyhow::Error {
+/// specifics already. A class the error-code table documents renders
+/// through the diagnostic writer in the selected format, its code
+/// attached.
+fn refuse(error: &ResolveError, remote: bool, error_format: ErrorFormat) -> anyhow::Error {
+    let diags = refusal_diagnostics(error);
+    if !diags.is_empty() {
+        let files = Files::new();
+        return rendered_refusal(&diags, &files, error_format);
+    }
     match error {
         ResolveError::MissingPackage { .. } | ResolveError::UnsatisfiableBound { .. }
             if !remote =>

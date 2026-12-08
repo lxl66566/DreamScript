@@ -7096,9 +7096,9 @@ fn a_plain_script_resolves_std_through_the_implicit_graph() {
     );
 
     // the merged reading's member segment names a public module of the
-    // reserved package: `@std/csv` names none, so the import refuses
-    // beside the selection the compile's own namespace does not export —
-    // the answer `ds check` gives the same bytes
+    // reserved package: `@std/csv` names none, so the import row refuses
+    // wholesale and its selections echo nothing — one diagnostic per
+    // root cause
     let seg = script_dir.join("seg.ds");
     fs::write(
         &seg,
@@ -7113,9 +7113,12 @@ fn a_plain_script_resolves_std_through_the_implicit_graph() {
     assert!(!ok, "the unknown module refuses");
     assert_eq!(out, "");
     assert!(
-        err.contains("`csv` names no public module of the reserved `@std` package")
-            && err.contains("`split` names no definition the imported surface exports"),
-        "the refusal names the module and the selection: {err}"
+        err.contains("`csv` names no public module of the reserved `@std` package"),
+        "the refusal names the module: {err}"
+    );
+    assert!(
+        !err.contains("`split` names no definition the imported surface exports"),
+        "the wholesale-refused row's selection stays silent: {err}"
     );
 
     // the built artifact records @std at the bundle's member identity —
@@ -8569,6 +8572,122 @@ fn a_transitive_path_dep_cycle_refuses() {
     assert!(
         err.contains("cross-package dependency cycle"),
         "the refusal names the cycle: {err}"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// A cross-package cycle refuses through the diagnostic writer with its
+/// documented code: one rendered DS4005 names the whole cycle — the
+/// repeated first-and-last package — and no per-edge cascade, the two
+/// renderings answering the same single diagnostic.
+#[test]
+fn a_cycle_refusal_renders_its_documented_code() {
+    let work = temp_dir("pathdep-cycle-code");
+    let cache = work.join("cache");
+    fs::create_dir_all(&cache).expect("the private cache creates");
+    let x = work.join("pkg_x");
+    write_pkg(
+        &x,
+        "name = \"@pkg_x\"\nversion = \"1.0.0\"\n\n[deps.@pkg_y]\npath = \"../pkg_y\"\n",
+        &[("x.ds", "pub fn xv() -> int {\n1\n}\n")],
+    );
+    let y = work.join("pkg_y");
+    write_pkg(
+        &y,
+        "name = \"@pkg_y\"\nversion = \"1.0.0\"\n\n[deps.@pkg_x]\npath = \"../pkg_x\"\n",
+        &[("y.ds", "pub fn yv() -> int {\n2\n}\n")],
+    );
+    let (ok, out, err) = ds_env(&cache, None, &[
+        "run",
+        "--print-result",
+        x.join("x.ds").to_str().expect("UTF-8"),
+    ]);
+    assert!(!ok, "the cycle refuses");
+    assert_eq!(out, "");
+    assert!(
+        err.contains("error[DS4005]: cross-package dependency cycle: "),
+        "the refusal renders its documented code: {err}"
+    );
+    assert!(
+        err.contains("@pkg_x -> @pkg_y -> @pkg_x"),
+        "the message names the cycle first-and-last: {err}"
+    );
+    assert_eq!(
+        err.matches("error[").count(),
+        1,
+        "the two-package graph answers one diagnostic, no per-edge cascade: {err}"
+    );
+    let (ok, _, err) = ds_env(&cache, None, &[
+        "run",
+        "--print-result",
+        "--error-format",
+        "json",
+        x.join("x.ds").to_str().expect("UTF-8"),
+    ]);
+    assert!(!ok, "the json cycle refuses");
+    let lines: Vec<&str> = err.lines().collect();
+    assert_eq!(lines.len(), 1, "one object answers the cycle: {err}");
+    assert!(
+        lines[0].starts_with(r#"{"code":"DS4005","severity":"error","message":"cross-package dependency cycle: @pkg_x -> @pkg_y -> @pkg_x","spans":[],"notes":[],"suggestions":[]}"#),
+        "the cycle renders one span-free diagnostic object: {err}"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// A path dep the provider does not serve refuses through the
+/// diagnostic writer with its documented code: one rendered DS4006
+/// names the dep and the directory it would fill from, the same single
+/// diagnostic in both renderings.
+#[test]
+fn a_missing_path_dep_renders_its_documented_code() {
+    let work = temp_dir("pathdep-missing-code");
+    let cache = work.join("cache");
+    fs::create_dir_all(&cache).expect("the private cache creates");
+    let root = write_root(
+        &work,
+        "name = \"app\"\nversion = \"0.1.0\"\n\n[deps.@ghost]\npath = \"../ghost\"\n",
+        concat!(
+            "import @std/io (println)\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  println(\"unreachable\")\n",
+            "  0\n",
+            "}\n",
+        ),
+    );
+    let (ok, out, err) = ds_env(&cache, None, &[
+        "run",
+        "--print-result",
+        root.join("app.ds").to_str().expect("UTF-8"),
+    ]);
+    assert!(!ok, "the missing path dep refuses");
+    assert_eq!(out, "");
+    assert!(
+        err.contains("error[DS4006]: `@ghost` at "),
+        "the refusal renders its documented code and the dep: {err}"
+    );
+    assert!(
+        err.contains("ghost"),
+        "the message names the demanded directory: {err}"
+    );
+    assert_eq!(
+        err.matches("error[").count(),
+        1,
+        "the refused front answers one diagnostic: {err}"
+    );
+    let (ok, _, err) = ds_env(&cache, None, &[
+        "run",
+        "--print-result",
+        "--error-format",
+        "json",
+        root.join("app.ds").to_str().expect("UTF-8"),
+    ]);
+    assert!(!ok, "the json missing dep refuses");
+    let lines: Vec<&str> = err.lines().collect();
+    assert_eq!(lines.len(), 1, "one object answers the missing dep: {err}");
+    assert!(
+        lines[0].starts_with(r#"{"code":"DS4006","severity":"error","message":"`@ghost` at "#),
+        "the missing dep renders one diagnostic object: {err}"
     );
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }

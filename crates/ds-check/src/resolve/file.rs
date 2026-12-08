@@ -623,6 +623,13 @@ impl FileResolver<'_> {
         {
             return;
         }
+        // The row refused wholesale (a module or member segment naming
+        // nothing): the surface its selections would validate against
+        // does not exist, the segment refusal is the one diagnostic,
+        // and the alias and selection checks echo nothing.
+        if self.package.row_refused(imp.span) {
+            return;
+        }
         // The alias spelling on the merged-ambient row: a served row's
         // alias binds through the link pass (the linked skip above, and
         // the modules table's own span record for a graph-merged row),
@@ -1860,6 +1867,12 @@ impl FileResolver<'_> {
     }
 
     fn unknown_name(&mut self, name: &Ident, candidates: Vec<String>) {
+        // A refusal-poisoned name's echo stays silent: the import row's
+        // own diagnostic names the import, and re-reporting the miss
+        // per use scales diagnostics with use sites, not root causes.
+        if self.package.name_poisoned(self.file, &name.name) {
+            return;
+        }
         // A bare spelling the member tier alone carries: the free seam
         // lives behind its owning face's prefix, so the member form
         // is the spelling the user wants. The membership read keeps the
@@ -1882,6 +1895,11 @@ impl FileResolver<'_> {
     }
 
     fn unknown_name_at(&mut self, name: &Ident, candidates: Vec<String>, what: &str) {
+        // Refusal-poisoned: the row's diagnostic owns the cause, this
+        // use names it and stays silent.
+        if self.package.name_poisoned(self.file, &name.name) {
+            return;
+        }
         let mut diag = Diagnostic::error(
             ErrorCode::UnresolvedName,
             format!("unknown {} `{}`", what, name.name),

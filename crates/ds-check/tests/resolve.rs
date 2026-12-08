@@ -2330,14 +2330,14 @@ fn analyze_over_linked_tree(
             );
         }
     }
-    let (package, resolutions, _) =
+    let (package, resolutions, resolve_diags) =
         ds_check::resolve_package_linked(&[&ambient, &member], &imports);
     ds_check::type_of::analyze_resolved(
         &files,
         vec![std::sync::Arc::new(ambient), std::sync::Arc::new(member)].into(),
         package.into(),
         resolutions.into(),
-        Vec::new(),
+        resolve_diags,
         std::sync::Arc::default(),
     )
 }
@@ -2452,6 +2452,97 @@ fn an_unmintable_linked_selection_refuses_at_its_own_import() {
             .any(|text| text.contains("`depth` cannot bind across packages")
                 && text.contains("its signature names `tree`")),
         "the linked fn's selection refuses naming the unminted type: {spelled:?}"
+    );
+}
+
+/// A refusing linked row's uses stay silent: the selections' refusals
+/// at the import are the one diagnostic per root cause, and no use of
+/// the refused names echoes the miss — while a use failing
+/// independently of every refusal still reports its own.
+#[test]
+fn a_refused_selections_uses_stay_silent_and_independent_misses_report() {
+    let analyzed = analyze_over_linked_tree(
+        ds_check::import::TypeWord::Named("bogus".to_owned()),
+        concat!(
+            "import @lib (tree, depth)\n",
+            "\n",
+            "fn probe(t: tree) -> int {\n",
+            "  depth(t) + stray(t)\n",
+            "}\n",
+        ),
+    );
+    let echo_of_refused = analyzed
+        .checked
+        .diags
+        .iter()
+        .filter(|diag| {
+            matches!(
+                diag.code,
+                ErrorCode::UnresolvedName | ErrorCode::InferenceFailed
+            ) && (diag.message.contains("tree") || diag.message.contains("depth"))
+        })
+        .count();
+    assert_eq!(
+        echo_of_refused, 0,
+        "no use of a refused name echoes the miss: {:?}",
+        analyzed.checked.diags
+    );
+    let independent = analyzed
+        .checked
+        .diags
+        .iter()
+        .filter(|diag| diag.message.contains("unknown name `stray`"))
+        .count();
+    assert_eq!(
+        independent, 1,
+        "the independent miss reports its own: {:?}",
+        analyzed.checked.diags
+    );
+}
+
+/// An import row refused wholesale (the module segment naming nothing)
+/// answers exactly one diagnostic: the segment refusal names the import,
+/// the selections would validate against a surface that does not exist,
+/// and their echo is silenced.
+#[test]
+fn a_wholesale_refused_row_answers_one_diagnostic() {
+    let mut files = Files::new();
+    let ambient = files.add_source("ambient.ds", AMBIENT);
+    let member = files.add_source(
+        "t.ds",
+        "import @std/nope (thing)\n\nfn main() -> int {\n  0\n}\n",
+    );
+    let ambient = parse(&files, ambient).expect("the ambient parses");
+    let member = parse(&files, member).expect("the member parses");
+    let mut imports = ds_check::ImportGraph::new();
+    for item in member.blocks.iter().flat_map(|block| block.items.iter()) {
+        if let ds_parse::ItemKind::Import(import) = &item.kind {
+            imports.add(import.span, ds_check::ImportSurface::NoSuchModule {
+                module: "nope".to_owned(),
+            });
+        }
+    }
+    let (package, resolutions, resolve_diags) =
+        ds_check::resolve_package_linked(&[&ambient, &member], &imports);
+    let analyzed = ds_check::type_of::analyze_resolved(
+        &files,
+        vec![std::sync::Arc::new(ambient), std::sync::Arc::new(member)].into(),
+        package.into(),
+        resolutions.into(),
+        resolve_diags,
+        std::sync::Arc::default(),
+    );
+    assert_eq!(
+        analyzed.checked.diags.len(),
+        1,
+        "the segment refusal is the one diagnostic: {:?}",
+        analyzed.checked.diags
+    );
+    assert_eq!(analyzed.checked.diags[0].code, ErrorCode::ImportNameMissing);
+    assert!(
+        analyzed.checked.diags[0]
+            .message
+            .contains("names no public module")
     );
 }
 

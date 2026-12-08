@@ -50,9 +50,13 @@ impl Package {
                                 )
                                 .with_primary(imp.path.span, "no such member"),
                             );
+                            self.poison_row(imp.span);
+                            poison_row_names(self, ast.file, imp);
                         },
                         ImportSurface::NoSuchModule { module } => {
                             diags.push(crate::import::std_module_refusal(imp.path.span, module));
+                            self.poison_row(imp.span);
+                            poison_row_names(self, ast.file, imp);
                         },
                         ImportSurface::Merged { member } => {
                             if let Some(alias) = &imp.alias {
@@ -190,7 +194,64 @@ impl Package {
                 }
             }
         }
+        // The merged-ambient rows' own refusal poison runs last: the
+        // link pass's served and wholesale-refused rows are final by
+        // now, so an unserved `@std` row's unbindable selections poison
+        // ahead of any use resolving.
+        self.poison_merged_refusals(asts);
         diags
+    }
+
+    /// The merged-ambient rows' refusal poison: an `@std` path no linked
+    /// surface serves validates its selections against the compile
+    /// unit's merged namespace at the resolving pass, and a selection
+    /// the namespace does not serve (or does not export) refuses at the
+    /// row while every use of the bound name would echo the miss — the
+    /// names poison ahead of the walk, the per-use echoes silenced
+    /// behind the row's own diagnostic.
+    pub(crate) fn poison_merged_refusals(&mut self, asts: &[&Ast]) {
+        for ast in asts {
+            for block in &ast.blocks {
+                for item in &block.items {
+                    let ItemKind::Import(imp) = &item.kind else {
+                        continue;
+                    };
+                    if !ds_parse::import_cond(imp).held() {
+                        continue;
+                    }
+                    if !imp.path.at_sign
+                        || imp.path.segments.first().is_none_or(|s| s.name != "std")
+                    {
+                        continue;
+                    }
+                    let file_imports = self.imports.get(&ast.file);
+                    if file_imports.is_some_and(|imports| imports.linked.contains(&imp.span))
+                        || self.row_refused(imp.span)
+                    {
+                        continue;
+                    }
+                    let alias_bound = file_imports.is_some_and(|imports| {
+                        imports.modules.values().any(|&(_, span)| span == imp.span)
+                    });
+                    if let Some(alias) = &imp.alias
+                        && !alias_bound
+                    {
+                        // the row's own shape refusal names the alias
+                        self.poison_name(ast.file, &alias.name);
+                    }
+                    for sel in &imp.select {
+                        let bound = sel.alias.as_ref().unwrap_or(&sel.name);
+                        let served = match self.lookup(&sel.name.name) {
+                            Some(def) => self.def(def).vis.exported(),
+                            None => false,
+                        };
+                        if !served {
+                            self.poison_name(ast.file, &bound.name);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// The package-identity layer one collected inherent fact arrives
@@ -559,7 +620,12 @@ impl Package {
         diags: &mut Vec<Diagnostic>,
     ) {
         for sel in &imp.select {
+            // The name the selection would bind (an alias's spelling
+            // included): every refusal below poisons it, the per-use
+            // echoes silenced behind the row's own diagnostic.
+            let bound = sel.alias.as_ref().unwrap_or(&sel.name);
             let Some(entry) = member_surface.entry(&sel.name.name) else {
+                self.poison_name(file, &bound.name);
                 diags.push(
                     Diagnostic::error(
                         ErrorCode::ImportNameMissing,
@@ -573,6 +639,7 @@ impl Package {
                 continue;
             };
             if !entry.vis.exported() {
+                self.poison_name(file, &bound.name);
                 diags.push(
                     Diagnostic::error(
                         ErrorCode::ImportNotExported,
@@ -594,6 +661,7 @@ impl Package {
                 ForeignKind::Fn if entry.defaulted => {
                     let what = "a function with a defaulted parameter: the default stages at the \
                                 linked module's own call sites";
+                    self.poison_name(file, &bound.name);
                     diags.push(
                         Diagnostic::error(
                             ErrorCode::ImportUnsupportedShape,
@@ -619,6 +687,7 @@ impl Package {
                         .with_primary(sel.span, "no template row serves the body")
                         .with_secondary(entry.decl_span, "declared here"),
                     );
+                    self.poison_name(file, &bound.name);
                     continue;
                 },
                 ForeignKind::Fn => {
@@ -658,6 +727,7 @@ impl Package {
                                 .with_primary(sel.span, label)
                                 .with_secondary(entry.decl_span, "declared here"),
                         );
+                        self.poison_name(file, &bound.name);
                         continue;
                     }
                     self.foreign_defs
@@ -682,6 +752,7 @@ impl Package {
                         .with_primary(sel.span, "not bindable across packages")
                         .with_secondary(entry.decl_span, "declared here"),
                     );
+                    self.poison_name(file, &bound.name);
                     continue;
                 },
                 ForeignKind::Type if entry.ty.is_some() => {
@@ -723,6 +794,7 @@ impl Package {
                             .with_primary(sel.span, "not bindable across packages")
                             .with_secondary(entry.decl_span, "declared here"),
                         );
+                        self.poison_name(file, &bound.name);
                         continue;
                     }
                 },
@@ -739,6 +811,7 @@ impl Package {
                         .with_primary(sel.span, "not bindable across packages")
                         .with_secondary(entry.decl_span, "declared here"),
                     );
+                    self.poison_name(file, &bound.name);
                     continue;
                 },
             };
@@ -969,6 +1042,20 @@ impl Package {
             alias: alias.name.clone(),
             surface,
         });
+    }
+}
+
+/// Poisons every name one wholesale-refused import row would have
+/// bound: the selections' spellings (an alias's spelling included) and
+/// the row's alias — the names a use site would resolve through the
+/// refused row.
+fn poison_row_names(package: &mut Package, file: ds_diag::FileId, imp: &ds_parse::ImportDecl) {
+    for sel in &imp.select {
+        let bound = sel.alias.as_ref().unwrap_or(&sel.name);
+        package.poison_name(file, &bound.name);
+    }
+    if let Some(alias) = &imp.alias {
+        package.poison_name(file, &alias.name);
     }
 }
 
