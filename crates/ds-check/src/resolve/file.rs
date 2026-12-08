@@ -706,6 +706,11 @@ impl FileResolver<'_> {
             self.uses.push((name.span, Res::Def(def)));
         } else if let Some(module) = self.module_alias(&name.name) {
             self.uses.push((name.span, Res::Module(module)));
+        } else if let Some(def) = self.linked_case_label(&name.name) {
+            // a linked enum's bare case label: the import-bound head's
+            // own registered case def, the unit form the checker types
+            // like a local case's
+            self.def_use(name.span, def);
         } else if name.name != "none" && self.quiet_projection_args == 0 {
             self.unknown_name(name, self.shadowing_candidates());
         }
@@ -736,6 +741,29 @@ impl FileResolver<'_> {
         self.imports
             .and_then(|imports| imports.names.get(name))
             .map(|&(def, _)| def)
+    }
+
+    /// The linked enum's case def a bare label names: the registered
+    /// case beside the enum head this file's own import row binds. The
+    /// same reach the qualified label route reads — a consumer that
+    /// imported the enum spells its cases bare exactly like a local
+    /// enum's — while a name no bound enum carries keeps the
+    /// unknown-name refusal. A consumer-local declaration wins by the
+    /// ordinary priority: every namespace lookup answers before this
+    /// route runs.
+    fn linked_case_label(&self, name: &str) -> Option<DefId> {
+        let def = self.package.foreign_type_def(name)?;
+        let decl = self.package.def(def);
+        if decl.kind != DefKind::Case || !decl.vis.exported() {
+            return None;
+        }
+        let crate::import::TypeFact::Case(fact) =
+            self.package.foreign().get(&def)?.ty.as_deref()?
+        else {
+            return None;
+        };
+        let head = self.import_binding(&fact.enum_name)?;
+        (self.package.def(head).kind == DefKind::Enum).then_some(def)
     }
 
     /// The module alias a name binds in the resolving file, when no
@@ -804,6 +832,10 @@ impl FileResolver<'_> {
                     self.uses.push((name.span, Res::Def(def)));
                 } else if let Some(module) = self.module_alias(&name.name) {
                     self.uses.push((name.span, Res::Module(module)));
+                } else if let Some(def) = self.linked_case_label(&name.name) {
+                    // the constructor call over the linked case, the
+                    // same def_use a local case's call form records
+                    self.def_use(name.span, def);
                 } else if name.name != "none" {
                     self.unknown_name(name, self.package.callable_candidates());
                 }
@@ -991,6 +1023,7 @@ impl FileResolver<'_> {
                     .lookup_type(&only.name)
                     .or_else(|| self.package.lookup_case(&only.name))
                     .or_else(|| self.import_type_binding(&only.name))
+                    .or_else(|| self.linked_case_label(&only.name))
                 {
                     self.def_use(only.span, def);
                 } else if only.name != "none" {
@@ -1571,6 +1604,11 @@ impl FileResolver<'_> {
             // a linked type's selection: the sentinels above keep
             // their readings before any imported spelling
             self.def_use(name.span, def);
+        } else if let Some(def) = self.linked_case_label(&name.name) {
+            // a linked enum's bare case label in a type position: the
+            // `is` test's label reading, the same route the value
+            // positions take
+            self.def_use(name.span, def);
         } else {
             let candidates = self.type_candidates();
             self.unknown_name_at(name, candidates, "type");
@@ -1685,6 +1723,7 @@ impl FileResolver<'_> {
                     .lookup_type_in(self.file, &only.name)
                     .or_else(|| self.package.lookup_case_in(self.file, &only.name))
                     .or_else(|| self.import_type_binding(&only.name))
+                    .or_else(|| self.linked_case_label(&only.name))
                 {
                     self.def_use(only.span, def);
                 } else {

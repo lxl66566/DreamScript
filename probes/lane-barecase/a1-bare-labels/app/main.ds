@@ -1,0 +1,18 @@
+import @std/io (println)
+import @tagkit (shake, tree, shake_of, parse_tag, depth)
+
+fn describe(s: shake) -> string {
+  match s {
+    shake::boom { code, msg } => "boom ${code} ${msg}"
+    shake::fine => "fine"
+  }
+}
+
+fn main() -> int {
+  println(describe(shake_of(3)))
+  println(describe(shake_of(-1)))
+  println("${parse_tag(7).err((_) => -1)}")
+  const t = tree::node([tree::leaf, tree::leaf])
+  println("${depth(t)}")
+  0
+}

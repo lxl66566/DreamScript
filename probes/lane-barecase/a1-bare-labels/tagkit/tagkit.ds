@@ -1,0 +1,38 @@
+pub enum shake {
+  boom { code: int, msg: string }
+  fine
+}
+
+pub enum tree {
+  leaf
+  node { kids: list[tree] }
+}
+
+pub fn shake_of(n: int) -> shake {
+  if n > 0 {
+    shake::boom(code: n, msg: "big")
+  } else {
+    shake::fine
+  }
+}
+
+pub fn parse_tag(n: int) -> int | shake {
+  if n > 0 {
+    n
+  } else {
+    shake::fine
+  }
+}
+
+pub fn depth(t: tree) -> int {
+  match t {
+    tree::leaf => 0
+    tree::node { kids } => {
+      var total = 1
+      for k in kids {
+        total = total + depth(k)
+      }
+      total
+    }
+  }
+}

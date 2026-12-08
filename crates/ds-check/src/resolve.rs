@@ -545,6 +545,9 @@ pub(crate) fn nearest(name: &str, mut candidates: Vec<String>) -> Option<String>
     let threshold = (name.len() / 3).max(1);
     candidates
         .into_iter()
+        // a candidate identical to the written name suggests nothing:
+        // the note must never name its own span
+        .filter(|candidate| candidate.as_str() != name)
         .map(|candidate| (edit_distance(name, &candidate), candidate))
         .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)))
         .and_then(|(distance, candidate)| (distance <= threshold).then_some(candidate))

@@ -1,0 +1,16 @@
+import @std/io (println)
+import @tagkit (shake, shake_of)
+
+fn describe(s: shake) -> string {
+  match s {
+    boom { code, msg } => "boom ${code} ${msg}"
+    fine => "fine"
+  }
+}
+
+fn main() -> int {
+  println(describe(boom(code: 3, msg: "x")))
+  println(describe(fine))
+  println(describe(shake_of(1)))
+  0
+}
