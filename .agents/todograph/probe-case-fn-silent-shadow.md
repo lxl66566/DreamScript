@@ -1,13 +1,13 @@
 ---
 id: probe-case-fn-silent-shadow
 description: A user fn and a user enum case sharing one name declare clean and call form silently resolves to the case with no DS2014, leaving the fn unreachable
-status: open
+status: in_progress
 priority: 3
 type: task
 tags: [check, diag]
-assignee: lane-probe
+assignee: lane-shadow
 created_at: 2026-12-07T20:39:30.496178369Z
-updated_at: 2026-12-07T20:39:30.496178369Z
+updated_at: 2026-12-07T21:29:59.470331106Z
 ---
 Fresh-eyes probe lane-probe, 2026-12-08, prebuilt ds (main, pre-fix binary).
 

@@ -1859,7 +1859,8 @@ impl FnLower<'_, '_, '_> {
             && matches!(generic.shape, NativeShape::Checked)
         {
             let real_args = staged.len() - usize::from(generic.evidence);
-            return self.checked_native_result(target, ty, &staged, real_args);
+            let element_ty = self.element_read_ty(&target, receiver_ty);
+            return self.checked_native_result(target, ty, element_ty, &staged, real_args);
         }
         let result_words = self
             .callee_result_words(target, generic_instance, ty)

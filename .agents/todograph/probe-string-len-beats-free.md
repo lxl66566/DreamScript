@@ -1,13 +1,13 @@
 ---
 id: probe-string-len-beats-free
 description: String .len() silently beats a coexisting user free fn while trim/to_upper/parse_int/contains/get/list-len/byte_len all honor the free-first contract
-status: open
+status: in_progress
 priority: 3
 type: task
 tags: [check, diag]
-assignee: lane-probe
+assignee: lane-shadow
 created_at: 2026-12-07T20:39:33.974428971Z
-updated_at: 2026-12-07T20:39:33.974428971Z
+updated_at: 2026-12-07T21:29:59.47062044Z
 ---
 Fresh-eyes probe lane-probe, 2026-12-08, prebuilt ds (main, pre-fix binary).
 

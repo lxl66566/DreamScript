@@ -215,3 +215,40 @@ fn constructor_spelled_union_elements_match_the_literal_path() {
     );
     assert_eq!(runs("ctor_union_elems", probe), "0\n1\n0\n2\n");
 }
+
+/// The indexed checked read over a union-element container serves the
+/// element's whole tag-plus-region span behind the ok discriminant —
+/// the layout discipline for-iteration already uses — so both narrow
+/// spellings read the hit, the stored `none` element (its own tag word
+/// riding through verbatim), and the read's own miss over `list[t?]`
+/// and `map[k, t?]` alike.
+#[test]
+fn the_indexed_get_serves_a_union_element_whole() {
+    let probe = concat!(
+        "fn main() -> () {\n",
+        "  var xs: list[int?] = [1, none, 3]\n",
+        "  const hit = xs.get(2)\n",
+        "  match hit {\n",
+        "    none => { println(\"empty\") }\n",
+        "    v => { println(\"full ${v}\") }\n",
+        "  }\n",
+        "  const gone = xs.get(1)\n",
+        "  if gone is none { println(\"empty\") } else { println(\"full ${gone}\") }\n",
+        "  const miss = xs.get(9)\n",
+        "  if miss is none { println(\"empty\") } else { println(\"full ${miss}\") }\n",
+        "  var m = map[string, int?]()\n",
+        "  m.set(\"k\", 7)\n",
+        "  m.set(\"z\", none)\n",
+        "  const mk = m.get(\"k\")\n",
+        "  if mk is int { println(\"full ${mk}\") } else { println(\"empty\") }\n",
+        "  const mz = m.get(\"z\")\n",
+        "  if mz is none { println(\"empty\") } else { println(\"full ${mz}\") }\n",
+        "  const mm = m.get(\"nope\")\n",
+        "  if mm is none { println(\"empty\") } else { println(\"full ${mm}\") }\n",
+        "}\n",
+    );
+    assert_eq!(
+        runs("opt_elem_get", probe),
+        "full 3\nempty\nempty\nfull 7\nempty\nempty\n"
+    );
+}

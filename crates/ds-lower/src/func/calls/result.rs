@@ -105,7 +105,10 @@ impl FnLower<'_, '_, '_> {
             let spelling = crate::native::failure_spelling(family);
             return self.keyed_native_result(native, ty, fail_payload, spelling.classes, staged);
         }
-        self.checked_native_result(Callee::Builtin(native), ty, staged, staged.len())
+        // a builtin checked read (`read_line`, `env`, the str probes)
+        // names no container receiver: the element derives from the
+        // result union's members minus the miss side
+        self.checked_native_result(Callee::Builtin(native), ty, None, staged, staged.len())
     }
 
     /// One borrowed native call: the answer's words are the call's own result
@@ -1238,27 +1241,43 @@ impl FnLower<'_, '_, '_> {
         self.overlay[1].insert(fail_payload);
     }
 
-    /// One checked-read native call (`list_get`, `map_get`): the ok/none
-    /// span lands like a fallible native's, but neither side is a
-    /// failure — it re-spans into the call's own `t | none` union: ok
-    /// writes the element member with the payload's whole word span (the
-    /// native channel: one overlay word per element word, a count per
-    /// `Ref` word produced), none the predeclared unit member, so `?`,
-    /// `.ok`, and match see an ordinary optional value. A one-atom
+    /// One checked-read native call (`list_get`, `map_get`, `list_first`):
+    /// the ok/none span lands like a fallible native's, but neither side
+    /// is a failure — it re-spans into the call's own `t | none` union:
+    /// ok writes the element member with the payload's whole word span
+    /// (the native channel: one overlay word per element word, a count
+    /// per `Ref` word produced), none the miss member, so `?`, `.ok`,
+    /// and match see an ordinary optional value. The miss member is the
+    /// predeclared `none` whenever the union carries it (a bare enum
+    /// case beside it belongs to the hit side), else the union's unique
+    /// fieldless member — a source sentinel renamed off `none` (a user
+    /// tag at the declared return) answers the same miss, the arm
+    /// re-tagging with that member's own id over the platform's none tag
+    /// the native wrote.
+    /// The element side reads off the receiver's own element type when
+    /// the call site names one (`element_ty`): the container's stride
+    /// owns the runtime span, so a union element — an optional the
+    /// result union flattened (`int? | none` interning as
+    /// `int | none`) — rides behind the ok discriminant whole, its own
+    /// tag word first, exactly the span for-iteration gathers; a checked
+    /// read with no static container receiver derives the element from
+    /// the result union's members minus the miss side. A one-atom
     /// element constructs its member (a tag write plus the payload
     /// words); a multi-atom element — an enum inside the optional, every
     /// case atom a member of the call's result union — hands its whole
     /// span back verbatim, the element's own tag word already naming a
-    /// result member, admitted when the element's own union layout
-    /// equals the result union's (the same atoms claiming the same
-    /// region words in the same order). The rejected index the none side
-    /// carries has no member field to surface in, so it drops. The
-    /// generic spelling routes the same span through CALLG, the evidence
-    /// words staged behind the real arguments.
+    /// result member, admitted when every element member is one the
+    /// result union mints and the element's own union layout equals the
+    /// result union's (the same atoms claiming the same region words in
+    /// the same order). The rejected index the none side carries has no
+    /// member field to surface in, so it drops. The generic spelling
+    /// routes the same span through CALLG, the evidence words staged
+    /// behind the real arguments.
     pub(in crate::func) fn checked_native_result(
         &mut self,
         target: Callee,
         ty: Ty,
+        element_ty: Option<Ty>,
         staged: &[SlotType],
         real_args: usize,
     ) -> Result<Place, LowerError> {
@@ -1271,10 +1290,37 @@ impl FnLower<'_, '_, '_> {
             ));
         };
         self.guard_deinit_union_answer(ty)?;
-        let none_member = u
-            .member(TypeId::NONE)
-            .ok_or_else(|| mismatch("a checked read's none member"))?;
-        let element = set_diff(self.members(ty), &[TypeId::NONE]);
+        // the miss side: the predeclared `none` whenever the union
+        // carries it — the native answers the platform's none tag, and a
+        // second fieldless member beside it (a bare case of the element
+        // enum) belongs to the hit side. A union with no `none` member
+        // reads a renamed miss sentinel: its unique fieldless member,
+        // whose own id the miss arm re-tags with over the platform tag
+        // the native wrote; zero or two fieldless members leave the miss
+        // side unreadable and refuse.
+        let miss_atom = if u.member(TypeId::NONE).is_some() {
+            TypeId::NONE
+        } else {
+            let fieldless: Vec<TypeId> = u
+                .members
+                .iter()
+                .filter(|member| member.fields.is_empty())
+                .map(|member| member.atom)
+                .collect();
+            match fieldless.as_slice() {
+                [only] => *only,
+                _ => return Err(mismatch("a checked read's none member")),
+            }
+        };
+        let none_member = u.member(miss_atom).expect("the miss member's own entry");
+        // the hit side's members: the receiver's own element type when
+        // the read names one, else the result union's members minus the
+        // miss side (the same list whenever the result union is the
+        // element's, and the only readable one at a widened return)
+        let element: Vec<TypeId> = match element_ty {
+            Some(elem_ty) => self.members(elem_ty).to_vec(),
+            None => set_diff(self.members(ty), &[miss_atom]),
+        };
         // the ok side's construction: a one-atom element's member entry,
         // or the multi-atom element's verbatim span copy
         let elem_member = match element.as_slice() {
@@ -1290,6 +1336,13 @@ impl FnLower<'_, '_, '_> {
                     .ok_or_else(|| mismatch("a checked read's element member"))?,
             ),
             many => {
+                // the verbatim hand-back copies the element's own tag
+                // word through, so every element member must be one the
+                // result union mints — a tag it does not carry would
+                // read as no member at the narrow
+                if many.iter().any(|atom| u.member(*atom).is_none()) {
+                    return Err(mismatch("a checked read's element member"));
+                }
                 let words = shape_words(&self.shapes.members_shape(many, 0)?);
                 if words != u.words {
                     return Err(LowerError::unsupported(
@@ -1359,7 +1412,7 @@ impl FnLower<'_, '_, '_> {
         });
         // path-fork: none and ok each write the span with their own value
         let base = self.rc.save();
-        let tag = self.shapes.tag_id(TypeId::NONE)?;
+        let tag = self.shapes.tag_id(miss_atom)?;
         self.emit(Op::TagNew {
             dst: Slot::body(result.base),
             tag,

@@ -1,16 +1,18 @@
 ---
 id: ds4009-cancel-payload
 description: cancel over a non-union enclosing return checks clean and traps DS4009 at run; gate the payload at the call
-status: in_progress
+status: done
 priority: 2
 type: task
 tags: [check, diag]
 assignee: lane-cancelpay
 created_at: 2026-12-07T21:03:39.388401923Z
-updated_at: 2026-12-07T21:11:32.410872324Z
+updated_at: 2026-12-07T21:31:55.448551604Z
+done_at: 2026-12-07T21:31:55.448551604Z
 ---
 Machine ruling (machine-made, lane-ds4009, 2026-12-08): `cancel(payload)` lowers only when the enclosing function's return is a union the nursery boundary can carry the payload out through (the lower's own refusal spells the demand: the enclosing return is not a union, so the boundary has no tag word to union the payload out through; spell the return with a success member). The checker-side gate belongs at the cancel call's own span: the payload must be a member of the enclosing fn's return union, mirroring spawn's placement gate. Valid cancel over a union return runs today — the pinned shape is a nursery spawn whose body cancels `my_err::timeout` inside a fn returning `my_err | none`.
 
 Repro (fresh main 0f853ca6 plus commit dfc42683; ds check clean, ds run DS4009 at the payload span): `fn go() -> int { nursery { spawn { cancel(5) 0 } }.len() }` refuses at run with "a `cancel` payload is outside the M3 runtime contract (the enclosing function's return is not a union...)" while the checker accepts it.
 
 Related but separate: `cancel(net_err::timeout)` at a script's top level checks clean and traps at run with the never-resumed nursery trap — that gate is the cancel-outside-nursery card's slice (cancel with no enclosing nursery refusing the way spawn's placement gate does), not the payload-union demand.
+Machine ruling (machine-made, lane-cancelpay, 2026-12-08): the checker gates the cancel payload at the call's own span, mirroring the lowering's acceptance exactly — a spawn-direct site (the innermost spawn frame, no intervening lambda or block-fn frame, tracked by a spawn-frame stack) demands the enclosing fn's declared return spell a union (member set under two has no tag word) and hold every payload member; any other in-fn site keeps the direct cancel's own membership proof, never demanding a union; no declared return (top level, unannotated fn) stays unchecked here — the cancel-outside-nursery gate is the sibling card's slice, and an unannotated fn's inferred return is only known after the body walk. The none member rides a contained union to its runtime refusal, a fiber-confined payload keeps its DS2057 root cause alone (the containment gate skips when the fiber refusal fired), and a user fn named cancel rides the same name-keyed convention as the seam's other cancel recognitions. Landed 203628d3: the gate (fiber.rs gate_cancel_payload + clause.rs pass one), the two nursery_window clean pins flipped to refusal pins (both faces trapped DS4009 at run — checker-accepted-it voices), a dedicated nursery_window pin (scalar repro, union-missing-membership, legal faces, lambda-frame scope), and a conformance parity pin (both verbs DS2001 at the call span, DS4009 unreachable, union boundary runs). ds-check + ds-cli nextest 1616/1616 green. Residuals: a nested spawn's checker basis is the outer fn's declared return while the lower proves against the child's answer type (fires together in every spelling tried; divergence unobserved); cancel in an unannotated fn (no declared return) still traps at run.

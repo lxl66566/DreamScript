@@ -16,7 +16,7 @@
 
 use ds_check::analyze;
 use ds_diag::{Files, human};
-use ds_lower::lower;
+use ds_lower::{LowerError, lower};
 use ds_mod::{Hash128, read, write};
 use ds_parse::parse;
 use ds_vm::{FrameAnswer, ModuleRegistry, Platform, Trap, Value, Vm, loader, native};
@@ -306,4 +306,72 @@ fn a_deinit_carrying_element_stores_and_fires_at_the_slot_doors() {
         "}\n",
     )));
     assert_eq!(out, FrameAnswer::one(Value::I64(0)));
+}
+/// The miss sentinel the read door serves must be readable: a checked
+/// read whose result union names no `none` and carries two fieldless
+/// members has no member the miss can re-tag into, so the door refuses
+/// at the check's own honesty line instead of answering a tag no
+/// narrow would ever match (a renamed single sentinel lowers — the
+/// walk test reads one).
+#[test]
+fn a_checked_read_with_two_fieldless_sentinels_refuses_the_miss_side() {
+    let atoms = concat!(
+        "tag int\n",
+        "tag string\n",
+        "tag opt\n",
+        "tag unit\n",
+        "trait Copyable { }\n",
+        "struct arena[t]\n",
+        "struct list[t]\n",
+        "extern fn println (msg: string) -> ()\n",
+        "extern fn arena_new[t] () -> arena[t]\n",
+        "extern fn arena_insert[t] (a: mut arena[t], x: t) -> int\n",
+        "extern fn list_new[t] () -> list[t]\n",
+        "extern fn list_push[t] (xs: mut list[t], x: t) -> ()\n",
+        "extern fn list_first[t] (xs: list[t]) -> t | opt | unit\n",
+        "extern fn coll_len[t] (xs: t) -> int\n",
+        "\n",
+        "impl[t] arena[t] {\n",
+        "  fn insert (mut self, x: t) -> int\n",
+        "}\n",
+        "\n",
+        "impl[t] list[t] {\n",
+        "  fn push (mut self, x: t) -> list[t]\n",
+        "}\n",
+        "\n",
+    );
+    let source = format!(
+        "{atoms}fn main() -> () {{\n  var xs = list[int]()\n  xs.push(1)\n  const s = \
+         list_first(xs)\n  if s is int {{ println(\"int\") }} else {{ println(\"none\") }}\n}}\n"
+    );
+    let mut files = Files::new();
+    let id = files.add_source("arena_probe.ds", &source);
+    let asts = [parse(&files, id).expect("the probe parses")];
+    let analyzed = analyze(&files, &asts);
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "{}",
+        analyzed
+            .checked
+            .diags
+            .iter()
+            .map(|diag| human(diag, &files))
+            .collect::<String>()
+    );
+    let Err(error) = lower(
+        "arena_probe",
+        Hash128::compute(source.as_bytes()),
+        &asts,
+        &analyzed,
+    ) else {
+        panic!("the unreadable miss side refuses");
+    };
+    assert!(
+        matches!(error, LowerError::Unsupported { .. }),
+        "the refusal is Unsupported, got {error:?}"
+    );
+    assert!(
+        error.to_string().contains("a checked read's none member"),
+        "the refusal names the miss side: {error}"
+    );
 }

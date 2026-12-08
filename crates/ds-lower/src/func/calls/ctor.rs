@@ -59,6 +59,29 @@ impl<'a> FnLower<'a, '_, '_> {
         }
     }
 
+    /// The read-side twin of [`Self::element_slot_ty`]: the element type
+    /// a checked read (`list_get`, `map_get`, `list_first`) hands back,
+    /// read off the receiver's own type, since the generic callee
+    /// carries no static parameter type. The read door plans the
+    /// answer's payload span from it — a union element rides behind the
+    /// ok discriminant whole, its own tag word first, the container's
+    /// stride the runtime span's owner. `None` for any other callee or
+    /// receiver — a union of collections, a non-application.
+    pub(in crate::func) fn element_read_ty(
+        &self,
+        target: &Callee,
+        receiver: Option<Ty>,
+    ) -> Option<Ty> {
+        let ty = receiver?;
+        match target {
+            Callee::Generic(generic) if matches!(generic.name, "list_get" | "list_first") => {
+                self.shapes.list_element(ty)
+            },
+            Callee::Generic(generic) if generic.name == "map_get" => self.shapes.map_value(ty),
+            _ => None,
+        }
+    }
+
     /// `allow_claim` admits a deinit-carrying element through the
     /// collection's slot: the staging mints the hook fact (the claim
     /// spends at the store, the container's doors fire it).
