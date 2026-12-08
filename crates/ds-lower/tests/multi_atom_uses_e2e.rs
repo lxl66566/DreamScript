@@ -22,7 +22,7 @@ const PRELUDE: &str = concat!(
     "tag int\n",
     "tag string\n",
     "tag bool\n",
-    "tag none\n",
+    "tag opt\n",
     "extern fn println (msg: string) -> ()\n",
 );
 
@@ -128,15 +128,15 @@ fn whole_span_values_bind_pass_and_return() {
     let out = runs(
         "whole_span",
         concat!(
-            "fn pick() -> int | none { 1 }\n",
-            "fn take(v: int | none) -> () { const w = v }\n",
-            "fn passthru(v: int | none) -> int | none { v }\n",
+            "fn pick() -> int | opt { 1 }\n",
+            "fn take(v: int | opt) -> () { const w = v }\n",
+            "fn passthru(v: int | opt) -> int | opt { v }\n",
             "fn main() -> () {\n",
             "  const x = pick()\n",
             "  const y = x\n",
             "  take(y)\n",
             "  const w = passthru(pick())\n",
-            "  match w { none => println(\"none\"), n => println(\"num ${n}\") }\n",
+            "  match w { opt => println(\"opt\"), n => println(\"num ${n}\") }\n",
             "}\n",
         ),
     );
@@ -152,15 +152,15 @@ fn union_equality_covers_members_payloads_and_the_tag_mirror() {
     let out = runs(
         "union_eq",
         concat!(
-            "fn pick() -> int | none { 1 }\n",
-            "fn miss() -> int | none { none }\n",
+            "fn pick() -> int | opt { 1 }\n",
+            "fn miss() -> int | opt { opt }\n",
             "fn main() -> () {\n",
             "  if pick() == pick() { println(\"same\") }\n",
             "  if miss() == miss() { println(\"both\") }\n",
             "  if pick() == miss() { println(\"bad\") } else { println(\"diff\") }\n",
             "  if pick() != miss() { println(\"neq\") }\n",
-            "  if none == miss() { println(\"literal mirror\") }\n",
-            "  const t = none\n",
+            "  if opt == miss() { println(\"literal mirror\") }\n",
+            "  const t = opt\n",
             "  if t == miss() { println(\"var mirror\") }\n",
             "  if miss() == t { println(\"var mirror back\") }\n",
             "}\n",
@@ -183,11 +183,11 @@ fn union_equality_walks_a_struct_members_whole_payload() {
         concat!(
             "struct pair { a: int, b: int }\n",
             "struct wide { a: int, b: int, c: int }\n",
-            "fn one() -> pair | none { pair { a: 1, b: 2 } }\n",
-            "fn two() -> pair | none { pair { a: 1, b: 9 } }\n",
-            "fn w1() -> wide | none { wide { a: 1, b: 2, c: 3 } }\n",
-            "fn w2() -> wide | none { wide { a: 1, b: 2, c: 9 } }\n",
-            "fn gone() -> wide | none { none }\n",
+            "fn one() -> pair | opt { pair { a: 1, b: 2 } }\n",
+            "fn two() -> pair | opt { pair { a: 1, b: 9 } }\n",
+            "fn w1() -> wide | opt { wide { a: 1, b: 2, c: 3 } }\n",
+            "fn w2() -> wide | opt { wide { a: 1, b: 2, c: 9 } }\n",
+            "fn gone() -> wide | opt { opt }\n",
             "fn main() -> () {\n",
             "  if one() == two() { println(\"bad\") } else { println(\"second diff\") }\n",
             "  if one() == one() { println(\"pair same\") } else { println(\"bad\") }\n",
@@ -209,21 +209,21 @@ fn union_equality_walks_a_struct_members_whole_payload() {
 
 /// The narrowed spellings run: an `is` refinement carries the payload
 /// use, a match arm's binder compares the member's value, `.ok`
-/// extracts the payload side, and `?` propagates the none side.
+/// extracts the payload side, and `?` propagates the opt side.
 #[test]
 fn narrowed_uses_run_at_every_spelling() {
     let out = runs(
         "narrowed",
         concat!(
-            "fn pick() -> int | none { 1 }\n",
-            "fn chain() -> int | none { pick()? }\n",
+            "fn pick() -> int | opt { 1 }\n",
+            "fn chain() -> int | opt { pick()? }\n",
             "fn main() -> () {\n",
             "  const v = pick()\n",
             "  if v is int { println(\"int ${v + 1}\") } else { println(\"other\") }\n",
-            "  match v { none => println(\"none\"), n => println(\"num ${n}\") }\n",
-            "  const d = pick().ok((n: int) => n * 2).err((_: none) => 0)\n",
+            "  match v { opt => println(\"opt\"), n => println(\"num ${n}\") }\n",
+            "  const d = pick().ok((n: int) => n * 2).err((_: opt) => 0)\n",
             "  println(\"ok ${d}\")\n",
-            "  match chain() { none => println(\"c none\"), n => println(\"c ${n}\") }\n",
+            "  match chain() { opt => println(\"c opt\"), n => println(\"c ${n}\") }\n",
             "}\n",
         ),
     );
@@ -238,24 +238,24 @@ fn a_match_binder_compares_the_member_value_that_the_union_cannot() {
     let out = runs(
         "narrowed_compare",
         concat!(
-            "fn pick() -> int | none { 1 }\n",
-            "fn miss() -> int | none { none }\n",
+            "fn pick() -> int | opt { 1 }\n",
+            "fn miss() -> int | opt { opt }\n",
             "fn main() -> () {\n",
             "  const v = pick()\n",
             "  match v {\n",
-            "    none => println(\"none\"),\n",
+            "    opt => println(\"opt\"),\n",
             "    n => {\n",
             "      if n == 1 { println(\"one\") } else { println(\"other\") }\n",
             "    },\n",
             "  }\n",
             "  const w = miss()\n",
-            "  match w { none => println(\"is none\"), n => println(\"?\") }\n",
+            "  match w { opt => println(\"is opt\"), n => println(\"?\") }\n",
             "  const u = pick()\n",
             "  if u is int { println(\"int ${u + 1}\") }\n",
             "}\n",
         ),
     );
-    assert_eq!(out, "one\nis none\nint 2\n");
+    assert_eq!(out, "one\nis opt\nint 2\n");
 }
 
 /// The equality class the checker accepts but the lowerer owns: a
@@ -268,7 +268,7 @@ fn unnarrowed_equality_refuses_naming_the_multi_atom_seam() {
     refuses(
         "refuse_eq_scalar",
         concat!(
-            "fn pick() -> int | none { 1 }\n",
+            "fn pick() -> int | opt { 1 }\n",
             "fn main() -> () { if pick() == 1 { println(\"one\") } }\n",
         ),
         "an equality over a multi-atom value against one member's value",
@@ -278,7 +278,7 @@ fn unnarrowed_equality_refuses_naming_the_multi_atom_seam() {
     refuses(
         "refuse_eq_scalar_mirror",
         concat!(
-            "fn pick() -> int | none { 1 }\n",
+            "fn pick() -> int | opt { 1 }\n",
             "fn main() -> () { if 1 == pick() { println(\"one\") } }\n",
         ),
         "an equality over a multi-atom value against one member's value",
@@ -288,7 +288,7 @@ fn unnarrowed_equality_refuses_naming_the_multi_atom_seam() {
     refuses(
         "refuse_ne_scalar",
         concat!(
-            "fn pick() -> int | none { 1 }\n",
+            "fn pick() -> int | opt { 1 }\n",
             "fn main() -> () { if pick() != 1 { println(\"ne\") } }\n",
         ),
         "an equality over a multi-atom value against one member's value",
@@ -298,7 +298,7 @@ fn unnarrowed_equality_refuses_naming_the_multi_atom_seam() {
     refuses(
         "refuse_eq_string",
         concat!(
-            "fn word() -> string | none { \"ab\" }\n",
+            "fn word() -> string | opt { \"ab\" }\n",
             "fn main() -> () { if word() == \"ab\" { println(\"hit\") } }\n",
         ),
         "an equality over a multi-atom value against one member's value",

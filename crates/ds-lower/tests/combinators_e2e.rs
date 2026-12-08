@@ -519,7 +519,6 @@ fn main() -> int {
 fn a_multi_word_callable_result_maps_at_the_answer_stride() {
     let source = "
 tag int
-tag none
 struct list[t]
 struct point { x: int, y: int }
 extern fn list_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]

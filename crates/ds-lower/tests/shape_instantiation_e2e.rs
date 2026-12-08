@@ -4,7 +4,7 @@
 //! the site's generic arguments, equal argument shapes sharing one body,
 //! or the ONE Raw-word body where the site still names a variable. The
 //! retired DS4009 family lives here as positives (a bare variable
-//! parameter and return, a `t | none` answer, a `var` binding over a
+//! parameter and return, a `t | miss` answer, a `var` binding over a
 //! variable, a captured two-word value inside an instance, a tail call
 //! into an instance), the sharing discipline as table pins, and the
 //! doors that stay closed as refusals (a generic fn value and a generic
@@ -141,9 +141,9 @@ fn a_bare_variable_parameter_and_return_lowers_over_four_shapes() {
     );
 }
 
-/// A `t | none` answer built inside a generic body: the instance's
+/// A `t | miss` answer built inside a generic body: the instance's
 /// return union lays the substituted member's payload beside the
-/// predeclared `none` discriminant, and the site's answer discriminates
+/// declared `miss` discriminant, and the site's answer discriminates
 /// the way a monomorphic body's does.
 #[test]
 fn a_t_or_none_answer_builds_inside_an_instance() {
@@ -151,21 +151,21 @@ fn a_t_or_none_answer_builds_inside_an_instance() {
         "tag int\n",
         "tag string\n",
         "tag bool\n",
-        "tag none\n",
+        "tag miss\n",
         "struct point { x: int, y: int }\n",
         "extern fn println (s: string) -> ()\n",
         "extern fn str_int (x: int) -> string\n",
-        "fn find[t] (hit: bool, x: t) -> t | none {\n",
-        "  if hit { x } else { none }\n",
+        "fn find[t] (hit: bool, x: t) -> t | miss {\n",
+        "  if hit { x } else { miss }\n",
         "}\n",
         "fn main() -> int {\n",
         "  match find(true, point { x: 1, y: 2 }) {\n",
         "    point { x: _, y: _ } => println(\"hit\"),\n",
-        "    none => println(\"miss\"),\n",
+        "    miss => println(\"miss\"),\n",
         "  }\n",
         "  match find(false, point { x: 1, y: 2 }) {\n",
         "    point { x: _, y: _ } => println(\"hit\"),\n",
-        "    none => println(\"miss\"),\n",
+        "    miss => println(\"miss\"),\n",
         "  }\n",
         "  0\n",
         "}\n",
@@ -180,7 +180,7 @@ fn a_t_or_none_answer_builds_inside_an_instance() {
     assert_eq!(
         vm.captured_output(),
         b"hit\nmiss\n" as &[u8],
-        "the union member and the none arm both discriminate"
+        "the union member and the miss arm both discriminate"
     );
     assert!(
         vm.objects().is_empty(),
@@ -316,21 +316,21 @@ fn a_tail_call_transfers_into_an_instance() {
 /// Equal shapes share one body: two struct types whose fields take the
 /// same word spans key one instance, while a body whose answer unions
 /// in a member atom beside the parameter keys apart — the local `t |
-/// none` exposure the signature alone cannot see.
+/// miss` exposure the signature alone cannot see.
 #[test]
 fn equal_shapes_share_one_body_and_a_union_answer_stays_unshared() {
     let source = concat!(
         "tag int\n",
         "tag string\n",
         "tag bool\n",
-        "tag none\n",
+        "tag miss\n",
         "struct point { x: int, y: int }\n",
         "struct pair { a: int, b: int }\n",
         "extern fn println (s: string) -> ()\n",
         "extern fn str_int (x: int) -> string\n",
         "fn echo[t] (x: t) -> t { x }\n",
-        "fn maybe[t] (hit: bool, x: t) -> t | none {\n",
-        "  if hit { x } else { none }\n",
+        "fn maybe[t] (hit: bool, x: t) -> t | miss {\n",
+        "  if hit { x } else { miss }\n",
         "}\n",
         "fn main() -> int {\n",
         "  const p = echo(point { x: 1, y: 2 })\n",
@@ -582,7 +582,6 @@ fn element_seams_over_a_variable_lower_through_the_instance() {
     let source = concat!(
         "tag int\n",
         "tag string\n",
-        "tag none\n",
         "struct list[t]\n",
         "extern fn list_cons[t] (x: t, xs: list[t]) -> list[t]\n",
         "extern fn list_first[t] (xs: list[t]) -> t | none\n",

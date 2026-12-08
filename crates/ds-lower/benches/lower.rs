@@ -28,11 +28,11 @@ use ds_parse::{Ast, parse};
 const AMBIENT: &str = concat!(
     "pub tag int\n",
     "pub tag string\n",
-    "pub tag none\n",
+    "pub tag opt\n",
     "pub struct list[t]\n",
     "pub extern fn println (msg: string) -> ()\n",
     "pub extern fn list_len[t] (xs: list[t]) -> int\n",
-    "pub extern fn list_get[t] (xs: list[t], i: int) -> t | none\n",
+    "pub extern fn list_get[t] (xs: list[t], i: int) -> t | opt\n",
     "pub extern fn list_push[t] (xs: mut list[t], x: t) -> ()\n",
 );
 
@@ -49,7 +49,7 @@ const FIXTURE: &str = concat!(
     "\n",
     "fn part_at(xs: list[part], i: int) -> part {\n",
     "  const cell = list_get(xs, i)\n",
-    "  cell.ok((p: part) => p).err((_: none) => part { label: \"none\", qty: 0, cents: 0 })\n",
+    "  cell.ok((p: part) => p).err((_: opt) => part { label: \"opt\", qty: 0, cents: 0 })\n",
     "}\n",
     "\n",
     "fn main() -> () {\n",
@@ -58,7 +58,7 @@ const FIXTURE: &str = concat!(
     "  list_push(xs, part { label: \"bolt\", qty: 2, cents: 25 })\n",
     "  list_push(xs, part { label: \"washer\", qty: 8, cents: 3 })\n",
     "  const miss = list_get(xs, 7)\n",
-    "  const missing = miss.ok((p: part) => p.label).err((_: none) => \"absent\")\n",
+    "  const missing = miss.ok((p: part) => p.label).err((_: opt) => \"absent\")\n",
     "  var total = 0\n",
     "  var i = 0\n",
     "  while i < list_len(xs) {\n",

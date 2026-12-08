@@ -116,7 +116,7 @@ fn with_ambient(body: &str) -> String {
 const ATOMS: &str = concat!(
     "tag int\n",
     "tag string\n",
-    "tag none\n",
+    "tag opt\n",
     "trait Copyable { }\n",
     "struct arena[t]\n",
     "struct ref[t]\n",
@@ -142,9 +142,9 @@ const ATOMS: &str = concat!(
     "}\n",
     "\n",
     // the graph's node: the payload, a counted field and the next hop,
-    // `none` ending the chain; the hop is a reference, so a link mints no
+    // `opt` ending the chain; the hop is a reference, so a link mints no
     // owning word
-    "struct node { value: int, label: string, next: ref[node] | none }\n",
+    "struct node { value: int, label: string, next: ref[node] | opt }\n",
     "\n",
 );
 
@@ -160,7 +160,7 @@ fn a_graph_built_through_the_plain_self_inserts_walks_its_deref_chains() {
         &with_ambient(concat!(
             "fn main() -> int {\n",
             "  var a = arena[node]()\n",
-            "  const leaf = a.insert(node { value: 3, label: \"three\", next: none })\n",
+            "  const leaf = a.insert(node { value: 3, label: \"three\", next: opt })\n",
             "  const mid = a.insert(node { value: 2, label: \"two\", next: a.ref(leaf) })\n",
             "  const root = a.insert(node { value: 1, label: \"one\", next: a.ref(mid) })\n",
             "  var cur = a.ref(root)\n",
@@ -195,7 +195,7 @@ fn a_retired_node_traps_on_its_next_deref() {
     let trap = traps(&with_ambient(concat!(
         "fn main() -> int {\n",
         "  var a = arena[node]()\n",
-        "  const leaf = a.insert(node { value: 3, label: \"three\", next: none })\n",
+        "  const leaf = a.insert(node { value: 3, label: \"three\", next: opt })\n",
         "  const mid = a.insert(node { value: 2, label: \"two\", next: a.ref(leaf) })\n",
         "  const root = a.insert(node { value: 1, label: \"one\", next: a.ref(mid) })\n",
         "  var cur = a.ref(root)\n",
@@ -224,7 +224,7 @@ fn the_arenas_death_answers_the_unknown_object_mid_walk() {
     let trap = traps(&with_ambient(concat!(
         "fn main() -> int {\n",
         "  var a = arena[node]()\n",
-        "  const leaf = a.insert(node { value: 3, label: \"three\", next: none })\n",
+        "  const leaf = a.insert(node { value: 3, label: \"three\", next: opt })\n",
         "  const mid = a.insert(node { value: 2, label: \"two\", next: a.ref(leaf) })\n",
         "  const root = a.insert(node { value: 1, label: \"one\", next: a.ref(mid) })\n",
         "  var cur = a.ref(root)\n",

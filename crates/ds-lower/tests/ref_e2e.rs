@@ -115,7 +115,7 @@ fn with_ambient(body: &str) -> String {
 const ATOMS: &str = concat!(
     "tag int\n",
     "tag string\n",
-    "tag none\n",
+    "tag opt\n",
     "trait Copyable { }\n",
     "struct arena[t]\n",
     "struct ref[t]\n",

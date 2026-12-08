@@ -98,7 +98,7 @@ fn ref_words_inside_a_multi_word_field_balance() {
         concat!(
             "tag int\n",
             "tag string\n",
-            "tag none\n",
+            "tag opt\n",
             "extern fn println (msg: string) -> ()\n",
             "struct pair { a: string, b: string }\n",
             "struct card { sides: pair, rank: int }\n",

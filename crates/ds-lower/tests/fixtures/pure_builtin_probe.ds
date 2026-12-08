@@ -15,7 +15,6 @@ tag float
 tag bool
 tag string
 tag char
-tag none
 
 extern fn println (s: string) -> ()
 extern fn float_sqrt (x: float) -> float

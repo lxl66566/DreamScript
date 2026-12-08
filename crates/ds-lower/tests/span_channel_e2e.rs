@@ -97,7 +97,6 @@ const LIST_AMBIENT: &str = concat!(
     "tag int\n",
     "tag string\n",
     "tag bool\n",
-    "tag none\n",
     "struct list[t]\n",
     "extern fn println (msg: string) -> ()\n",
     "extern fn list_len[t] (xs: list[t]) -> int\n",

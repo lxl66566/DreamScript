@@ -179,7 +179,7 @@ fn an_application_constructs_reads_and_shares_instances_by_shape() {
 /// A union over an application member discriminates through the member
 /// the generic head names, both arm orders: the applied member's tag
 /// dispatches and its fields bind at the claimed region offsets, the
-/// word sibling covering the other arm, and a `t | none` answer over an
+/// word sibling covering the other arm, and a `t | opt` answer over an
 /// application narrows the same way.
 #[test]
 fn a_member_arm_names_the_applied_member() {
@@ -187,7 +187,7 @@ fn a_member_arm_names_the_applied_member() {
         "tag int\n",
         "tag string\n",
         "tag bool\n",
-        "tag none\n",
+        "tag opt\n",
         "extern fn println (s: string) -> ()\n",
         "extern fn str_int (x: int) -> string\n",
         "struct pair[t] {\n",
@@ -197,8 +197,8 @@ fn a_member_arm_names_the_applied_member() {
         "fn pick[tt] (hit: bool, x: tt) -> tt | int {\n",
         "  if hit { x } else { 0 }\n",
         "}\n",
-        "fn find[tt] (hit: bool, x: tt) -> tt | none {\n",
-        "  if hit { x } else { none }\n",
+        "fn find[tt] (hit: bool, x: tt) -> tt | opt {\n",
+        "  if hit { x } else { opt }\n",
         "}\n",
         "fn main() -> int {\n",
         "  const p: pair[int] = pair { a: 1, b: 2 }\n",
@@ -214,11 +214,11 @@ fn a_member_arm_names_the_applied_member() {
         "  }\n",
         "  match find(true, p) {\n",
         "    pair { a: n, b: _ } => println(str_int(n))\n",
-        "    none => println(\"none\")\n",
+        "    opt => println(\"opt\")\n",
         "  }\n",
         "  match find(false, p) {\n",
         "    pair { a: _, b: _ } => println(\"hit\")\n",
-        "    none => println(\"none\")\n",
+        "    opt => println(\"opt\")\n",
         "  }\n",
         "  0\n",
         "}\n",
@@ -232,7 +232,7 @@ fn a_member_arm_names_the_applied_member() {
     );
     assert_eq!(
         vm.captured_output(),
-        b"zero\n2\n1\nnone\n" as &[u8],
+        b"zero\n2\n1\nopt\n" as &[u8],
         "the applied member and the word sibling both discriminate"
     );
     assert!(

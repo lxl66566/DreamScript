@@ -1646,7 +1646,6 @@ impl Gen<'_> {
         if let Some(tag) = word.lib_tag() {
             let _ = writeln!(lib, "tag {tag}");
         }
-        let _ = writeln!(lib, "tag none");
         if matches!(word, LinkedWord::ListInt) {
             let _ = writeln!(lib, "struct list[t]");
         }
@@ -2045,8 +2044,8 @@ pub fn generate(data: &[u8]) -> Program {
         chain_over: ChainOver::Clean,
     };
     g.decls.push_str(
-        "tag int\ntag string\ntag bool\ntag none\ntag byte\ntag bytes\n\nstruct pt { x: int, y: \
-         int }\nstruct wrap { at: pt, id: int }\nstruct pair { left: int, right: int }\nstruct \
+        "tag int\ntag string\ntag bool\ntag byte\ntag bytes\n\nstruct pt { x: int, y: int \
+         }\nstruct wrap { at: pt, id: int }\nstruct pair { left: int, right: int }\nstruct \
          list[t]\nstruct binner { b: bytes }\nstruct bpair { b: bytes, n: int, deep: binner \
          }\nstruct bflat { b: bytes, n: int }\nstruct spair { n: int, s: string }\nstruct linner \
          { l: list[bytes] }\nstruct lpair { l: list[string], n: int, deep: linner }\nstruct \

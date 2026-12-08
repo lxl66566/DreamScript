@@ -16,7 +16,7 @@ use ds_parse::parse;
 
 const SOURCE: &str = concat!(
     "tag int\n",
-    "tag none\n",
+    "tag opt\n",
     "enum wrap {\n",
     "  carrier { v: (int, ()) }\n",
     "}\n",

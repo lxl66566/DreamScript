@@ -4,13 +4,13 @@
 // as total operations [B7]. The probe pins the value answers on both shift
 // directions, the sign-propagating right shift, the bitwise trio's table,
 // the frozen precedence rows, the compound and plain assignment stores, and
-// the trap edges (shift 64, shift -1). The `int | none` binding beside the
+// the trap edges (shift 64, shift -1). The `int | opt` binding beside the
 // bitwise `|` expressions pins the checker's separation of the union-type
 // spelling from the operator.
 
 tag int
 tag bool
-tag none
+tag opt
 
 fn main() -> bool {
   shift_values() && sign_right_shift() && bitwise_values() && precedence_rows() && accumulate(2) == 4 && union_beside_bits(5)
@@ -45,8 +45,8 @@ fn accumulate(rounds: int) -> int {
 }
 
 fn union_beside_bits(x: int) -> bool {
-  const u: int | none = x
-  (x & 1 | 2) == 3 && !(u is none)
+  const u: int | opt = x
+  (x & 1 | 2) == 3 && !(u is opt)
 }
 
 fn shl_past_width() -> int {
