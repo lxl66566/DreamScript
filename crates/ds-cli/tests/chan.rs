@@ -145,6 +145,33 @@ fn a_recv_with_no_live_sender_traps_the_stall_guard() {
 }
 
 #[test]
+fn a_deadlock_inside_a_nursery_joins_as_the_interrupted_drive() {
+    // the stall guard raises the block's flag, the parked child cuts,
+    // and the boundary answers the cut sentinel — never the clean join
+    // answer, whose single word would land in the joiner's
+    // reference-classified block value
+    let (status, _stdout, stderr) = run_source(
+        r#"fn main() -> int {
+  const xs = nursery {
+    spawn {
+      const c = chan[int](0)
+      c.recv()
+    }
+    spawn { 41 }
+  }
+  println("joined ${xs.len()}")
+  0
+}
+"#,
+    );
+    assert_eq!(status.code(), Some(1), "the cut surfaces: {status}");
+    assert!(
+        stderr.contains("cancelled its nursery"),
+        "the interrupted drive's sentinel reports: {stderr}"
+    );
+}
+
+#[test]
 fn a_negative_bound_traps_its_named_refusal() {
     let (status, _stdout, stderr) = run_source(
         r"fn main() -> int {

@@ -1013,6 +1013,25 @@ impl Vm {
                                 span: Some((NURSERY_BOUNDARY_OK, vec![Value::Ref(result)])),
                                 gone: Value::Tag(NURSERY_BOUNDARY_OK),
                             })
+                        } else if outcomes
+                            .iter()
+                            .any(|o| matches!(o, ChildOutcome::Cancelled))
+                            && !frame
+                                .joiner
+                                .is_some_and(|(joiner, _)| self.expired_race_over(joiner))
+                        {
+                            // a cut child with no trapped one is an
+                            // interrupted drive: the cut sentinel is its
+                            // cause, never the clean join answer — its
+                            // single word would land in the joiner's
+                            // reference-classified block value. Under an
+                            // expired race over the joiner the clean
+                            // answer stands: the joiner's own resume is
+                            // what carries it to the cut whose
+                            // resolution answers the failure span
+                            Some(Delivery::Raise(Trap::NurseryCancelled {
+                                payload: vec![Value::Tag(PLATFORM_CANCELLED)],
+                            }))
                         } else {
                             Some(Delivery::Answer {
                                 call: Value::I64(0),
@@ -1607,6 +1626,26 @@ impl Vm {
             resume_pc,
             seam: DriveSeam::Fork(stage),
         }))
+    }
+
+    /// Whether an open race whose deadline door already fired stands
+    /// over `fiber`'s owner chain: the expiry the boundary's clean join
+    /// answer defers to — the joiner's own resume is the unwind that
+    /// resolves the race, so the boundary must not cut it first.
+    fn expired_race_over(&self, fiber: FiberId) -> bool {
+        let mut chain = self.pool.get(fiber.index()).and_then(|f| f.nursery);
+        while let Some(id) = chain {
+            let slot = &self.nurseries[id.index()];
+            if slot.state == NurseryState::Open
+                && slot.race.as_ref().is_some_and(|race| race.expired)
+            {
+                return true;
+            }
+            chain = slot
+                .owner
+                .and_then(|owner| self.pool.get(owner.index()).and_then(|f| f.nursery));
+        }
+        false
     }
 
     /// Whether the joiner a drive parked at `resume_pc` still stands
