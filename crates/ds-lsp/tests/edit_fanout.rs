@@ -1,7 +1,8 @@
-//! The package-wide publish over an edit: every open document shares one
-//! namespace, so a change that moves a name's verdict republishes the
-//! documents still open — a duplicate an edit retires must not survive
-//! as the other document's stale marker.
+//! The package-wide publish over an edit: every open document of one
+//! workspace root shares its package's namespace, so a change that moves
+//! a name's verdict republishes the documents still open — a duplicate
+//! an edit retires must not survive as the other document's stale
+//! marker.
 
 use std::time::Duration;
 
@@ -12,18 +13,21 @@ use tokio::{
 };
 use tower_lsp::lsp_types::Url;
 
-/// One library-mode document under a staged `ds.pkg`: the manifest keeps
-/// the registration off the entry-script reading (a script synthesizes
+/// One member document under a staged `ds.pkg`: the manifest keeps the
+/// registration off the entry-script reading (a script synthesizes
 /// `main`, and two script entries duplicate it regardless of the edit).
-fn document_dir(stem: &str) -> Url {
-    let dir = std::env::temp_dir().join(format!("{stem}-{}", std::process::id()));
+/// Both documents ride one package root — the per-root package grain
+/// keeps separate roots' names apart, so the shared-namespace fanout
+/// this suite pins needs both files inside the one root.
+fn document(file: &str) -> Url {
+    let dir = std::env::temp_dir().join(format!("ds_lsp_edit_fanout-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("the staged directory creates");
     std::fs::write(
         dir.join("ds.pkg"),
         "name = \"probe\"\nversion = \"0.1.0\"\n",
     )
     .expect("the manifest writes");
-    Url::from_file_path(dir.join("main.ds")).expect("the temp path carries a file URI")
+    Url::from_file_path(dir.join(file)).expect("the temp path carries a file URI")
 }
 
 fn request(id: u64, method: &str, params: &Value) -> String {
@@ -115,8 +119,8 @@ fn codes(params: &Value) -> Vec<String> {
 #[tokio::test]
 async fn an_edit_republishes_the_documents_still_open() {
     timeout(Duration::from_secs(120), async {
-        let a = document_dir("ds_lsp_edit_fanout_a");
-        let b = document_dir("ds_lsp_edit_fanout_b");
+        let a = document("main.ds");
+        let b = document("other.ds");
         let (server, mut client) = tokio::io::duplex(64 << 10);
         let (stdin, stdout) = tokio::io::split(server);
         tokio::spawn(async move {
