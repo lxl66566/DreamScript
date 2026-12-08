@@ -705,6 +705,47 @@ fn errors_reject_the_line_and_the_session_recovers() {
     ]);
 }
 
+/// A rolled-back round's diagnostics never replay into the next
+/// failing round's report: each failing round's check prints its own
+/// diagnostics over its own trial text alone — the rollback restored
+/// the session text, and the next report's snippets spell that text,
+/// never a line a rollback removed. The committing round between keeps
+/// its answer reporting and shifts the next report's addressing with
+/// the session it joined.
+#[test]
+fn a_rolled_back_rounds_diagnostics_stay_out_of_the_next_report() {
+    let (out, ok) = session("const t = (1, \"x\")\nt.0\nt.bad\n");
+    assert!(!ok, "the failed rounds report in the status: {out}");
+    assert_eq!(
+        out.matches("error[DS1001]").count(),
+        1,
+        "the parse refusal prints once, in its own round: {out}"
+    );
+    assert_eq!(
+        out.matches("const __repl_ans = (t.0)").count(),
+        1,
+        "the removed line's snippet never replays: {out}"
+    );
+    assert_eq!(
+        out.matches("error[DS2001]").count(),
+        1,
+        "the second round's report carries its own diagnostic: {out}"
+    );
+    in_order(&out, &[
+        "const __repl_ans = (t.0)",
+        "error[DS2001]: `(int, string)` has no field `bad`",
+        "const __repl_ans = (t.bad)",
+    ]);
+
+    // a committing round between the failures: its answer lands and the
+    // next failing report addresses the session it joined (line 4)
+    let (out, ok) = session("const t = (1, \"x\")\nt.0\n7\nt.bad\n");
+    assert!(!ok, "the failed rounds report in the status: {out}");
+    assert_eq!(out.matches("error[DS1001]").count(), 1, "{out}");
+    assert_eq!(out.matches("error[DS2001]").count(), 1, "{out}");
+    in_order(&out, &["7\n: int", "repl.ds:4:23"]);
+}
+
 #[test]
 fn a_derived_members_call_checks_and_runs_in_a_session() {
     // The member's call clears the expansion-aware check grain and runs

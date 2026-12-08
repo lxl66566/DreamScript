@@ -1918,7 +1918,7 @@ fn print_result(vm: &Vm, span: &FrameAnswer) {
         [Value::Tag(tag), ..] if *tag == native::PLATFORM_NONE => println!("none"),
         words => {
             for value in words {
-                run::print_value(vm, value);
+                run::print_value(vm, MODULE, value);
             }
         },
     }

@@ -183,6 +183,10 @@ struct DevSession {
     /// Bumped whenever a round moved the path dep directory set: the
     /// loop's cue to rebuild the signal over the new roots.
     dir_epoch: u64,
+    /// The installed version's entry verdicts, from the round that
+    /// installed it: the answer echo's classification (a declared unit
+    /// answer spells `()`, never the zero word an int answer prints).
+    verdicts: crate::verdict::EntryVerdicts,
     /// Whether the last reload installed a version.
     clean: bool,
     /// Whether the last drive ended trapped or on an unhandled world
@@ -253,6 +257,7 @@ impl DevSession {
             fiber: None,
             path_dirs: Vec::new(),
             dir_epoch: 0,
+            verdicts: crate::verdict::EntryVerdicts::new(),
             clean: false,
             failed: false,
             registry: ds_pkg::RegistryClient::from_env(),
@@ -327,28 +332,39 @@ impl DevSession {
     /// refuses. The borrows stay on disjoint fields: the watch's
     /// database on one hand, the VM on the other.
     fn reload(&mut self, watched: &str) -> Result<Option<()>> {
-        match &mut self.watch {
-            Watch::Script { db, file } => {
-                Self::reload_script(db, *file, watched, &self.name, &mut self.vm)
-            },
+        // the round's entry verdicts ride the install out: the answer
+        // echo classifies through the same round that installed the
+        // version, so a refused round keeps the installed version's own
+        let installed = match &mut self.watch {
+            Watch::Script { db, file } => Self::reload_script(
+                db,
+                *file,
+                watched,
+                &self.name,
+                self.no_ambient,
+                &mut self.vm,
+            )?,
             Watch::Package => {
-                match Self::reload_package(
+                let Some((dirs, verdicts)) = Self::reload_package(
                     &self.path,
                     self.no_ambient,
                     &mut self.vm,
                     self.registry.as_ref(),
-                ) {
-                    Some(dirs) => {
-                        if dirs != self.path_dirs {
-                            self.path_dirs = dirs;
-                            self.dir_epoch += 1;
-                        }
-                        Ok(Some(()))
-                    },
-                    None => Ok(None),
+                ) else {
+                    return Ok(None);
+                };
+                if dirs != self.path_dirs {
+                    self.path_dirs = dirs;
+                    self.dir_epoch += 1;
                 }
+                Some(verdicts)
             },
-        }
+        };
+        let Some(verdicts) = installed else {
+            return Ok(None);
+        };
+        self.verdicts = verdicts;
+        Ok(Some(()))
     }
 
     /// One changed script round: recompiles through the memoized
@@ -360,8 +376,9 @@ impl DevSession {
         file: FileId,
         text: &str,
         name: &str,
+        no_ambient: bool,
         vm: &mut Vm,
-    ) -> Result<Option<()>> {
+    ) -> Result<Option<crate::verdict::EntryVerdicts>> {
         db.set_file_content(file, text)?;
         let reports = Self::check(db, file)?;
         if !reports.is_empty() {
@@ -408,11 +425,16 @@ impl DevSession {
                 return Ok(None);
             },
         };
+        // the session's member band, the layout classify bands over: the
+        // ambient first (a plain member beside it), then the watched file
+        let ambient_files = usize::from(!no_ambient);
+        let verdicts =
+            crate::verdict::classify(&analyzed, ambient_files, ambient_files + 1, &lowered);
         if let Err(error) = vm.install_dsmod(lowered.into_module()) {
             eprintln!("dev: installing the reload refused: {error:?}");
             return Ok(None);
         }
-        Ok(Some(()))
+        Ok(Some(verdicts))
     }
 
     /// One changed package-root round: the manifest graph re-resolves
@@ -439,7 +461,7 @@ impl DevSession {
         no_ambient: bool,
         vm: &mut Vm,
         registry: Option<&ds_pkg::RegistryClient>,
-    ) -> Option<Vec<PathBuf>> {
+    ) -> Option<(Vec<PathBuf>, crate::verdict::EntryVerdicts)> {
         let graph = match package::open_with_registry(
             path,
             no_ambient,
@@ -518,6 +540,7 @@ impl DevSession {
                 return None;
             }
         }
+        let verdicts = compiled.verdicts;
         // a member that fails to compile refuses through the walk's
         // provider miss, so its failure rides the stash out of the
         // provider closure
@@ -539,7 +562,7 @@ impl DevSession {
             eprintln!("dev: installing the reload refused: {error:?}");
             return None;
         }
-        Some(graph.path_dirs().to_vec())
+        Some((graph.path_dirs().to_vec(), verdicts))
     }
 
     /// The memoized query pass over the watched file (the same surface
@@ -712,8 +735,17 @@ impl DevSession {
             },
             [Value::Tag(tag), ..] if *tag == PLATFORM_NONE => println!("none"),
             words => {
-                for value in words {
-                    run::print_value(&self.vm, value);
+                // the declared unit answer rides the inert zero word: the
+                // echo spells the unit, never the zero an int answer prints
+                if matches!(
+                    self.verdicts.get(&self.entry),
+                    Some(crate::verdict::EntryVerdict::Unit)
+                ) {
+                    println!("()");
+                } else {
+                    for value in words {
+                        run::print_value(&self.vm, &self.name, value);
+                    }
                 }
             },
         }

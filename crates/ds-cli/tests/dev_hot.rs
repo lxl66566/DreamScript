@@ -122,12 +122,13 @@ impl Dev {
     /// the trailing answer echo dropped after them: the watch door
     /// prints the entry's answer after the program's own output, and
     /// the default `ds run` face answers silent, so the differentials
-    /// compare the program prints alone. A trailing echo is the one-word
-    /// unit answer; a non-unit echo never spells `0` and stays.
+    /// compare the program prints alone. A trailing echo is the entry's
+    /// own answer: the unit word spelled `()`, or the fixture entries'
+    /// declared int answering 0.
     fn without_answer_echo(&self, skip: usize) -> String {
         let logged = self.log.borrow();
         let lines: &[String] = match logged.last() {
-            Some(line) if line == "0" => &logged[..logged.len() - 1],
+            Some(line) if line == "()" || line == "0" => &logged[..logged.len() - 1],
             _ => &logged[..],
         };
         let mut text = String::new();
@@ -242,7 +243,10 @@ fn a_hot_swap_retires_the_old_frame_at_its_next_qualified_call() {
     assert_eq!(dev.line(), "10", "the parked frame's next call runs v2");
     assert_eq!(dev.line(), "20", "the rest of the run is v2's code");
     let answer = dev.line();
-    assert_eq!(answer, "0", "the completed entry answers the unit word");
+    assert_eq!(
+        answer, "()",
+        "the completed entry answers the unit word, spelled"
+    );
     dev.kill();
 
     // the differential: the swapped run printed exactly what a fresh
@@ -465,10 +469,14 @@ fn a_completed_entry_restarts_on_the_next_change() {
     swap_source(&prog, "fn main() {\n  println(\"boot\")\n}\n").expect("the source writes");
     let mut dev = Dev::spawn(&prog, 100);
     assert_eq!(dev.line(), "boot");
-    assert_eq!(dev.line(), "0", "the completed entry answers the unit word");
+    assert_eq!(
+        dev.line(),
+        "()",
+        "the completed entry answers the unit word"
+    );
     swap_source(&prog, "fn main() {\n  println(\"boot2\")\n}\n").expect("the change writes");
     assert_eq!(dev.line(), "boot2", "the next change restarts the entry");
-    assert_eq!(dev.line(), "0");
+    assert_eq!(dev.line(), "()");
     dev.kill();
 }
 
@@ -490,7 +498,7 @@ fn an_atomic_replace_hot_swaps_like_an_edit() {
     assert_eq!(dev.line(), "10", "the replaced bytes reload mid-run");
     assert_eq!(dev.line(), "20", "the rest of the run is the replaced code");
     let answer = dev.line();
-    assert_eq!(answer, "0", "the completed entry answers the unit word");
+    assert_eq!(answer, "()", "the completed entry answers the unit word");
     dev.kill();
 }
 
@@ -551,7 +559,11 @@ fn a_reordering_reload_rekeys_the_staged_word_and_runs_the_edited_body() {
     );
     assert_eq!(dev.line(), "20", "the loop continues on v2's body (2 * 10)");
     assert_eq!(dev.line(), "30", "the loop finishes on v2's body (3 * 10)");
-    assert_eq!(dev.line(), "0", "the completed entry answers the unit word");
+    assert_eq!(
+        dev.line(),
+        "()",
+        "the completed entry answers the unit word"
+    );
     dev.kill();
 }
 
@@ -611,7 +623,11 @@ fn a_content_preserving_reorder_rekeys_the_staged_lambda() {
     );
     assert_eq!(dev.line(), "4");
     assert_eq!(dev.line(), "6");
-    assert_eq!(dev.line(), "0", "the completed entry answers the unit word");
+    assert_eq!(
+        dev.line(),
+        "()",
+        "the completed entry answers the unit word"
+    );
     dev.kill();
 
     // the differential: the swapped run printed exactly what a fresh
@@ -706,7 +722,7 @@ fn a_trapped_entry_releases_and_the_fixed_reload_restarts_it() {
     // the session keeps watching: the fixed reload restarts the entry
     // fresh, and the whole restart prints what a fresh run would
     swap_source(&prog, &v2).expect("the fix writes");
-    for expected in ["dying 0", "0", "dying 1", "2", "dying 2", "4", "0"] {
+    for expected in ["dying 0", "0", "dying 1", "2", "dying 2", "4", "()"] {
         assert_eq!(dev.line(), expected);
     }
     dev.kill();
@@ -766,7 +782,7 @@ fn a_trapped_entrys_abandoned_nursery_releases_with_the_entry() {
     // prints what a fresh run would
     swap_source(&prog, &v2).expect("the fix writes");
     for expected in [
-        "child 0", "dying 0", "0", "child 1", "dying 1", "2", "child 2", "dying 2", "4", "0",
+        "child 0", "dying 0", "0", "child 1", "dying 1", "2", "child 2", "dying 2", "4", "()",
     ] {
         assert_eq!(dev.line(), expected);
     }
@@ -986,7 +1002,11 @@ fn a_package_root_dev_session_hot_swaps_on_a_member_edit() {
         "43",
         "the parked frame's next call runs v2's work"
     );
-    assert_eq!(dev.line(), "0", "the completed entry answers the unit word");
+    assert_eq!(
+        dev.line(),
+        "0",
+        "the completed entry answers its declared int"
+    );
     // the completed entry restarts on the next change, reading argv
     swap_source(&entry, &v3).expect("the restart writes");
     assert_eq!(
@@ -1372,7 +1392,11 @@ fn a_repinned_dep_swaps_alongside_the_root() {
     assert_eq!(dev.line(), "30");
     assert_eq!(dev.line(), "40");
     assert_eq!(dev.line(), "50");
-    assert_eq!(dev.line(), "0", "the completed entry answers the unit word");
+    assert_eq!(
+        dev.line(),
+        "0",
+        "the completed entry answers its declared int"
+    );
     dev.kill();
 
     // the differential: the post-swap tail is byte-identical to a
@@ -1477,7 +1501,11 @@ fn a_dep_swap_refusing_over_a_live_call_site_keeps_running() {
     );
     assert_eq!(dev.line(), "40");
     assert_eq!(dev.line(), "50");
-    assert_eq!(dev.line(), "0", "the completed entry answers the unit word");
+    assert_eq!(
+        dev.line(),
+        "0",
+        "the completed entry answers its declared int"
+    );
     dev.kill();
 }
 
@@ -1534,7 +1562,11 @@ fn a_path_dep_source_edit_hot_reloads_without_a_repin() {
     assert_eq!(dev.line(), "30");
     assert_eq!(dev.line(), "40");
     assert_eq!(dev.line(), "50");
-    assert_eq!(dev.line(), "0", "the completed entry answers the unit word");
+    assert_eq!(
+        dev.line(),
+        "0",
+        "the completed entry answers its declared int"
+    );
     dev.kill();
 
     // and the same tree's plain run links the edited dep from source
@@ -1611,7 +1643,11 @@ fn a_parked_accept_wakes_at_the_watch_windows_pump() {
         );
         let peer = TcpStream::connect(("127.0.0.1", port)).expect("the peer dials");
         assert_eq!(dev.line(), "accepted", "the window's pump wakes the accept");
-        assert_eq!(dev.line(), "0", "the completed entry answers the unit word");
+        assert_eq!(
+            dev.line(),
+            "()",
+            "the completed entry answers the unit word"
+        );
         // the accepted connection owns its deinit at scope exit: a clean
         // close the dropped session proves
         drop(peer);

@@ -245,6 +245,10 @@ pub struct ModuleVersion {
     /// dispatch like the sentinel slot word, so no install-time rewrite
     /// runs over them.
     chains: Vec<ds_mod::EvidenceChain>,
+    /// The module's tag table: a tag word's atom id to the declaring
+    /// declaration and label, the name side the host faces render a
+    /// tag answer through (the code words carry the ids alone).
+    tags: Vec<ds_mod::MemberTag>,
     index: BTreeMap<String, u32>,
     /// The content identity the load protocol validates dependency
     /// links against (a dsmod module's content hash is its source hash);
@@ -303,6 +307,7 @@ impl ModuleVersion {
             name: name.into(),
             functions,
             chains: Vec::new(),
+            tags: Vec::new(),
             index,
             content_hash: None,
             spans: None,
@@ -336,6 +341,7 @@ impl ModuleVersion {
             name: name.into(),
             functions,
             chains: Vec::new(),
+            tags: Vec::new(),
             index,
             content_hash: None,
             spans: None,
@@ -492,6 +498,20 @@ impl ModuleVersion {
     #[must_use]
     pub fn chains(&self) -> &[ds_mod::EvidenceChain] {
         &self.chains
+    }
+
+    /// The module's tag table, in the lowerer's first-use order: the
+    /// name side a host face renders a tag word's atom through.
+    #[must_use]
+    pub fn tags(&self) -> &[ds_mod::MemberTag] {
+        &self.tags
+    }
+
+    /// Attaches the module's tag table: ids only, nothing to validate.
+    #[must_use]
+    pub fn with_tags(mut self, tags: Vec<ds_mod::MemberTag>) -> Self {
+        self.tags = tags;
+        self
     }
 
     /// Looks a function up by name.

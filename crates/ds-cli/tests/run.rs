@@ -283,6 +283,27 @@ fn a_string_answer_prints_its_text() {
     assert_eq!(out, "héllo-result\n");
 }
 
+/// A tag answer is an atom index in the running module's tag table, and
+/// the answer switch renders its declared label: the spelling the source
+/// itself uses, never the raw index an int answer could print.
+#[test]
+fn a_tag_answer_prints_its_label() {
+    let path = env::temp_dir().join(format!("ds-cli-run-tag-{}.ds", std::process::id()));
+    fs::write(
+        &path,
+        "tag small\ntag large\nfn main() -> small | large {\n  small\n}\n",
+    )
+    .expect("the source writes");
+    let (ok, out, err) = ds_run(&[
+        "run",
+        "--print-result",
+        path.to_str().expect("temp path is UTF-8"),
+    ]);
+    fs::remove_file(&path).expect("temp source removes");
+    assert!(ok, "a tag answer runs clean (stderr: {err})");
+    assert_eq!(out, "small\n");
+}
+
 #[test]
 fn a_trap_prints_the_backtrace_summary() {
     let path = temp_module("trap", &write(&divide_by_zero_module()));

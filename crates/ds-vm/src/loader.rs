@@ -439,6 +439,7 @@ pub fn build(
     // pre-install resolve and the install itself agree)
     let own_id = registry.id_for_install(&name);
     let chains = module.chains().to_vec();
+    let tags = module.tags().to_vec();
     let spans = module.pc_spans().cloned();
     // the tier-2 read, behind the switch: the SSA lowering consumes the
     // records read-only before the mapping consumes them — bytecode,
@@ -477,6 +478,7 @@ pub fn build(
         .map_err(LoadError::Build)?
         .with_chains(chains)
         .map_err(LoadError::Build)?
+        .with_tags(tags)
         .with_content_hash(content_hash)
         .with_spans(spans)
         .with_lowering(lowering)

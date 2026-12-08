@@ -29,7 +29,8 @@ use ds_diag::{Files, human};
 use ds_mod::{Hash128, Module, ReadError, read};
 use ds_vm::{
     ArenaMisuse, ArenaPackError, ConstKind, FIBER_ROOT, FramePc, LoadError as VmLoadError,
-    MissedRange, ModuleBuildError, ModuleRegistry, ReentrancyDoor, ReplEntry, StagedSite,
+    MissedRange, ModuleBuildError, ModuleRegistry, ModuleVersion, ReentrancyDoor, ReplEntry,
+    StagedSite,
     StagedUnion, StaleReferenceCause, Trap, Value, Vm,
     abi::{DecodeError, InstDecodeError, RcDecodeError, SlideError, SlotType},
     native::{PLATFORM_NONE, PLATFORM_PARSE_ERR, PLATFORM_UTF8_ERR, is_io_class, is_net_class},
@@ -769,7 +770,7 @@ fn resolve_and_drive(
                     EntryVerdict::Int => {
                         if print_result {
                             for value in answer.as_slice() {
-                                print_value(&prepared.vm, value);
+                                print_value(&prepared.vm, &prepared.name, value);
                             }
                         }
                         // the declared int answer is the exit code, a
@@ -797,7 +798,7 @@ fn resolve_and_drive(
                         _ => {
                             if print_result {
                                 for value in answer.as_slice() {
-                                    print_value(&prepared.vm, value);
+                                    print_value(&prepared.vm, &prepared.name, value);
                                 }
                             }
                             Ok(ExitCode::SUCCESS)
@@ -1175,14 +1176,28 @@ pub(crate) fn print_error_trace(vm: &Vm) {
 }
 
 /// Prints one answer word to stdout; a string reference prints its text the
-/// way interpolation encodes it, and every other heap reference prints as its
-/// object-table index.
-pub(crate) fn print_value(vm: &Vm, value: &Value) {
+/// way interpolation encodes it, every other heap reference prints as its
+/// object-table index, and a tag word prints the label the running
+/// module's tag table records for its atom — never the raw index, which
+/// reads as an int answer.
+pub(crate) fn print_value(vm: &Vm, module: &str, value: &Value) {
     match value {
         Value::I64(v) => println!("{v}"),
         Value::F64(v) => println!("{v:?}"),
         Value::Bool(v) => println!("{v}"),
-        Value::Tag(v) => println!("{v}"),
+        Value::Tag(v) => match vm
+            .registry()
+            .current_version(module)
+            .map(ModuleVersion::tags)
+            .unwrap_or_default()
+            .iter()
+            .find(|row| row.id == *v)
+        {
+            Some(row) if !row.name.is_empty() => println!("{}", row.name),
+            // a defless structural atom carries no label: the honest
+            // placeholder, the class the `<object>` index renders
+            _ => println!("<tag {v}>"),
+        },
         // the string kind is the one heap face with a print; bytes, list, map,
         // chan, cell and arena objects keep their index
         Value::Ref(v) => match vm.objects_of(*v).str_at(v.id()) {
