@@ -46,10 +46,9 @@ use ds_vm::{
     },
     assemble,
     native::{
-        BUILTIN_ARENA_INSERT, BUILTIN_ARENA_NEW, BUILTIN_BOX_GET, BUILTIN_BOX_NEW,
-        BUILTIN_BOX_SET, BUILTIN_CHAN_NEW, BUILTIN_CHAN_RECV, BUILTIN_CHAN_SEND,
-        BUILTIN_LIST_NEW, BUILTIN_LIST_PUSH, BUILTIN_MAP, BUILTIN_MAP_NEW, BUILTIN_MAP_SET,
-        builtin_module,
+        BUILTIN_ARENA_INSERT, BUILTIN_ARENA_NEW, BUILTIN_BOX_GET, BUILTIN_BOX_NEW, BUILTIN_BOX_SET,
+        BUILTIN_CHAN_NEW, BUILTIN_CHAN_RECV, BUILTIN_CHAN_SEND, BUILTIN_LIST_NEW,
+        BUILTIN_LIST_PUSH, BUILTIN_MAP, BUILTIN_MAP_NEW, BUILTIN_MAP_SET, builtin_module,
     },
     platform::OP_UTC_OFFSET,
 };
@@ -1644,7 +1643,10 @@ fn a_refused_stamped_call_fires_its_fact_once_across_the_opt_in() {
                 // four words against the module's own one-parameter
                 // entry: the resolution refuses, the staged stamp minting
                 // the refusal's hook fact
-                Uop::Call { callee: k(0), nargs: 4 },
+                Uop::Call {
+                    callee: k(0),
+                    nargs: 4,
+                },
                 Uop::Ret { src: 0 },
             ],
         )
@@ -1667,7 +1669,10 @@ fn a_refused_stamped_call_fires_its_fact_once_across_the_opt_in() {
             &[
                 Uop::Funcf { frame_slots: 3 },
                 Uop::KstrBorrow { dst: 2, kidx: k(1) },
-                Uop::Call { callee: k(0), nargs: 1 },
+                Uop::Call {
+                    callee: k(0),
+                    nargs: 1,
+                },
                 Uop::Kconst { dst: 1, kidx: k(2) },
                 Uop::Ret { src: 1 },
             ],
@@ -1679,10 +1684,10 @@ fn a_refused_stamped_call_fires_its_fact_once_across_the_opt_in() {
         reg.install_native("builtin", builtin_module());
         reg.install_platform(Platform::std());
         reg.install(
-            ModuleVersion::new(
-                "mxb",
-                vec![refused_call_child_def(), refused_call_hook_def()],
-            )
+            ModuleVersion::new("mxb", vec![
+                refused_call_child_def(),
+                refused_call_hook_def(),
+            ])
             .expect("valid fixture module"),
         );
         // the module's own name shadowed by a native table: row 0 is the
@@ -1708,7 +1713,11 @@ fn a_refused_stamped_call_fires_its_fact_once_across_the_opt_in() {
     off.capture_output();
     let off_outcomes = program(&mut off);
     assert_eq!(off.worker_owned_drives(), 0);
-    assert_eq!(off.captured_output(), b"fired\n", "the refusal's fact fires once");
+    assert_eq!(
+        off.captured_output(),
+        b"fired\n",
+        "the refusal's fact fires once"
+    );
 
     let mut on = Vm::new(refused_registry());
     on.capture_output();

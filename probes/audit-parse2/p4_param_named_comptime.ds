@@ -1,0 +1,8 @@
+// Probe: a parameter named `comptime` beside the contextual `param_mode` flag.
+fn f(comptime: int) -> int {
+    comptime
+}
+
+fn main() -> int {
+    f(1)
+}

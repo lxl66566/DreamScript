@@ -1,0 +1,8 @@
+// Probe: a top-level function named `comptime`.
+fn comptime() -> int {
+    1
+}
+
+fn main() -> int {
+    comptime()
+}

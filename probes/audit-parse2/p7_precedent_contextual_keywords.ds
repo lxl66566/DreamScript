@@ -1,0 +1,4 @@
+// Probe: precedent control — the contextual keywords `move` and `as` also
+// stay usable as ordinary binding names.
+const move = 1
+const as = 2

@@ -162,7 +162,14 @@ fn deinit_hook(name: &str, msg: &'static str, extra: &[(Vec<Constant>, Vec<Uop>)
     Function::new(
         name.to_owned(),
         FrameLayout::new(
-            vec![SlotType::Ref, SlotType::Bool, SlotType::Raw, SlotType::Raw, SlotType::Raw, SlotType::Raw],
+            vec![
+                SlotType::Ref,
+                SlotType::Bool,
+                SlotType::Raw,
+                SlotType::Raw,
+                SlotType::Raw,
+                SlotType::Raw,
+            ],
             1,
             4,
         )

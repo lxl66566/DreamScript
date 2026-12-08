@@ -738,7 +738,7 @@ mod tests {
             1,
             "the second drive's own context stands"
         );
-         assert_eq!(builds.get(), 2, "the second drive's key stands");
+        assert_eq!(builds.get(), 2, "the second drive's key stands");
     }
 
     /// The homecoming's fires lane: the extraction takes the worker VM's

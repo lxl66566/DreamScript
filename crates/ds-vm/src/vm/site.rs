@@ -1515,27 +1515,24 @@ mod tests {
             // the shadow uop module: its function's parameter count is
             // what the four-word staged call refuses against
             reg.install(
-                ModuleVersion::new(
-                    "sd",
-                    vec![def(
-                        "shadow",
-                        &[
-                            SlotType::Raw,
-                            SlotType::Raw,
-                            SlotType::Raw,
-                            SlotType::Raw,
-                            SlotType::Raw,
-                        ],
-                        shadow_params,
-                        shadow_params,
-                        vec![Const::I64(0)],
-                        &[
-                            Uop::Funcf { frame_slots: 5 }.into(),
-                            Uop::Kimm { dst: 1, kidx: k(0) }.into(),
-                            Uop::Ret { src: 1 }.into(),
-                        ],
-                    )],
-                )
+                ModuleVersion::new("sd", vec![def(
+                    "shadow",
+                    &[
+                        SlotType::Raw,
+                        SlotType::Raw,
+                        SlotType::Raw,
+                        SlotType::Raw,
+                        SlotType::Raw,
+                    ],
+                    shadow_params,
+                    shadow_params,
+                    vec![Const::I64(0)],
+                    &[
+                        Uop::Funcf { frame_slots: 5 }.into(),
+                        Uop::Kimm { dst: 1, kidx: k(0) }.into(),
+                        Uop::Ret { src: 1 }.into(),
+                    ],
+                )])
                 .expect("valid fixture module"),
             );
             // the native table under the same name: row 0 is the box
@@ -1572,7 +1569,10 @@ mod tests {
         staged(&mut vm);
         let err = vm.resolve_site_full(
             &pool,
-            CallerAt { func: 1, row: version },
+            CallerAt {
+                func: 1,
+                row: version,
+            },
             &layout,
             0,
             0,
@@ -1603,7 +1603,10 @@ mod tests {
         vm.shadow_dispatch = true;
         let err = vm.resolve_site_full(
             &pool,
-            CallerAt { func: 1, row: version },
+            CallerAt {
+                func: 1,
+                row: version,
+            },
             &layout,
             0,
             0,

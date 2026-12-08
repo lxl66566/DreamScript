@@ -1,0 +1,9 @@
+// Probe: a loop binding named `comptime` after the `for comptime` flag site.
+fn main() -> int {
+    var xs = [1, 2, 3]
+    var total = 0
+    for comptime in xs {
+        total = total + comptime
+    }
+    total
+}

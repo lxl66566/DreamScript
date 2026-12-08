@@ -1,0 +1,5 @@
+/// Trait doc: the trait's own run.
+trait sized {
+    /// pad doc: a member fn doc run.
+    fn pad(self, by: int = 1) -> int
+}
