@@ -31,7 +31,7 @@ pnpm package  # vsce-pnpm package -> dreamscript-vscode-<version>.vsix
 
 Packaging uses [vsce-pnpm](https://www.npmjs.com/package/vsce-pnpm), a vsce fork with pnpm-aware dependency detection. `--no-dependencies` is still required today: its lockfile parser cannot read pnpm 12's two-document lockfile, and the esbuild bundle means the vsix has no runtime `node_modules` to verify anyway.
 
-Install a packaged `.vsix` with `code --install-extension <file>` (or the Extensions view's `Install from VSIX`). Press F5 in the editor to run the extension in an Extension Development Host.
+Releases ship the packaged vsix beside the `ds` binaries: a version tag builds it with `pnpm package` and attaches it to the release, and the extension version moves with the workspace version it serves. Install a packaged `.vsix` with `code --install-extension <file>` (or the Extensions view's `Install from VSIX`). Press F5 in the editor to run the extension in an Extension Development Host.
 
 ## Syntax highlighting
 

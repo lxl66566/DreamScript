@@ -84,6 +84,12 @@ jobs:
       # ds-cli-<target> name and tar.gz/zip split). The triples below restate
       # the action's `targets` block per runner; the gate pins that block, and
       # a drift here shows up as an archive missing from the artifacts.
+
+  # The editor's vsix rides the same release as the ds binaries: one build on
+  # one runner (the esbuild bundle carries no per-platform difference), from
+  # the tag's tree, with the extension version the verify job already checked
+  # against the workspace version. It waits for the matrix job so the release
+  # exists to attach to.
       - name: install the rust toolchain
         if: "github.ref_type != 'tag' || inputs.dry_run == true"
         uses: dtolnay/rust-toolchain@stable
@@ -180,3 +186,24 @@ jobs:
           name: SHA256SUMS
           path: dist/SHA256SUMS
           if-no-files-found: error
+  vsix:
+    needs: [verify, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      # Same node and pnpm setup the ci.yml vscode job runs, pinned to the
+      # extension's packageManager the same way.
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.23.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: pnpm install --frozen-lockfile
+        working-directory: editors/vscode
+      - run: pnpm build && pnpm package
+        working-directory: editors/vscode
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: editors/vscode/*.vsix

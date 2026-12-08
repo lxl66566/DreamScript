@@ -104,11 +104,19 @@ WORKFLOW = (
     "            x86_64-unknown-linux-gnu\n"
     "            x86_64-pc-windows-msvc\n"
     "            aarch64-apple-darwin\n"
+    "\n"
+    "  vsix:\n"
+    "    needs: [verify, release]\n"
+    "    runs-on: ubuntu-latest\n"
+    "    steps:\n"
+    "      - uses: actions/checkout@v7\n"
+    "      - run: pnpm package\n"
+    "        working-directory: editors/vscode\n"
 )
 
 EXTENSION = {
     "name": "dreamscript-vscode",
-    "version": "0.1.0",
+    "version": VERSION,
     "main": "./dist/extension.cjs",
     "engines": {"vscode": "^1.91.0"},
     "devDependencies": {"@types/vscode": "1.91.0"},
@@ -366,6 +374,19 @@ def test_extension(tmp: Path) -> None:
     print("ok: the extension package's engine, types, and entry point agree")
 
 
+def test_vsix_channel(tmp: Path) -> None:
+    root = tree(tmp)
+    path = root / ".github/workflows/release.yml"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text[: text.index("\n  vsix:")], encoding="utf-8")
+    assert_blames(root, "no vsix job running pnpm package")
+
+    root = tree(tmp / "offversion")
+    rewrite(root, "editors/vscode/package.json", '"' + VERSION + '"', '"0.1.0"')
+    assert_blames(root, "the workspace's " + VERSION)
+    print("ok: the vsix rides the release and tracks the workspace version")
+
+
 def test_repository(tmp: Path) -> None:
     # The gate over its own input: the workspace and the workflow it ships.
     root = HERE.parent
@@ -399,6 +420,7 @@ def main() -> int:
             test_workflow_guard,
             test_publish_policy,
             test_extension,
+            test_vsix_channel,
         ):
             case(base / case.__name__)
             base.joinpath(case.__name__).mkdir(parents=True, exist_ok=True)

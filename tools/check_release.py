@@ -5,10 +5,11 @@ The tagged tree is the one tree no CI leg builds, and a failed tag push costs a
 manual re-tag, so the facts that build reads are checked here instead. The
 workflow file is parsed and must keep the tag trigger, the write scope a release
 creation needs, the packaged binary's crate, its shipped feature, the packed
-files, a target-to-runner pairing its matrix can satisfy, and the version guard
-that refuses a mis-tagged push before the matrix starts. The version the tree
-states must agree across the sources the release reads and the pushed tag must
-name it, and the publish policy: `[workspace.package]` carries
+files, a target-to-runner pairing its matrix can satisfy, a job building the
+editor's vsix as a release asset, and the version guard that refuses a
+mis-tagged push before the matrix starts. The version the tree states must
+agree across the sources the release reads (the members and the extension
+package) and the pushed tag must name it, and the publish policy: `[workspace.package]` carries
 `publish = false`, every member inherits it, and zero publishable members is
 the expected answer, so a member opting back in refuses; a future
 distribution demand is answered by a thin installer crate, never by a
@@ -431,6 +432,18 @@ def workflow_problems(root: Path, workflow: dict, crates: dict[str, Crate]) -> l
         if runner not in runners:
             problems.append(f"the matrix omits {runner}; a platform ships no release")
 
+    vsix = (workflow.get("jobs") or {}).get("vsix") or {}
+    runs = [
+        step.get("run") or ""
+        for step in vsix.get("steps") or []
+        if isinstance(step, dict)
+    ]
+    if not any("pnpm package" in run for run in runs):
+        problems.append(
+            "the workflow carries no vsix job running pnpm package;"
+            " the editor's vsix ships as a release asset"
+        )
+
     verifier = (workflow.get("jobs") or {}).get("verify") or {}
     guard = [
         step.get("run")
@@ -444,7 +457,7 @@ def workflow_problems(root: Path, workflow: dict, crates: dict[str, Crate]) -> l
     return problems
 
 
-def extension_problems(root: Path) -> tuple[list[str], str | None]:
+def extension_problems(root: Path, workspace: str | None) -> tuple[list[str], str | None]:
     """The extension package's own release facts, parsed without pnpm."""
     problems: list[str] = []
     try:
@@ -452,6 +465,11 @@ def extension_problems(root: Path) -> tuple[list[str], str | None]:
     except (OSError, json.JSONDecodeError) as err:
         return [f"{EXTENSION} is not a JSON package: {err}"], None
     version = package.get("version")
+    if workspace is not None and version != workspace:
+        problems.append(
+            f"{EXTENSION} states version {version!r}, not the workspace's {workspace};"
+            f" the vsix tracks the language version line"
+        )
     engine = ((package.get("engines") or {}).get("vscode") or "").lstrip("^~>=")
     types = ((package.get("devDependencies") or {}).get("@types/vscode") or "").lstrip("^~>=")
     if engine != types:
@@ -489,7 +507,7 @@ def run(root: Path, tag: str | None = None) -> int:
         problems += tag_problems(tag, workspace)
     faults, publishable = publish_problems(crates, workspace_publish_off(root))
     problems += faults
-    faults, extension = extension_problems(root)
+    faults, extension = extension_problems(root, workspace)
     problems += faults
 
     try:
