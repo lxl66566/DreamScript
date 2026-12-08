@@ -1,12 +1,11 @@
 ---
 id: word1-calls
-description: "Word-1 call lanes: calls, trap reports, chain rows, builtin native call-outs landed; generic-native re-entry stub, callable-word bodies, claiming faces remain"
-status: in_progress
+description: "Word-1 call lanes: calls, traps, chain rows, native call-outs, the generic re-entry shim landed; callable bodies, Ref/Raw slots, checked reads remain"
+status: open
 priority: 1
 type: task
-assignee: lane-word1-rentry
 created_at: 2026-12-04T05:24:14.959241583Z
-updated_at: 2026-12-07T20:39:09.896298806Z
+updated_at: 2026-12-07T21:15:45.522827272Z
 ---
 # Word-1 calls: the writer's covered subset over plain intra-module calls
 
@@ -96,3 +95,13 @@ Remaining faces, reframed against the writer's refusal set today:
 - Ref/Raw slot kinds: `Refused::SlotKind` stands; staging-count faces are the gate.
 - Answer shapes: `RetSpan`/`Halt` terms refuse (`Refused::AnswerShape`).
 - Scratch budget: unchanged watch item; the ctx word and call-out staging spent part of the headroom.
+
+## Landed 2026-12-08 (the generic natives' re-entry shim, machine-made ruling)
+
+- The ruling: the re-entry route is the per-row call-out shim, not a tier-1 frame bounce. The covered rows are the pure generic bodies (no `Fn` parameter, so no hosted-drive reentry; not fork-join rows, so nothing parks), and such a body runs entirely inside one interpreted word — the page needs no frame at all. The shim reconstructs the VM off the context's faces (the store/observation shims' confinement face: the seam's live borrows name fields the pure bodies never write), decodes the staged run by its packed kinds, runs the dispatch's own `generic_staged_check`/`generic_kind_check` ahead of the call, and marshals the flattened answer (`Word`/`Tag`/`Total`) over the site's overlay under a width bound. Doors and cancel adjudication stay on the one door sequence: the body runs inside one word, whose cadence is the page's own back-edge stop door — exactly tier 1's shape.
+- The calling contract: one new checked stencil `generic_call` (the span call-out's shape); the page stages the real arguments then the evidence words into a per-function window with a trailing kinds word (the span convention's nibbles), and the stencil passes the window base plus one packed immediate — staged count low half, the site's overlay width high half. The row's shim pointer rides per-row context slots past the mint faces (`generic_call::ROWS`, appends-only: `ctx::GENERIC_BASE`, eight rows).
+- The writer's static face of the kind check: the fixed form checks every named word, the leading form (`list_cons`) its trailing named words; a mismatch refuses (`SlotKind`), keeping the corrupted-module class identical too. `Ins::CallGeneric` grew `pc` (the trap report's call site) and `tail` (the CALLTG form refuses — its boundary-return answer lands the payload words on the original caller's overlay, a shape no page covers).
+- The record grew two generated kinds, `ClaimCopy` (payload the container id) and `UnknownInstance` (payload the evidence word), the seam's exhaustive map extended — the forcing function held. Every other body refusal rides the zero-payload tripwire (the corrupted-row class), never a silent answer.
+- Pins: `tier_pair_generic_reentries_answer_identically` (one page runs all eight rows over real containers, owned `Ref` answers folded into one scalar), `tier_pair_a_generic_trap_rides_the_record` and `tier_pair_a_generic_evidence_mismatch_traps_identically` (whole-backtrace equality, the mismatch leg crossing a page hop into the trapping page, the payload faithful), `tier_pair_the_callable_generic_stays_interpreted` (the callable row keeps its page interpreted while the sibling count row's page flips), `tier_pair_the_generic_tail_site_stays_interpreted`, the abi slot-layout pin, and the ds-vm stamping pin.
+- Remainders, in headroom order: the callable rows (`max`/`min`, the combinators, the sorts — the hosted-drive face their bodies' `call_hosted` reentry needs), the fork pair (`fork_map`/`fork_reduce` park the site), the checked reads (`list_get`/`list_first`/`map_get` — honest answers past the site's overlay floor or structured miss payloads; the record's payload spelling grows first), and `num_abs` (its `TotalByInstance` answer word's kind follows the instance; the seam spells a compiled answer by the writer's ret-vreg kind, so the answer-kind ruling — frame overlay kind versus vreg kind — is its own face; the same ruling owns the latent `Facts.answer = Raw` spelling a `call → ret` chain already answers through on main, harmless while such functions never cross the seam called).
+the generic re-entry shim landed d0f2f519: 8 pure rows covered, callable rows/fork pair/checked reads/num_abs remainders on the card; suites 956 green, clippy clean, refused-target compiles

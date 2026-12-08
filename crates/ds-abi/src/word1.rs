@@ -95,9 +95,14 @@ pub mod ctx {
     /// word: the fire resolves the hook's body through it, the same id the
     /// interpreted arm reads off the calling frame's version.
     pub const MODULE: usize = super::native_call::WORDS + 1;
+    /// The covered generic rows' shim slots' base, past the mint faces:
+    /// the generic call-out appends one slot per [`generic_call::ROWS`]
+    /// row, in the same order.
+    pub const GENERIC_BASE: usize = MODULE + 1;
     /// The context's word count: the faces, the two call-out faces, the
-    /// covered rows' shim slots, and the mint faces appended past them.
-    pub const WORDS: usize = MODULE + 1;
+    /// covered rows' shim slots, the mint faces, and the generic rows'
+    /// slots appended past them.
+    pub const WORDS: usize = super::generic_call::WORDS;
 }
 
 /// The builtin rows a compiled page calls out to, and the context slots
@@ -178,6 +183,77 @@ pub mod native_call {
             native::BUILTIN_LIST_PUSH | native::BUILTIN_LIST_PUSH_UNIQUE
         )
     }
+
+    /// The context slot the row's shim pointer occupies, or `None` when
+    /// the row is not page-covered and the writer refuses the site.
+    #[must_use]
+    pub const fn slot(row: u32) -> Option<usize> {
+        let mut at = 0;
+        while at < ROW_IDS.len() {
+            if ROW_IDS[at] == row {
+                return Some(BASE + at);
+            }
+            at += 1;
+        }
+        None
+    }
+}
+
+/// The covered generic rows a compiled page re-enters, and the context
+/// slots their shims occupy. The re-entry contract: the row's body is one
+/// of the pure generic bodies (no `Fn` parameter, so it never reenters the
+/// dispatcher through the hosted seam; never a fork-join row, so it never
+/// parks the site), and it runs inside the shim exactly the interpreted
+/// CALLG arm runs it — the whole VM reconstructed off the context's faces,
+/// the staged words decoded by their packed kinds, the dispatch's own
+/// staging and kind checks ahead of the call. The page bakes no fiber,
+/// heap, or VM state: the row's shim pointer rides a per-row context slot
+/// past the mint faces (`slot`), stamped per entry like the builtin rows'.
+///
+/// The covered rows' audit: the honest-input trap surface is exactly
+/// `UnknownObject` (a corrupted reference), `ClaimCopy` (a claimed
+/// container refusing the copy its producer body makes), and
+/// `UnknownInstance` (a corrupted evidence word) — each payload one word,
+/// riding the record the seam maps exhaustively. The rows all answer one
+/// word over honest input (the dispatch's own answer-width floor), and
+/// the writers' staged words stay inside the kinds word's twelve nibbles.
+/// The rows whose honest answers can exceed the site's overlay floor
+/// (`list_first`'s whole-element hit, `map_get`'s wider value) or carry
+/// structured miss payloads (`list_get`'s index) stay off until the
+/// record's payload spelling grows; `num_abs` stays off because its
+/// `TotalByInstance` answer word's kind follows the instance, and the
+/// seam spells a compiled answer by the frame's overlay slot kind, not
+/// the raw register's — the answer-kind ruling is its own face; the
+/// callable rows (`max`, `min`, every combinator and sort) stay off until
+/// a hosted-drive face exists, and the fork-join pair parks its site —
+/// those classes refuse before their call shape matters.
+pub mod generic_call {
+    use crate::native;
+
+    /// The covered rows, builtin-table order. The VM's shim stamping and
+    /// the writer's slot lookup read the same list; a row added here needs
+    /// its ds-vm audit pin and its differential leg together. Appends
+    /// only: a row's slot is its position, and pages bake it.
+    const ROW_IDS: &[u32] = &[
+        native::BUILTIN_LEN,
+        native::BUILTIN_LIST_LEN,
+        native::BUILTIN_MAP_LEN,
+        native::BUILTIN_LIST_CONCAT,
+        native::BUILTIN_TAIL,
+        native::BUILTIN_COLLECT,
+        native::BUILTIN_MAP_KEYS,
+        native::BUILTIN_CONS,
+    ];
+
+    /// The covered rows' builtin-table indices, the list the VM's shim
+    /// stamping iterates and the audit pin reads.
+    pub const ROWS: &[u32] = ROW_IDS;
+
+    /// The call-out slots' base: [`crate::word1::ctx::GENERIC_BASE`].
+    pub const BASE: usize = crate::word1::ctx::GENERIC_BASE;
+
+    /// The context's word count through the generic rows' slots.
+    pub const WORDS: usize = BASE + ROW_IDS.len();
 
     /// The context slot the row's shim pointer occupies, or `None` when
     /// the row is not page-covered and the writer refuses the site.
@@ -303,7 +379,7 @@ impl Ctx {
 
 #[cfg(test)]
 mod tests {
-    use super::{Ctx, Shim, ctx, native_call, span};
+    use super::{Ctx, Shim, ctx, generic_call, native_call, span};
     use crate::{SlotType, native};
 
     /// A shim round-trips through the word array at its named index, so
@@ -384,7 +460,6 @@ mod tests {
         assert_eq!(ctx::SCRATCH_END, ctx::OUT + 1);
         assert_eq!(ctx::NATIVE_BASE, ctx::SCRATCH_END + 1);
         assert_eq!(native_call::BASE, ctx::NATIVE_BASE);
-        assert_eq!(ctx::WORDS, ctx::MODULE + 1);
         assert_eq!(ctx::VERSION, native_call::WORDS);
         assert_eq!(ctx::MODULE, ctx::VERSION + 1);
         assert_eq!(
@@ -394,7 +469,7 @@ mod tests {
         let last = native_call::ROWS[native_call::ROWS.len() - 1];
         assert_eq!(
             native_call::slot(last),
-            Some(ctx::WORDS - 3),
+            Some(ctx::GENERIC_BASE - 3),
             "the last row's slot closes the rows' run, the mint faces past it"
         );
         for (at, &row) in native_call::ROWS.iter().enumerate() {
@@ -404,6 +479,38 @@ mod tests {
                 "row {row}'s slot is its list position"
             );
         }
+    }
+
+    /// The generic rows' slots: the face appends past the mint faces, every
+    /// covered generic row answers its own slot, and the context's word
+    /// count closes at the rows' run — the appends-only discipline keeping
+    /// every baked offset stable.
+    #[test]
+    fn the_generic_slots_follow_the_mint_faces() {
+        assert_eq!(ctx::GENERIC_BASE, ctx::MODULE + 1);
+        assert_eq!(generic_call::BASE, ctx::GENERIC_BASE);
+        assert_eq!(ctx::WORDS, generic_call::WORDS);
+        assert_eq!(
+            generic_call::slot(native::BUILTIN_LEN),
+            Some(ctx::GENERIC_BASE)
+        );
+        for (at, &row) in generic_call::ROWS.iter().enumerate() {
+            assert_eq!(
+                generic_call::slot(row),
+                Some(ctx::GENERIC_BASE + at),
+                "generic row {row}'s slot is its list position"
+            );
+        }
+        assert_eq!(
+            generic_call::slot(native::BUILTIN_MAP),
+            None,
+            "a callable combinator is not page-covered"
+        );
+        assert_eq!(
+            generic_call::slot(native::BUILTIN_LIST_GET),
+            None,
+            "the checked reads stay uncovered until the payload spelling grows"
+        );
     }
 
     /// The span rows' classification: the list store's hooked pushes ride

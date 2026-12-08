@@ -743,6 +743,40 @@ void s_native_call_span(void) {
     goto *(void *)M(native_call_span, ALT);
 }
 
+// The generic call-out: one checked calling stencil over the covered
+// generic rows. The staged words (the real arguments, then the evidence
+// words, the overlay order the CALLG site stages) were parked beforehand
+// into consecutive scratch words with a trailing kinds word the writer
+// packed from the staged words' kinds; this stencil passes the window's
+// base address and one packed immediate through the shim class's two
+// registers, the staged word count in the immediate's low half and the
+// answer's overlay width in the high half — the shim marshals at most that
+// width's words into the destination overlay and trips the record over a
+// wider answer. A nonzero code writes the record with the call site's own
+// pc and function (the payload riding the destination word, the same
+// spelling the other shims answer) and exits; the clean arm falls through.
+// The payload read takes its own hole (the paste patches it with the
+// destination slot's word again): a constant live across the call would
+// sit in a callee-saved register, whose save the terminal computed gotos
+// drop. The calling class: one indirect call, the persistent registers
+// preserved by the wrapper the other shims share.
+void s_generic_call(void) {
+    const void *ctx = (const void *)slots[TRAP_CTX_SLOT];
+    shim_t shim = SHIM_OF(ctx, generic_call);
+    uint64_t code;
+    SHIM_CALL(code, shim, ctx, &slots[M(generic_call, DST)],
+              (uint64_t)(slots + M(generic_call, SPAN_BASE)),
+              M(generic_call, IMM));
+    if (code != 0) {
+        *ans = slots[M(generic_call, PAYLOAD)];
+        slots[TRAP_KIND_SLOT] = code;
+        slots[TRAP_PC_SLOT] = M(generic_call, PC);
+        slots[TRAP_FN_SLOT] = M(generic_call, FN);
+        goto *(void *)M(generic_call, EXIT);
+    }
+    goto *(void *)M(generic_call, ALT);
+}
+
 // The post-call trap take: reads the callee's record where its scratch
 // array sits (the caller's region words), copies it verbatim into this
 // page's own record so the innermost position stands through the chain,

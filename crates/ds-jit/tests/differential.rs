@@ -51,6 +51,13 @@ mod rows {
     pub const MAP_CONTAINS: u32 = ds_abi::native::BUILTIN_MAP_CONTAINS;
     /// `coll_len`, the one body per instance the evidence word selects.
     pub const COLL_LEN: u32 = ds_abi::native::BUILTIN_LEN;
+    /// The generic re-entry legs' rows: the producers, the map face, and
+    /// the callable combinator that stays the interpreter's.
+    pub const MAP_KEYS: u32 = ds_abi::native::BUILTIN_MAP_KEYS;
+    pub const LIST_TAIL: u32 = ds_abi::native::BUILTIN_TAIL;
+    pub const LIST_CONS: u32 = ds_abi::native::BUILTIN_CONS;
+    pub const LIST_COLLECT: u32 = ds_abi::native::BUILTIN_COLLECT;
+    pub const LIST_MAP: u32 = ds_abi::native::BUILTIN_MAP;
     /// The page-covered rows the call-out legs drive.
     pub const SQRT: u32 = ds_abi::native::BUILTIN_SQRT;
     pub const TO_FLOAT: u32 = ds_abi::native::BUILTIN_TO_FLOAT;
@@ -5534,4 +5541,497 @@ fn tier_pair_the_member_pushs_count_door_lives_in_the_shim_body() {
         compiled < interp,
         "the door read is not a page-level cost: compiled {compiled} vs interpreted {interp}"
     );
+}
+
+// ---- the generic re-entry legs ----
+//
+// The covered generic rows ride the context's per-row shim slots: the page
+// stages the real arguments and the evidence words into the window with a
+// trailing kinds word, and the shim drives the same pure body fn the
+// interpreted CALLG arm drives. Every leg is a tier pair: the switch-off
+// drive interprets the call, the switch-on drive enters a page whose
+// stencil calls out, and the answers and traps must agree.
+
+/// The builders and the counter: the interpreted maker builds the two
+/// containers (a two-element list, a two-key map with `I64` keys), the
+/// covered counter runs one call per covered producer face over them and
+/// folds the answers into one scalar. The owned `Ref` answers ride the
+/// ledger like every call-out's.
+fn reentry_defs() -> Vec<FnFix> {
+    let maker = fix(
+        "maker",
+        &[
+            SlotType::Ref, // 0: xs
+            SlotType::Ref, // 1: m
+            SlotType::I64, // 2: r
+            SlotType::Raw, // 3: overlay head
+            SlotType::Raw, // 4
+            SlotType::Raw, // 5
+            SlotType::Raw, // 6
+        ],
+        0,
+        4,
+        vec![
+            Pool::Builtin(rows::LIST_NEW),  // 0
+            Pool::Builtin(rows::LIST_PUSH), // 1
+            Pool::Builtin(rows::MAP_NEW),   // 2
+            Pool::Builtin(rows::MAP_SET),   // 3
+            Pool::Int(10),                  // 4
+            Pool::Int(20),                  // 5
+            Pool::Int(1),                   // 6
+            Pool::Int(2),                   // 7
+            Pool::Callee("counter"),        // 8
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 7 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1: []
+            mov(0, 3),                     // 2: xs
+            mov(3, 0),                     // 3
+            kimm(4, 4),                    // 4: 10
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 5: [10]
+            mov(0, 3),                     // 6
+            mov(3, 0),                     // 7
+            kimm(4, 5),                    // 8: 20
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 9: [10, 20]
+            mov(0, 3),                     // 10: xs
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 0,
+            }, // 11: {}
+            mov(1, 3),                     // 12: m
+            mov(3, 1),                     // 13
+            kimm(4, 6),                    // 14: key 1
+            kimm(5, 4),                    // 15: value 10
+            Uop::Call {
+                callee: ConstIdx(3),
+                nargs: 3,
+            }, // 16
+            mov(1, 3),                     // 17
+            mov(3, 1),                     // 18
+            kimm(4, 7),                    // 19: key 2
+            kimm(5, 5),                    // 20: value 20
+            Uop::Call {
+                callee: ConstIdx(3),
+                nargs: 3,
+            }, // 21
+            mov(1, 3),                     // 22
+            mov(3, 0),                     // 23: stage xs
+            mov(4, 1),                     // 24: stage m
+            Uop::Call {
+                callee: ConstIdx(8),
+                nargs: 2,
+            }, // 25: the counter's page answers
+            ret(3),                        // 26
+        ],
+    );
+    let counter = fix(
+        "counter",
+        &[
+            SlotType::Ref, // 0: xs
+            SlotType::Ref, // 1: m
+            SlotType::I64, // 2: n
+            SlotType::I64, // 3: t
+            SlotType::Ref, // 4: keys
+            SlotType::Ref, // 5: tl
+            SlotType::Ref, // 6: cl
+            SlotType::Ref, // 7: cp
+            SlotType::I64, // 8: r
+            SlotType::Raw, // 9: overlay head
+            SlotType::Raw, // 10
+            SlotType::Raw, // 11
+            SlotType::Raw, // 12
+        ],
+        2,
+        4,
+        vec![
+            Pool::Builtin(rows::COLL_LEN),     // 0
+            Pool::Builtin(rows::MAP_KEYS),     // 1
+            Pool::Builtin(rows::MAP_LEN),      // 2
+            Pool::Builtin(rows::LIST_TAIL),    // 3
+            Pool::Builtin(rows::LIST_CONS),    // 4
+            Pool::Builtin(rows::LIST_COLLECT), // 5
+            Pool::Int(10),                     // 6
+            Pool::Int(1000),                   // 7
+            Pool::Int(10000),                  // 8
+            Pool::Int(LIST_INSTANCE),          // 9
+            Pool::Int(MAP_INSTANCE),           // 10
+            Pool::Int(42),                     // 11
+            Pool::Int(100),                    // 12
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 13 }, // 0
+            mov(9, 0),                      // 1: stage xs
+            kimm(10, 9),                    // 2: evidence = list
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 3: coll_len -> 2
+            mov(2, 9),                      // 4: n
+            mov(9, 1),                      // 5: stage m
+            kimm(10, 10),                   // 6: evidence = map
+            kimm(11, 10),                   // 7: evidence = map
+            Uop::Callg {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }, // 8: map_keys -> the owned key list
+            mov(4, 9),                      // 9: keys
+            mov(9, 4),                      // 10
+            kimm(10, 9),                    // 11
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 12: 2
+            kimm(10, 12),                   // 13: 100
+            Uop::MulI64 {
+                dst: 9,
+                lhs: 9,
+                rhs: 10,
+            }, // 14: 200
+            mov(3, 9),                      // 15: t
+            Uop::AddI64 {
+                dst: 8,
+                lhs: 2,
+                rhs: 3,
+            }, // 16: r = 202
+            mov(9, 1),                      // 17: stage m
+            kimm(10, 10),                   // 18
+            kimm(11, 10),                   // 19
+            Uop::Callg {
+                callee: ConstIdx(2),
+                nargs: 1,
+            }, // 20: map_len -> 2
+            kimm(10, 12),                   // 21
+            Uop::MulI64 {
+                dst: 9,
+                lhs: 9,
+                rhs: 10,
+            }, // 22: 200
+            Uop::AddI64 {
+                dst: 8,
+                lhs: 8,
+                rhs: 9,
+            }, // 23: r = 402
+            mov(9, 0),                      // 24: stage xs
+            kimm(10, 9),                    // 25
+            Uop::Callg {
+                callee: ConstIdx(3),
+                nargs: 1,
+            }, // 26: list_tail -> the owned rest
+            mov(5, 9),                      // 27: tl
+            mov(9, 5),                      // 28
+            kimm(10, 9),                    // 29
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 30: 1
+            kimm(10, 6),                    // 31: 10
+            Uop::MulI64 {
+                dst: 9,
+                lhs: 9,
+                rhs: 10,
+            }, // 32: 10
+            Uop::AddI64 {
+                dst: 8,
+                lhs: 8,
+                rhs: 9,
+            }, // 33: r = 412
+            kimm(9, 11),                    // 34: the head word 42
+            mov(10, 5),                     // 35: the named list (tl)
+            kimm(11, 9),                    // 36: evidence = list
+            Uop::Callg {
+                callee: ConstIdx(4),
+                nargs: 2,
+            }, // 37: list_cons -> the owned head+rest
+            mov(6, 9),                      // 38: cl
+            mov(9, 6),                      // 39
+            kimm(10, 9),                    // 40
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 41: 2
+            kimm(10, 7),                    // 42: 1000
+            Uop::MulI64 {
+                dst: 9,
+                lhs: 9,
+                rhs: 10,
+            }, // 43
+            Uop::AddI64 {
+                dst: 8,
+                lhs: 8,
+                rhs: 9,
+            }, // 44: r = 2412
+            mov(9, 0),                      // 45
+            kimm(10, 9),                    // 46
+            Uop::Callg {
+                callee: ConstIdx(5),
+                nargs: 1,
+            }, // 47: list_collect -> the owned copy
+            mov(7, 9),                      // 48: cp
+            mov(9, 7),                      // 49
+            kimm(10, 9),                    // 50
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 51: 2
+            kimm(10, 8),                    // 52: 10000
+            Uop::MulI64 {
+                dst: 9,
+                lhs: 9,
+                rhs: 10,
+            }, // 53
+            Uop::AddI64 {
+                dst: 8,
+                lhs: 8,
+                rhs: 9,
+            }, // 54: r = 22412
+            mov(9, 8),                      // 55
+            ret(9),                         // 56
+        ],
+    );
+    vec![maker, counter]
+}
+
+/// One page runs the covered producers whole: the plain natives build the
+/// containers interpreted, the page's generic call-outs answer the owned
+/// lists and the counts, and both tiers fold the same scalar.
+#[test]
+fn tier_pair_generic_reentries_answer_identically() {
+    assert_tier_pair(
+        MODULE,
+        &reentry_defs(),
+        "maker",
+        &[],
+        Some(&[NWord::I(22412)]),
+        &["counter"],
+    );
+}
+
+/// The corrupted-reference trap: the covered row's body refusing over a
+/// word no fiber held rides the record like every shim trap — the kind,
+/// the call site's pc, and the function's index surface through the page's
+/// report exactly where tier 1's CALLG arm answers.
+#[test]
+fn tier_pair_a_generic_trap_rides_the_record() {
+    let trapper = fix(
+        "trapper",
+        &[SlotType::Ref, SlotType::Raw, SlotType::Raw],
+        1,
+        2,
+        vec![Pool::Builtin(rows::COLL_LEN), Pool::Int(LIST_INSTANCE)],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            mov(1, 0),                     // 1: stage the bogus word
+            kimm(2, 1),                    // 2: evidence = list
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 3: the corrupted word
+            ret(1),                        // 4
+        ],
+    );
+    // an owner the fiber pool never held routes the same refusal face
+    // both tiers run
+    let bogus = Value::Ref(RefId::new(FiberId(u32::MAX - 1), 999));
+    assert_tier_trap_pair(MODULE, &[trapper], "trapper", &[bogus], &["trapper"]);
+}
+
+/// The evidence mismatch's faithful payload: a corrupted instance word
+/// stages `UnknownInstance` with the word itself riding the record's
+/// payload, both tiers answering the same trap and the same report.
+#[test]
+fn tier_pair_a_generic_evidence_mismatch_traps_identically() {
+    let liar = fix(
+        "liar",
+        &[SlotType::Ref, SlotType::Raw, SlotType::Raw],
+        1,
+        2,
+        vec![Pool::Builtin(rows::COLL_LEN), Pool::Int(99)],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            mov(1, 0),                     // 1: stage a real list
+            kimm(2, 1),                    // 2: evidence = 99, no instance
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 3: the mismatched instance
+            ret(1),                        // 4
+        ],
+    );
+    let maker = fix(
+        "maker",
+        &[SlotType::Ref, SlotType::Raw, SlotType::Raw],
+        0,
+        2,
+        vec![Pool::Builtin(rows::LIST_NEW), Pool::Callee("liar")],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1: a real (empty) list, already in the staging slot
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }, // 2: the liar's page traps
+            ret(1),                        // 3
+        ],
+    );
+    assert_tier_trap_pair(MODULE, &[maker, liar], "maker", &[], &["maker", "liar"]);
+}
+
+/// The refusal composition: the callable combinator keeps its page
+/// interpreted (its body reenters the dispatcher through the hosted seam
+/// a page cannot carry) while the sibling count row flips, and both tier
+/// states answer the same — the refusal invisible except as speed.
+#[test]
+fn tier_pair_the_callable_generic_stays_interpreted() {
+    let iden = fix("iden", &[SlotType::I64, SlotType::Raw], 1, 1, vec![], vec![
+        Uop::Funcf { frame_slots: 2 }, // 0
+        mov(1, 0),                     // 1
+        ret(1),                        // 2
+    ]);
+    let collside = fix(
+        "collside",
+        &[SlotType::Ref, SlotType::Raw, SlotType::Raw],
+        1,
+        2,
+        vec![Pool::Builtin(rows::COLL_LEN), Pool::Int(LIST_INSTANCE)],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            mov(1, 0),                     // 1
+            kimm(2, 1),                    // 2
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 3
+            ret(1),                        // 4
+        ],
+    );
+    let mapper = fix(
+        "mapper",
+        &[
+            SlotType::Ref, // 0: xs
+            SlotType::Ref, // 1: out
+            SlotType::I64, // 2: r
+            SlotType::Raw, // 3: overlay head
+            SlotType::Raw, // 4
+            SlotType::Raw, // 5
+            SlotType::Raw, // 6
+        ],
+        0,
+        4,
+        vec![
+            Pool::Builtin(rows::LIST_NEW),  // 0
+            Pool::Builtin(rows::LIST_PUSH), // 1
+            Pool::Builtin(rows::LIST_MAP),  // 2
+            Pool::Callee("iden"),           // 3
+            Pool::Int(10),                  // 4
+            Pool::Int(LIST_INSTANCE),       // 5
+            Pool::Callee("collside"),       // 6
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 7 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1: []
+            mov(0, 3),                     // 2: xs
+            mov(3, 0),                     // 3
+            kimm(4, 4),                    // 4: 10
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 5: [10]
+            mov(0, 3),                     // 6
+            mov(3, 0),                     // 7
+            kimm(4, 4),                    // 8: 10
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 9: [10, 10]
+            mov(0, 3),                     // 10: xs
+            mov(3, 0),                     // 11: stage xs
+            kconst(4, 3),                  // 12: the lambda word
+            kimm(5, 5),                    // 13: evidence = list
+            kimm(6, 5),                    // 14: evidence = list
+            Uop::Callg {
+                callee: ConstIdx(2),
+                nargs: 2,
+            }, // 15: the callable row, interpreted both tiers
+            mov(1, 3),                     // 16: out
+            mov(3, 1),                     // 17: stage out
+            Uop::Call {
+                callee: ConstIdx(6),
+                nargs: 1,
+            }, // 18: the sibling's compiled page answers 2
+            mov(2, 3),                     // 19
+            ret(2),                        // 20
+        ],
+    );
+    assert_tier_pair(
+        MODULE,
+        &[iden, collside, mapper],
+        "mapper",
+        &[],
+        Some(&[NWord::I(2)]),
+        &["iden", "collside"],
+    );
+}
+
+/// The CALLTG-shaped site stays the interpreter's: the boundary-return
+/// answer shape lands the body's words on the original caller's overlay,
+/// a shape no compiled page covers, so the function stays interpreted and
+/// both tiers answer the same.
+#[test]
+fn tier_pair_the_generic_tail_site_stays_interpreted() {
+    let tailer = fix(
+        "tailer",
+        &[
+            SlotType::Ref, // 0: xs
+            SlotType::I64, // 1: r
+            SlotType::Raw, // 2: overlay head
+            SlotType::Raw, // 3
+        ],
+        0,
+        2,
+        vec![
+            Pool::Builtin(rows::LIST_NEW),  // 0
+            Pool::Builtin(rows::LIST_PUSH), // 1
+            Pool::Builtin(rows::COLL_LEN),  // 2
+            Pool::Int(10),                  // 3
+            Pool::Int(LIST_INSTANCE),       // 4
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1: []
+            mov(0, 2),                     // 2: xs
+            mov(2, 0),                     // 3
+            kimm(3, 3),                    // 4: 10
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 5: [10]
+            mov(0, 2),                     // 6: xs
+            mov(2, 0),                     // 7: stage xs
+            kimm(3, 4),                    // 8: evidence = list
+            Uop::Calltg {
+                callee: ConstIdx(2),
+                nargs: 1,
+            }, // 9: the tail site answers the frame
+            ret(2),                        // 10 (dead: the frame answered)
+        ],
+    );
+    assert_tier_pair(MODULE, &[tailer], "tailer", &[], Some(&[NWord::I(1)]), &[]);
 }

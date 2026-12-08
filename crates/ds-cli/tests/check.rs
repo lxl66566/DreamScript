@@ -1114,7 +1114,6 @@ fn a_bare_none_case_keeps_the_ambient_clean() {
         "the ambient checks clean beside the claim: {stderr}"
     );
 }
-||||||| parent of 49d6e64c (fix(ds-check): a duplicate claim against the ambient refuses at the declaration gate)
 
 /// The duplicate-claim flood's regression pin: a user declaration
 /// claiming a name the ambient already declared — a tag or struct over

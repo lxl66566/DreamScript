@@ -300,12 +300,19 @@ pub enum Ins {
     /// words past them — the generic row's dispatch facts, or the callee
     /// body's trailing evidence parameters. The solved instance word a user
     /// dispatch validates past the evidence params rides no register: it is
-    /// dead staging by the time the callee's frame claims its slots.
+    /// dead staging by the time the callee's frame claims its slots. `pc`
+    /// is the word index of the call in the tier-1 stream, the call site a
+    /// trap report names for this frame. `tail` marks the CALLTG form:
+    /// the frame answers the body's result through a boundary return, a
+    /// shape no compiled page covers (the answer's payload words land on
+    /// the original caller's overlay, not this frame's).
     CallGeneric {
         dsts: Vec<Vreg>,
         callee: Callee,
         args: Vec<Vreg>,
         evidence: Vec<Vreg>,
+        pc: u32,
+        tail: bool,
     },
     /// A frame-entry zero word for a local slot: the value stack's grow
     /// default (a zero of the slot's own kind). Reference and callable

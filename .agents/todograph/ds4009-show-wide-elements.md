@@ -1,12 +1,13 @@
 ---
 id: ds4009-show-wide-elements
 description: Container show and interpolation holes over multi-word elements check clean and trap DS4009 at run
-status: open
+status: in_progress
 priority: 2
 type: task
 tags: [check, diag]
+assignee: lane-showwide
 created_at: 2026-12-07T21:03:35.300383428Z
-updated_at: 2026-12-07T21:03:35.300383428Z
+updated_at: 2026-12-07T21:13:21.760966431Z
 ---
 Machine ruling (machine-made, lane-ds4009, 2026-12-08): the checker accepts a show/interpolation dispatch whose substituted type spans more than one word, while the one generic impl body lowers the variable's value to a single Raw word — the honest gate is checker-side at the `${...}` hole's own span, but ds-check has no word-width model today (the shape layer lives in ds-lower), so this slice needs either a check-side width face over the shared primitive/shape tables or the lowering's per-instantiation seam. Refuse only the genuinely wide substitutions; scalar renders keep working.
 

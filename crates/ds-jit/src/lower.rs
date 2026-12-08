@@ -391,11 +391,13 @@ impl SiteShape {
     }
 
     /// A CALLG/CALLTG site: the real arguments plus the staged evidence.
-    const fn generic(nargs: u8, evidence: usize) -> Self {
+    /// `tail` marks the CALLTG form — the boundary-return answer shape no
+    /// compiled page covers.
+    const fn generic(nargs: u8, evidence: usize, tail: bool) -> Self {
         Self {
             nargs,
             evidence,
-            tail: false,
+            tail,
         }
     }
 }
@@ -779,6 +781,8 @@ impl Lowerer<'_> {
                 callee,
                 args,
                 evidence,
+                pc,
+                tail,
             },
         };
         insts.push(ins);
@@ -1100,8 +1104,11 @@ impl Lowerer<'_> {
             Uop::Callt { callee, nargs } => {
                 self.lower_plain_call(pc, callee, nargs, true, env, insts)
             },
-            Uop::Callg { callee, nargs } | Uop::Calltg { callee, nargs } => {
-                self.lower_generic_call(pc, callee, nargs, env, insts)
+            Uop::Callg { callee, nargs } => {
+                self.lower_generic_call(pc, callee, nargs, false, env, insts)
+            },
+            Uop::Calltg { callee, nargs } => {
+                self.lower_generic_call(pc, callee, nargs, true, env, insts)
             },
             Uop::Calls { callee_slot, nargs } => {
                 self.lower_calls(pc, callee_slot, nargs, env, insts)
@@ -1154,6 +1161,7 @@ impl Lowerer<'_> {
         pc: u32,
         callee: ConstIdx,
         nargs: u8,
+        tail: bool,
         env: &mut [Option<Vreg>],
         insts: &mut Vec<Ins>,
     ) -> Result<Option<Term>, LowerError> {
@@ -1161,7 +1169,7 @@ impl Lowerer<'_> {
         self.emit_call(
             pc,
             callee,
-            SiteShape::generic(nargs, ev_count),
+            SiteShape::generic(nargs, ev_count, tail),
             &kinds,
             env,
             insts,

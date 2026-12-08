@@ -2861,7 +2861,6 @@ fn a_handler_over_a_receiver_without_a_tag_word_refuses_at_the_call() {
     ));
     clean("extern fn load () -> config | io_err\nconst cfg = load().err((e) => 0)\n");
 }
-||||||| parent of 49d6e64c (fix(ds-check): a duplicate claim against the ambient refuses at the declaration gate)
 /// The duplicate-claim flood's regression pin: a later file declaring a
 /// name the first file already declared — a struct over the generic
 /// `list`, an alias or struct over the reserved `str` conversion —

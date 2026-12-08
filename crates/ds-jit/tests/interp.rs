@@ -423,6 +423,7 @@ impl Machine {
                 callee,
                 args,
                 evidence,
+                ..
             } => {
                 let words = match self.dispatch(*callee, args, evidence, frame, module)? {
                     // a user generic body's RET answers one word through the

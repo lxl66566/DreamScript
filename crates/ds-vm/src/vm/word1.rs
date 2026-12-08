@@ -44,10 +44,12 @@
 
 use ds_abi::{
     native::{
-        BUILTIN_ATAN2, BUILTIN_BOX_EQ, BUILTIN_BOX_READ, BUILTIN_CELL_EQ, BUILTIN_CONCAT,
-        BUILTIN_FLOOR, BUILTIN_LIST_EQ, BUILTIN_LIST_NEW, BUILTIN_LIST_PUSH,
-        BUILTIN_LIST_PUSH_UNIQUE, BUILTIN_SQRT, BUILTIN_STR_BYTE_LEN, BUILTIN_STR_ENDS_WITH,
-        BUILTIN_STR_STARTS_WITH, BUILTIN_TO_FLOAT,
+        BUILTIN_ATAN2, BUILTIN_BOX_EQ, BUILTIN_BOX_READ, BUILTIN_CELL_EQ, BUILTIN_COLLECT,
+        BUILTIN_CONCAT, BUILTIN_CONS, BUILTIN_FLOOR, BUILTIN_LEN, BUILTIN_LIST_CONCAT,
+        BUILTIN_LIST_EQ, BUILTIN_LIST_LEN, BUILTIN_LIST_NEW, BUILTIN_LIST_PUSH,
+        BUILTIN_LIST_PUSH_UNIQUE, BUILTIN_MAP_KEYS, BUILTIN_MAP_LEN, BUILTIN_SQRT,
+        BUILTIN_STR_BYTE_LEN, BUILTIN_STR_ENDS_WITH, BUILTIN_STR_STARTS_WITH, BUILTIN_TAIL,
+        BUILTIN_TO_FLOAT,
     },
     word1::{self, Ctx},
 };
@@ -224,6 +226,14 @@ pub(super) fn call(
                     .expect("the shim's payload spells a pool kind"),
             },
             TrapKind::UnknownObject => Trap::UnknownObject { obj: answer as u32 },
+            // the generic call-out's honest surfaces: a claimed container
+            // refusing the copy its producer body makes, and a corrupted
+            // evidence word — each payload one word, the narrowing the
+            // payload's own spelling
+            TrapKind::ClaimCopy => Trap::ClaimCopy { obj: answer as u32 },
+            TrapKind::UnknownInstance => Trap::UnknownInstance {
+                evidence: answer.cast_signed(),
+            },
             // the stop door's trap class rides the ordinary trap path, the
             // report naming the door's own position
             TrapKind::StopInterrupt => Trap::Interrupt,
@@ -862,6 +872,18 @@ macro_rules! stamp_native_shims {
     };
 }
 
+macro_rules! stamp_generic_shims {
+    ($ctx:ident $(, $row:ident)+) => {
+        $(
+            $ctx = $ctx.with_shim(
+                ds_abi::word1::generic_call::slot($row)
+                    .expect("the stamped row is on the covered generic list"),
+                shim_generic_call::<{ $row }>,
+            );
+        )+
+    };
+}
+
 /// Builds the per-entry heap context a compiled page reaches through the
 /// record's context word: the running fiber's intern and count faces, the
 /// cross-heap routing faces with their claim ledgers, and the entered
@@ -943,6 +965,17 @@ pub(super) fn word1_ctx(
         BUILTIN_STR_BYTE_LEN,
         BUILTIN_LIST_PUSH,
         BUILTIN_LIST_PUSH_UNIQUE
+    );
+    stamp_generic_shims!(
+        ctx,
+        BUILTIN_LEN,
+        BUILTIN_LIST_LEN,
+        BUILTIN_MAP_LEN,
+        BUILTIN_LIST_CONCAT,
+        BUILTIN_TAIL,
+        BUILTIN_COLLECT,
+        BUILTIN_MAP_KEYS,
+        BUILTIN_CONS
     );
     ctx
 }
@@ -1337,6 +1370,188 @@ unsafe extern "C" fn shim_native_call_span<const ROW: u32>(
     code
 }
 
+/// The generic body's honest trap surfaces, mapped onto the record: the
+/// payloads are one word each (the object id, the evidence word), riding
+/// the answer word the trap arm forwards. Any other variant is the
+/// corrupted-row class the covered list's audit excludes, named by the
+/// zero-payload tripwire, never a silent answer.
+///
+/// # Safety
+///
+/// The calling stencil owns the span base for the call's duration.
+#[allow(clippy::cast_possible_truncation)]
+unsafe fn generic_trap(trap: &Trap, out: *mut u64) -> u64 {
+    match trap {
+        Trap::UnknownObject { obj } => {
+            // SAFETY: the contract above
+            unsafe { *out = u64::from(*obj) };
+            TrapKind::UnknownObject as u64
+        },
+        Trap::ClaimCopy { obj } => {
+            // SAFETY: the contract above
+            unsafe { *out = u64::from(*obj) };
+            TrapKind::ClaimCopy as u64
+        },
+        Trap::UnknownInstance { evidence } => {
+            // SAFETY: the contract above
+            unsafe { *out = evidence.cast_unsigned() };
+            TrapKind::UnknownInstance as u64
+        },
+        _ => unsafe { native_tripwire(out) },
+    }
+}
+
+/// The generic body's answer words, flattened for the overlay marshal:
+/// the word total rides alone, the tag span carries its discriminant, the
+/// tag-less total its words. A span channel, a fork request, or a world
+/// park is the corrupted-row class the covered list's audit excludes —
+/// the tripwire names it, never a silent answer.
+fn generic_answer_words(result: NativeResult) -> Option<Vec<Value>> {
+    match result {
+        NativeResult::Word(word) => Some(vec![word]),
+        NativeResult::Tag { tag, payload } => Some(vec![Value::Tag(tag), payload]),
+        NativeResult::Total { words } => Some(words),
+        NativeResult::Span { .. } | NativeResult::Fork { .. } | NativeResult::Park(_) => None,
+    }
+}
+
+/// The covered generic rows' re-entry body: one body per row, the row
+/// baked into the instantiation. It runs the same pure body fn the
+/// interpreted CALLG arm runs — the whole VM reconstructed off the
+/// context's faces, the staged words (the real arguments, then the
+/// evidence words, the overlay order the CALLG site stages) decoded by
+/// their packed kinds, and the dispatch's own staging and kind checks
+/// ahead of the call, the interpreted arm's order. The writer checked the
+/// named words' static kinds, so a refusal in either check names the
+/// corrupted-shape class the zero-payload tripwire carries. The answer's
+/// words flatten and marshal back over the destination overlay — the
+/// site's width bounds the marshal (a wider honest answer cannot exist
+/// for the covered rows), each write bounds-checked against the seam
+/// buffer's end.
+///
+/// # Safety
+///
+/// [`intern_borrow_body`]'s contract: the context is the seam's stamping,
+/// alive, its faces the VM's own. The parked window is the page's own
+/// scratch — the writer's budget check bounds the staged words plus the
+/// kinds word inside the seam buffer — so the reads stay inside by
+/// construction and only the answer writes bounds-check. The whole-VM
+/// face rides the confinement's spelling: the covered bodies split the
+/// heap and sink off the machine (`Vm::split`) and never touch the fields
+/// the seam's live borrows across this call (the registry, the stack)
+/// name, the same face the store and observation shims run.
+#[inline(never)]
+unsafe extern "C" fn generic_call_body<const ROW: u32>(
+    ctx: *const Ctx,
+    out: *mut u64,
+    window: u64,
+    packed: u64,
+) -> u64 {
+    let faces = unsafe { Faces::of(ctx) };
+    #[allow(clippy::cast_possible_truncation)]
+    let count = (packed & 0xffff_ffff) as usize;
+    #[allow(clippy::cast_possible_truncation)]
+    let width = (packed >> 32) as usize;
+    if count == 0 || count > word1::span::MAX_WORDS || width == 0 {
+        // SAFETY: the calling stencil owns the span base
+        return unsafe { native_tripwire(out) };
+    }
+    // SAFETY: the window is the page's own scratch, bounded by the
+    // writer's budget check
+    let words: &[u64] = unsafe { std::slice::from_raw_parts(window as *const u64, count + 1) };
+    let packed_kinds = words[count];
+    let mut staged = Vec::with_capacity(count);
+    for (at, &raw) in words[..count].iter().enumerate() {
+        let code = (packed_kinds >> word1::span::nibble(at)) & 0xf;
+        match word1::span::kind_of(code) {
+            Some(kind) => staged.push(native_staged_word(kind, raw)),
+            None => {
+                // SAFETY: the calling stencil owns the span base
+                return unsafe { native_tripwire(out) };
+            },
+        }
+    }
+    let Some(g) = crate::native::resolve_generic(crate::native::BUILTIN_MODULE, ROW) else {
+        // SAFETY: the calling stencil owns the span base
+        return unsafe { native_tripwire(out) };
+    };
+    let evidence_len = usize::from(g.evidence);
+    let Some(arg_len) = count.checked_sub(evidence_len) else {
+        // SAFETY: the calling stencil owns the span base
+        return unsafe { native_tripwire(out) };
+    };
+    let Ok(nargs) = u8::try_from(arg_len) else {
+        // SAFETY: the calling stencil owns the span base
+        return unsafe { native_tripwire(out) };
+    };
+    if generic_staged_check(g, nargs).is_err() {
+        // SAFETY: the calling stencil owns the span base
+        return unsafe { native_tripwire(out) };
+    }
+    let (args, evidence) = staged.split_at(arg_len);
+    if generic_kind_check(g, args).is_err() {
+        // SAFETY: the calling stencil owns the span base
+        return unsafe { native_tripwire(out) };
+    }
+    // the driving VM is the store faces' owner: the pure body splits the
+    // heap and sink off itself, the same face the store and observation
+    // shims run, and the seam's live field borrows across this call (the
+    // registry, the stack) name fields the pure bodies never write
+    let vm = unsafe { &mut *(faces.word(word1::ctx::VM) as *mut Vm) };
+    let end = faces.word(word1::ctx::SCRATCH_END) as *mut u64;
+    let driven = match (g.func)(vm, evidence, args) {
+        Ok(result) => result,
+        Err(trap) => {
+            // SAFETY: the calling stencil owns the span base
+            return unsafe { generic_trap(&trap, out) };
+        },
+    };
+    let Some(answer) = generic_answer_words(driven) else {
+        // SAFETY: the calling stencil owns the span base
+        return unsafe { native_tripwire(out) };
+    };
+    if answer.len() > width {
+        // SAFETY: the calling stencil owns the span base
+        return unsafe { native_tripwire(out) };
+    }
+    // SAFETY: the span base and end bound the seam's buffer
+    unsafe { native_marshal(out, &answer, end) }
+}
+
+/// A covered generic row's shim pointer: the wrapper preserving the
+/// paste's persistent registers around [`generic_call_body`], one call at
+/// the SysV alignment.
+///
+/// # Safety
+///
+/// [`generic_call_body`]'s contract.
+unsafe extern "C" fn shim_generic_call<const ROW: u32>(
+    ctx: *const Ctx,
+    out: *mut u64,
+    a: u64,
+    b: u64,
+) -> u64 {
+    let code;
+    unsafe {
+        std::arch::asm!(
+            "push r11",
+            "push r10",
+            "push r8",
+            "call {body}",
+            "pop r8",
+            "pop r10",
+            "pop r11",
+            body = sym generic_call_body::<ROW>,
+            in("rdi") ctx,
+            in("rsi") out,
+            in("rdx") a,
+            in("rcx") b,
+            out("rax") code,
+        );
+    }
+    code
+}
+
 #[cfg(test)]
 mod native_call_pins {
     use super::*;
@@ -1395,5 +1610,58 @@ mod native_call_pins {
             );
             assert_ne!(ctx.word(slot), 0, "row {covered}'s shim rides slot {slot}");
         }
+    }
+
+    /// The covered generic rows' shim stamping: every abi-list row rides a
+    /// nonzero slot past the mint faces, its slot exactly its list
+    /// position — a row the abi list gains without its instantiation reds
+    /// here instead of a page calling a null pointer, and the callable
+    /// combinator (the hosted-drive face) stays unstamped beside them.
+    #[test]
+    fn the_generic_rows_stamp_their_shim_slots() {
+        let version = ModuleVersion::new("gcpins", vec![FunctionDef {
+            name: "leaf".to_owned(),
+            layout: FrameLayout::new(vec![SlotType::I64], 0, 0).expect("layout"),
+            pool: Vec::new(),
+            code: crate::assemble(&[
+                ds_abi::uop::Uop::Funcf { frame_slots: 1 },
+                ds_abi::uop::Uop::Ret { src: 0 },
+            ])
+            .expect("the pin body encodes"),
+        }])
+        .expect("the pin module builds");
+        let mut registry = ModuleRegistry::new();
+        let row = registry.install(version);
+        let objects = Objects::new(FIBER_ROOT);
+        let fibers = Vec::new();
+        let claims = Vec::new();
+        let mut sink = OutputSink::captured();
+        let ctx = word1_ctx(
+            &registry,
+            &objects,
+            &fibers,
+            &claims,
+            FIBER_ROOT,
+            false,
+            row,
+            0,
+            std::ptr::null::<Vm>(),
+            &mut sink,
+        );
+        for (at, &covered) in word1::generic_call::ROWS.iter().enumerate() {
+            let slot =
+                word1::generic_call::slot(covered).expect("the abi list's row answers its slot");
+            assert_eq!(
+                slot,
+                word1::ctx::GENERIC_BASE + at,
+                "generic row {covered}'s slot is its list position"
+            );
+            assert_ne!(ctx.word(slot), 0, "row {covered}'s shim rides slot {slot}");
+        }
+        assert_eq!(
+            word1::generic_call::slot(ds_abi::native::BUILTIN_MAP),
+            None,
+            "the callable combinator is not page-covered"
+        );
     }
 }

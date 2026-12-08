@@ -288,6 +288,11 @@ const TRAP_KINDS: &[(&str, u64)] = &[
     ("StopCargoPark", 10),
     ("StopCancelCut", 11),
     ("StopTeardownRefused", 12),
+    // The generic call-out's honest surfaces: a claimed container refusing
+    // the copy its producer body makes, and a corrupted evidence word.
+    // Each payload is one word riding the record the seam maps.
+    ("ClaimCopy", 13),
+    ("UnknownInstance", 14),
 ];
 
 /// The hole immediate a magic occupies: distinct high bits per stencil so
@@ -762,6 +767,36 @@ const STENCILS: &[StencilSpec] = &[
     // call-out, so every baked table offset stays stable.
     StencilSpec {
         name: "native_call_span",
+        end: End::Goto,
+        ops: &[
+            "DST",
+            "SPAN_BASE",
+            "IMM",
+            "PAYLOAD",
+            "SHIM",
+            "PC",
+            "FN",
+            "EXIT",
+            "ALT",
+        ],
+        checked: true,
+        calls: true,
+    },
+    // The generic call-out: one checked calling stencil over the covered
+    // generic rows (the pure CALLG bodies the writer's covered list names).
+    // The staged words — the real arguments, then the evidence words, the
+    // overlay order the CALLG site stages — were parked beforehand into
+    // consecutive scratch words with a trailing kinds word the writer
+    // packed; this stencil passes the window's base address and one packed
+    // immediate through the shim class's two registers, the staged word
+    // count in the immediate's low half and the answer's overlay width in
+    // the high half. The answer words land in the destination overlay the
+    // shim writes through. The same checked shape as the other call-outs:
+    // a nonzero code writes the record (the payload riding the destination
+    // word) and takes the trap exit; the clean arm falls through. Appended
+    // past the span call-out, so every baked table offset stays stable.
+    StencilSpec {
+        name: "generic_call",
         end: End::Goto,
         ops: &[
             "DST",

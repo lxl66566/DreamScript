@@ -70,9 +70,19 @@
 //! vregs' kinds, the stencil passes the window's base address and the
 //! span's word count, and the shim mints the element's hook fact
 //! against the context's version and module faces, exactly the calling
-//! frame's own context the interpreted store arm mints from. A
-//! call whose callee refused, a plain call cycle, a tail cycle of distinct
-//! functions, a native tail transfer, uncovered or generic native rows,
+//! frame's own context the interpreted store arm mints from. The covered
+//! generic rows — the pure CALLG bodies — stage their real arguments and
+//! evidence words into the same kind of parked window (the kinds word
+//! trailing, one nibble per staged word) and re-enter the one body
+//! through the context's per-row generic slot: the shim runs the body the
+//! interpreted CALLG arm runs whole, the dispatch's own staging and kind
+//! checks included, the answer words marshaling back over the site's
+//! overlay under its width bound. A call whose callee refused, a plain
+//! call cycle, a tail cycle of distinct functions, a native tail
+//! transfer, a CALLTG-shaped generic site (its boundary-return answer
+//! lands on the original caller's overlay), an uncovered generic row (the
+//! callable combinators reenter the dispatcher, the fork pair parks the
+//! site, the checked reads answer past the site's overlay floor),
 //! callable words, claiming loads, and the error mark refuse: the
 //! function stays interpreted, its entry descriptor never flips, and the
 //! refusal is invisible except as speed. Frame slots hold i64, f64, bool,
@@ -539,6 +549,13 @@ struct CallSites {
     /// The span sites' packed kinds words, in site order; the emitter
     /// consumes one per span call-out paste.
     span_kinds: Vec<u64>,
+    /// The widest generic site's parked window: the staged words (the real
+    /// arguments, then the evidence words) plus the kinds word trailing
+    /// them, past every vreg word.
+    generic_words: usize,
+    /// The generic sites' packed kinds words, in site order; the emitter
+    /// consumes one per generic call-out paste.
+    generic_kinds: Vec<u64>,
 }
 
 /// Walks the call sites: a plain call demands a compiled callee and its
@@ -554,18 +571,27 @@ fn call_sites(f: &SsaFunction, links: &[Option<Link>], func: u32) -> Result<Call
         tail_args: 0,
         span_words: 0,
         span_kinds: Vec::new(),
+        generic_words: 0,
+        generic_kinds: Vec::new(),
     };
     for block in &f.blocks {
         for ins in &block.insts {
-            let Ins::Call {
-                callee, tail, args, ..
-            } = ins
-            else {
-                continue;
+            let (callee, tail, args, evidence) = match ins {
+                Ins::Call {
+                    callee, tail, args, ..
+                } => (*callee, *tail, &args[..], &[][..]),
+                Ins::CallGeneric {
+                    callee,
+                    tail,
+                    args,
+                    evidence,
+                    ..
+                } => (*callee, *tail, &args[..], &evidence[..]),
+                _ => continue,
             };
-            match *callee {
+            match callee {
                 Callee::Uop(at) => {
-                    if *tail {
+                    if tail {
                         sites.tail_args = sites.tail_args.max(args.len());
                         // the self transfer already stands in this page
                         if at == func {
@@ -575,7 +601,7 @@ fn call_sites(f: &SsaFunction, links: &[Option<Link>], func: u32) -> Result<Call
                     let Some(link) = links.get(at as usize).and_then(|l| l.as_ref()) else {
                         return Err(Refused::Callee);
                     };
-                    if !*tail {
+                    if !tail {
                         sites.plain = true;
                         sites.region_width = sites.region_width.max(link.scratch);
                     }
@@ -590,7 +616,7 @@ fn call_sites(f: &SsaFunction, links: &[Option<Link>], func: u32) -> Result<Call
                 // kind the span convention does not carry keeps the
                 // function interpreted
                 Callee::Native(index) => {
-                    if *tail || ds_abi::word1::native_call::slot(index).is_none() {
+                    if tail || ds_abi::word1::native_call::slot(index).is_none() {
                         return Err(Refused::Instruction);
                     }
                     if ds_abi::word1::native_call::span_row(index) {
@@ -608,10 +634,64 @@ fn call_sites(f: &SsaFunction, links: &[Option<Link>], func: u32) -> Result<Call
                         sites.span_kinds.push(kinds);
                     }
                 },
-                // a generic row dispatches at runtime: the one body a
-                // CALLG site's evidence words select holds no page and no
-                // shim slot
-                Callee::GenericNative(_) => return Err(Refused::Instruction),
+                // a covered generic row re-enters its one body through the
+                // context's per-row call-out slot: the page stages the real
+                // arguments and the evidence words (the overlay order the
+                // CALLG site stages) into the window with a trailing kinds
+                // word, and the shim drives the pure body the interpreted
+                // CALLG arm drives. A CALLTG site answers through a
+                // boundary return, a callable row reenters the dispatcher
+                // through the hosted seam a page cannot carry, a fork row
+                // parks the site, the checked reads answer past the site's
+                // overlay floor or carry structured miss payloads, and a
+                // staged run wider than the kinds word carries — all stay
+                // the interpreter's
+                Callee::GenericNative(index) => {
+                    if tail || ds_abi::word1::generic_call::slot(index).is_none() {
+                        return Err(Refused::Instruction);
+                    }
+                    let Some(row) = ds_abi::native::GENERIC_NATIVES
+                        .iter()
+                        .find(|r| r.module == ds_abi::NativeModule::Builtin && r.index == index)
+                    else {
+                        return Err(Refused::Instruction);
+                    };
+                    if matches!(row.staging, ds_abi::Staging::Interior) {
+                        return Err(Refused::Instruction);
+                    }
+                    let staged: Vec<Vreg> = args.iter().chain(evidence.iter()).copied().collect();
+                    if staged.len() + 1 > ds_abi::word1::span::MAX_WORDS {
+                        return Err(Refused::Instruction);
+                    }
+                    // the named words' static kinds, the writer's face of
+                    // the dispatch's own kind check: the fixed form checks
+                    // every named word, the leading form its trailing ones
+                    // (the head span is the call site's own fact), and a
+                    // mismatched name is the corrupted module tier 1 traps
+                    // at runtime — the refusal keeps the tiers identical.
+                    // The named words ride the real arguments; the evidence
+                    // words past them are the dispatch's own i64 reads
+                    let named = match row.staging {
+                        ds_abi::Staging::Fixed => args.len().min(row.params.len()),
+                        ds_abi::Staging::Leading => row.params.len(),
+                        ds_abi::Staging::Interior => unreachable!("the arm refused Interior"),
+                    };
+                    for (at, &want) in row.params.iter().enumerate() {
+                        let found = f.ty(args[args.len() - named + at]);
+                        if found != want && want != ds_abi::SlotType::Raw {
+                            return Err(Refused::SlotKind);
+                        }
+                    }
+                    let mut kinds = 0u64;
+                    for (at, v) in staged.iter().enumerate() {
+                        let Some(code) = ds_abi::word1::span::kind_code(f.ty(*v)) else {
+                            return Err(Refused::SlotKind);
+                        };
+                        kinds |= code << ds_abi::word1::span::nibble(at);
+                    }
+                    sites.generic_words = sites.generic_words.max(staged.len() + 1);
+                    sites.generic_kinds.push(kinds);
+                },
             }
         }
     }
@@ -769,6 +849,16 @@ fn compile_x64(
     } else {
         0
     };
+    // the generic sites' parked window, past every vreg word: one window
+    // serves every site (one call completes before the next), its width
+    // the widest staged run plus its kinds word
+    let generic_at = if sites.generic_words > 0 {
+        let at = scratch;
+        scratch += sites.generic_words;
+        at
+    } else {
+        0
+    };
     if TRAP_WORDS + scratch > SCRATCH_SLOTS {
         return Err(Refused::ScratchOverflow);
     }
@@ -786,6 +876,9 @@ fn compile_x64(
         span: span_at,
         span_kinds: sites.span_kinds,
         span_kinds_at: 0,
+        generic: generic_at,
+        generic_kinds: sites.generic_kinds,
+        generic_kinds_at: 0,
         out: Vec::new(),
         values: Vec::new(),
         targets: Vec::new(),
@@ -960,6 +1053,12 @@ struct Emitter<'a> {
     /// cursor the pastes consume them by.
     span_kinds: Vec<u64>,
     span_kinds_at: usize,
+    /// The generic sites' parked window base, past every vreg word.
+    generic: usize,
+    /// The generic sites' packed kinds words, in site order, with the
+    /// cursor the pastes consume them by.
+    generic_kinds: Vec<u64>,
+    generic_kinds_at: usize,
     out: Vec<u8>,
     /// Value holes: `(byte offset, word)`.
     values: Vec<(usize, u64)>,
@@ -1213,6 +1312,85 @@ impl Emitter<'_> {
                 (Role::Fn, u64::from(self.func)),
             ],
         );
+    }
+
+    /// The covered generic row's re-entry paste: the staged words (the
+    /// real arguments, then the evidence words) park into the window's
+    /// consecutive words first (the sources are vreg words, the window
+    /// past every vreg word, so the copies cannot interfere), the kinds
+    /// word the sites pass packed trails them, and the stencil passes the
+    /// window's base address plus the packed site immediate — the staged
+    /// word count in the low half, the answer's overlay width in the high
+    /// half — through the shim class's registers. The payload word rides
+    /// its own hole (the destination slot again), so no address constant
+    /// lives across the shim call — a constant live across it would sit in
+    /// a callee-saved register, whose save the terminal computed gotos
+    /// drop.
+    fn paste_generic_callout(
+        &mut self,
+        index: u32,
+        staged: &[Vreg],
+        dst: usize,
+        width: usize,
+        pc: u32,
+    ) {
+        for (at, v) in staged.iter().enumerate() {
+            let src = self.scratch_of[v.0 as usize];
+            self.paste_slots(stencil::MOVE, &[
+                (Role::Dst, self.generic + at),
+                (Role::Lhs, src),
+            ]);
+        }
+        let kinds = self.generic_kinds[self.generic_kinds_at];
+        self.generic_kinds_at += 1;
+        self.paste_imm(stencil::LOAD_I64, self.generic + staged.len(), kinds);
+        let slot = ds_abi::word1::generic_call::slot(index)
+            .expect("the call sites checked the row's coverage");
+        let packed = staged.len() as u64 | ((width as u64) << 32);
+        self.paste_trap(
+            stencil::GENERIC_CALL,
+            &[
+                (Role::Dst, dst),
+                (Role::SpanBase, self.generic),
+                (Role::Payload, dst),
+            ],
+            &[
+                (
+                    Role::Shim,
+                    u64::try_from(slot * 8).expect("a byte offset fits u64"),
+                ),
+                (Role::Imm, packed),
+                (Role::Pc, u64::from(pc)),
+                (Role::Fn, u64::from(self.func)),
+            ],
+        );
+    }
+
+    /// One covered generic call site: the answer overlay's words must sit
+    /// in one run — the shim marshals the answer's words contiguously from
+    /// the run's base, and the check names the drift instead of trusting
+    /// it (the lowering defines the registers together, the scratch map
+    /// assigns consecutive fresh words) — and the staged run (the real
+    /// arguments, then the evidence words) parks before the paste.
+    fn generic_call_site(
+        &mut self,
+        index: u32,
+        dsts: &[Vreg],
+        args: &[Vreg],
+        evidence: &[Vreg],
+        pc: u32,
+    ) -> Result<(), Refused> {
+        let base = self.scratch_of[dsts[0].0 as usize];
+        for (at, v) in dsts.iter().enumerate() {
+            if self.scratch_of[v.0 as usize] != base + at {
+                return Err(Refused::AnswerShape);
+            }
+        }
+        let mut staged = Vec::with_capacity(args.len() + evidence.len());
+        staged.extend_from_slice(args);
+        staged.extend_from_slice(evidence);
+        self.paste_generic_callout(index, &staged, base, dsts.len(), pc);
+        Ok(())
     }
 
     /// One covered native call site: the answer word lands in the
@@ -1483,6 +1661,16 @@ impl Emitter<'_> {
                     pc,
                 );
             },
+            Ins::CallGeneric {
+                ref dsts,
+                callee: Callee::GenericNative(index),
+                ref args,
+                ref evidence,
+                pc,
+                tail: false,
+            } => {
+                self.generic_call_site(index, dsts, args, evidence, pc)?;
+            },
             Ins::LoadStr {
                 dst,
                 pool,
@@ -1532,13 +1720,16 @@ impl Emitter<'_> {
                     (Role::Fn, u64::from(self.func)),
                 ]);
             },
+            // a CALLTG site answers through a boundary return and a
+            // callable-word callee (a user dispatch site) transfers like a
+            // CALL — both shapes stay the interpreter's
             Ins::Call {
                 callee: Callee::Native(_) | Callee::GenericNative(_),
                 ..
             }
+            | Ins::CallGeneric { .. }
             | Ins::LoadFunc { .. }
             | Ins::CallSpan { .. }
-            | Ins::CallGeneric { .. }
             | Ins::ErrMark => return Err(Refused::Instruction),
         }
         Ok(())
@@ -1696,6 +1887,7 @@ mod pins {
             stencil::STOP_DOOR,
             stencil::NATIVE_CALL,
             stencil::NATIVE_CALL_SPAN,
+            stencil::GENERIC_CALL,
             stencil::TRAP_TAKE,
             stencil::TRAP_EXIT,
         ] {
