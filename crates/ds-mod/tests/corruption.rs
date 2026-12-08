@@ -1171,6 +1171,7 @@ fn unknown_bound_return_rejected() {
                 module: "harness-artifact".to_owned(),
                 index: 0,
                 ret: ds_abi::BoundRet::Int,
+                params: Vec::new(),
             }],
             vec![Uop::Ret { src: 0 }],
         )

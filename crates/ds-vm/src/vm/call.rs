@@ -361,8 +361,11 @@ pub(super) fn overlay_tag(
 /// own kind — a scalar word singly, a string or bytes word as its
 /// call-scoped (pointer, length) pair over the borrowed content, a heap
 /// word routed to its owning store, and an arena handle read from the
-/// running fiber's arena (the lowering proved the written signature
-/// inside the marshaling slice ahead of the run) — and the foreign
+/// running fiber's arena — beside each parameter's crossing shape the
+/// pool constant spells, a wide aggregate's field pair following the
+/// target ABI's rule (the SysV register pair, or the x86_64 Windows
+/// caller's copy behind one pointer word) (the lowering proved the
+/// written signature inside the marshaling slice ahead of the run) — and the foreign
 /// answer boxes by the pool constant's return word: a scalar its own
 /// kind, a unit return the canonical unit word, an opaque handle its
 /// one key word (the value's one field slot), and a `string`/`bytes`
@@ -377,12 +380,14 @@ pub(super) fn overlay_tag(
 /// point exists inside the C call — and a foreign abort kills the process
 /// (panic=abort, the VM never unwinding through a foreign frame).
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::cast_possible_wrap)]
 pub(super) fn invoke_bound(
     heaps: &mut Heaps<'_>,
     artifact: &str,
     module: &crate::bound::BoundModule,
     index: u32,
     ret: BoundRet,
+    params: &[BoundParam],
     staged: usize,
     stack: &mut Segment,
     caller: &FrameLayout,
@@ -427,26 +432,46 @@ pub(super) fn invoke_bound(
         heap.resize(args.len(), ds_ffi::Arg::Int(0));
         &mut heap
     };
-    let mut params = Vec::with_capacity(args.len());
-    for (at, &value) in args.iter().enumerate() {
-        let (param, arg) = match value {
-            Value::I64(word) => (ds_ffi::Param::Int, ds_ffi::Arg::Int(word)),
-            Value::Bool(flag) => (ds_ffi::Param::Bool, ds_ffi::Arg::Bool(flag)),
-            Value::F64(number) => (ds_ffi::Param::Float, ds_ffi::Arg::Float(number)),
+    // the staged words marshal against the pool constant's parameter
+    // crossings: a plain parameter's own word (or pair) marshals by its
+    // kind, a wide aggregate's field pair follows the target ABI's rule —
+    // the SysV register pair staging each field word, the x86_64 Windows
+    // one the caller's copy behind a single pointer word. A constant
+    // spelling no crossings (the empty payload, a module the older
+    // vocabulary or a hand builder wrote) marshals every staged word by
+    // its own kind alone.
+    let by_ref = ds_abi::wide_aggregate_by_ref();
+    let wide_count = params
+        .iter()
+        .filter(|crossing| **crossing == BoundParam::WideAggregate)
+        .count();
+    // the copies reserve their exact span before any pointer is staged,
+    // so no later push ever reallocates across a handed pointer
+    let mut wide_copies: Vec<[i64; 2]> = Vec::new();
+    if by_ref {
+        wide_copies
+            .try_reserve_exact(wide_count)
+            .map_err(|_| outside("the wide aggregate copies exceed the call's own memory"))?;
+    }
+    let marshal_word = |value: &Value| -> Result<(ds_ffi::Param, ds_ffi::Arg<'_>), Trap> {
+        match value {
+            Value::I64(word) => Ok((ds_ffi::Param::Int, ds_ffi::Arg::Int(*word))),
+            Value::Bool(flag) => Ok((ds_ffi::Param::Bool, ds_ffi::Arg::Bool(*flag))),
+            Value::F64(number) => Ok((ds_ffi::Param::Float, ds_ffi::Arg::Float(*number))),
             // a string or bytes word marshals as its call-scoped
             // (pointer, length) pair: a heap word's own payload decides
             // the encoding (the store holds exactly one of the two
             // kinds), an arena handle is a concat temporary over the
             // running fiber's arena
             Value::Ref(id) => {
-                if let Ok(text) = heaps.str_ref(id) {
-                    (ds_ffi::Param::Str, ds_ffi::Arg::Str(text))
-                } else if let Ok(data) = heaps.bytes_ref(id) {
-                    (ds_ffi::Param::Bytes, ds_ffi::Arg::Bytes(data))
+                if let Ok(text) = heaps.str_ref(*id) {
+                    Ok((ds_ffi::Param::Str, ds_ffi::Arg::Str(text)))
+                } else if let Ok(data) = heaps.bytes_ref(*id) {
+                    Ok((ds_ffi::Param::Bytes, ds_ffi::Arg::Bytes(data)))
                 } else {
-                    return Err(outside(
+                    Err(outside(
                         "a staged word outside the int, bool, float, string, and bytes slice",
-                    ));
+                    ))
                 }
             },
             Value::Arena(handle) => {
@@ -462,41 +487,101 @@ pub(super) fn invoke_bound(
                 let bytes = unsafe { &*bytes };
                 let text = core::str::from_utf8(bytes)
                     .map_err(|_| outside("a staged arena word outside UTF-8 text"))?;
-                (ds_ffi::Param::Str, ds_ffi::Arg::Str(text))
+                Ok((ds_ffi::Param::Str, ds_ffi::Arg::Str(text)))
             },
-            _ => {
-                return Err(outside(
-                    "a staged word outside the int, bool, float, string, and bytes slice",
-                ));
-            },
-        };
-        params.push(param);
-        marshaled[at] = arg;
+            _ => Err(outside(
+                "a staged word outside the int, bool, float, string, and bytes slice",
+            )),
+        }
+    };
+    let mut sig_params = Vec::with_capacity(args.len());
+    let mut filled = 0usize;
+    let mut at = 0usize;
+    if params.is_empty() {
+        for value in args {
+            let (param, arg) = marshal_word(value)?;
+            sig_params.push(param);
+            marshaled[filled] = arg;
+            filled += 1;
+        }
+    } else {
+        for crossing in params {
+            match crossing {
+                BoundParam::Words => {
+                    let (param, arg) = marshal_word(&args[at])?;
+                    sig_params.push(param);
+                    marshaled[filled] = arg;
+                    filled += 1;
+                    at += 1;
+                },
+                BoundParam::WideAggregate => {
+                    let fields = args.get(at..at + 2).ok_or_else(|| {
+                        outside("a wide aggregate crossing past the staged words")
+                    })?;
+                    if by_ref {
+                        let Value::I64(low) = fields[0] else {
+                            return Err(outside(
+                                "a wide aggregate's staged word is not its GP field word",
+                            ));
+                        };
+                        let Value::I64(high) = fields[1] else {
+                            return Err(outside(
+                                "a wide aggregate's staged word is not its GP field word",
+                            ));
+                        };
+                        // the caller's copy the ABI requires: the field
+                        // words laid out in declaration order, the pointer
+                        // the one GP word the callee reads its fields
+                        // through
+                        wide_copies.push([low, high]);
+                        sig_params.push(ds_ffi::Param::Int);
+                        marshaled[filled] = ds_ffi::Arg::Int(
+                            wide_copies.last().expect("just pushed").as_ptr() as usize as i64,
+                        );
+                        filled += 1;
+                    } else {
+                        for value in fields {
+                            let (param, arg) = marshal_word(value)?;
+                            sig_params.push(param);
+                            marshaled[filled] = arg;
+                            filled += 1;
+                        }
+                    }
+                    at += 2;
+                },
+            }
+        }
+        if at != args.len() {
+            return Err(outside(
+                "the parameter crossings disagree with the staged word count",
+            ));
+        }
     }
     let sig = ds_ffi::Sig {
-        params,
+        params: sig_params,
         ret: crate::bound::marshal_ret(ret),
     };
-    let answer = symbol
-        .call(&sig, marshaled)
-        .map_err(|error| Trap::BoundMarshaling {
-            symbol: module.name(index).to_owned(),
-            reason: match error {
-                ds_ffi::MarshalError::Kind { .. } => {
-                    "a staged word disagrees with its parameter's marshaling encoding"
+    let answer =
+        symbol
+            .call(&sig, &marshaled[..filled])
+            .map_err(|error| Trap::BoundMarshaling {
+                symbol: module.name(index).to_owned(),
+                reason: match error {
+                    ds_ffi::MarshalError::Kind { .. } => {
+                        "a staged word disagrees with its parameter's marshaling encoding"
+                    },
+                    ds_ffi::MarshalError::Count { .. } => {
+                        "the staged argument count disagrees with the callee's signature"
+                    },
+                    ds_ffi::MarshalError::Prep => {
+                        "the libffi call interface refused to prepare the marshaled signature"
+                    },
+                    ds_ffi::MarshalError::Pair { .. } => {
+                        "the answer's (pointer, length) pair names no readable buffer"
+                    },
+                    ds_ffi::MarshalError::Text => "the string answer's bytes are not UTF-8",
                 },
-                ds_ffi::MarshalError::Count { .. } => {
-                    "the staged argument count disagrees with the callee's signature"
-                },
-                ds_ffi::MarshalError::Prep => {
-                    "the libffi call interface refused to prepare the marshaled signature"
-                },
-                ds_ffi::MarshalError::Pair { .. } => {
-                    "the answer's (pointer, length) pair names no readable buffer"
-                },
-                ds_ffi::MarshalError::Text => "the string answer's bytes are not UTF-8",
-            },
-        })?;
+            })?;
     // the marshaled borrows end with the call: the pair answer's fresh
     // object is the only thing left to allocate; the wide envelope's
     // field words land on the call's whole result span instead

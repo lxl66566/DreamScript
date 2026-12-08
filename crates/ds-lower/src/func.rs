@@ -14,7 +14,8 @@ use std::{
 };
 
 use ds_abi::{
-    BoundRet, BuiltinInstance, ConstIdx, RcOp, SlotType, Staging, Uop, uop::MAX_FRAME_SLOTS,
+    BoundParam, BoundRet, BuiltinInstance, ConstIdx, RcOp, SlotType, Staging, Uop,
+    uop::MAX_FRAME_SLOTS,
 };
 use ds_check::{
     Analyzed, AtomKind, BinderFact, ConstFact, DefId, DotRes, Extraction, GenericCallBounds,

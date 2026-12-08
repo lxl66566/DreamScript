@@ -329,6 +329,56 @@ impl FrameLayout {
     }
 }
 
+/// One bound extern parameter's crossing shape: the structural fact the
+/// pool `Constant::Bound` carries beside the return, naming which
+/// parameters stage a two-GP-word aggregate. Every other parameter's
+/// staged words marshal by their own kinds, so only the aggregates need
+/// a payload of their own — the platform rule decides at the call how
+/// the pair crosses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BoundParam {
+    /// The parameter's staged words marshal by their own kinds: a scalar
+    /// or handle word singly, a `string`/`bytes` borrow as its
+    /// (pointer, length) pair, a one-GP-word aggregate its key word.
+    Words,
+    /// A nominal aggregate of two GP field words (16 bytes): the SysV
+    /// ABIs stage the field words in the register pair, while the x86_64
+    /// Windows ABI passes the aggregate by reference — the caller makes
+    /// the copy and hands the one pointer word.
+    WideAggregate,
+}
+
+/// Whether this target's C ABI passes a GP aggregate past 8 bytes by
+/// reference: the x86_64 Windows rule, where the caller copies the
+/// aggregate and the callee reads its fields through the one pointer
+/// word. The SysV ABIs (Linux, macOS) stage the small aggregate's field
+/// words in the GP register pair instead, and aarch64 Windows keeps the
+/// 16-byte aggregate in its register pair too — the by-reference rule is
+/// exactly the x86_64 Windows one. The compile-time cfg is the one
+/// authority: the lowering's classification and the call's staging read
+/// this gate, never their own target spelling.
+#[inline]
+#[must_use]
+pub const fn wide_aggregate_by_ref() -> bool {
+    cfg!(all(target_os = "windows", target_arch = "x86_64"))
+}
+
+#[cfg(test)]
+mod gate_pin {
+    use super::wide_aggregate_by_ref;
+
+    /// The one target class the by-reference rule serves, read off the
+    /// same cfg the gate spells: a new platform rule lands with its ABI
+    /// argument and this row together.
+    #[test]
+    fn the_gate_names_exactly_the_by_reference_target() {
+        assert_eq!(
+            wide_aggregate_by_ref(),
+            cfg!(target_os = "windows") && cfg!(target_arch = "x86_64")
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use SlotType::{Bool, F64, I64, Raw, Ref};

@@ -1,6 +1,6 @@
 //! Encoded programs: the constant pool and assembled bodies.
 
-use ds_abi::{BoundRet, EncodeError, Inst};
+use ds_abi::{BoundParam, BoundRet, EncodeError, Inst};
 
 /// What kind of entry a pool index holds; [`Const::kind`] is its witness.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,11 +69,12 @@ pub enum ConstFuncRef {
     },
     /// A bound artifact's C symbol: the `[artifacts]` name whose
     /// installed module holds the symbol's address, the symbol's index
-    /// in the export enumeration, and the return's marshaling word —
-    /// the absent word or a scalar word, the parameters marshaling per
-    /// the staged words' own kinds. The registry's bound tier resolves
-    /// it at issue time; a bound symbol is not a callable word, so no
-    /// value path mints it.
+    /// in the export enumeration, the return's marshaling word —
+    /// the absent word or a scalar word — and each parameter's crossing
+    /// shape, the parameters marshaling per the staged words' own kinds
+    /// beside a wide aggregate's platform-ruled envelope. The registry's
+    /// bound tier resolves it at issue time; a bound symbol is not a
+    /// callable word, so no value path mints it.
     Bound {
         /// The artifact's manifest name.
         module: String,
@@ -82,6 +83,10 @@ pub enum ConstFuncRef {
         /// The return's marshaling word: the absent word or a scalar
         /// word.
         ret: BoundRet,
+        /// Each parameter's crossing shape, in declaration order; empty
+        /// when every parameter's staged words marshal by their own
+        /// kinds.
+        params: Vec<BoundParam>,
     },
 }
 

@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use ds_abi::{BoundRet, ConstIdx, Inst, Uop};
+use ds_abi::{BoundParam, BoundRet, ConstIdx, Inst, Uop};
 use ds_check::{Analyzed, ImportGraph};
 use ds_diag::{Files, human};
 use ds_lower::{LowerError, lower};
@@ -111,6 +111,7 @@ fn a_scalar_signature_lowers_to_the_bound_constant() {
             module: "math".to_owned(),
             index: 0,
             ret: BoundRet::Int,
+            params: Vec::new(),
         },
         "the constant addresses ds_add at its enumeration index with the scalar return"
     );
@@ -183,6 +184,7 @@ fn a_string_parameter_lowers() {
             module: "math".to_owned(),
             index: 0,
             ret: BoundRet::Int,
+            params: Vec::new(),
         },
         "the pair parameter needs no payload of its own: the staged word's own kind marshals it"
     );
@@ -213,6 +215,7 @@ fn a_bytes_parameter_lowers() {
                     module: "math".to_owned(),
                     index: 0,
                     ret: BoundRet::Int,
+                    params: Vec::new(),
                 }),
         "the bytes parameter's call site lowers the bound constant"
     );
@@ -243,6 +246,7 @@ fn a_unit_return_lowers_to_the_absent_word() {
                     module: "math".to_owned(),
                     index: 0,
                     ret: BoundRet::Unit,
+                    params: Vec::new(),
                 }),
         "the absent return word rides the pool constant's Unit spelling"
     );
@@ -274,6 +278,7 @@ fn a_string_return_lowers_to_the_pair_encoding() {
                     module: "math".to_owned(),
                     index: 0,
                     ret: BoundRet::Str,
+                    params: Vec::new(),
                 }),
         "the pair return rides the pool constant's Str spelling"
     );
@@ -303,6 +308,7 @@ fn a_bytes_return_lowers_to_the_pair_encoding() {
                     module: "math".to_owned(),
                     index: 0,
                     ret: BoundRet::Bytes,
+                    params: Vec::new(),
                 }),
         "the bytes pair return rides the pool constant's Bytes spelling"
     );
@@ -359,6 +365,7 @@ fn a_handle_return_lowers_to_the_key_word() {
                     module: "math".to_owned(),
                     index: 0,
                     ret: BoundRet::Int,
+                    params: Vec::new(),
                 }),
         "the handle return rides the pool constant's one GP word"
     );
@@ -386,6 +393,7 @@ fn a_handle_parameter_lowers() {
                     module: "math".to_owned(),
                     index: 0,
                     ret: BoundRet::Int,
+                    params: Vec::new(),
                 }),
         "the borrowed handle stages one word into the call"
     );
@@ -413,6 +421,7 @@ fn a_moved_handle_parameter_lowers() {
                     module: "math".to_owned(),
                     index: 0,
                     ret: BoundRet::Int,
+                    params: Vec::new(),
                 }),
         "the consuming hand-off stages the borrowed shape's one key word"
     );
@@ -440,6 +449,7 @@ fn a_handle_wrapping_aggregate_return_lowers_to_the_key_word() {
                     module: "math".to_owned(),
                     index: 0,
                     ret: BoundRet::Int,
+                    params: Vec::new(),
                 }),
         "the wrapped handle rides the pool constant's one GP word"
     );
@@ -467,6 +477,7 @@ fn a_handle_wrapping_aggregate_parameter_lowers() {
                     module: "math".to_owned(),
                     index: 0,
                     ret: BoundRet::Int,
+                    params: Vec::new(),
                 }),
         "the wrapped handle stages its one key word into the call"
     );
@@ -494,6 +505,7 @@ fn a_moved_handle_wrapping_aggregate_parameter_lowers() {
                     module: "math".to_owned(),
                     index: 0,
                     ret: BoundRet::Int,
+                    params: Vec::new(),
                 }),
         "the consumed aggregate stages the same one key word"
     );
@@ -524,6 +536,7 @@ fn a_wider_gp_aggregate_parameter_lowers() {
                     module: "math".to_owned(),
                     index: 0,
                     ret: BoundRet::Int,
+                    params: vec![BoundParam::WideAggregate, BoundParam::Words],
                 }),
         "the wide aggregate's two GP field words stage positionally into the call"
     );
@@ -552,6 +565,7 @@ fn a_moved_wider_gp_aggregate_parameter_lowers() {
                     module: "math".to_owned(),
                     index: 0,
                     ret: BoundRet::Int,
+                    params: vec![BoundParam::WideAggregate],
                 }),
         "the consumed wide aggregate stages its field words, the claim at its own anchor"
     );
@@ -584,6 +598,7 @@ fn an_all_scalar_aggregate_parameter_lowers() {
                     module: "math".to_owned(),
                     index: 0,
                     ret: BoundRet::Int,
+                    params: vec![BoundParam::WideAggregate, BoundParam::Words],
                 }),
         "the all-scalar aggregate's two words stage positionally into the call"
     );
@@ -633,6 +648,7 @@ fn a_wider_gp_aggregate_return_lowers_to_the_wide_word() {
                     module: "math".to_owned(),
                     index: 0,
                     ret: BoundRet::Wide,
+                    params: Vec::new(),
                 }),
         "the wide aggregate's two field words ride the pool constant's wide spelling"
     );
@@ -664,6 +680,7 @@ fn an_all_scalar_aggregate_return_lowers_to_the_wide_word() {
                     module: "math".to_owned(),
                     index: 0,
                     ret: BoundRet::Wide,
+                    params: Vec::new(),
                 }),
         "the all-scalar aggregate's return rides the wide spelling"
     );
@@ -759,6 +776,7 @@ fn bound_constant_lowers(source: &str) {
             module: "math".to_owned(),
             index: 0,
             ret: BoundRet::Int,
+            params: Vec::new(),
         },
         "the constant addresses ds_add at its enumeration index with the scalar return"
     );
@@ -848,6 +866,7 @@ fn a_bound_extern_as_a_callable_value_lands_as_the_shared_one_call_stub() {
                 module: "math".to_owned(),
                 index: 0,
                 ret: BoundRet::Int,
+                params: Vec::new(),
             }),
         "the stub's whole body is the one bound CALL"
     );

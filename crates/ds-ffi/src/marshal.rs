@@ -29,7 +29,10 @@
 //! value's; a struct whose fields are all GP words within the
 //! two-eightbyte envelope stages them positionally under the same
 //! per-word encodings, its wide return reading the envelope's register
-//! pair ([`Ret::Wide`]). The owning side is the declaration's contract —
+//! pair ([`Ret::Wide`]) — on the x86_64 Windows ABI that envelope passes
+//! by reference, so the caller hands this face its copy's pointer as the
+//! plain integer word, the by-reference spelling the register rules need
+//! no struct description for. The owning side is the declaration's contract —
 //! the interpreter binding that returns or borrows the value closes the
 //! resource through the value's `deinit`, once.
 //!

@@ -12,7 +12,8 @@ use crate::{
     header::{CollectorHooks, Dep, Flags, SectionKind, TargetClass},
     module::{
         Constant, EvidenceChain, FuncRefKey, FuncSpans, Function, MemberTag, Module, SpanLocation,
-        SpanRegion, SpanTable, Template, bound_ret_from_tag, jump_target_of, slot_from_tag,
+        SpanRegion, SpanTable, Template, bound_param_from_tag, bound_ret_from_tag, jump_target_of,
+        slot_from_tag,
     },
     write::{BLOCKS_PAYLOAD_VERSION, SPANS_PAYLOAD_VERSION, TEMPLATES_PAYLOAD_VERSION},
 };
@@ -475,7 +476,30 @@ fn parse_constant(p: &mut Cursor<'_>, dep_count: usize) -> Result<Constant, Read
             let ret_at = p.abs();
             let ret = bound_ret_from_tag(p.u8()?)
                 .ok_or_else(|| malformed(ret_at, "unknown bound return marshaling word"))?;
-            Ok(Constant::Bound { module, index, ret })
+            let params_at = p.abs();
+            let count = p.uleb()?;
+            let count = u8::try_from(count).map_err(|_| {
+                malformed(
+                    params_at,
+                    "bound parameter crossing count exceeds the frame's parameter bound",
+                )
+            })?;
+            let count = usize::from(count);
+            let mut params = Vec::with_capacity(count);
+            for _ in 0..count {
+                let tag_at = p.abs();
+                let tag = p.u8()?;
+                params.push(
+                    bound_param_from_tag(tag)
+                        .ok_or_else(|| malformed(tag_at, "unknown bound parameter crossing"))?,
+                );
+            }
+            Ok(Constant::Bound {
+                module,
+                index,
+                ret,
+                params,
+            })
         },
         6 => {
             let key = parse_funcref_key(p, at, dep_count)?;

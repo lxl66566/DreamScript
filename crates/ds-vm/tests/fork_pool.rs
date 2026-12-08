@@ -2869,6 +2869,7 @@ fn bound_stub_def(ds_add: u32) -> FunctionDef {
             module: "math".into(),
             index: ds_add,
             ret: BoundRet::Int,
+            params: Vec::new(),
         })],
         &[
             Uop::Funcf { frame_slots: 4 },

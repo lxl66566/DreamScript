@@ -7,7 +7,9 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use ds_abi::{BoundRet, EntryDescriptor, Inst, InstDecodeError, Uop, uop::MAX_FRAME_SLOTS};
+use ds_abi::{
+    BoundParam, BoundRet, EntryDescriptor, Inst, InstDecodeError, Uop, uop::MAX_FRAME_SLOTS,
+};
 
 use crate::{
     bound::BoundModule,
@@ -197,7 +199,12 @@ fn content_hash(layout: &ds_abi::FrameLayout, code: &[u32], pool: &[Const]) -> u
                 module.hash(&mut hasher);
                 hasher.write_u32(*func);
             },
-            Const::FuncRef(ConstFuncRef::Bound { module, index, ret }) => {
+            Const::FuncRef(ConstFuncRef::Bound {
+                module,
+                index,
+                ret,
+                params,
+            }) => {
                 hasher.write_u8(2);
                 module.hash(&mut hasher);
                 hasher.write_u32(*index);
@@ -210,6 +217,12 @@ fn content_hash(layout: &ds_abi::FrameLayout, code: &[u32], pool: &[Const]) -> u
                     BoundRet::Bytes => 5,
                     BoundRet::Wide => 6,
                 });
+                for crossing in params {
+                    hasher.write_u8(match crossing {
+                        BoundParam::Words => 0,
+                        BoundParam::WideAggregate => 1,
+                    });
+                }
             },
         }
     }

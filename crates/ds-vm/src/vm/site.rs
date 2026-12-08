@@ -29,8 +29,9 @@ pub(super) enum Resolved {
     },
     /// Invoke the bound artifact's C symbol in the caller's frame, with no
     /// frame push: the artifact's manifest name, the loaded module's
-    /// shared symbol table, the export's enumeration index, and the
-    /// return's marshaling word — the absent word or a scalar word.
+    /// shared symbol table, the export's enumeration index, the return's
+    /// marshaling word — the absent word or a scalar word — and each
+    /// parameter's crossing shape.
     Bound {
         /// The artifact's manifest name (diagnostics).
         artifact: String,
@@ -41,6 +42,10 @@ pub(super) enum Resolved {
         /// The return's marshaling word: the absent word or a scalar
         /// word.
         ret: BoundRet,
+        /// Each parameter's crossing shape, in declaration order; empty
+        /// when every parameter's staged words marshal by their own
+        /// kinds.
+        params: Vec<BoundParam>,
     },
 }
 
@@ -60,9 +65,10 @@ pub(super) enum CachedCallee {
         index: u32,
     },
     /// The bound-artifact shape: the artifact's manifest name, the
-    /// loaded module's shared symbol table, the export's index, and the
-    /// return's marshaling word (a bound symbol is not a value — the
-    /// table is the stable handle, the index the callee).
+    /// loaded module's shared symbol table, the export's index, the
+    /// return's marshaling word, and each parameter's crossing shape (a
+    /// bound symbol is not a value — the table is the stable handle, the
+    /// index the callee).
     Bound {
         /// The artifact's manifest name (diagnostics).
         artifact: String,
@@ -70,6 +76,7 @@ pub(super) enum CachedCallee {
         module: Arc<crate::bound::BoundModule>,
         index: u32,
         ret: BoundRet,
+        params: Vec<BoundParam>,
     },
 }
 
@@ -570,11 +577,13 @@ impl Vm {
                     module,
                     index,
                     ret,
+                    params,
                 } => Resolved::Bound {
                     artifact: artifact.clone(),
                     module: Arc::clone(module),
                     index: *index,
                     ret: *ret,
+                    params: params.clone(),
                 },
             },
         )
@@ -614,7 +623,13 @@ impl Vm {
         // a bound callee resolves through the registry's bound tier alone
         // — never a uop module, never the native tables — the
         // artifact's symbol table under its manifest name
-        if let ConstFuncRef::Bound { module, index, ret } = entry {
+        if let ConstFuncRef::Bound {
+            module,
+            index,
+            ret,
+            params,
+        } = entry
+        {
             let bound = self
                 .registry
                 .bound_table(module)
@@ -632,6 +647,7 @@ impl Vm {
                     module: Arc::clone(bound),
                     index: *index,
                     ret: *ret,
+                    params: params.clone(),
                 },
             });
         }

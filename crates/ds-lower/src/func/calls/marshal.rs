@@ -9,7 +9,8 @@ impl FnLower<'_, '_, '_> {
     /// one, a `string` or `bytes` parameter its call-scoped (pointer,
     /// length) pair — two — an opaque handle its one key word, and a
     /// nominal struct whose fields are all GP words within the
-    /// two-eightbyte envelope their own words, staged positionally.
+    /// two-eightbyte envelope its target ABI's crossing (the SysV
+    /// register pair's field words, the x86_64 Windows one pointer word).
     /// `None` for every other type (unions, aggregates past the
     /// envelope, type variables), the same slice the callee resolution
     /// validated.
@@ -18,7 +19,10 @@ impl FnLower<'_, '_, '_> {
             return Some(1);
         }
         if let Some(words) = self.gp_aggregate_words(ty) {
-            return Some(words);
+            return Some(aggregate_marshal_words(
+                ds_abi::wide_aggregate_by_ref(),
+                words,
+            ));
         }
         pair_atom(ty).map(|_| 2)
     }
@@ -91,8 +95,10 @@ impl FnLower<'_, '_, '_> {
     /// a sub-word field a C twin packs beside its neighbour, a
     /// `string`/`bytes` field is a heap object no C twin reads), and any
     /// span past the two-eightbyte envelope — the memory-class tier this
-    /// slice does not spell.
-    fn gp_aggregate_words(&self, ty: &Type) -> Option<usize> {
+    /// slice does not spell. The count is the structural fact alone; the
+    /// crossing the target ABI spells for it rides
+    /// [`aggregate_crossing`].
+    pub(in crate::func) fn gp_aggregate_words(&self, ty: &Type) -> Option<usize> {
         let def = self.named_def(ty)?;
         let shape = self.analyzed.decls.structs.get(&def)?;
         if !shape.params.is_empty() || self.plan.declares_deinit(def) {
@@ -123,6 +129,46 @@ impl FnLower<'_, '_, '_> {
         };
         let atom = self.path_atom(&one.name)?;
         self.analyzed.decls.defs_of_atoms.get(&atom).copied()
+    }
+}
+
+/// How a GP aggregate crosses the C boundary: the target ABI's own
+/// parameter rule, spelled for the structural word count the walk
+/// classified.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::func) enum AggregateCrossing {
+    /// One GP register word: the size-eight aggregate, every platform.
+    Register,
+    /// The field words ride the register pair: the SysV split of the
+    /// two-eightbyte envelope, each field its own GP word.
+    ValueWords,
+    /// The caller copies the aggregate and stages one pointer word: the
+    /// x86_64 Windows rule, where every aggregate past 8 bytes passes by
+    /// reference and the callee reads its fields through the pointer.
+    ByRef,
+}
+
+/// The crossing the target ABI spells for a classified aggregate word
+/// count, over the platform gate the call seam also reads — the pure
+/// input the pins exercise per platform.
+pub(in crate::func) fn aggregate_crossing(
+    by_ref_platform: bool,
+    words: usize,
+) -> AggregateCrossing {
+    match words {
+        1 => AggregateCrossing::Register,
+        _ if by_ref_platform => AggregateCrossing::ByRef,
+        _ => AggregateCrossing::ValueWords,
+    }
+}
+
+/// The C words a classified aggregate parameter marshals: the register
+/// word or the register pair by value, the by-reference crossing its one
+/// pointer word.
+pub(in crate::func) fn aggregate_marshal_words(by_ref_platform: bool, words: usize) -> usize {
+    match aggregate_crossing(by_ref_platform, words) {
+        AggregateCrossing::Register | AggregateCrossing::ByRef => 1,
+        AggregateCrossing::ValueWords => 2,
     }
 }
 
@@ -165,5 +211,31 @@ pub(super) fn scalar_word(ty: &Type) -> Option<SlotType> {
         "bool" => Some(SlotType::Bool),
         "float" => Some(SlotType::F64),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod crossing_pins {
+    use super::{AggregateCrossing, aggregate_crossing, aggregate_marshal_words};
+
+    /// The x86_64 Windows rule: the sixteen-byte aggregate crosses by
+    /// reference — the caller's copy behind one pointer word — where the
+    /// same aggregate splits into the register pair on a SysV target.
+    #[test]
+    fn a_wide_aggregate_passes_by_reference_on_the_windows_rule() {
+        assert_eq!(aggregate_crossing(true, 2), AggregateCrossing::ByRef);
+        assert_eq!(aggregate_marshal_words(true, 2), 1);
+        assert_eq!(aggregate_crossing(false, 2), AggregateCrossing::ValueWords);
+        assert_eq!(aggregate_marshal_words(false, 2), 2);
+    }
+
+    /// The size-eight aggregate rides its one register word on every
+    /// platform: the by-reference rule starts past 8 bytes.
+    #[test]
+    fn the_size_eight_aggregate_crosses_in_its_register_on_every_platform() {
+        assert_eq!(aggregate_crossing(true, 1), AggregateCrossing::Register);
+        assert_eq!(aggregate_crossing(false, 1), AggregateCrossing::Register);
+        assert_eq!(aggregate_marshal_words(true, 1), 1);
+        assert_eq!(aggregate_marshal_words(false, 1), 1);
     }
 }

@@ -68,8 +68,8 @@ use std::{
 };
 
 use ds_abi::{
-    BIAS_J, BoundRet, CodePc, ConstIdx, FrameLayout, FrameMetadata, RC_MAJOR, RcDecodeError, RcOp,
-    SlideDirection, SlideError, SlidePlan, SlotType, Staging, TailChain,
+    BIAS_J, BoundParam, BoundRet, CodePc, ConstIdx, FrameLayout, FrameMetadata, RC_MAJOR,
+    RcDecodeError, RcOp, SlideDirection, SlideError, SlidePlan, SlotType, Staging, TailChain,
     uop::{DecodeError, MAX_FRAME_SLOTS},
 };
 

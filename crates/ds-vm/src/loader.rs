@@ -298,6 +298,7 @@ fn resolve_bound(
     module: &str,
     index: u32,
     ret: ds_abi::BoundRet,
+    params: Vec<ds_abi::BoundParam>,
 ) -> Result<ConstFuncRef, ()> {
     let bound = registry.bound_table(module).ok_or(())?;
     let in_range = usize::try_from(index).is_ok_and(|at| at < bound.len());
@@ -308,6 +309,7 @@ fn resolve_bound(
         module: module.to_owned(),
         index,
         ret,
+        params,
     })
 }
 
@@ -359,8 +361,13 @@ fn map_function(
                 resolve_funcref(registry, own_module, own_id, local_len, deps, &key, func)
                     .map_err(|()| unresolved(&key_name(&key, own_module, deps), func))?,
             ),
-            ds_mod::Constant::Bound { module, index, ret } => Const::FuncRef(
-                resolve_bound(registry, &module, index, ret)
+            ds_mod::Constant::Bound {
+                module,
+                index,
+                ret,
+                params,
+            } => Const::FuncRef(
+                resolve_bound(registry, &module, index, ret, params)
                     .map_err(|()| unresolved(&module, index))?,
             ),
         };

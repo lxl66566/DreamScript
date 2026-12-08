@@ -68,7 +68,9 @@ pub mod uop;
 pub mod word1;
 
 pub use descriptor::{EntryDescriptor, Tier, TierFlipError};
-pub use layout::{BoundRet, FrameLayout, LayoutError, SlotType, Staging};
+pub use layout::{
+    BoundParam, BoundRet, FrameLayout, LayoutError, SlotType, Staging, wide_aggregate_by_ref,
+};
 pub use meta::{CodePc, ElisionRecord, FrameMetadata, FuncId, TailChain};
 pub use native::{FailureClasses, GenericNative, Native, NativeModule, NativeRouting, NativeShape};
 pub use tailcall::{SlideDirection, SlideError, SlidePlan, slide_plan};

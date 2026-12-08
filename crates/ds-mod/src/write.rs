@@ -7,7 +7,7 @@ use crate::{
     header::{SectionKind, TargetClass},
     module::{
         Constant, EvidenceChain, FuncRefKey, Function, MemberTag, Module, SpanTable, Template,
-        bound_ret_tag, slot_tag,
+        bound_param_tag, bound_ret_tag, slot_tag,
     },
     varint::{put_uleb, uleb_len},
 };
@@ -334,11 +334,20 @@ fn put_constant<S: Sink>(out: &mut S, constant: &Constant) {
             put_funcref_key(out, key);
             out.uleb(u64::from(*func));
         },
-        Constant::Bound { module, index, ret } => {
+        Constant::Bound {
+            module,
+            index,
+            ret,
+            params,
+        } => {
             out.push(5);
             put_str(out, module);
             out.uleb(u64::from(*index));
             out.push(bound_ret_tag(*ret));
+            out.uleb(u64::try_from(params.len()).expect("parameter crossings fit u64"));
+            for param in params {
+                out.push(bound_param_tag(*param));
+            }
         },
         Constant::NativeCall { key, func, answer } => {
             out.push(6);

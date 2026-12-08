@@ -210,6 +210,7 @@ fn a_bound_call_answers_over_call_and_tail() {
                 module: "math".to_owned(),
                 index: u32::try_from(index).expect("the export index fits u32"),
                 ret: BoundRet::Int,
+                params: Vec::new(),
             }],
             tail,
         );
@@ -239,6 +240,7 @@ fn the_fp_pair_answers() {
             module: "math".to_owned(),
             index: u32::try_from(index).expect("the export index fits u32"),
             ret: BoundRet::Float,
+            params: Vec::new(),
         }],
         false,
     );
@@ -266,6 +268,7 @@ fn the_mixed_gp_fp_sequence_answers() {
             module: "math".to_owned(),
             index: u32::try_from(index).expect("the export index fits u32"),
             ret: BoundRet::Float,
+            params: Vec::new(),
         }],
         false,
     );
@@ -298,6 +301,7 @@ fn a_call_at_the_word_boundary_answers_enumerated() {
                 module: "math".to_owned(),
                 index: u32::try_from(index).expect("the export index fits u32"),
                 ret: BoundRet::Int,
+                params: Vec::new(),
             },
         ],
         false,
@@ -331,6 +335,7 @@ fn the_mixed_placement_at_the_word_boundary_answers() {
                 module: "math".to_owned(),
                 index: u32::try_from(index).expect("the export index fits u32"),
                 ret: BoundRet::Float,
+                params: Vec::new(),
             },
         ],
         false,
@@ -366,6 +371,7 @@ fn a_call_past_the_word_boundary_answers_through_the_cif() {
                 module: "math".to_owned(),
                 index: u32::try_from(index).expect("the export index fits u32"),
                 ret: BoundRet::Int,
+                params: Vec::new(),
             },
         ],
         false,
@@ -414,6 +420,7 @@ fn an_unresolvable_export_refuses_its_own_call_site_alone() {
                 module: "math".to_owned(),
                 index,
                 ret: BoundRet::Int,
+                params: Vec::new(),
             }],
             false,
         )
@@ -450,6 +457,7 @@ fn an_out_of_range_export_index_refuses_the_install() {
             module: "math".to_owned(),
             index: past,
             ret: BoundRet::Int,
+            params: Vec::new(),
         }],
         false,
     );
@@ -486,6 +494,7 @@ fn an_uninstalled_artifact_name_refuses_the_install() {
             module: "math".to_owned(),
             index: u32::try_from(index).expect("the export index fits u32"),
             ret: BoundRet::Int,
+            params: Vec::new(),
         }],
         false,
     );
@@ -540,6 +549,7 @@ fn a_unit_return_answers_the_unit_word() {
                 module: "math".to_owned(),
                 index: u32::try_from(index).expect("the export index fits u32"),
                 ret: BoundRet::Unit,
+                params: Vec::new(),
             }],
             body,
         )
@@ -578,6 +588,7 @@ fn a_string_answer_boxes_into_the_interpreter_heap() {
             module: "math".to_owned(),
             index: u32::try_from(index).expect("the export index fits u32"),
             ret: BoundRet::Str,
+            params: Vec::new(),
         }],
         false,
     );
@@ -611,6 +622,7 @@ fn a_bytes_answer_boxes_into_the_interpreter_heap() {
             module: "math".to_owned(),
             index: u32::try_from(index).expect("the export index fits u32"),
             ret: BoundRet::Bytes,
+            params: Vec::new(),
         }],
         false,
     );
@@ -644,6 +656,7 @@ fn a_wide_answer_answers_the_field_pair() {
             module: "math".to_owned(),
             index: u32::try_from(index).expect("the export index fits u32"),
             ret: BoundRet::Wide,
+            params: Vec::new(),
         }],
         true,
     );
@@ -673,6 +686,7 @@ fn a_wide_answer_past_the_caller_area_refuses_pre_invocation() {
         module: "math".to_owned(),
         index: u32::try_from(index).expect("the export index fits u32"),
         ret: BoundRet::Wide,
+        params: Vec::new(),
     };
     let module = call_module(&[I64], vec![bound.clone()], false);
     let mut vm = vm_over(bound_again(&bytes, &path), &module);

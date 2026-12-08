@@ -1928,6 +1928,7 @@ impl Vm {
                                 module,
                                 index,
                                 ret,
+                                params,
                             } => {
                                 let mut heaps = Heaps::new(
                                     self.current,
@@ -1942,6 +1943,7 @@ impl Vm {
                                     &module,
                                     index,
                                     ret,
+                                    &params,
                                     usize::from(nargs),
                                     &mut self.stack,
                                     &f.layout,
@@ -2226,6 +2228,7 @@ impl Vm {
                                 module,
                                 index,
                                 ret,
+                                params,
                             } => {
                                 if let Some(caller_area) = self.caller_arg_area() {
                                     check_bound_overlay(caller_area, ret).map_err(|e| (e, pc))?;
@@ -2243,6 +2246,7 @@ impl Vm {
                                     &module,
                                     index,
                                     ret,
+                                    &params,
                                     usize::from(nargs),
                                     &mut self.stack,
                                     &f.layout,

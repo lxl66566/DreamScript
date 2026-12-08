@@ -477,16 +477,38 @@ impl FnLower<'_, '_, '_> {
             },
             Callee::Bound { def, index } => {
                 // the pool constant carries the return's marshaling shape
-                // the parameters marshal by the staged words' own kinds,
-                // so the return alone needs a payload — the shape read off
-                // the signature the resolution already validated, an absent
-                // return the unit word
+                // and the wide-aggregate crossings, the parameters' plain
+                // words marshaling by their own kinds — so only the return
+                // and the aggregate envelopes need a payload — the shapes
+                // read off the signature the resolution already validated,
+                // an absent return the unit word
                 let sig = self
                     .analyzed
                     .decls
                     .fns
                     .get(&def)
                     .expect("a bound callee resolved against its signature");
+                let crossings: Vec<BoundParam> = sig
+                    .params
+                    .iter()
+                    .map(|param| {
+                        let wide =
+                            param.ty.as_ref().and_then(|ty| self.gp_aggregate_words(ty)) == Some(2);
+                        if wide { BoundParam::WideAggregate } else { BoundParam::Words }
+                    })
+                    .collect();
+                // every parameter's entry, in declaration order, spelled
+                // only when a wide aggregate lives in the signature: the
+                // call's walk consumes each parameter's staged words
+                // against its own entry, so a plain parameter's one word
+                // and a wide aggregate's pair stay told apart — a
+                // signature without one keeps the empty payload the plain
+                // per-word marshaling reads
+                let crossings = if crossings.contains(&BoundParam::WideAggregate) {
+                    crossings
+                } else {
+                    Vec::new()
+                };
                 Constant::Bound {
                     module: sig
                         .bind
@@ -498,6 +520,7 @@ impl FnLower<'_, '_, '_> {
                         .as_ref()
                         .and_then(|ret| self.bound_ret_word(ret))
                         .unwrap_or(BoundRet::Unit),
+                    params: crossings,
                 }
             },
             Callee::Generic(generic) => Constant::FuncRef {

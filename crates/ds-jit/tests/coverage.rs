@@ -1165,6 +1165,7 @@ fn a_pool_callee_refusal_names_its_entry() {
         module: "libz".to_owned(),
         index: 0,
         ret: BoundRet::Unit,
+        params: Vec::new(),
     };
     for (constant, want) in [
         (foreign, "ForeignModule"),

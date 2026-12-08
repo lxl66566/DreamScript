@@ -1,6 +1,6 @@
 //! The in-memory module value: header data, functions, and debug spans.
 
-use ds_abi::{BoundRet, EncodeError, FrameLayout, Inst, SlotType, Uop};
+use ds_abi::{BoundParam, BoundRet, EncodeError, FrameLayout, Inst, SlotType, Uop};
 
 use crate::{
     hash::Hash128,
@@ -50,12 +50,16 @@ pub enum Constant {
     },
     /// A bound extern's C-ABI callee: the `[artifacts]` name whose
     /// installed library owns the symbol, the symbol's position in that
-    /// library's export enumeration, and the return's marshaling shape —
+    /// library's export enumeration, the return's marshaling shape —
     /// a scalar word, the `string`/`bytes` (pointer, length) pair, or the
-    /// absent word a unit return rides. The parameters marshal by the
-    /// staged words' own kinds (the lowering proved the written signature
-    /// inside the marshaling slice ahead of the run), so only the return
-    /// needs a payload of its own.
+    /// absent word a unit return rides — and each parameter's crossing
+    /// shape. The parameters marshal by the staged words' own kinds (the
+    /// lowering proved the written signature inside the marshaling slice
+    /// ahead of the run), so only the return and the wide-aggregate
+    /// crossings need a payload of their own: the crossing names which
+    /// parameters stage a two-GP-word aggregate, the platform rule
+    /// deciding at the call whether the pair rides the register pair or
+    /// the one pointer word its by-reference rule spells.
     Bound {
         /// The artifact's manifest name: the bound module the run
         /// installs the library's symbol table under.
@@ -66,6 +70,10 @@ pub enum Constant {
         /// scalar `int`/`bool`/`float` word, or the `string`/`bytes`
         /// pair the interpreter copies into its own heap.
         ret: BoundRet,
+        /// Each parameter's crossing shape, in declaration order; empty
+        /// when every parameter's staged words marshal by their own
+        /// kinds.
+        params: Vec<BoundParam>,
     },
 }
 
@@ -124,11 +132,17 @@ impl core::hash::Hash for Constant {
                 func.hash(state);
                 answer.hash(state);
             },
-            Self::Bound { module, index, ret } => {
+            Self::Bound {
+                module,
+                index,
+                ret,
+                params,
+            } => {
                 5u8.hash(state);
                 module.hash(state);
                 index.hash(state);
                 ret.hash(state);
+                params.hash(state);
             },
         }
     }
@@ -468,6 +482,24 @@ pub(crate) const fn bound_ret_from_tag(tag: u8) -> Option<BoundRet> {
         PAIR_STR_TAG => Some(BoundRet::Str),
         PAIR_BYTES_TAG => Some(BoundRet::Bytes),
         WIDE_TAG => Some(BoundRet::Wide),
+        _ => None,
+    }
+}
+
+/// One parameter crossing as a compact byte: the plain words their own
+/// zero byte, the wide-aggregate envelope beside it.
+pub(crate) const fn bound_param_tag(param: BoundParam) -> u8 {
+    match param {
+        BoundParam::Words => 0,
+        BoundParam::WideAggregate => 1,
+    }
+}
+
+/// Parses a parameter crossing's compact byte; `None` for unknown tags.
+pub(crate) const fn bound_param_from_tag(tag: u8) -> Option<BoundParam> {
+    match tag {
+        0 => Some(BoundParam::Words),
+        1 => Some(BoundParam::WideAggregate),
         _ => None,
     }
 }
