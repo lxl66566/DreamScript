@@ -1,0 +1,24 @@
+---
+id: cli-probe-round-r1
+description: "CLI verbs probe round r1 (lane-cliprobe): the dated sweep ledger of clean verdicts over ds test/run/build/save/bind/info/doc/repl/fmt/dev contracts"
+status: open
+priority: 3
+type: task
+tags: [audit, diag]
+assignee: lane-cliprobe
+created_at: 2026-12-07T22:05:24.43288701Z
+updated_at: 2026-12-07T22:05:24.43288701Z
+---
+Fresh-eyes CLI verbs audit, 2026-12-08, lane-cliprobe, worktree /root/programs/DreamScript-wt/r1-probe at 17dd921b, probes uncommitted under probes/lane-cliprobe/. Faces found carry their own cards: cli-build-dir-refusal, cli-repl-rollback-diag-replay, cli-print-tag-atom-index. Everything below observed clean against the M7 contract rows (docs/en/status.md) and the source's own doc comments.
+
+ds test (family a): discovery at depth (deep/nested.ds) and ascending name order (--list: c.ds, m.ds, sub/d.ds); --filter substring selects the subset (deep); a filter matching nothing refuses naming the 3 discovered; a non-.ds entry refuses (zz.txt), a .dsmod refuses naming the compiled-artifact rule; an empty tests/ refuses, an empty subdirectory refuses; a root without tests/ answers bare `no tests` exit 0 (a filter over it too); the root argument is required (clap usage, rc 2) and a non-directory root refuses; a failing test (exit(3), a trap, a compile refusal) shows its captured output under the fence and the run exits 1 with the summary line; a dep-member edit re-keys the warm re-entry (one() 1->2 flipped deep/nested.ds to FAILED with the trap report shown), restoring re-serves warm (0.050s vs 0.100s) and --no-cache agrees.
+
+Run verdict (family b): -> () exits 0 silent (program prints only); -> int answers the exit code: 7, 300->255, -1->255; --print-result orthogonal (prints 7, keeps rc 7; unit prints nothing); declared data answers (bool/string) print only under --print-result, exit 0; a standard failure member at the boundary renders the family line plus armed trace and exits 1 (parse error: at position 0 — the payloaded tag's field, io error: <path>, box msg); a script's pure failure union tail halts through the gate without ? (not_found(...) tail -> io error line, exit 1); a non-pure tail (int | parse_err) and a bare data tail (42) refuse at check with DS2001 over the failure-family union — the typed gate, consistent with the pure-failure-tail contract; a failure answer in a non-tail statement position is dropped and the run continues (the contract scopes the halt to the last top-level statement).
+
+ds build/save/bind/info/doc (family c): build over a package member file and a bare script both write verified dsmods; ds run runs both artifacts cold (the bare-artifact walk, DS_LOAD_PATH retired — run takes .ds or .dsmod only); info on a package root lists the whole pub surface, on a bare file notes the empty surface; doc renders the /// runs per member and a member with no run renders nothing between the Member file line and the signature; doc --errors renders the registry table; save installs the bundle (saved num 0.1.0 as blake3:...); bind without [artifacts] refuses naming the gap. --error-format=json renders every non-diagnostic refusal as a {kind:refusal,message} object across run/build/bind/save/info/doc and structured diagnostic objects (code/severity/message/spans) with the summary refusal for compile failures (the cliaudit3 contract holds post-landing).
+
+ds repl (family d): declarations append ahead of the REPL main, statements fold into it, expressions wrap as __repl_ans; multi-line submissions close (1 + / 2 -> 3; (3, / 4) -> the tuple); each answer prints value, inferred type, effect row (~ pure/~ trap/~ world matching the banner's arithmetic-trap rows); an affine ~Copyable binding survives across entries (no deinit between rounds), :drop fires its deinit exactly once and refuses while a live line references the name; a trapping round's rollback drain fires the round's deinit-carrying binding exactly once (die -> release 2); :quit mid-stream ends the session, EOF inside an open submission drops it with a note and rc 0; piped failures (rejected submission, trap, refused :drop command) exit 1.
+
+ds fmt/dev (family e): fmt --check reports would-reformat rc 1 without writing and unchanged rc 0 after; fmt in place canonicalizes; a directory refuses naming the .ds-sources convention (no walk, files named explicitly); a package member formats in the library reading; a syntax error renders the diagnostic and leaves the file untouched rc 1. dev single-shot runs once and exits (entry answer echoed); dev --hot runs once then watches (script file, package tree for a manifest member), killed by signal at the pid; dev refuses non-.ds targets naming the rule.
+
+Not probed (out of scope): performance, the registry/git save pin flow, bind's artifact-library path (needs a built C library), dev's reload round with an actual edit (watch loop verified alive only), lsp.

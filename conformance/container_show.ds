@@ -1,5 +1,5 @@
 // source: the container show face round 2026-12-05 (card showaudit-container-show)
-// purpose: the ambient's show impls over list, map, tuples, and none render the single-line compact construction spelling through the parts' own instances — strings quoted and escaped, floats dotted, nesting composing — while str and the interpolation answer the same face over a container (no raw container face exists); a derived record's fields and an enum's payloads render in declaration order
+// purpose: the ambient's show impls over list, map, tuples, and none render the single-line compact construction spelling through the parts' own instances — strings quoted and escaped, floats dotted, nesting composing — while str and the interpolation answer the same face over a container (no raw container face exists); a derived record's fields and an enum's payloads render in declaration order; the tuple carrier renders the parts that each span one word beside the direct tuple hole, the same face the list and map carriers render their one-word elements through
 // items:
 // rec: stage: run
 // shape: stage: run
@@ -34,5 +34,7 @@ fn main() -> int {
   println(s.show())
   println(dot.show())
   println(["x", "y"].show())
+  println("${(1, "a")}")
+  println((1, none).show())
   0
 }

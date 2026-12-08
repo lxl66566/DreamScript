@@ -132,6 +132,16 @@ impl Bodies<'_> {
         // A deferred ambiguity records inside the member call, over the
         // face the arguments refine to.
         if trait_id.is_some() && open.is_none() {
+            if self.wide_show_dispatch(method, recv_val.ty, selected, span) {
+                for arg in args.iter().skip(1) {
+                    self.expr(&arg.value, None);
+                }
+                return Val {
+                    ty: self.empty(),
+                    diverges: false,
+                    poisoned: false,
+                };
+            }
             self.record_solved_dispatch(method, recv_val.ty, selected, span);
         }
         let val = self.member_call(

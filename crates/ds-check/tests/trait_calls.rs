@@ -1077,21 +1077,24 @@ fn generic_union_head_union_receiver_resolves_through_the_covering_group() {
     );
 }
 
+// the member steers off the `show` spelling: a member-keyed cover over
+// that name is the show dispatch's own face, and the one-word gate owns
+// it (a union whose span exceeds the staged word refuses at the hole)
 const DISTINCT_IMPLS_SOURCE: &str = concat!(
     "tag int\n",
     "tag string\n",
     "trait showable {\n",
-    "  fn show(self) -> string\n",
+    "  fn render(self) -> string\n",
     "}\n",
     "enum mark { miss, hit(int) }\n",
     "impl showable for miss {\n",
-    "  fn show(self) -> string { \"m\" }\n",
+    "  fn render(self) -> string { \"m\" }\n",
     "}\n",
     "impl showable for hit {\n",
-    "  fn show(self) -> string { \"h\" }\n",
+    "  fn render(self) -> string { \"h\" }\n",
     "}\n",
     "fn calls(u: mark) -> () {\n",
-    "  u.show()\n",
+    "  u.render()\n",
     "  ()\n",
     "}\n",
 );
@@ -1384,21 +1387,25 @@ fn the_same_row_set_twice_still_overlaps() {
     );
 }
 
+// the member steers off the `show` spelling: a member-keyed cover over
+// that name is the show dispatch's own face, and the one-word gate owns
+// it (a wide union receiver refuses at the hole's span, never records
+// the table)
 const MIXED_HEAD_COVER_SOURCE: &str = concat!(
     "tag int\n",
     "tag string\n",
     "struct list[t]\n",
     "trait showable {\n",
-    "  fn show(self) -> string\n",
+    "  fn render(self) -> string\n",
     "}\n",
     "impl showable for string {\n",
-    "  fn show(self) -> string { \"s\" }\n",
+    "  fn render(self) -> string { \"s\" }\n",
     "}\n",
     "impl [t: showable] showable for int | list[t] {\n",
-    "  fn show(self) -> string { \"x\" }\n",
+    "  fn render(self) -> string { \"x\" }\n",
     "}\n",
     "fn calls(u: list[string] | string) -> () {\n",
-    "  u.show()\n",
+    "  u.render()\n",
     "  ()\n",
     "}\n",
 );

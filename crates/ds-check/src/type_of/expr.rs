@@ -574,6 +574,9 @@ impl Bodies<'_> {
         }
         match (survivors.as_slice(), runtime.as_slice()) {
             ([only], []) => {
+                if self.wide_show_dispatch(*only, ty, None, span) {
+                    return HoleShow::Reported;
+                }
                 self.record_solved_dispatch(*only, ty, None, span);
                 // The site is a member dispatch like a written
                 // `.show()`: it seeds the entered body's per-instance

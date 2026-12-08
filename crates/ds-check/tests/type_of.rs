@@ -2995,3 +2995,100 @@ fn a_claim_over_a_call_formed_value_refuses_at_the_claim() {
         diags[0]
     );
 }
+
+/// The show family the container-render pins type against: the trait,
+/// its scalar impls, and the one generic container impl the ambient
+/// spells. `none` rides the predeclared unit atom; `wide` is the
+/// two-field element whose span the gate reads.
+const SHOW_FAMILY: &str = concat!(
+    "trait shows { fn show(self) -> string }\n",
+    "impl shows for int { fn show(self) -> string { \"i\" } }\n",
+    "impl shows for string { fn show(self) -> string { \"s\" } }\n",
+    "impl shows for none { fn show(self) -> string { \"n\" } }\n",
+    "struct wide { a: int, b: string }\n",
+    "impl shows for wide { fn show(self) -> string { \"w\" } }\n",
+    "impl shows for (int, string) { fn show(self) -> string { \"t\" } }\n",
+    "impl [t: shows] shows for list[t] { fn show(self) -> string { \"l\" } }\n",
+);
+
+fn check_shows(source: &str) -> Vec<String> {
+    check(&format!("{SHOW_FAMILY}{source}"))
+}
+
+/// The show dispatch's one-word gate: a solved dispatch whose serving
+/// body stages a substituted type as its single Raw word refuses at the
+/// site's own span when that substitution certainly spans more — the
+/// generic body's element read (the container carriers) and the keyed
+/// union chain's receiver word (the anonymous union holes). Every tier
+/// the width face cannot decide keeps the lowerer's own voice; every
+/// served render keeps checking clean.
+#[test]
+fn the_show_dispatch_over_a_wide_span_refuses_at_its_own_site() {
+    // the substitution face: the generic container body reads its
+    // element variable as one word, and the struct element spans its
+    // fields' two words
+    assert_eq!(
+        check_shows("const xs: list[wide] = [wide { a: 1, b: \"x\" }]\nconst s = \"${xs}\"\n"),
+        [
+            "DS2001 the `show` dispatch renders through one generic body that stages the element \
+             as a single word; `wide` spans more than one word"
+        ],
+        "the list carrier refuses at the hole"
+    );
+    // the same face through the explicit conversion and the written
+    // member call: one site, one diagnostic
+    assert_eq!(
+        check_shows("const xs: list[wide] = [wide { a: 1, b: \"x\" }]\nconst s = str(xs)\n"),
+        [
+            "DS2001 the `show` dispatch renders through one generic body that stages the element \
+             as a single word; `wide` spans more than one word"
+        ],
+        "the str conversion shares the hole's dispatch"
+    );
+    assert_eq!(
+        check_shows("const xs: list[wide] = [wide { a: 1, b: \"x\" }]\nconst s = xs.show()\n"),
+        [
+            "DS2001 the `show` dispatch renders through one generic body that stages the element \
+             as a single word; `wide` spans more than one word"
+        ],
+        "the written member call refuses at its own span"
+    );
+    // a union element spans a tag word beside its payload; the element
+    // bound rides its own member-keyed cover
+    let union_element =
+        check_shows("const xs: list[int | none] = [1, none]\nconst s = \"${xs}\"\n");
+    assert_eq!(union_element.len(), 1, "one diagnostic: {union_element:?}");
+    assert!(
+        union_element[0].starts_with("DS2001 the `show` dispatch renders through one generic body")
+            && union_element[0].contains("spans more than one word"),
+        "{union_element:?}"
+    );
+    // the keyed-union face: the anonymous union hole's receiver spans a
+    // tag word beside its payload
+    let union_hole = check_shows("const x: int | none = 5\nconst s = \"${x}\"\n");
+    assert_eq!(union_hole.len(), 1, "one diagnostic: {union_hole:?}");
+    assert!(
+        union_hole[0].starts_with(
+            "DS2001 the `show` dispatch's keyed union chain stages the receiver as a single word"
+        ) && union_hole[0].contains("spans a tag word beside its payload"),
+        "{union_hole:?}"
+    );
+    // the served renders keep checking clean: one-word elements, the
+    // direct tuple hole and the tuple carrier over one-word parts, the
+    // bare scalar hole, the whole-span struct hole
+    clean_shows("const xs: list[int] = [1]\nconst s = \"${xs}\"\n");
+    clean_shows("const xs: list[string] = [\"a\"]\nconst s = \"${xs}\"\n");
+    clean_shows("const xs: list[list[int]] = [[1]]\nconst s = \"${xs}\"\n");
+    clean_shows("const w = wide { a: 1, b: \"x\" }\nconst s = \"${w}\"\n");
+    clean_shows("const s = \"${(1, \"a\")}\"\n");
+    clean_shows("const x = 5\nconst s = \"${x}\"\n");
+}
+
+fn clean_shows(source: &str) {
+    let diags = check_shows(source);
+    assert!(
+        diags.is_empty(),
+        "expected clean, got:\n{}",
+        diags.join("\n")
+    );
+}

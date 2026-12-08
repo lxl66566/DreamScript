@@ -4,6 +4,193 @@
 use super::super::super::*;
 
 impl Bodies<'_> {
+    /// The show dispatch's one-word gate: a solved dispatch whose serving
+    /// body stages a substituted type as its single Raw word refuses at
+    /// the site's own span when that substitution spans more. The generic
+    /// impl body's element read and the keyed union chain's receiver word
+    /// are the two seams the lowerer guards at its entering sites, and
+    /// both demand a one-word span of what they stage. The width face
+    /// decides the tier vocabulary the checker shares with the lowerer's
+    /// shape walk; where it cannot decide, the gate keeps its feet off and
+    /// the lowerer's own voice stays. Returns whether the site refused
+    /// (the diagnostic is already pushed), so the caller records no
+    /// dispatch and seeds no body — the lowering door is unreachable.
+    pub(in crate::type_of) fn wide_show_dispatch(
+        &mut self,
+        method: MethodId,
+        recv: Ty,
+        resolution: Option<&Resolution>,
+        span: Span,
+    ) -> bool {
+        if self.package.method(method).name != "show" {
+            return false;
+        }
+        match &self.package.method(method).owner {
+            MethodOwner::Trait(def) => {
+                let Some(&trait_id) = self.decls.traits.get(def) else {
+                    return false;
+                };
+                let resolved;
+                let resolution = if let Some(resolution) = resolution {
+                    resolution
+                } else {
+                    resolved = self.instance_resolution(trait_id, recv);
+                    &resolved
+                };
+                match resolution {
+                    Resolution::CoveredMembers(_) => {
+                        // the keyed chain stages the receiver as its one word
+                        if super::width::spans_one_word(self.decls, recv) == Some(false) {
+                            self.error(
+                                ErrorCode::TypeMismatch,
+                                format!(
+                                    "the `show` dispatch's keyed union chain stages the receiver \
+                                     as a single word; `{}` spans a tag word beside its payload",
+                                    self.decls.universe.render(recv)
+                                ),
+                                span,
+                                "the union's span exceeds the staged word",
+                            );
+                            return true;
+                        }
+                        false
+                    },
+                    Resolution::Unique(instance) | Resolution::Covered(instance) => {
+                        // the entered body answers its declared bounds
+                        // over the receiver's substitution: each demanded
+                        // bound's substituted type is what the nested
+                        // dispatch stages as the serving body's one word
+                        let Ok(conditions) = self
+                            .decls
+                            .instances
+                            .conditions(*instance)
+                            .map(<[Condition<Ty>]>::to_vec)
+                        else {
+                            return false;
+                        };
+                        if conditions.is_empty() {
+                            return false;
+                        }
+                        let Some(&impl_site) = self.decls.instance_impls.get(instance) else {
+                            return false;
+                        };
+                        let Ok(head) = self.decls.instances.head(*instance) else {
+                            return false;
+                        };
+                        let Some(subst) = crate::instance_solve::pattern_substitution(
+                            &self.decls.universe,
+                            head,
+                            recv,
+                        ) else {
+                            return false;
+                        };
+                        // The demand reads the body's own dispatches
+                        // where their records live: a bound is a demand
+                        // exactly when the body dispatches over the
+                        // variable — the recorded entries the lowerer's
+                        // walk collects beside it. The compose-first
+                        // ambient's bodies check with their records in
+                        // scratch tables that never join this compile's
+                        // map, so its declared bounds are the demands
+                        // (the ambient container family dispatches its
+                        // element bound — the face the lowering door
+                        // names); an impl with no spelling here keeps
+                        // the same reading.
+                        let ambient_file = self.package.files().next();
+                        let demanded: Vec<Condition<Ty>> = if Some(impl_site.file) == ambient_file {
+                            conditions
+                        } else {
+                            let spelling = self.member_decl_at(impl_site, "show");
+                            match spelling.as_ref() {
+                                Some((_, MemberDecl::Impl { fn_decl, .. })) => {
+                                    let member = fn_decl.span;
+                                    conditions
+                                        .iter()
+                                        .filter(|condition| {
+                                            let members =
+                                                self.decls.universe.members(condition.ty).to_vec();
+                                            let [bound_var] = members.as_slice() else {
+                                                return false;
+                                            };
+                                            self.trait_calls.iter().any(|(site, call)| {
+                                                site.file == member.file
+                                                    && site.start >= member.start
+                                                    && site.end <= member.end
+                                                    && self.decls.universe.members(call.recv)
+                                                        == [*bound_var]
+                                            })
+                                        })
+                                        .cloned()
+                                        .collect()
+                                },
+                                _ => conditions,
+                            }
+                        };
+                        if demanded.is_empty() {
+                            return false;
+                        }
+                        self.wide_show_demands(&demanded, &subst, span)
+                    },
+                    _ => false,
+                }
+            },
+            // a generic inherent impl's body answers its declared bounds
+            // the same one-word way
+            MethodOwner::Inherent(_) => {
+                let Some(&impl_site) = self.decls.inherent_impls.get(&method) else {
+                    return false;
+                };
+                let Some(record) = self.decls.inherent_impl_bounds.get(&impl_site) else {
+                    return false;
+                };
+                let conditions = record.conditions.clone();
+                let head = record.head;
+                let Some(subst) =
+                    crate::instance_solve::pattern_substitution(&self.decls.universe, head, recv)
+                else {
+                    return false;
+                };
+                self.wide_show_demands(&conditions, &subst, span)
+            },
+        }
+    }
+
+    /// The demand half of the gate: each demanded bound's substituted
+    /// type is what the entered body's nested dispatch stages as the
+    /// serving body's single Raw word, so a certainly-wide substitution
+    /// under a demand refuses naming the type.
+    fn wide_show_demands(
+        &mut self,
+        conditions: &[Condition<Ty>],
+        subst: &[(TypeId, Vec<TypeId>)],
+        span: Span,
+    ) -> bool {
+        for condition in conditions {
+            let members = self.decls.universe.members(condition.ty).to_vec();
+            let [var] = members.as_slice() else {
+                continue;
+            };
+            let Some((_, bound)) = subst.iter().find(|(bound_var, _)| bound_var == var) else {
+                continue;
+            };
+            let target = self.decls.universe.set_ty(bound);
+            if super::width::spans_one_word(self.decls, target) == Some(false) {
+                self.error(
+                    ErrorCode::TypeMismatch,
+                    format!(
+                        "the `show` dispatch renders through one generic body that stages the \
+                         element as a single word; `{}` spans more than one word",
+                        self.decls.universe.render(target)
+                    ),
+                    span,
+                    "the substituted span exceeds the staged word",
+                );
+                return true;
+            }
+        }
+        false
+    }
+
     /// Records one selected method's solved dispatch at the call's own
     /// span. A trait survivor records the instance the environment
     /// resolved for the receiver's type — a containing head, a generic

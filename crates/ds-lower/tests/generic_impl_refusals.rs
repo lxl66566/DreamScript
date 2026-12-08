@@ -322,36 +322,55 @@ fn a_receiver_unioning_the_variable_across_branches_refuses_at_checking() {
 
 /// The same rule at a concrete site, one tier down: the checker records
 /// the member-keyed table (each member has its own impl item) and the
-/// lowering keeps the one-word belt — `int | string` spans the tag word
-/// plus a payload word, so the dispatch's single receiver word cannot
-/// carry it. The guard is the runtime seats' own, not a coherence rule.
+/// show dispatch's keyed-union gate refuses at the check — `int | string`
+/// spans the tag word plus a payload word, more than the single receiver
+/// word the keyed chain stages. The lowerer's own belt guard stays
+/// pinned by the free-generic faces this gate does not cover.
 #[test]
-fn a_union_of_concrete_members_keeps_the_belt_floor() {
-    refuses_with(
-        concat!(
-            "tag int\n",
-            "tag string\n",
-            "extern fn println (s: string) -> ()\n",
-            "trait shows {\n",
-            "  fn show(self) -> string\n",
-            "}\n",
-            "impl shows for int {\n",
-            "  fn show(self) -> string { \"n\" }\n",
-            "}\n",
-            "impl shows for string {\n",
-            "  fn show(self) -> string { \"s\" }\n",
-            "}\n",
-            "fn main() -> int {\n",
-            "  const b = 2\n",
-            "  const j = match b {\n",
-            "    1 => 1\n",
-            "    _ => \"s\"\n",
-            "  }\n",
-            "  println(j.show())\n",
-            "  0\n",
-            "}\n",
-        ),
-        "spans more than one word",
+fn a_union_of_concrete_members_refuses_at_the_check_gate() {
+    let source = concat!(
+        "tag int\n",
+        "tag string\n",
+        "extern fn println (s: string) -> ()\n",
+        "trait shows {\n",
+        "  fn show(self) -> string\n",
+        "}\n",
+        "impl shows for int {\n",
+        "  fn show(self) -> string { \"n\" }\n",
+        "}\n",
+        "impl shows for string {\n",
+        "  fn show(self) -> string { \"s\" }\n",
+        "}\n",
+        "fn main() -> int {\n",
+        "  const b = 2\n",
+        "  const j = match b {\n",
+        "    1 => 1\n",
+        "    _ => \"s\"\n",
+        "  }\n",
+        "  println(j.show())\n",
+        "  0\n",
+        "}\n",
+    );
+    let mut files = Files::new();
+    let id = files.add_source("refusal.ds", source);
+    let asts = [parse(&files, id).expect("the probe parses")];
+    let analyzed = analyze(&files, &asts);
+    let diags: Vec<String> = analyzed
+        .checked
+        .diags
+        .iter()
+        .map(|diag| format!("{} {}", diag.code.as_str(), diag.message))
+        .collect();
+    assert_eq!(
+        diags.len(),
+        1,
+        "the gate carries the one refusal: {diags:?}"
+    );
+    assert!(
+        diags[0].starts_with(
+            "DS2001 the `show` dispatch's keyed union chain stages the receiver as a single word"
+        ) && diags[0].contains("spans a tag word beside its payload"),
+        "the keyed-union gate names the receiver's span: {diags:?}"
     );
 }
 

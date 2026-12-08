@@ -1,11 +1,12 @@
 ---
 id: word1-calls
 description: "Word-1 call lanes: calls, traps, chain rows, native call-outs, the generic re-entry shim landed; callable bodies, Ref/Raw slots, checked reads remain"
-status: open
+status: in_progress
 priority: 1
 type: task
+assignee: lane-checkedreads
 created_at: 2026-12-04T05:24:14.959241583Z
-updated_at: 2026-12-07T21:58:39.284143928Z
+updated_at: 2026-12-07T21:59:48.680235524Z
 ---
 # Word-1 calls: the writer's covered subset over plain intra-module calls
 

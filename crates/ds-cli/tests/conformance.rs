@@ -278,6 +278,8 @@ fn the_container_show_face_renders_the_construction_spelling() {
             "line { pts: [1, 2] }\n",
             "dot\n",
             "[\"x\", \"y\"]\n",
+            "(1, \"a\")\n",
+            "(1, none)\n",
             "",
         ),
     );
@@ -407,9 +409,9 @@ style margin
 
 /// The multi-word union receiver keeps the one-word belt: the ambient
 /// container face over `list[int | none]` and the `show` derived over an
-/// optional field both check clean and refuse at the lowering door
-/// (DS4009), exit 1, stdout empty. Both seats answer the one belt
-/// sentence, so the assertion holds whichever lowering reports first.
+/// optional field refuse at the show dispatch's one-word gate now (the
+/// check seat the lowering door hides behind), exit 1, stdout empty, the
+/// gate's width sentence at each render's own span and no DS4009 past it.
 #[test]
 fn the_multi_word_union_receivers_refuse_at_the_belt() {
     let out = ds()
@@ -421,13 +423,15 @@ fn the_multi_word_union_receivers_refuse_at_the_belt() {
     assert_eq!(out.stdout, [] as [u8; 0], "the refusal keeps stdout empty");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("error[DS4009]")
-            && stderr.contains("outside the M3 lowering contract")
-            && stderr.contains(
-                "the substituted type spans more than one word, while the one generic body lowers \
-                 the variable's value to a single Raw word"
-            ),
-        "the refusal names the belt: {stderr}"
+        stderr.contains("error[DS2001]")
+            && stderr.contains("spans more than one word")
+            && stderr.contains("spans a tag word beside its payload")
+            && stderr.contains("union_belt_refusal.ds:11:3"),
+        "the refusal names the gate: {stderr}"
+    );
+    assert!(
+        !stderr.contains("DS4009"),
+        "the lowering door stays unreachable: {stderr}"
     );
 }
 
@@ -1580,6 +1584,108 @@ fn the_handler_over_a_plain_receiver_refuses_at_the_check_not_the_run() {
         .expect("the binary runs");
     assert_eq!(out.status.code(), Some(0), "the union handler runs");
     assert_eq!(String::from_utf8_lossy(&out.stdout), "3\n");
+}
+
+/// The container show face's check/run parity: the wide-element renders
+/// (a list carrier over a two-word element, the anonymous union hole)
+/// checked clean and refused at the lower with DS4009's "the checker
+/// accepted it" voice; the one-word gate refuses at the check now, both
+/// verbs report the one diagnostic at the render's own span, and the
+/// DS4009 door is unreachable. The served renders keep running: the
+/// direct tuple hole and the tuple carrier over one-word parts.
+#[test]
+fn the_wide_element_container_show_refuses_at_the_check_not_the_run() {
+    let dir = support::guarded_dir("ds-cli-showwide-parity-");
+    let refused = dir.join("list_tuple_show.ds");
+    fs::write(
+        &refused,
+        concat!(
+            "fn main() -> int {\n",
+            "  const xs: list[(int, string)] = [(1, \"a\"), (2, \"b\")]\n",
+            "  println(\"${xs}\")\n",
+            "  0\n",
+            "}\n",
+        ),
+    )
+    .expect("the fixture writes");
+    for verb in ["check", "run"] {
+        let out = ds()
+            .arg(verb)
+            .arg(&refused)
+            .output()
+            .expect("the binary runs");
+        assert_eq!(out.status.code(), Some(1), "{verb} refuses");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("error[DS2001]")
+                && stderr.contains(
+                    "the `show` dispatch renders through one generic body that stages the element \
+                     as a single word; `(int, string)` spans more than one word",
+                )
+                && stderr.contains("list_tuple_show.ds:3:12"),
+            "{verb} reports the gate at the render's own span: {stderr}"
+        );
+        assert!(
+            !stderr.contains("DS4009"),
+            "{verb} never reaches the lowering door: {stderr}"
+        );
+    }
+
+    // the keyed-union face: the anonymous union hole's receiver spans a
+    // tag word beside its payload, the keyed chain stages it as one word
+    let union = dir.join("union_hole_show.ds");
+    fs::write(
+        &union,
+        "fn main() -> int {\n  const x: int | none = 5\n  println(\"${x}\")\n  0\n}\n",
+    )
+    .expect("the fixture writes");
+    for verb in ["check", "run"] {
+        let out = ds()
+            .arg(verb)
+            .arg(&union)
+            .output()
+            .expect("the binary runs");
+        assert_eq!(out.status.code(), Some(1), "{verb} refuses");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("error[DS2001]")
+                && stderr.contains(
+                    "the `show` dispatch's keyed union chain stages the receiver as a single word",
+                )
+                && stderr.contains("union_hole_show.ds:3:12"),
+            "{verb} reports the gate at the hole's own span: {stderr}"
+        );
+        assert!(
+            !stderr.contains("DS4009"),
+            "{verb} never reaches the lowering door: {stderr}"
+        );
+    }
+
+    // the served renders keep running: the direct tuple hole and the
+    // tuple carrier whose parts each span one word
+    let served = dir.join("tuple_hole_show.ds");
+    fs::write(
+        &served,
+        concat!(
+            "fn main() -> int {\n",
+            "  println(\"${(1, \"a\")}\")\n",
+            "  println((1, none).show())\n",
+            "  0\n",
+            "}\n",
+        ),
+    )
+    .expect("the fixture writes");
+    let out = ds()
+        .arg("run")
+        .arg(&served)
+        .output()
+        .expect("the binary runs");
+    assert_eq!(out.status.code(), Some(0), "the served renders run");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "(1, \"a\")\n(1, none)\n",
+        "the tuple hole and the tuple carrier answer their renders"
+    );
 }
 
 /// The check/run parity face for the cancel boundary: a spawned body's

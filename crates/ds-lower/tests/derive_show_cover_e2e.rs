@@ -147,12 +147,14 @@ fn covered_union_dispatch_renders_per_member() {
     );
 }
 
-/// A derived show over a recursive enum checks clean — the `list[shape]`
-/// part's bound proves through the covering group — and the refusal
-/// moves to the lowering tier's one-word element belt, the honest
-/// element-demand wording instead of a missing-instance diagnostic.
+/// A derived show over a recursive enum refuses at the show dispatch's
+/// one-word gate: the derived body renders the self-list through the
+/// ambient container face, whose element bound takes the enum's two-word
+/// case union — the same face the lowering belt refused before the gate
+/// landed (the belt wording itself stays pinned by the free-generic
+/// faces the gate does not cover).
 #[test]
-fn recursive_derive_checks_clean_and_refuses_at_the_element_belt() {
+fn recursive_derive_refuses_at_the_inner_element_gate() {
     let probe = concat!(
         "#[derive(show)]\n",
         "enum shape { circle(float), group(list[shape]) }\n",
@@ -165,14 +167,16 @@ fn recursive_derive_checks_clean_and_refuses_at_the_element_belt() {
     );
     let mut files = Files::new();
     let diags = check_diags(probe, &mut files);
-    assert!(
-        diags.is_empty(),
-        "the recursive derive checks clean: {diags:?}"
+    assert_eq!(
+        diags.len(),
+        1,
+        "the gate carries the one refusal: {diags:?}"
     );
-    let err = refuses_at_lower("recursive_derive", probe);
     assert!(
-        err.contains("outside the M3 runtime contract") && err.contains("spans more than one word"),
-        "the belt refusal names the contract: {err}"
+        diags[0].starts_with(
+            "DS2001: error[DS2001]: the `show` dispatch renders through one generic body"
+        ) && diags[0].contains("`circle | group` spans more than one word"),
+        "the element gate names the substituted span: {diags:?}"
     );
 }
 
@@ -226,11 +230,11 @@ fn derived_part_without_the_bound_still_refuses_at_check() {
 
 /// A `t | none` part whose members' impls come from distinct written
 /// heads answers member-wise, so the derive's own part call — a direct
-/// site over the `int | none` union — now stages the member-keyed table
-/// and refuses at the lowering tier's one-word belt: the union spans the
-/// tag word plus the payload word.
+/// site over the `int | none` union — stages the member-keyed table and
+/// refuses at the show dispatch's keyed-union gate: the union spans the
+/// tag word plus the payload word, more than the one staged word.
 #[test]
-fn optional_part_of_distinct_heads_keeps_the_belt_floor() {
+fn optional_part_of_distinct_heads_refuses_at_the_check_gate() {
     let probe = concat!(
         "#[derive(show)]\n",
         "struct holder { v: int | none }\n",
@@ -239,10 +243,19 @@ fn optional_part_of_distinct_heads_keeps_the_belt_floor() {
         "  0\n",
         "}\n",
     );
-    let err = refuses_at_lower("optional_part", probe);
+    let mut files = Files::new();
+    let diags = check_diags(probe, &mut files);
+    assert_eq!(
+        diags.len(),
+        1,
+        "the gate carries the one refusal: {diags:?}"
+    );
     assert!(
-        err.contains("spans more than one word"),
-        "the optional receiver keeps the belt wording: {err}"
+        diags[0].starts_with(
+            "DS2001: error[DS2001]: the `show` dispatch's keyed union chain stages the receiver \
+             as a single word"
+        ) && diags[0].contains("`none | int` spans a tag word beside its payload"),
+        "the keyed-union gate names the receiver's span: {diags:?}"
     );
 }
 
@@ -382,12 +395,13 @@ fn payloadfree_union_list_renders_through_the_one_head() {
     );
 }
 
-/// A wider union element keeps the belt floor: the bound now proves
-/// member-wise at check, and the staged answer refuses at the entering
-/// site's one-word boundary exactly where a one-instance demand's chain
-/// would — `int | none` spans the tag word plus the payload word.
+/// A wider union element refuses at the gate: the bound proves
+/// member-wise at check, and the substituted type the container body
+/// stages as its single word refuses there instead of at the entering
+/// site's lower boundary — `int | none` spans the tag word plus the
+/// payload word.
 #[test]
-fn wider_union_element_keeps_the_belt_floor() {
+fn wider_union_element_refuses_at_the_check_gate() {
     let probe = concat!(
         "fn main() -> int {\n",
         "  const xs: list[int | none] = [1, none]\n",
@@ -395,10 +409,18 @@ fn wider_union_element_keeps_the_belt_floor() {
         "  0\n",
         "}\n",
     );
-    let err = refuses_at_lower("wider_union_element", probe);
+    let mut files = Files::new();
+    let diags = check_diags(probe, &mut files);
+    assert_eq!(
+        diags.len(),
+        1,
+        "the gate carries the one refusal: {diags:?}"
+    );
     assert!(
-        err.contains("spans more than one word"),
-        "the belt floor names the one-word boundary: {err}"
+        diags[0].starts_with(
+            "DS2001: error[DS2001]: the `show` dispatch renders through one generic body"
+        ) && diags[0].contains("`none | int` spans more than one word"),
+        "the substitution gate names the element span: {diags:?}"
     );
 }
 

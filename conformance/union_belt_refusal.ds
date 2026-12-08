@@ -1,9 +1,9 @@
 // source: the 2026-12-05 string walk and covered-union seat round
-// purpose: the multi-word union receiver keeps the one-word belt at the lowering door: a `list[int | none]` read through the ambient container face and a `show` derived over an optional field each check clean and refuse where the generic body must span one Raw word; the affirmative per-member cover renders in string_walk_report.ds, the belt wording pinned in the ds-lower derive_show_cover_e2e suite
+// purpose: the multi-word union receiver keeps the one-word belt: a `list[int | none]` read through the ambient container face and a `show` derived over an optional field each refuse at the check (DS2001, the substituted span exceeds the staged word) since the show dispatch's one-word gate landed, the lowering door unreachable behind it; the belt wording itself stays pinned in the ds-lower derive_show_cover_e2e suite, the affirmative per-member cover renders in string_walk_report.ds
 // items:
-// review: stage: reject the show derived over the optional field refuses at the lowering belt (the substituted type spans more than one word)
+// review: stage: reject the show derived over the optional field refuses at the check gate (the substituted span exceeds the staged word)
 // rate: stage: typecheck
-// main: stage: reject the ambient container face over `list[int | none]` refuses at the lowering belt (the substituted type spans more than one word)
+// main: stage: reject the ambient container face over `list[int | none]` refuses at the check gate (the substituted span exceeds the staged word)
 
 #[derive(show)]
 struct review {

@@ -1,13 +1,14 @@
 ---
 id: ds4009-show-wide-elements
 description: Container show and interpolation holes over multi-word elements check clean and trap DS4009 at run
-status: in_progress
+status: done
 priority: 2
 type: task
 tags: [check, diag]
 assignee: lane-showwide
 created_at: 2026-12-07T21:03:35.300383428Z
-updated_at: 2026-12-07T21:13:21.760966431Z
+updated_at: 2026-12-07T22:15:00.785874243Z
+done_at: 2026-12-07T22:15:00.785874243Z
 ---
 Machine ruling (machine-made, lane-ds4009, 2026-12-08): the checker accepts a show/interpolation dispatch whose substituted type spans more than one word, while the one generic impl body lowers the variable's value to a single Raw word — the honest gate is checker-side at the `${...}` hole's own span, but ds-check has no word-width model today (the shape layer lives in ds-lower), so this slice needs either a check-side width face over the shared primitive/shape tables or the lowering's per-instantiation seam. Refuse only the genuinely wide substitutions; scalar renders keep working.
 
@@ -18,3 +19,11 @@ Repros (fresh main 0f853ca6 plus the handler-gate commit dfc42683; ds check clea
 - `println("${byte_of(65)}")` and a `const b = byte_of(66)` binding: the `byte | none` union hole ("a member-keyed union dispatch"). Pure byte holes (`${b'a'}`) run.
 
 Wider than probed: any `${v}` over a multi-word union traps the same way (`string | none` and `int | none` renders both refuse; the scalar container renders — `list[int]`, the narrowed byte binding — run). The visible surface is the interpolation hole's show dispatch; the match-over-tuple-scrutinee refusal shares the seam family.
+
+Landed 2026-12-08, lane-showwide, commit 7897a736 on lane/r1-showwide (machine ruling, recorded machine-made): the check/run parity face closes. The checker now carries the one-word width face (`type_of/call/select/width.rs`) — a solved-type walk mirroring the lowerer's shape tiers tier-for-tier (primitives and unit tags one word, a part-less struct's reserved word, heap-ref containers one Ref word, the checked reference its two, tuples and structs the fields' summed span, a union the tag word alone exactly when no member lays a payload, an enum application its case atoms' tier), answering None over every tier it cannot decide — and the show dispatch's gate (`wide_show_dispatch` at the three record sites: interpolation hole, written dot-call, qualified call) refuses DS2001 at the render's own span when the dispatch's substituted type certainly spans more. The face keys on DEMANDS, not declared bounds: a bound is a demand exactly where the serving body dispatches over the variable (the body's recorded trait calls inside the member span), and the compose-first ambient's bodies keep their declared bounds as demands — so the wrapper bodies that never read the variable as a value (the box2 member-body loop, the slot[t] wrapper) keep serving their wide shapes unchanged, pinned running.
+
+Served (verified running, pinned): printable scalar holes, the direct tuple hole `${(1, "a")}`, the tuple carrier over one-word parts `(1, none).show()`, struct holes (whole-span concrete impls), enum-head holes (Covered derived impls), containers over one-word elements, the all-unit member-keyed list face (`list[color | flavor]` renders per member), `==` over wide-element lists (builtin, served), `5?` (DS2002 at check). Refused at the check now (both verbs answer the one DS2001, the DS4009 door unreachable): list/map carriers over tuple, union, struct, and enum-head elements (the card's three repros + the wider faces); the tuple carrier over multi-word parts (`((1,"a"),(2,"b")).show()`); anonymous union holes `int | none`, `byte | none`, `int | string` (the keyed-union arm); derived shows over optional parts and recursive self-lists (the inner element dispatch inside the synthesized body); `map[string, int | none]` (the value substitution). The clone/to_json/`==`/hash faces were already parity-clean (checked refusals or builtin serving).
+
+Residuals carded, not landed: (1) the width face's None tiers keep the lowerer's voice — a type variable's word, a reserved atom's missing shape (the derived-show unit-union face still refuses DS4009 at lower), an unsolved application signature, a cyclic field graph (the lowerer's depth budget); (2) the lower belt wording stays pinned only through the free-generic faces the gate does not cover (generic_impl_refusals' passing tests); a generic show impl in a foreign/served artifact that declares a bound and never dispatches over it would false-refuse at the check while the lowerer serves — none exists in the corpus, the demand scan is the guard; (3) the free-generic-argument face (`fn first[t](xs: list[t])` staged one word, stage.rs's "a generic call's argument") is the same one-word seam family outside the show dispatch — its own card if probed.
+
+Suite: ds-check + ds-lower + ds-cli nextest 2689 run, 2645 passed, 44 failed — every failure the pre-existing DS2022/none-family seat on clean main (verified byte-identical in a detached worktree at ff99a171: arena_e2e, arena_graph_e2e, and the span/multi-atom/ref/pure-builtin e2e fixtures declaring `tag none`); zero gate-caused failures. fmt clean, clippy -D warnings clean on the touched packages. Four lower-belt pins of this face moved their seat to the gate (derive_show_cover_e2e x3, generic_impl_refusals x1, renamed), union_belt_refusal.ds's header and the conformance parity test updated with it; base repair 7832c7ec dropped the stray diff3 parent marker the dup-claim landing left in two test files (they did not compile).

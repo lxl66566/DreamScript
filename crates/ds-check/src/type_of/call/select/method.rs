@@ -304,6 +304,16 @@ impl Bodies<'_> {
                 Some(candidates),
             );
         }
+        if self.wide_show_dispatch(method, recv_val.ty, resolution.as_ref(), span) {
+            for arg in args {
+                self.expr(&arg.value, None);
+            }
+            return Val {
+                ty: self.empty(),
+                diverges: false,
+                poisoned: false,
+            };
+        }
         self.record_solved_dispatch(method, recv_val.ty, resolution.as_ref(), span);
         let val = self.member_call(
             method,
