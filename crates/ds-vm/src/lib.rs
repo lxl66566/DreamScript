@@ -166,6 +166,6 @@ pub use value::{
 };
 pub use vm::{
     BacktraceFrame, Breakpoint, BreakpointHit, DebugStop, ErrorTraceFrame, FrameAnswer, FramePc,
-    IoDrive, IoScheduler, MissedRange, ProfileRow, ReentrancyDoor, SourceLocation,
+    IoDrive, IoScheduler, MissedRange, ProfileRow, ReentrancyDoor, SourceLocation, StagedUnion,
     StaleReferenceCause, Trap, Vm,
 };

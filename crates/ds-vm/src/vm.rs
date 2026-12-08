@@ -128,7 +128,7 @@ use proto::*;
 pub(crate) use proto::{DriveOutcome, DriveSeam, ExecutorStep, ParkKind};
 use site::*;
 use stack::*;
-pub use trap::{MissedRange, ReentrancyDoor, StaleReferenceCause, Trap};
+pub use trap::{MissedRange, ReentrancyDoor, StagedUnion, StaleReferenceCause, Trap};
 use value::*;
 
 /// The deadline poll's quanta in taken backward branches: one poll per

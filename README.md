@@ -115,7 +115,7 @@ The pipeline runs end to end through M7: front end and checker, Perceus memory, 
 | `ds repl`          | interactive session                                                                                     |
 | `ds lsp`           | language server                                                                                         |
 
-`--error-format=human|json` renders diagnostics and refusals for `ds run`, `ds build`, `ds save`, `ds bind`, `ds info`, `ds doc`, and `ds check`; JSON prints one object per line on stderr. `ds test`, `ds repl`, `ds fmt`, and `ds dev` own their output.
+`--error-format=human|json` renders diagnostics and refusals for `ds run`, `ds build`, `ds save`, `ds bind`, `ds info`, `ds doc`, and `ds check`; JSON prints one object per line on stderr. `ds test`, `ds repl`, `ds fmt`, and `ds dev` own their output. The human excerpt expands a tab to the next 4-column stop, so a caret stays under its byte in tab-indented source.
 
 Entry points default to `main`.
 

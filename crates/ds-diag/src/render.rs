@@ -230,7 +230,8 @@ fn gutter_width(diagnostic: &Diagnostic, files: &Files) -> usize {
     max_line.to_string().len().max(1)
 }
 
-/// Cells one tab advances to: the excerpt's tab stop.
+/// Cells one tab advances to: the excerpt's canonical tab stop, ruled at 4.
+/// The width is the human renderer's own display policy; no setting reads it.
 const TAB_CELLS: usize = 4;
 
 /// The excerpt's display form of one source line: a tab expands to the next
@@ -609,6 +610,28 @@ error[DS1001]: spanning
   |
 1 |     foo
   | ^^^^^^^ whole line
+";
+        assert_eq!(human(&diag, &files), expected);
+    }
+
+    /// A tab mid-line advances to the next stop, not a fixed run: a tab at
+    /// column 2 draws 2 cells, so the caret lands on the col-4 stop. The
+    /// col-0 pins beside it fix the stop's width; this one fixes the
+    /// stop arithmetic.
+    #[test]
+    fn a_mid_line_tab_advances_to_the_next_stop() {
+        let mut files = Files::new();
+        let src = "ab\tz\n";
+        let file = files.add_source("next.ds", src);
+        let at = u32::try_from(src.find('z').unwrap()).unwrap();
+        let diag = Diagnostic::error(ErrorCode::UnexpectedToken, "tabbed")
+            .with_primary(Span::new(file, at, at + 1), "here");
+        let expected = "\
+error[DS1001]: tabbed
+ --> next.ds:1:4
+  |
+1 | ab  z
+  |     ^ here
 ";
         assert_eq!(human(&diag, &files), expected);
     }

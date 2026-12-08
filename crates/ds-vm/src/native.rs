@@ -174,7 +174,7 @@ use crate::{
     nursery::NurseryId,
     object::Heaps,
     value::Value,
-    vm::{MissedRange, Trap},
+    vm::{MissedRange, StagedUnion, Trap},
 };
 
 mod cell;

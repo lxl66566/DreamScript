@@ -81,6 +81,18 @@ pub enum MissedRange {
     InsideCodePoint,
 }
 
+/// The union whose staged member span a body reads back: the span holds
+/// the members' payload words side by side, in whatever order the solved
+/// member set sorted them into, so its layout admits exactly the members
+/// and no foreign word shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StagedUnion {
+    /// The split/join separator's `char | string` union: the char
+    /// member's code point in the integer slot, the string member's
+    /// text behind a reference.
+    CharString,
+}
+
 /// A structured stop condition raised as an enum error, never a panic (the
 /// per-entry stack-limit compare is the only stack exit).
 #[derive(Clone, Debug, PartialEq)]
@@ -196,6 +208,22 @@ pub enum Trap {
         given: i64,
         /// The range the word missed.
         range: MissedRange,
+    },
+    /// A union's staged member span held neither member's word layout: the
+    /// span must hold one member's payload word beside the other's, in
+    /// either order, and the staged pair admits no member. The checker
+    /// stages every source program's span in the members' own shapes, so
+    /// only a hand-assembled frame reaches the refusal; the report names
+    /// the span's contract — the union and its members — never one
+    /// slot's required kind (the wildcard kind would admit every word
+    /// and answer nothing).
+    UnionSpanShape {
+        /// The staged span's first slot.
+        slot: u8,
+        /// The union whose member layouts the span must stage.
+        union: StagedUnion,
+        /// The word kinds the span's words staged.
+        staged: [SlotType; 2],
     },
     /// A runtime-evidence dispatch read the dead sentinel: the entering
     /// site staged no chain for a demand whose variable its branch never

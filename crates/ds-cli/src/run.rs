@@ -30,7 +30,7 @@ use ds_mod::{Hash128, Module, ReadError, read};
 use ds_vm::{
     ArenaMisuse, ArenaPackError, ConstKind, FIBER_ROOT, FramePc, LoadError as VmLoadError,
     MissedRange, ModuleBuildError, ModuleRegistry, ReentrancyDoor, ReplEntry, StagedSite,
-    StaleReferenceCause, Trap, Value, Vm,
+    StagedUnion, StaleReferenceCause, Trap, Value, Vm,
     abi::{DecodeError, InstDecodeError, RcDecodeError, SlideError, SlotType},
     native::{PLATFORM_NONE, PLATFORM_PARSE_ERR, PLATFORM_UTF8_ERR, is_io_class, is_net_class},
     platform::Platform,
@@ -1314,6 +1314,20 @@ fn describe_trap(trap: &Trap) -> String {
                  only a code point's first byte begins a char"
             ),
         },
+        Trap::UnionSpanShape {
+            slot,
+            union,
+            staged,
+        } => match union {
+            StagedUnion::CharString => format!(
+                "slots {slot} and {} hold {} and {}, which stage neither member of the separator \
+                 union `char | string`: the span holds a reference word (the text member) beside \
+                 an i64 word (the char member)",
+                slot + 1,
+                slot_words(staged[0]),
+                slot_words(staged[1])
+            ),
+        },
         Trap::SlotOutOfRange { slot, frame_slots } => {
             format!("uop addresses slot {slot} outside the {frame_slots}-slot frame")
         },
@@ -1527,7 +1541,7 @@ fn describe_trap(trap: &Trap) -> String {
 #[cfg(test)]
 mod tests {
     use ds_vm::{
-        MissedRange, ReentrancyDoor, ReplEntry, StaleReferenceCause, Trap,
+        MissedRange, ReentrancyDoor, ReplEntry, StagedUnion, StaleReferenceCause, Trap,
         abi::{SlideError, SlotType},
     };
 
@@ -1767,6 +1781,22 @@ mod tests {
                 range: MissedRange::Byte,
             }),
             "slot 0 holds 256, which is outside a byte's range (0..=255)"
+        );
+    }
+
+    /// A union span staged as neither member names the union and the
+    /// members' layouts, never one slot's required kind.
+    #[test]
+    fn a_union_span_refusal_names_the_union_and_its_members() {
+        assert_eq!(
+            describe_trap(&Trap::UnionSpanShape {
+                slot: 2,
+                union: StagedUnion::CharString,
+                staged: [SlotType::Bool, SlotType::F64],
+            }),
+            "slots 2 and 3 hold a bool word and a float word, which stage neither member of the \
+             separator union `char | string`: the span holds a reference word (the text member) \
+             beside an i64 word (the char member)"
         );
     }
 }

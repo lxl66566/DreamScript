@@ -17,7 +17,7 @@
 
 use ds_vm::{
     Const, ConstFuncRef, FiberId, FrameAnswer, FunctionDef, MissedRange, ModuleRegistry,
-    ModuleVersion, Trap, Value, Vm,
+    ModuleVersion, StagedUnion, Trap, Value, Vm,
     abi::{
         ConstIdx, FrameLayout, Inst, RcOp, SlideError, SlotType,
         SlotType::{Bool, I64, Raw, Ref, Tag},
@@ -771,6 +771,47 @@ fn split_answers_parts_as_a_list_object() {
         run_parts(&mut vm, "parts", &args),
         Vec::<String>::new(),
         "no parts"
+    );
+}
+
+/// `(s: string) -> list[string]`: a hand-assembled frame staging two
+/// integer words in the separator span where the text Ref and the char's
+/// integer must stand together — neither member's shape, so the union
+/// span's own refusal answers, never a slot kind.
+fn misshapen_sep() -> FunctionDef {
+    def("misshapen_sep", &[Ref, Ref, Tag, I64, I64, I64], 1, 5, &[
+        Uop::Funcf { frame_slots: 6 },
+        Uop::Mov { dst: 1, src: 0 },
+        Uop::TagNew { dst: 2, tag: 0 }, // the separator's union tag word
+        Uop::Kimm { dst: 3, kidx: k(1) }, // a stray integer where the text Ref must stand
+        Uop::Kimm { dst: 4, kidx: k(0) }, // a stray integer beside it, no Ref in the span
+        Uop::Kimm {
+            dst: 5,
+            kidx: k(14),
+        }, // the char tag constant
+        Uop::Call {
+            callee: k(11),
+            nargs: 5,
+        },
+        Uop::Ret { src: 1 },
+    ])
+}
+
+/// A hand-assembled frame staging neither member's word shape in the
+/// separator span answers the union span's own refusal: the report names
+/// the union and its members' layouts, never a slot kind one slot would
+/// admit.
+#[test]
+fn a_span_staging_neither_member_refuses_naming_the_union() {
+    let mut vm = Vm::new(registry(vec![misshapen_sep()]));
+    let subject = string(&mut vm, "alpha beta");
+    assert_eq!(
+        vm.run("st", "misshapen_sep", &[subject]),
+        Err(Trap::UnionSpanShape {
+            slot: 2,
+            union: StagedUnion::CharString,
+            staged: [I64, I64],
+        })
     );
 }
 

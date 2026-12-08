@@ -640,8 +640,9 @@ pub(super) enum SplitSep {
 /// kind (the text Ref beside the char's code point integer), the staged
 /// tag word matched against the char member's tag id the call stages
 /// beside the span — tag ids being per-compile facts, the lowering hands
-/// the body its own. A hand-assembled frame staging no shape the span
-/// admits traps at its slot.
+/// the body its own. A hand-assembled frame staging neither member's
+/// shape refuses with the union span's own trap, the report naming the
+/// members the span must stage.
 pub(super) fn separator(heaps: &mut Heaps, args: &[Value]) -> Result<SplitSep, Trap> {
     // exactly one region word holds each kind: the text member's Ref and
     // the char member's I64, whichever region order the solved set
@@ -650,14 +651,10 @@ pub(super) fn separator(heaps: &mut Heaps, args: &[Value]) -> Result<SplitSep, T
         (Value::Ref(_), Value::I64(code)) => (2, code),
         (Value::I64(code), Value::Ref(_)) => (3, code),
         (a, b) => {
-            return Err(Trap::SlotTypeMismatch {
+            return Err(Trap::UnionSpanShape {
                 slot: 2,
-                expected: SlotType::Raw,
-                actual: if matches!(a, Value::Ref(_) | Value::I64(_)) {
-                    b.slot_type()
-                } else {
-                    a.slot_type()
-                },
+                union: StagedUnion::CharString,
+                staged: [a.slot_type(), b.slot_type()],
             })
         },
     };
