@@ -157,6 +157,56 @@ fn the_member_bodys_generic_call_expands_the_callees_per_instance_loop() {
     }
 }
 
+/// A generic free fn whose only edge to a loop-holding member body is a
+/// variable-receiver member dispatch: the check accepts the program (the
+/// dispatch resolves onto the generic impl per entering shape), and the
+/// run refuses at the lowering — the wrapper's body is a runtime-evidence
+/// demand source naming the member, so the member's ONE Raw-word body
+/// plans at its own declaration and the per-instance loop inside that
+/// body refuses. The door holds past the expansion worklist: closing the
+/// transit seed alone (the worklist composing the edge and unrolling the
+/// member per shape) leaves this refusal standing, so the boundary is the
+/// demand-side ONE-entry ruling, not the seed.
+#[test]
+fn the_generic_wrappers_member_dispatch_holds_the_door() {
+    let source = "struct na { a: int, b: int }\nstruct ca { w: int }\ntrait counts { fn \
+                  count(self) -> string }\nimpl counts for na { fn count(self) -> string { \"na\" \
+                  } }\nimpl counts for ca { fn count(self) -> string { \"ca\" } }\n\nstruct \
+                  box2[t] { item: t }\n\nimpl [t: counts] counts for box2[t] {\n  fn count(self) \
+                  -> string {\n    var n = 0\n    for comptime f in fields(t) {\n      n += 1\n    \
+                  }\n    n.show()\n  }\n}\n\nfn wrap[u: counts](b: box2[u]) -> string { b.count() \
+                  }\n\nfn main() -> () {\n  const a: box2[na] = box2 { item: na { a: 1, b: 2 } \
+                  }\n  const c: box2[ca] = box2 { item: ca { w: 3 } }\n  println(wrap(a))\n  \
+                  println(wrap(c))\n}\n";
+    let dir = workdir("wrapper-member-dispatch");
+    let path = dir.join("wrapper_member_dispatch.ds");
+    fs::write(&path, source).expect("the fixture writes");
+    let out = Command::new(env!("CARGO_BIN_EXE_ds"))
+        .arg("check")
+        .arg(&path)
+        .env("DS_CACHE", dir.join("cache"))
+        .output()
+        .expect("the binary runs");
+    assert!(
+        out.status.success(),
+        "the wrapper dispatch checks clean (stderr: {})",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_ds"))
+        .arg("run")
+        .arg(&path)
+        .env("DS_CACHE", dir.join("cache"))
+        .output()
+        .expect("the binary runs");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "the lowering refuses: {stderr}");
+    assert!(
+        stderr.contains("only a concrete entering shape projects the loop's fields"),
+        "the refusal names the ONE body's own door: {stderr}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A generic impl's `show` body holding a per-instance loop, entered
 /// only through an interpolation hole: the hole's implicit dispatch
 /// seeds the expansion like a written `.show()` site, so each entering

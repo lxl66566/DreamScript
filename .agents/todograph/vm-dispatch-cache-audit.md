@@ -1,13 +1,14 @@
 ---
 id: vm-dispatch-cache-audit
 description: "The tier-1 dispatch banks' key discipline is pinned: cleared, stale, and foreign entries; the hook directory, worker-VM memo, and call-cache Arc retention"
-status: in_progress
+status: done
 priority: 3
 type: task
 tags: [vm, correctness]
 assignee: lane-dcache
 created_at: 2026-12-04T08:13:00.736848636Z
-updated_at: 2026-12-06T19:47:31.64346218Z
+updated_at: 2026-12-06T19:51:10.205325835Z
+done_at: 2026-12-06T19:51:10.205325835Z
 ---
 Landed 2026-12-04 (lane cacheaudit): the tier-1 dispatch banks audited against "correctness never depends on cache state" and pinned by a differential seam test in `crates/ds-vm/src/vm/site.rs` — one fixture per banked seam (CALL, the cached native shape, CALLT, CALLS, the CALLG dispatch site, the hosted reentry memo) answers its cold words, then again with every bank cleared, with every filled entry stamped from a previous generation and pointed at a rival body, and with a foreign-keyed entry planted in every slot. `KstrRows::row` and `ModuleRegistry::resolve`'s entry hint carry their own wrong-key/stale-generation pins. No wrong-answer path exists: each bank's key carries the whole resolution input (the caller address plus pc, or the callable word's bits plus owner plus arity), the stamp carries the registry install generation, and the KSTR pinned-row serve is paired with `release_pins` plus a row reclaim at every door.
 
@@ -17,3 +18,9 @@ Landed 2026-12-04 (lane cacheresidual), the residual items:
 - The `call_cache` `Arc` retention is pinned by `a_filled_entry_retains_a_replaced_table_but_never_serves_it`: a filled entry keeps a replaced native table alive past the registry's own handle, the stamp check refuses the retained entry and refills against the current table (retention never becomes a served target), and the next install's sweep drops what is left. The bound-module arm rides the same entry stamp.
 
 Residual, a rule for future banks rather than lane work: a same-key entry with a wrong target stays outside any cache's reach by construction, so a future bank whose resolution reads an input its key omits needs its own audit.
+
+Landed 2026-12-07 (lane dcache), fresh-eyes re-verification on current main: all three remaining faces verified clean, no code change. The only movement since the 12-04 landings touching these files is a rustfmt normalization (eec094ee) and the word-1 native call-out (4687adad), which sits below the banks: its callable-defaulted Ref-Fn exemption lives in invoke_native's per-call staged-word kind check, reached identically from the cached-native serve (call_native hands the shared table into the shared Resolved::Native arm) and the full path, so correctness still never depends on cache state.
+- Hook directory (vm/teardown.rs hook_sites_for, vm.rs hook_dirs/hook_dirs_stamp): clean. The key (pinned row address, func) covers every input the derivation reads: within one generation the registry is immutable (install, install_platform, install_native, install_bound are its only &mut self methods and each bumps the generation), so a retired row's reused address meets a cleared directory, the clear-before-read stamp compare standing between them. Both callers (collect_teardown_drives, the repl hosted reentry) derive the module id from the pinned row's name in the same generation the directory does. Pin: the_hook_directory_clears_before_its_first_post_install_read.
+- Worker-VM memo (forkpool.rs worker_vm): clean. The drive id is the whole resolution input: both mint sites (nursery.rs fork and batch) take a fresh next_drive_id per drive with that drive's code snapshot and limit captured at mint time, so equal keys imply equal builder inputs. Pin: the_worker_vm_memo_rekeys_when_the_drive_moves.
+- Call-cache Arc retention (vm/site.rs resolve_site, resolve_dispatch_site, fill_dynamic_facts; vm/install.rs sweep_call_cache): clean. A filled entry's table/bound Arc outlives the registry's handle only past a stamp mismatch; site_probe and every hit predicate compare the generation, a refusal refills against the current table and releases the replaced handle, and the VM-level installs sweep stale entries before the reachability walk. install_native_module/install_bound sweep nothing and need nothing: no row detaches there and the stamp check carries correctness. Pin: a_filled_entry_retains_a_replaced_table_but_never_serves_it; the differential seam cleared_stale_and_foreign_entries_only_cost_a_miss re-run green.
+Verification: nextest -p ds-vm over the five pins (the faces' pins plus the differential seam and the KSTR row pin): 5 passed, 0 failed. No residuals; the standing future-banks rule below stays.
