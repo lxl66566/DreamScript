@@ -184,3 +184,34 @@ fn an_equal_typed_argument_re_spans_its_wider_layout() {
     );
     assert_eq!(runs("opt_respan", probe), "t3\nnone\n");
 }
+
+/// The constructor spelling `list[t?]()` / `map[k, v?]()` constructs the
+/// same empty union-element containers the annotated literal always
+/// built: the empty count answers, the pushed elements ride the same
+/// tag-plus-region span, and the for-iteration narrow reads them back
+/// through `is none`.
+#[test]
+fn constructor_spelled_union_elements_match_the_literal_path() {
+    let probe = concat!(
+        "fn count_some(xs: list[int?]) -> int {\n",
+        "  var n = 0\n",
+        "  for e in xs {\n",
+        "    if e is none { } else { n = n + 1 }\n",
+        "  }\n",
+        "  n\n",
+        "}\n",
+        "fn main() -> () {\n",
+        "  var xs = list[int?]()\n",
+        "  println(\"${xs.len()}\")\n",
+        "  xs.push(1)\n",
+        "  xs.push(none)\n",
+        "  println(\"${count_some(xs)}\")\n",
+        "  var m = map[string, int?]()\n",
+        "  println(\"${m.len()}\")\n",
+        "  m.set(\"k\", 7)\n",
+        "  m.set(\"z\", none)\n",
+        "  println(\"${m.len()}\")\n",
+        "}\n",
+    );
+    assert_eq!(runs("ctor_union_elems", probe), "0\n1\n0\n2\n");
+}

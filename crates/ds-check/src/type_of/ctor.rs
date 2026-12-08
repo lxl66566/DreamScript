@@ -722,9 +722,10 @@ impl Bodies<'_> {
 
     /// The bracketed argument of a type application: a type spelled in
     /// expression position — a path, a parenthesized form, a tuple of
-    /// the same, a fn type (`fn(int) -> int`), or a nested generic
-    /// application (`list[string]`, `map[string, int]`) whose own bracketed
-    /// arguments recurse.
+    /// the same, a fn type (`fn(int) -> int`), the optional through the
+    /// try-postfix spelling (`int?`), the union through the bitor chain
+    /// (`int | none`), or a nested generic application (`list[string]`,
+    /// `map[string, int]`) whose own bracketed arguments recurse.
     pub(super) fn ctor_type_arg(arg: &Expr) -> Option<Type> {
         match arg {
             Expr::Path { span, path, .. } if path.segments.len() == 1 => Some(Type::Path {
@@ -734,6 +735,23 @@ impl Bodies<'_> {
                 delim: Delim::Bracket,
             }),
             Expr::FnType { ty, .. } => Some((**ty).clone()),
+            // the optional's expression spelling is the try-postfix node,
+            // the union's the left-folded bitor chain — both only in the
+            // type position, so no value reading competes
+            Expr::Try { span, expr } => Some(Type::Optional {
+                span: *span,
+                inner: Box::new(Self::ctor_type_arg(expr)?),
+            }),
+            Expr::Binary {
+                span,
+                op: BinaryOp::BitOr,
+                left,
+                right,
+            } => Some(Type::Union {
+                span: *span,
+                left: Box::new(Self::ctor_type_arg(left)?),
+                right: Box::new(Self::ctor_type_arg(right)?),
+            }),
             Expr::Paren { inner, .. } => Self::ctor_type_arg(inner),
             Expr::Tuple { items, span, .. } => Some(Type::Tuple {
                 span: *span,

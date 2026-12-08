@@ -52,8 +52,8 @@ use std::sync::Arc;
 
 use ds_diag::{Diagnostic, ErrorCode, Span, Suggestion};
 use ds_parse::{
-    Ast, EnumPayload, Expr, FnDecl, Ident, Item, ItemKind, Param, Path, Pattern, Stmt, StmtKind,
-    StructMember, TraitMember, Type, TypeParam,
+    Ast, BinaryOp, EnumPayload, Expr, FnDecl, Ident, Item, ItemKind, Param, Path, Pattern, Stmt,
+    StmtKind, StructMember, TraitMember, Type, TypeParam,
 };
 use rustc_hash::FxHashMap;
 

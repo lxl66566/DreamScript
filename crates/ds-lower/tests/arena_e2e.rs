@@ -114,7 +114,7 @@ fn with_ambient(body: &str) -> String {
 const ATOMS: &str = concat!(
     "tag int\n",
     "tag string\n",
-    "tag none\n",
+    "tag opt\n",
     "trait Copyable { }\n",
     "struct arena[t]\n",
     "struct list[t]\n",
@@ -125,7 +125,7 @@ const ATOMS: &str = concat!(
     "extern fn arena_at[t] (a: mut arena[t], h: int) -> t\n",
     "extern fn list_new[t] () -> list[t]\n",
     "extern fn list_push[t] (xs: mut list[t], x: t) -> ()\n",
-    "extern fn list_first[t] (xs: list[t]) -> t | none\n",
+    "extern fn list_first[t] (xs: list[t]) -> t | opt\n",
     "extern fn coll_len[t] (xs: t) -> int\n",
     "\n",
     "impl[t] arena[t] {\n",

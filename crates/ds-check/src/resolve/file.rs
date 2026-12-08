@@ -823,8 +823,9 @@ impl FileResolver<'_> {
 
     /// One bracketed constructor argument: a type spelled in expression
     /// position — a path is a type use, a tuple walks its items, a fn type
-    /// walks its param and return types, anything else falls back to the
-    /// expression walk.
+    /// walks its param and return types, the optional's try-postfix and the
+    /// union's bitor chain walk their sides as type uses, anything else
+    /// falls back to the expression walk.
     fn ctor_type_arg(&mut self, arg: &Expr) {
         match arg {
             Expr::Path { path, .. } if path.segments.len() == 1 => {
@@ -837,6 +838,16 @@ impl FileResolver<'_> {
                 }
             },
             Expr::FnType { ty, .. } => self.type_(ty),
+            Expr::Try { expr, .. } => self.ctor_type_arg(expr),
+            Expr::Binary {
+                op: BinaryOp::BitOr,
+                left,
+                right,
+                ..
+            } => {
+                self.ctor_type_arg(left);
+                self.ctor_type_arg(right);
+            },
             _ => self.expr(arg),
         }
     }
