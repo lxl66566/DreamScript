@@ -1076,20 +1076,24 @@ pub(super) fn foreign_field_type(
         },
         TypeWord::Named(name) => {
             // Identity, not name lookup: the registration's own row for
-            // the producer's declaration — never this compile's ambient
-            // or local names — resolved onto the def the registration
-            // minted, that def's install forced forward when def order
-            // put it ahead. The reserved package's ambient-shared
-            // records are the one exception: the producer's declaration
-            // is this compile's own ambient declaration by construction,
-            // so that record's def answers and no mint exists to force.
+            // the producer's declaration — never this compile's local
+            // names — resolved onto the def the registration minted,
+            // that def's install forced forward when def order put it
+            // ahead. The ambient-shared declarations are the one
+            // exception: the reserved package's registered records key
+            // the ambient's own def, and the ambient's own composition
+            // answers the same name beside them — the producer's
+            // declaration is this compile's own ambient declaration by
+            // construction, so the shared def answers and no mint
+            // exists to force.
             let def = ctx
                 .package
                 .foreign()
                 .iter()
                 .find(|(_, entry)| entry.name == name && entry.ty.is_some())
                 .map(|(def, _)| *def);
-            let def = def.or_else(|| ctx.package.shared_foreign_type_def(&name))?;
+            let def = def.or_else(|| ctx.package.shared_foreign_type_def(&name));
+            let def = def.or_else(|| ctx.package.ambient_type_def(&name))?;
             let shared = ctx.package.foreign().get(&def).is_none();
             if shared {
                 if let Some(atom) = decls.atoms.get(&def).copied() {

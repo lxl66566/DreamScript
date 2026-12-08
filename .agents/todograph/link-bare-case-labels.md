@@ -1,13 +1,13 @@
 ---
 id: link-bare-case-labels
 description: Bare case labels over a linked enum refuse DS2004+DS2002 dupes at the consumer; only qualified spellings cross, bare unit arms resolve
-status: open
+status: in_progress
 priority: 2
 type: task
 tags: [link, diag]
-assignee: lane-linkprobe
+assignee: lane-barecase
 created_at: 2026-12-07T22:02:23.140428811Z
-updated_at: 2026-12-07T22:02:23.140428811Z
+updated_at: 2026-12-07T22:51:50.077985022Z
 ---
 Minimal repro: probes/lane-linkprobe/a1-tags-ok/bare-labels-adv (app imports @tagkit's `shake` enum; producer in ../tagkit, worktree r1-docs, ds built 2026-12-08).
 

@@ -1,0 +1,11 @@
+name = "app"
+version = "0.1.0"
+
+[deps.@mid1]
+path = "../mid1"
+
+[deps.@mid2]
+path = "../mid2"
+
+[deps.@origin]
+path = "../origin"

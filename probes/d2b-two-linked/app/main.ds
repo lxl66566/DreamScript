@@ -1,0 +1,10 @@
+import @std/io (println)
+import @origin (paint, bead)
+import @mid1 (mark1)
+import @mid2 (mark2)
+
+fn main() -> int {
+  const b = bead { n: 6 }
+  println("${b.paint()} ${mark1()} ${mark2()}")
+  0
+}

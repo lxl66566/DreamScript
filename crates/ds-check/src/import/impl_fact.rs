@@ -110,7 +110,16 @@ impl ImplFact {
     ) -> Vec<Self> {
         let package = &analyzed.package;
         let decls = &analyzed.decls;
-        let eligible: &FxHashSet<crate::DefId> = &eligible.iter().copied().collect();
+        // the head vocabulary admits the link-bound registrations: a
+        // third party's impl over another package's type solves its
+        // word through the bound def whose fact crossed — the same
+        // admission the inherent walk's link-bound owner takes — while
+        // every other Named reference keeps the own-declaration gate
+        let eligible: &FxHashSet<crate::DefId> = &eligible
+            .iter()
+            .copied()
+            .chain(package.foreign_type_defs())
+            .collect();
         let mut out = Vec::new();
         for ast in analyzed.asts.iter().skip(ambient_files) {
             for block in &ast.blocks {
@@ -200,6 +209,7 @@ impl ImplFact {
                             decls,
                             eligible,
                             file: item.span.file,
+                            ambient_files,
                         };
                         let Some(word) = solver.word_of_ty(written) else {
                             continue;

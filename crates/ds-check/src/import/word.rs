@@ -298,6 +298,12 @@ pub(super) struct WordSolver<'a> {
     /// member a `pub import` re-export row belongs to, the one gate the
     /// re-export route still passes.
     pub(super) file: ds_diag::FileId,
+    /// The leading ambient files' count: their declarations are the
+    /// ambient's own, the same text every compile composes, so a Named
+    /// reference may name them under the declaring name — the shared
+    /// identity key the consuming compile resolves against its own
+    /// ambient namespace.
+    pub(super) ambient_files: usize,
 }
 
 impl WordSolver<'_> {
@@ -504,8 +510,9 @@ impl WordSolver<'_> {
 
     /// One declared-type atom's word: the Named word, an in-word
     /// reference the consuming compile resolves through the linked
-    /// surface onto its own minted entity for that same declaration —
-    /// never its ambient or local names.
+    /// surface onto its own entity for that same declaration — the
+    /// registration's mint, or the ambient's own declaration the name
+    /// keys.
     fn named_word(&self, atom: crate::atom::TypeId) -> Option<TypeWord> {
         let def = self.decls.defs_of_atoms.get(&atom).copied()?;
         self.named_name(def).map(TypeWord::Named)
@@ -515,27 +522,82 @@ impl WordSolver<'_> {
     /// consuming surface serves that name: an eligible declaration of
     /// this package under its own declared name (a sibling member's
     /// declaration included — its own fact rides the link beside this
-    /// one, the name-keyed resolution reaching it), and an import-bound
+    /// one, the name-keyed resolution reaching it), an import-bound
     /// def under the name a `pub import` row of this member re-exports
     /// it by (the re-exported fact rode the origin package's own
-    /// derivation, so the reference needs no co-derivation here). A
-    /// declaration outside the eligible set — the ambient's own, a
-    /// privately imported def, a shape the facts refused — names no
-    /// row any consumer resolves, so it carries no word and keeps its
-    /// refusal.
+    /// The name a Named reference to one def carries, when the
+    /// consuming surface serves that name: an eligible declaration of
+    /// this package under its own declared name (a sibling member's
+    /// declaration included — its own fact rides the link beside this
+    /// one, the name-keyed resolution reaching it), an import-bound
+    /// def under the name a `pub import` row of this member re-exports
+    /// it by (the re-exported fact rode the origin package's own
+    /// derivation, so the reference needs no co-derivation here), the
+    /// ambient's own declaration under its declared name (the
+    /// [`Self::ambient_name`] gate), or — when the caller's eligible
+    /// set admits the bound registration — by its own declared name:
+    /// the impl-head walk admits every bound def whose fact crossed,
+    /// so a third party's impl over another package's type crosses
+    /// beside the declaring package's rows, the consumer's own
+    /// registration proving it spells the name. A declaration none of
+    /// the routes serves — a privately imported def, a shape the
+    /// facts refused, a later file's own — names no row any consumer
+    /// resolves, so it carries no word and keeps its refusal.
     fn named_name(&self, def: crate::DefId) -> Option<String> {
         if let Some(entry) = self.package.foreign().get(&def) {
             entry.ty.as_ref()?;
-            return self
+            if let Some(name) = self
                 .package
                 .reexports()
                 .iter()
                 .find(|&&(row_def, _, span)| row_def == def && span.file == self.file)
-                .map(|(_, name, _)| name.clone());
+                .map(|(_, name, _)| name.clone())
+            {
+                return Some(name);
+            }
+            // a link-bound def the caller's walk admitted names its own
+            // declared spelling: the impl-head walk admits every bound
+            // registration whose fact crossed, so a third party's impl
+            // over another package's type carries its word beside the
+            // declaring package's rows
+            return self.eligible.contains(&def).then(|| entry.name.clone());
         }
-        self.eligible
-            .contains(&def)
-            .then(|| self.package.def(def).name.clone())
+        if self.eligible.contains(&def) {
+            return Some(self.package.def(def).name.clone());
+        }
+        self.ambient_name(def)
+    }
+
+    /// The name a Named reference to one ambient-owned def carries: a
+    /// declaration of the leading ambient files — the same text every
+    /// compile composes — under its declared name, so the consuming
+    /// compile resolves the word against its own ambient namespace (the
+    /// registered shared records and the ambient composition answering
+    /// the same declaration by construction). Only a shape the
+    /// consuming mint lays out answers: a non-generic enum's case rows,
+    /// a non-generic struct's atom, a tag or case atom — a generic
+    /// ambient head names no row any consumer resolves. A def outside
+    /// the ambient band (a later file's own declaration) is not the
+    /// ambient's identity and carries no word.
+    fn ambient_name(&self, def: crate::DefId) -> Option<String> {
+        if (self.package.def(def).span.file.as_u32() as usize) >= self.ambient_files {
+            return None;
+        }
+        let mintable = match self.package.def(def).kind {
+            crate::DefKind::Enum => self
+                .decls
+                .enums
+                .get(&def)
+                .is_some_and(|shape| shape.params.is_empty()),
+            crate::DefKind::Struct => self
+                .decls
+                .structs
+                .get(&def)
+                .is_some_and(|shape| shape.params.is_empty()),
+            crate::DefKind::Tag | crate::DefKind::Case => true,
+            _ => false,
+        };
+        mintable.then(|| self.package.def(def).name.clone())
     }
 
     /// One case's payload shape over the vocabulary, from its minted
@@ -596,36 +658,13 @@ impl WordSolver<'_> {
         stack: &mut Vec<crate::DefId>,
     ) -> Option<TypeWord> {
         match ty {
-            ds_parse::Type::Path { path, args, .. } => {
-                let [only] = path.segments.as_slice() else {
-                    return None;
-                };
-                if args.is_empty() {
-                    // the primitive words the shared table spells; a
-                    // name it does not trust falls to the producer's
-                    // own declarations
-                    return match primitive_word(&only.name) {
-                        Some(PrimitiveWord::Scalar(word)) => Some(TypeWord::Scalar(word)),
-                        Some(PrimitiveWord::Bytes) => Some(TypeWord::Bytes),
-                        Some(PrimitiveWord::ComptimeType) | None => {
-                            self.written_named(&only.name, in_union, stack)
-                        },
-                    };
-                }
-                let row = heap_ref(&only.name).filter(|row| row.linked)?;
-                if row.args != args.len() {
-                    return None;
-                }
-                match row.name {
-                    "list" => self
-                        .written_word(&args[0], false, stack)
-                        .map(|word| TypeWord::List(Box::new(word))),
-                    "map" => Some(TypeWord::Map(
-                        Box::new(self.written_word(&args[0], false, stack)?),
-                        Box::new(self.written_word(&args[1], false, stack)?),
-                    )),
-                    _ => None,
-                }
+            ds_parse::Type::Path { path, args, .. } => match path.segments.as_slice() {
+                // the qualified `head::tail` member spelling a union
+                // body carries: the tail's own identity word, resolved
+                // scoped to the head's case rows
+                [head, tail] if args.is_empty() => self.written_qualified(head, tail),
+                [only] => self.written_path(only, args, in_union, stack),
+                _ => None,
             },
             ds_parse::Type::Optional { inner, .. } => self
                 .written_word(inner, false, stack)
@@ -634,6 +673,71 @@ impl WordSolver<'_> {
             ds_parse::Type::Union { left, right, .. } => self.written_union(left, right, stack),
             _ => None,
         }
+    }
+
+    /// One written single-segment path's word, its application
+    /// arguments along: the primitive words the shared table spells, a
+    /// name it does not trust falling to the producer's own
+    /// declarations, and an applied heap-reference container recursing
+    /// over its members.
+    fn written_path(
+        &self,
+        only: &ds_parse::Ident,
+        args: &[ds_parse::Type],
+        in_union: bool,
+        stack: &mut Vec<crate::DefId>,
+    ) -> Option<TypeWord> {
+        if args.is_empty() {
+            // the primitive words the shared table spells; a name it
+            // does not trust falls to the producer's own declarations
+            return match primitive_word(&only.name) {
+                Some(PrimitiveWord::Scalar(word)) => Some(TypeWord::Scalar(word)),
+                Some(PrimitiveWord::Bytes) => Some(TypeWord::Bytes),
+                Some(PrimitiveWord::ComptimeType) | None => {
+                    self.written_named(&only.name, in_union, stack)
+                },
+            };
+        }
+        let row = heap_ref(&only.name).filter(|row| row.linked)?;
+        if row.args != args.len() {
+            return None;
+        }
+        match row.name {
+            "list" => self
+                .written_word(&args[0], false, stack)
+                .map(|word| TypeWord::List(Box::new(word))),
+            "map" => Some(TypeWord::Map(
+                Box::new(self.written_word(&args[0], false, stack)?),
+                Box::new(self.written_word(&args[1], false, stack)?),
+            )),
+            _ => None,
+        }
+    }
+
+    /// One written qualified `head::tail` member's word: the head names
+    /// a non-generic declared enum, the tail one of that enum's own
+    /// case rows — the scoped read the local qualified spelling keeps,
+    /// never a global case-name hit — and the case carries its identity
+    /// word, the same Named word a bare case member spells. Every other
+    /// head shape or a tail the head's rows do not carry answers `None`.
+    fn written_qualified(
+        &self,
+        head: &ds_parse::Ident,
+        tail: &ds_parse::Ident,
+    ) -> Option<TypeWord> {
+        let enum_def = self.package.lookup_type(&head.name)?;
+        if !matches!(self.package.def(enum_def).kind, crate::DefKind::Enum) {
+            return None;
+        }
+        let shape = self.decls.enums.get(&enum_def)?;
+        if !shape.params.is_empty() {
+            return None;
+        }
+        let case_def = self.decls.cases.iter().find_map(|(case_def, info)| {
+            (info.enum_def == enum_def && self.package.def(*case_def).name == tail.name)
+                .then_some(*case_def)
+        })?;
+        self.named_name(case_def).map(TypeWord::Named)
     }
 
     /// One written path's word when the name resolves onto the

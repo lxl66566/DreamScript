@@ -1,0 +1,7 @@
+pub trait paint {
+  fn paint(self) -> int
+}
+
+pub struct bead {
+  n: int
+}

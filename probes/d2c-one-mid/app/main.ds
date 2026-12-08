@@ -1,0 +1,9 @@
+import @std/io (println)
+import @origin (paint, bead)
+import @mid1
+
+fn main() -> int {
+  const b = bead { n: 6 }
+  println("${b.paint()}")
+  0
+}

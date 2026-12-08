@@ -1,0 +1,11 @@
+import @origin (paint, bead)
+
+impl paint for bead {
+  fn paint(self) -> int {
+    200
+  }
+}
+
+pub fn mark2() -> int {
+  2
+}

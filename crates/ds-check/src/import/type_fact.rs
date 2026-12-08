@@ -311,6 +311,7 @@ impl TypeFact {
                     traits.get(&def).copied(),
                     carried,
                     functions,
+                    ambient_files,
                     def,
                 ) {
                     next.insert(def);
@@ -336,11 +337,12 @@ impl TypeFact {
         trait_decl: Option<(&ds_parse::TraitDecl, bool)>,
         carried: &FxHashMap<String, u32>,
         functions: &[String],
+        ambient_files: usize,
         def: crate::DefId,
     ) -> Option<Self> {
         match package.def(def).kind {
             crate::DefKind::Struct => {
-                let fact = Self::struct_fact(package, decls, eligible, def)?;
+                let fact = Self::struct_fact(package, decls, eligible, ambient_files, def)?;
                 if !deinit.contains(&def.index()) {
                     return Some(fact);
                 }
@@ -365,7 +367,7 @@ impl TypeFact {
                     deinit: Some(deinit),
                 })
             },
-            crate::DefKind::Enum => Self::enum_fact(package, decls, eligible, def),
+            crate::DefKind::Enum => Self::enum_fact(package, decls, eligible, ambient_files, def),
             crate::DefKind::Case => {
                 let enum_name = package.def(decls.cases.get(&def)?.enum_def).name.clone();
                 let payload = WordSolver {
@@ -373,14 +375,20 @@ impl TypeFact {
                     decls,
                     eligible,
                     file: package.def(def).span.file,
+                    ambient_files,
                 }
                 .case_payload(def)?;
                 Some(Self::Case(CaseFact { enum_name, payload }))
             },
-            crate::DefKind::TypeAlias => {
-                Self::alias_fact(package, decls, eligible, package.def(def).span.file, def)
-            },
-            crate::DefKind::Tag => Self::tag_fact(package, decls, eligible, def),
+            crate::DefKind::TypeAlias => Self::alias_fact(
+                package,
+                decls,
+                eligible,
+                package.def(def).span.file,
+                ambient_files,
+                def,
+            ),
+            crate::DefKind::Tag => Self::tag_fact(package, decls, eligible, ambient_files, def),
             crate::DefKind::Trait => {
                 let (decl, sealed) = trait_decl?;
                 Self::trait_fact(
@@ -489,6 +497,7 @@ impl TypeFact {
         package: &crate::resolve::Package,
         decls: &crate::Decls,
         eligible: &FxHashSet<crate::DefId>,
+        ambient_files: usize,
         def: crate::DefId,
     ) -> Option<Self> {
         let shape = decls.structs.get(&def)?;
@@ -508,6 +517,7 @@ impl TypeFact {
             decls,
             eligible,
             file: package.def(def).span.file,
+            ambient_files,
         };
         let mut out = Vec::with_capacity(fields.len());
         for field in fields {
@@ -533,6 +543,7 @@ impl TypeFact {
         package: &crate::resolve::Package,
         decls: &crate::Decls,
         eligible: &FxHashSet<crate::DefId>,
+        ambient_files: usize,
         def: crate::DefId,
     ) -> Option<Self> {
         let shape = decls.enums.get(&def)?;
@@ -544,6 +555,7 @@ impl TypeFact {
             decls,
             eligible,
             file: package.def(def).span.file,
+            ambient_files,
         };
         let mut out = Vec::with_capacity(shape.cases.len());
         for (name, ..) in &shape.cases {
@@ -581,6 +593,7 @@ impl TypeFact {
         decls: &crate::Decls,
         eligible: &FxHashSet<crate::DefId>,
         file: ds_diag::FileId,
+        ambient_files: usize,
         def: crate::DefId,
     ) -> Option<Self> {
         let solver = WordSolver {
@@ -588,6 +601,7 @@ impl TypeFact {
             decls,
             eligible,
             file,
+            ambient_files,
         };
         let (params, body) = decls.aliases.get(&def)?;
         if !params.is_empty() {
@@ -613,6 +627,7 @@ impl TypeFact {
         package: &crate::resolve::Package,
         decls: &crate::Decls,
         eligible: &FxHashSet<crate::DefId>,
+        ambient_files: usize,
         def: crate::DefId,
     ) -> Option<Self> {
         let atom = decls.atoms.get(&def).copied()?;
@@ -624,6 +639,7 @@ impl TypeFact {
                     decls,
                     eligible,
                     file: package.def(def).span.file,
+                    ambient_files,
                 };
                 let mut out = Vec::with_capacity(fields.len());
                 for field in fields {

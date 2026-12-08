@@ -1,0 +1,7 @@
+import @origin (paint, bead)
+
+impl paint for bead {
+  fn paint(self) -> int {
+    100
+  }
+}

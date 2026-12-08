@@ -4458,6 +4458,200 @@ fn linked_payloaded_tag_facts_bind_and_run() {
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 
+/// The tutorial's cross-package error-surface idiom: a producer alias
+/// over the ambient failure taxonomy's whole enums (`io_err | net_err`)
+/// crosses the link — each side carries the enum's identity word, the
+/// consumer's mint lays it onto its own ambient namespace — so the
+/// consumer annotates with the linked alias, `?`-propagates through it,
+/// `is`-narrows and matches its members, and the producer's own bodies
+/// answer over the same union, exactly like a local alias over local
+/// tags. The box composition rides beside it: `?`'s containment absorbs
+/// the alias into the ambient box at the boundary.
+#[test]
+fn the_whole_enum_error_alias_crosses_and_runs() {
+    let member = concat!(
+        "pub type http_err = io_err | net_err\n",
+        "pub fn fetch(port_text: string) -> int | http_err {\n",
+        "  port_text.trim().parse_int().map_err((e: parse_err) => io_err::timed_out)?\n",
+        "}\n",
+        "pub fn say(e: http_err) -> string {\n",
+        "  match e {\n",
+        "    timed_out => \"timeout\",\n",
+        "    refused => \"refused\",\n",
+        "    _ => \"other\",\n",
+        "  }\n",
+        "}\n",
+    );
+    let (work, pkg_id) = bespoke_pkg("err-alias-whole", member);
+    let source = concat!(
+        "import @std/io\n",
+        "import @lib (http_err, fetch, say)\n",
+        "\n",
+        "fn widen(port_text: string) -> int | box_err {\n",
+        "  fetch(port_text).map_err((e: http_err) => box_err.of(e, \"fetch failed\"))?\n",
+        "}\n",
+        "\n",
+        "fn probe(port_text: string) -> string | http_err {\n",
+        "  const v = fetch(port_text)?\n",
+        "  \"n${v}\"\n",
+        "}\n",
+        "\n",
+        "fn main() -> int {\n",
+        "  const r = widen(\"80\")\n",
+        "  const bad = widen(\"zz\")\n",
+        "  if r is box_err {\n",
+        "    println(\"boxed ${r.msg}\")\n",
+        "  } else {\n",
+        "    println(\"port ${r}\")\n",
+        "  }\n",
+        "  if bad is box_err {\n",
+        "    println(\"boxed ${bad.msg}\")\n",
+        "  } else {\n",
+        "    println(\"port ${bad}\")\n",
+        "  }\n",
+        "  const crossed = probe(\"zz\")\n",
+        "  if crossed is timed_out {\n",
+        "    println(\"timeout crossed\")\n",
+        "  }\n",
+        "  const made: http_err = net_err::refused\n",
+        "  if made is refused {\n",
+        "    println(say(made))\n",
+        "  }\n",
+        "  println(say(io_err::timed_out))\n",
+        "  0\n",
+        "}\n",
+    );
+    let (code, out, err) = bespoke_run_code(&work, &pkg_id, source);
+    assert_eq!(code, Some(0), "the run answers its verdict: {err}");
+    // the success side passes through the linked alias, the failure
+    // side boxes into the ambient box, the ?-propagated union narrows
+    // to the crossed case, and the producer's own match answers the
+    // taxonomy's members from both directions
+    assert_eq!(
+        out, "port 80\nboxed fetch failed\ntimeout crossed\nrefused\ntimeout\n0\n",
+        "the whole-enum error alias answers"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// The same idiom over the qualified members: each side carries its
+/// case's identity (the tail resolved scoped to the head's own case
+/// rows), so the partial union crosses as the exact member set the
+/// producer spelled — the consumer's match arms exhaust it without a
+/// wildcard, the annotation holds a qualified constructor, and the
+/// unservable-side refusal keeps its honest class at the alias's own
+/// span.
+#[test]
+fn the_qualified_error_alias_crosses_and_runs() {
+    let member = concat!(
+        "pub type http_err = io_err::timed_out | net_err::refused\n",
+        "pub fn fetch(port_text: string) -> int | http_err {\n",
+        "  port_text.trim().parse_int().map_err((e: parse_err) => io_err::timed_out)?\n",
+        "}\n",
+        "pub fn pick(n: int) -> http_err {\n",
+        "  if n < 0 {\n",
+        "    io_err::timed_out\n",
+        "  } else {\n",
+        "    net_err::refused\n",
+        "  }\n",
+        "}\n",
+    );
+    let (work, pkg_id) = bespoke_pkg("err-alias-qualified", member);
+    let source = concat!(
+        "import @std/io\n",
+        "import @lib (http_err, fetch, pick)\n",
+        "\n",
+        "fn widen(port_text: string) -> int | box_err {\n",
+        "  fetch(port_text).map_err((e: http_err) => box_err.of(e, \"fetch failed\"))?\n",
+        "}\n",
+        "\n",
+        "fn main() -> int {\n",
+        "  const r = widen(\"80\")\n",
+        "  const bad = widen(\"zz\")\n",
+        "  if r is box_err {\n",
+        "    println(\"boxed ${r.msg}\")\n",
+        "  } else {\n",
+        "    println(\"port ${r}\")\n",
+        "  }\n",
+        "  if bad is box_err {\n",
+        "    println(\"boxed ${bad.msg}\")\n",
+        "  } else {\n",
+        "    println(\"port ${bad}\")\n",
+        "  }\n",
+        "  const made: http_err = pick(1)\n",
+        "  match made {\n",
+        "    timed_out => println(\"arm timeout\"),\n",
+        "    refused => println(\"arm refused\"),\n",
+        "  }\n",
+        "  const annotated: http_err = io_err::timed_out\n",
+        "  if annotated is timed_out {\n",
+        "    println(\"narrow timeout\")\n",
+        "  }\n",
+        "  0\n",
+        "}\n",
+    );
+    let (code, out, err) = bespoke_run_code(&work, &pkg_id, source);
+    assert_eq!(code, Some(0), "the run answers its verdict: {err}");
+    // the two-member union crosses as spelled: the box boundary, the
+    // wildcard-free match exhausting it, and the is-narrow over the
+    // consumer's own qualified construction
+    assert_eq!(
+        out, "port 80\nboxed fetch failed\narm refused\nnarrow timeout\n0\n",
+        "the qualified error alias answers"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// A side the producer does not serve keeps the alias fact home: the
+/// generic sibling names no word any consumer resolves, so the alias
+/// selection refuses DS4021 at its own span naming the alias's
+/// declaration, while the servable selections of the same import row
+/// still bind.
+#[test]
+fn an_unservable_error_alias_side_refuses_at_the_selection() {
+    let member = concat!(
+        "pub enum deep[t] {\n",
+        "  just { v: t },\n",
+        "}\n",
+        "pub type bad = deep | io_err\n",
+        "pub type http_err = io_err | net_err\n",
+        "pub fn fetch(port_text: string) -> int | http_err {\n",
+        "  port_text.trim().parse_int().map_err((e: parse_err) => io_err::timed_out)?\n",
+        "}\n",
+    );
+    let (work, pkg_id) = bespoke_pkg("err-alias-refusal", member);
+    let source = concat!(
+        "import @std/io\n",
+        "import @lib (http_err, fetch, bad)\n",
+        "\n",
+        "fn widen(port_text: string) -> int | box_err {\n",
+        "  fetch(port_text).map_err((e: http_err) => box_err.of(e, \"fetch failed\"))?\n",
+        "}\n",
+        "\n",
+        "fn main() -> int {\n",
+        "  const r = widen(\"80\")\n",
+        "  if r is box_err {\n",
+        "    println(\"boxed ${r.msg}\")\n",
+        "  } else {\n",
+        "    println(\"port ${r}\")\n",
+        "  }\n",
+        "  0\n",
+        "}\n",
+    );
+    let entry = bespoke_root(&work, &pkg_id, source);
+    let (ok, _, err) = ds(&["run", entry.to_str().expect("temp path is UTF-8")]);
+    assert!(!ok, "the unservable side refuses the run");
+    assert!(
+        err.contains("DS4021") && err.contains("`bad` cannot bind across packages"),
+        "the refusal names the alias at the selection: {err}"
+    );
+    assert!(
+        err.contains("pub type bad = deep | io_err"),
+        "the refusal points at the alias's own declaration: {err}"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
 /// The payloaded-tag crossing serves warm: the cold run compiles the
 /// linked member in-process and writes its artifact, the warm run
 /// serves the root and the member from disk — the debug markers
@@ -8467,6 +8661,220 @@ fn an_origin_impl_shadows_a_third_party_impl() {
     );
     assert!(
         err.contains("`@ext@1.0.0`'s impl is shadowed: `@base@1.0.0`'s impl takes the head"),
+        "the warning names the origin as the winner and the third party as the loser: {err}"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// A middle package's trait impl over the origin's head serves a
+/// dependent that imports it: the mid imports the origin's trait and
+/// head privately (no re-export), its impl rides the third-party row
+/// with the origin's position carried, and the dependent's dispatch
+/// answers the mid's body. Two such rows of one head refuse DS2048
+/// naming both `name@version`.
+#[test]
+fn a_mid_package_trait_impl_over_an_origin_head_serves_the_dependent() {
+    let work = temp_dir("trait-mid-serve");
+    let cache = work.join("cache");
+    fs::create_dir_all(&cache).expect("the private cache creates");
+    write_layer_pkg(
+        &work,
+        "@origin",
+        &[],
+        concat!(
+            "pub trait paint {\n",
+            "  fn paint(self) -> int\n",
+            "}\n",
+            "\n",
+            "pub struct bead {\n",
+            "  n: int\n",
+            "}\n",
+        ),
+    );
+    write_layer_pkg(
+        &work,
+        "@mid1",
+        &["@origin"],
+        concat!(
+            "import @origin (paint, bead)\n",
+            "\n",
+            "impl paint for bead {\n",
+            "  fn paint(self) -> int {\n",
+            "    100\n",
+            "  }\n",
+            "}\n",
+        ),
+    );
+    let root = work.join("root");
+    write_pkg(&root, &layer_root_manifest(&["@mid1", "@origin"]), &[(
+        "app.ds",
+        concat!(
+            "import @origin (paint, bead)\n",
+            "import @mid1\n",
+            "import @std/io (println)\n",
+            "\n",
+            "fn main() -> () {\n",
+            "  println(\"${bead { n: 6 }.paint()}\")\n",
+            "}\n",
+        ),
+    )]);
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("temp path is UTF-8");
+    let (ok, out, err) = ds_env(&cache, None, &["run", "--print-result", entry]);
+    assert!(
+        ok,
+        "the third-party row serves the dependent's dispatch (stderr: {err})"
+    );
+    assert_eq!(out, "100\n", "the mid package's impl answers the dispatch");
+    assert!(
+        !err.contains("DS2047") && !err.contains("DS2048"),
+        "a lone third-party row serves with no layering diagnostic: {err}"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// Two middle packages' trait impls of one origin head refuse the link
+/// naming both `name@version`: no package-identity layer separates the
+/// third-party rows, so the link takes neither — the DS2048 tie over
+/// the trait seam, the rows having crossed through private imports.
+#[test]
+fn two_third_party_trait_impls_of_one_head_refuse_naming_both() {
+    let work = temp_dir("trait-mid-tie");
+    let cache = work.join("cache");
+    fs::create_dir_all(&cache).expect("the private cache creates");
+    write_layer_pkg(
+        &work,
+        "@origin",
+        &[],
+        concat!(
+            "pub trait paint {\n",
+            "  fn paint(self) -> int\n",
+            "}\n",
+            "\n",
+            "pub struct bead {\n",
+            "  n: int\n",
+            "}\n",
+        ),
+    );
+    for (name, answer) in [("@mid1", "100"), ("@mid2", "200")] {
+        let member = format!(
+            "import @origin (paint, bead)\n\nimpl paint for bead {{\n  fn paint(self) -> int              {{\n    {answer}\n  }}\n}}\n"
+        );
+        write_layer_pkg(&work, name, &["@origin"], &member);
+    }
+    let root = work.join("root");
+    write_pkg(
+        &root,
+        &layer_root_manifest(&["@mid1", "@mid2", "@origin"]),
+        &[(
+            "app.ds",
+            concat!(
+                "import @origin (paint, bead)\n",
+                "import @mid1\n",
+                "import @mid2\n",
+                "import @std/io (println)\n",
+                "\n",
+                "fn main() -> () {\n",
+                "  println(\"${bead { n: 6 }.paint()}\")\n",
+                "}\n",
+            ),
+        )],
+    );
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("temp path is UTF-8");
+    let (ok, _, err) = ds_env(&cache, None, &["run", "--print-result", entry]);
+    assert!(
+        !ok,
+        "two third-party trait rows refuse the link (stderr: {err})"
+    );
+    assert!(
+        err.contains("DS2048"),
+        "the refusal is the layer conflict's own code: {err}"
+    );
+    assert!(
+        err.contains("@mid1@1.0.0") && err.contains("@mid2@1.0.0"),
+        "the refusal names both packages' name@version: {err}"
+    );
+    assert!(
+        err.contains("both declare impls of `paint` for `bead`"),
+        "the refusal names the trait and the head: {err}"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// The origin's own impl takes a third party's trait row over a head
+/// the third party imported privately: the layering adjudicates the
+/// crossing the same pub-import spelling answers, the run answers the
+/// origin's body, and the shadowing warning names both packages.
+#[test]
+fn an_origin_impl_takes_a_third_party_trait_row_over_a_private_head() {
+    let work = temp_dir("trait-mid-origin");
+    let cache = work.join("cache");
+    fs::create_dir_all(&cache).expect("the private cache creates");
+    write_layer_pkg(
+        &work,
+        "@origin",
+        &[],
+        concat!(
+            "pub trait paint {\n",
+            "  fn paint(self) -> int\n",
+            "}\n",
+            "\n",
+            "pub struct bead {\n",
+            "  n: int\n",
+            "}\n",
+            "\n",
+            "impl paint for bead {\n",
+            "  fn paint(self) -> int {\n",
+            "    self.n\n",
+            "  }\n",
+            "}\n",
+        ),
+    );
+    write_layer_pkg(
+        &work,
+        "@mid1",
+        &["@origin"],
+        concat!(
+            "import @origin (paint, bead)\n",
+            "\n",
+            "impl paint for bead {\n",
+            "  fn paint(self) -> int {\n",
+            "    100\n",
+            "  }\n",
+            "}\n",
+        ),
+    );
+    let root = work.join("root");
+    write_pkg(&root, &layer_root_manifest(&["@mid1", "@origin"]), &[(
+        "app.ds",
+        concat!(
+            "import @origin (paint, bead)\n",
+            "import @mid1\n",
+            "import @std/io (println)\n",
+            "\n",
+            "fn main() -> () {\n",
+            "  println(\"${bead { n: 6 }.paint()}\")\n",
+            "}\n",
+        ),
+    )]);
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("temp path is UTF-8");
+    let (ok, out, err) = ds_env(&cache, None, &["run", "--print-result", entry]);
+    assert!(
+        ok,
+        "the origin's row wins and the run stands (stderr: {err})"
+    );
+    assert_eq!(
+        out, "6\n",
+        "the origin impl takes the head over the third party's"
+    );
+    assert!(
+        err.contains("DS2047"),
+        "the shadowing warns, never silent (stderr: {err})"
+    );
+    assert!(
+        err.contains("`@mid1@1.0.0`'s impl is shadowed: `@origin@1.0.0`'s impl takes the head"),
         "the warning names the origin as the winner and the third party as the loser: {err}"
     );
     fs::remove_dir_all(&work).expect("the temp tree removes");

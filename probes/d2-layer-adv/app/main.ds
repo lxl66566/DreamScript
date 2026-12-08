@@ -1,0 +1,15 @@
+import @std/io (println)
+import @origin (paint, bead)
+import @mid (mid_mark)
+
+impl paint for bead {
+  fn paint(self) -> int {
+    200
+  }
+}
+
+fn main() -> int {
+  const b = bead { n: 6 }
+  println("${b.paint()} ${mid_mark()}")
+  0
+}

@@ -90,6 +90,27 @@ impl Package {
         self.foreign_type_shared.get(name).copied()
     }
 
+    /// Every link-bound type def the compile registered, in no set
+    /// order: the impl-fact walk's foreign-head vocabulary, the crossed
+    /// fact on each registration the structural proof.
+    pub fn foreign_type_defs(&self) -> impl Iterator<Item = DefId> + '_ {
+        self.foreign_type_defs.values().copied()
+    }
+
+    /// The ambient's own def one shared name answers at this compile:
+    /// the leading ambient files' declaration of the name, the type
+    /// namespace first and the case namespace beside it — the text
+    /// every compile composes identically, so the name keys the same
+    /// declaration a producer's ambient-shared word carries. `None`
+    /// when the ambient owns no such name or the def names a later
+    /// file's own declaration, which is never the ambient's identity.
+    #[must_use]
+    pub fn ambient_type_def(&self, name: &str) -> Option<DefId> {
+        let leading = self.files().next()?;
+        let def = self.lookup_type(name).or_else(|| self.lookup_case(name))?;
+        (self.def(def).span.file == leading).then_some(def)
+    }
+
     /// The import-bound functions, keyed by their def.
     #[must_use]
     pub fn foreign(&self) -> &FxHashMap<DefId, ForeignEntry> {

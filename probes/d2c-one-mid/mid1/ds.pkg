@@ -1,0 +1,5 @@
+name = "@mid1"
+version = "1.0.0"
+
+[deps.@origin]
+path = "../origin"
