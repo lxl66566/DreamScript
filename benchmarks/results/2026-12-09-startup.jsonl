@@ -1,0 +1,5 @@
+{"meta":{"date":"2026-12-08T17:35:14Z","git":"9e88d6a9","ds":"ds 0.4.0 build=0eacc2e3314f63f1b0d3a8d8e4c3c3d8ca83cddbe9cfb967ff91b21158e93c81","ds_build":"0eacc2e3314f63f1b0d3a8d8e4c3c3d8ca83cddbe9cfb967ff91b21158e93c81","ds_path":"/root/programs/DreamScript/benchmarks/../target/release/ds","runs":30}}
+{"metric":"floor","runs":30,"median_ms":4.043,"min_ms":3.727,"p95_ms":4.407}
+{"metric":"trivial","runs":30,"median_ms":13.838,"min_ms":12.704,"p95_ms":14.518}
+{"metric":"small-real","runs":30,"median_ms":14.021,"min_ms":13.350,"p95_ms":14.691}
+{"metric":"warm","runs":30,"median_ms":4.874,"min_ms":4.534,"p95_ms":5.260}

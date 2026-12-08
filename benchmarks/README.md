@@ -56,22 +56,22 @@ Committed tables are dated single-sample snapshots; refresh one with `bench --js
 
 Flavor: the release workflow passes `relaxed-slots` to the shipped binaries, so a released ds runs the elided slot-check profile while this suite's `cargo build -p ds-cli --release` stays at the default checked build — the standing tables below describe the checked build until the next refresh re-measures the elided build.
 
-2026-12-01, Linux x64 (32 cores), exclusive flock, ds 0.1.0, gcc (GCC) 16.2.0 (-O2 -std=c11 -Wall), Python 3.14.8, node v24.21.0, lua absent. Milliseconds, one run per cell.
+2026-12-09, Linux x64 (32 cores), exclusive flock, ds 0.4.0, gcc (GCC) 16.2.0 (-O2 -std=c11 -Wall), Python 3.14.8, node v24.21.0, lua absent. Milliseconds, one run per cell.
 
 | Kernel | ds | c | python | node |
 |---|---:|---:|---:|---:|
-| closures | 859 | 28 | 570 | 40 |
-| fib | 832 | 8 | 447 | 68 |
-| lists | 675 | 44 | 400 | 139 |
-| loops-arith | 514 | 46 | 1776 | 448 |
-| float-loop | 413 | 16 | 819 | 42 |
-| nursery | 410 | 5938 | 1997 | 86 |
-| combinators | 406 | 7 | 241 | 61 |
-| records | 274 | 6 | 246 | 35 |
-| containers | 64 | 67 | 266 | 102 |
-| maps | 62 | 8 | 36 | 33 |
-| strings | 40 | 4 | 28 | 28 |
+| closures | 752 | 28 | 630 | 38 |
+| fib | 824 | 8 | 465 | 69 |
+| lists | 638 | 37 | 391 | 137 |
+| loops-arith | 496 | 47 | 1725 | 450 |
+| nursery | 456 | 5441 | 2005 | 82 |
+| float-loop | 387 | 17 | 821 | 47 |
+| combinators | 369 | 8 | 243 | 69 |
+| records | 261 | 6 | 245 | 35 |
+| containers | 68 | 67 | 260 | 102 |
+| maps | 63 | 9 | 36 | 31 |
+| strings | 41 | 4 | 28 | 30 |
 
-The ds-to-C ratios per kernel: containers 1.0x, maps 7.8x, strings 10.0x, loops-arith 11.2x, lists 15.3x, float-loop 25.8x, closures 30.7x, records 45.7x, combinators 58x, fib 104x, and nursery 0.07x, where the C column's pthread create/join shape is itself far slower than the ds fiber path, so that ratio measures the baseline's shape rather than a ds weakness. Setting nursery aside, ds sits between 1.0x and 104x of C. Against the charter's tier-1 target of 3-10x of C, only maps and strings fall inside the band, with containers at parity; loops-arith and lists land just outside at 11-15x; and the call-shaped kernels overshoot it by an order of magnitude — closures 31x, records 46x, combinators 58x, fib 104x. The first measured answer to the 3-10x target: the allocation and object-shaped kernels are in or near the band, while call dispatch, CLOSURE_NEW captures, and CALLG hosted reentry leave the target unmet, and that is where the remaining tier-1 work lives.
+The ds-to-C ratios per kernel: containers 1.0x, maps 7.0x, strings 10.2x, loops-arith 10.6x, lists 17.2x, float-loop 22.8x, closures 26.9x, records 43.5x, combinators 46.1x, fib 103.0x, and nursery 0.1x, where the C column's pthread create/join shape is itself far slower than the ds fiber path, so that ratio measures the baseline's shape rather than a ds weakness. Setting nursery aside, ds sits between 1.0x and 103x of C. Against the charter's tier-1 target of 3-10x of C, only maps falls inside the band, with containers at parity; strings, loops-arith, and lists land just outside at 10-17x; and the call-shaped kernels overshoot it by an order of magnitude — closures 27x, records 44x, combinators 46x, fib 103x. The measured answer to the 3-10x target: the allocation and object-shaped kernels are in or near the band, while call dispatch, CLOSURE_NEW captures, and CALLG hosted reentry leave the target unmet, and that is where the remaining tier-1 work lives.
 
-Startup medians over 30 runs: floor 4.9, trivial 11.7, small-real 11.8, warm 4.4 (ms). Raw rows: `results/2026-12-01-kernels.jsonl`, `results/2026-12-01-startup.jsonl`.
+Startup medians over 30 runs: floor 4.0, trivial 13.8, small-real 14.0, warm 4.9 (ms). Raw rows: `results/2026-12-09-kernels.jsonl`, `results/2026-12-09-startup.jsonl`.
