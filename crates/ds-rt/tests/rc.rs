@@ -267,9 +267,9 @@ mod diag {
     /// split-dec door's uniqueness witness, ds-rt's third tripwire.
     #[test]
     fn a_double_dispose_trips_the_dispose_guard() {
-        let heap = Heap::new();
+        let mut heap = Heap::new();
         let h = alloc_logged(&heap, 1);
-        dec_store::<Tag>(&heap, h);
+        dec_store::<Tag>(&mut heap, h);
         assert_eq!(take_log(), vec![1], "the one legit death deinits once");
         assert!(
             catch_unwind(AssertUnwindSafe(|| heap.rc_dispose::<Tag>(h))).is_err(),
@@ -283,7 +283,7 @@ mod diag {
     /// half lands second, never a silent free-while-owned.
     #[test]
     fn a_dispose_without_death_trips_the_guard_at_the_paired_dispose() {
-        let heap = Heap::new();
+        let mut heap = Heap::new();
         let h = alloc_logged(&heap, 1);
         // the wrongful half: the death work runs with the count still owned
         heap.rc_dispose::<Tag>(h);
@@ -303,7 +303,7 @@ mod diag {
     /// reads its own bit alone.
     #[test]
     fn the_dispose_guard_leaves_the_collector_bit_alone() {
-        let heap = Heap::new();
+        let mut heap = Heap::new();
         let h = alloc_logged(&heap, 2);
         heap.set_candidate(h);
         assert!(heap.rc_dec_count(h));

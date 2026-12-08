@@ -980,14 +980,14 @@ fn witness_seed_program(seed: u64) -> FunctionDef {
         });
         op!(Uop::Mov { dst: 0, src: 3 });
         for _ in 0..=(rng.next() % 2) {
-            if rng.next() % 2 == 0 {
+            if rng.next().is_multiple_of(2) {
                 // the push: the staged element rides the window, its
                 // claim decs after the call, the member result's own
                 // count decs at the overlay
                 op!(Uop::Mov { dst: 3, src: 0 });
                 op!(Uop::Kstr {
                     dst: 1,
-                    kidx: k(u16::from(rng.next() % 2 != 0))
+                    kidx: k(u16::from(!rng.next().is_multiple_of(2)))
                 });
                 op!(Uop::Mov { dst: 4, src: 1 });
                 op!(Uop::Call {
