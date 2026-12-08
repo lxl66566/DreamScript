@@ -570,6 +570,29 @@ impl Package {
                 // mints, and every door (the construction, the member
                 // arm) resolves the case's def first.
                 for case in &e.cases {
+                    // `none` is the universe's predeclared unit atom: a
+                    // unit case restating the name maps onto it at the
+                    // reserve mint, staying transparent. A payloaded case
+                    // claiming the name claims no atom, yet the def alone
+                    // claims the case namespace's `none` entry — every
+                    // `none` sentinel in the package flips on it and all
+                    // the predeclared `t | none` unions stop solving, the
+                    // flood pointing into files that never spelled the
+                    // case. The declaration refuses here, ahead of the
+                    // namespace claim, so the poisoned universe never
+                    // forms and the refusal stands at the case's own line.
+                    if case.name.name == "none" && !matches!(case.payload, EnumPayload::None) {
+                        diags.push(
+                            Diagnostic::error(
+                                ErrorCode::NonePayloadCase,
+                                "`none` is the predeclared unit atom; a case named `none` cannot \
+                                 carry a payload"
+                                    .to_owned(),
+                            )
+                            .with_primary(case.name.span, "payload on the unit atom"),
+                        );
+                        continue;
+                    }
                     self.declare(&case.name, DefKind::Case, vis, diags);
                 }
             },

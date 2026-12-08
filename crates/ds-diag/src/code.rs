@@ -177,7 +177,7 @@ error_codes! {
     ImplMemberDefaultWithoutTrait => "DS2020", Type,
     /// A trait or impl member's signature declares no receiver; the first parameter is `self` or `mut self`, typed `Self`.
     MemberWithoutReceiver => "DS2021", Type,
-    /// An enum case named `none` carries a payload; `none` is the predeclared unit atom, so the case claims no atom of its own and its construction refuses.
+    /// An enum case named `none` carries a payload; `none` is the predeclared unit atom, so the declaration refuses at the case's own span before the def can claim the name and flip every `none` sentinel in the package.
     NonePayloadCase => "DS2022", Type,
     /// A trait impl provides no body for a trait member that declares no default body; dispatch would have no body to plan.
     ImplMemberWithoutBody => "DS2023", Type,

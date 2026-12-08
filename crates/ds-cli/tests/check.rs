@@ -952,3 +952,34 @@ fn literal_bool_arms_exhaust_under_the_ambient() {
         "the one-literal match stays refused: {stderr}"
     );
 }
+
+/// The reserved-label flood's regression pin: a payloaded case named
+/// `none` refuses once, at the case's own line, and the ambient stays
+/// clean. The declaration used to pass and poison the whole package —
+/// the def claimed the case namespace's `none` entry, every sentinel
+/// flipped, and the ambient's own `t | none` unions stopped solving,
+/// flooding the report with over a hundred diagnostics pointing into
+/// the ambient's files. The probe's head name stays off the ambient's
+/// member-match binder names: a head sharing one (the json encode
+/// arm's `e`) drags the private enum's case set into that arm through
+/// the head-arm override path, an orthogonal face that would break
+/// the isolation this pin claims.
+#[test]
+fn a_payloaded_none_case_refuses_at_the_user_line_only() {
+    let (code, stderr) = ambient_check("ds-cli-check-none-payload-", "enum opt { none(int) }\n");
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(
+        stderr.matches("error[").count(),
+        1,
+        "the refusal stands alone: {stderr}"
+    );
+    assert!(stderr.contains("DS2022"), "{stderr}");
+    assert!(
+        stderr.contains("probe.ds"),
+        "the excerpt points at the user's line: {stderr}"
+    );
+    assert!(
+        !stderr.contains("ambient.ds"),
+        "the ambient stays out of the report: {stderr}"
+    );
+}

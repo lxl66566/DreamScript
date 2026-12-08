@@ -1,0 +1,5 @@
+// A payloaded case claiming the reserved `none` label: the declaration
+// refuses at the case's own span, before the def can claim the name and
+// flip every `none` sentinel in the package.
+tag int
+enum e { none(int) }

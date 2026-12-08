@@ -35,8 +35,9 @@
 //! script-mode collision with a written `main`, fires only through
 //! `parse_script` and is pinned in ds-parse's unit suite instead.
 //! DS1019 (two comparison operators over one operand list) joins the
-//! parse-side pins. DS2056/DS2057/DS2058 pin the checked reference's
-//! three refusal classes: a write through a `deref` place (assignment,
+//! parse-side pins, and DS2022 pins the reserved-label gate: a payloaded
+//! case named `none` refuses at the case's own declaration span. DS2056/DS2057/DS2058 pin the
+//! checked reference's three refusal classes: a write through a `deref` place (assignment,
 //! store, `mut`-receiving member call), a reference crossing a fiber
 //! boundary (spawn capture, channel payload, fork-join answer, nursery
 //! failure payload), and a `ref[t]` over a `~Copyable` element.
@@ -204,6 +205,14 @@ const CASES: &[Case] = &[
         stem: "ds2019_impl_member_default",
         human: include_str!("goldens/ds2019_impl_member_default.human"),
         json: include_str!("goldens/ds2019_impl_member_default.json"),
+    },
+    Case {
+        // The reserved-label gate's own fixture: the declaration refuses
+        // at the case's span, checked without the ambient (the ambient's
+        // single namespace would layer unrelated collisions under it).
+        stem: "ds2022_none_payload_case",
+        human: include_str!("goldens/ds2022_none_payload_case.human"),
+        json: include_str!("goldens/ds2022_none_payload_case.json"),
     },
     Case {
         stem: "ds2018_inferred_impl_return",

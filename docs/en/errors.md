@@ -56,7 +56,7 @@ The tutorial's [Types are sets](tutorial.md#types-are-sets) section teaches the 
 | `DS2019` | An impl member re-declares a parameter default its trait member owns; the trait declaration is the default's single authority. |
 | `DS2020` | An impl member declares a parameter default its trait member does not have; there is no trait default to override and the literal never stages at a call site. |
 | `DS2021` | A trait or impl member's signature declares no receiver; the first parameter is `self` or `mut self`, typed `Self`. |
-| `DS2022` | An enum case named `none` carries a payload; `none` is the predeclared unit atom, so the case claims no atom of its own and its construction refuses. |
+| `DS2022` | An enum case named `none` carries a payload; `none` is the predeclared unit atom, so the declaration refuses at the case's own span before the def can claim the name and flip every `none` sentinel in the package. |
 | `DS2023` | A trait impl provides no body for a trait member that declares no default body; dispatch would have no body to plan. |
 | `DS2024` | Reserved (no minting site): a derive family in the vocabulary with no expansion. Every entered family expands today, and a name outside the vocabulary refuses as DS2025. |
 | `DS2025` | A derive name outside the vocabulary; the message names the vocabulary. |

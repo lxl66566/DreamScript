@@ -1,0 +1,1 @@
+{"code":"DS2022","severity":"error","message":"`none` is the predeclared unit atom; a case named `none` cannot carry a payload","spans":[{"file":"tests/fixtures/negative/ds2022_none_payload_case.ds","start_line":5,"start_col":10,"end_line":5,"end_col":14,"label":"payload on the unit atom","primary":true,"focus":true}],"notes":[],"suggestions":[]}

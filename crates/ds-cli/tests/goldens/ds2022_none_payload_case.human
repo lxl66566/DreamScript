@@ -1,0 +1,5 @@
+error[DS2022]: `none` is the predeclared unit atom; a case named `none` cannot carry a payload
+ --> tests/fixtures/negative/ds2022_none_payload_case.ds:5:10
+  |
+5 | enum e { none(int) }
+  |          ^^^^ payload on the unit atom

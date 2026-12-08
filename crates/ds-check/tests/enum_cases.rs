@@ -581,54 +581,27 @@ fn an_applied_case_payload_takes_a_struct_pattern() {
 }
 
 /// `none` is the predeclared unit atom, so a payloaded case named
-/// `none` claims no atom of its own: the construction refuses at its own
-/// seam instead of typing the binding empty and surfacing the nonsense
-/// match diagnostics later.
+/// `none` refuses at its own declaration. The def alone would claim the
+/// case namespace's `none` entry — every `none` sentinel in the package
+/// flips on it and all the predeclared `t | none` unions stop solving,
+/// the flood pointing into files that never spelled the case — so the
+/// gate sits at collection, ahead of the namespace claim, and the
+/// poisoned universe never forms.
 #[test]
-fn a_payloaded_case_named_none_refuses_at_its_construction() {
+fn a_payloaded_case_named_none_refuses_at_its_declaration() {
     for (label, source) in [
-        (
-            "statement binding",
-            concat!(
-                "tag int\n",
-                "enum opt {\n",
-                "  none(int)\n",
-                "}\n",
-                "fn mk() -> int {\n",
-                "  const g = none(7)\n",
-                "  0\n",
-                "}\n",
-            ),
-        ),
-        (
-            "top-level binding",
-            concat!(
-                "tag int\n",
-                "enum opt {\n",
-                "  none(int)\n",
-                "}\n",
-                "const g = none(7)\n",
-            ),
-        ),
+        ("tuple payload", "tag int\nenum opt {\n  none(int)\n}\n"),
         (
             "named payload",
-            concat!(
-                "tag int\n",
-                "enum opt {\n",
-                "  none { x: int }\n",
-                "}\n",
-                "fn mk() -> int {\n",
-                "  const g = none(x: 7)\n",
-                "  0\n",
-                "}\n",
-            ),
+            "tag int\nenum opt {\n  none { x: int }\n}\n",
         ),
+        ("generic enum", "enum opt[t] {\n  none(t)\n}\n"),
     ] {
         let found = codes(source);
         assert_eq!(
             found.len(),
             1,
-            "{label}: the construction's refusal stands alone: {found:?}"
+            "{label}: the declaration's refusal stands alone: {found:?}"
         );
         let (code, message) = &found[0];
         assert_eq!(*code, "DS2022", "{label}: the refusal code pins");
@@ -637,6 +610,40 @@ fn a_payloaded_case_named_none_refuses_at_its_construction() {
             "{label}: the refusal names the unit-atom seam: {message}"
         );
     }
+    // The refused case claims no namespace entry: a construction of the
+    // refused spelling hears the sentinel's own call refusal beside the
+    // declaration's, never a payloaded-case routing.
+    let found = codes(concat!(
+        "tag int\n",
+        "enum opt {\n",
+        "  none(int)\n",
+        "}\n",
+        "const g = none(7)\n",
+    ));
+    assert_eq!(found.len(), 2, "declaration plus call site: {found:?}");
+    assert_eq!(found[0].0, "DS2022", "{found:?}");
+}
+
+/// The legal faces stay legal: a bare case restating `none` maps onto
+/// the predeclared atom at its mint and stays transparent — the
+/// optional spellings keep reading it — and a case label colliding with
+/// nothing keeps passing.
+#[test]
+fn a_bare_none_case_stays_transparent() {
+    clean(concat!(
+        "tag int\n",
+        "enum opt {\n",
+        "  some(int)\n",
+        "  none\n",
+        "}\n",
+        "fn f(x: int?) -> int | none { x }\n",
+        "fn mk(o: opt) -> int {\n",
+        "  match o {\n",
+        "    some(n) => n,\n",
+        "    none => 0,\n",
+        "  }\n",
+        "}\n",
+    ));
 }
 
 /// A payloaded case with a minted atom types the binding with the case's
@@ -736,6 +743,34 @@ fn a_case_of_a_trait_label_refuses_across_files() {
         let found = diags_across(first, second);
         assert_eq!(found.len(), 1, "{first}|{second}: stands alone: {found:?}");
         assert_eq!(found[0].code.as_str(), "DS2005", "{found:?}");
+    }
+}
+
+/// The reserved-label gate's sibling face: a case label colliding with
+/// another file's case stays legal in both declaration orders. The case
+/// namespace shadows per file — each file's own uses resolve through its
+/// own shadow entry — so both files' cases construct with their own
+/// atoms and neither declaration refuses, the coexistence the ambient's
+/// own case labels live under.
+#[test]
+fn a_case_of_another_files_case_label_stays_legal() {
+    for (first, second) in [
+        (
+            "pub tag int\npub enum wire_err { timeout, refused { code: int } }\nfn probe() -> \
+             wire_err { timeout }\n",
+            "pub enum mine { timeout(int) }\nconst t = timeout(1)\n",
+        ),
+        (
+            "pub tag int\npub enum mine { timeout(int) }\nconst t = timeout(1)\n",
+            "pub enum wire_err { timeout, refused { code: int } }\nfn probe() -> wire_err { \
+             timeout }\n",
+        ),
+    ] {
+        let found = diags_across(first, second);
+        assert!(
+            found.is_empty(),
+            "cross-file case labels coexist: {found:?}"
+        );
     }
 }
 
