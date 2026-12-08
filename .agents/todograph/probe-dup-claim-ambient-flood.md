@@ -1,13 +1,13 @@
 ---
 id: probe-dup-claim-ambient-flood
 description: A user tag/struct/alias claiming an ambient declared type's name is diagnosed inside ambient.ds before the DS2005 duplicate gate fires
-status: open
+status: in_progress
 priority: 2
 type: task
 tags: [check, diag]
-assignee: lane-probe
+assignee: lane-dupclaim
 created_at: 2026-12-07T20:39:16.675678429Z
-updated_at: 2026-12-07T20:39:16.675678429Z
+updated_at: 2026-12-07T20:54:08.119334031Z
 ---
 Fresh-eyes probe lane-probe, 2026-12-08, prebuilt ds (main, pre-fix binary).
 

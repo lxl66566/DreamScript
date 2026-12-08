@@ -2820,3 +2820,44 @@ fn a_shadowing_tag_renders_both_declarations() {
     assert_eq!(condition.labels[1].span.file.as_u32(), 0);
     assert_eq!(condition.labels[2].span.file.as_u32(), 1);
 }
+
+#[test]
+fn a_handler_over_a_receiver_without_a_tag_word_refuses_at_the_call() {
+    // The dispatch tests the receiver's tag word: over a receiver whose
+    // checked type spells none — a scalar, a struct — the call only ever
+    // trapped at lowering's tag read, so the gate refuses at the call's
+    // own span, annotated or not.
+    for (source, rendered) in [
+        ("const v = 5.err((e: int) => 0)\n", "int"),
+        ("const v = 5.ok((x: int) => x)\n", "int"),
+        ("const v = 5.ok((x) => x)\n", "int"),
+        (
+            "const c = config { host: \"x\", port: 1 }\nconst v = c.ok((x: config) => x)\n",
+            "config",
+        ),
+    ] {
+        assert_eq!(
+            check(source),
+            [format!(
+                "DS2001 `.err`/`.ok` dispatch a union receiver; `{rendered}` carries no tag word"
+            )],
+            "{source}"
+        );
+    }
+    // The tagged receivers keep checking clean: the unions, a declared
+    // enum, the bare case atoms.
+    clean("extern fn peek () -> int | none\nconst v = peek().ok((x) => x + 1)\n");
+    clean(concat!(
+        "enum my_err { timeout, nope }\n",
+        "fn g(b: bool) -> my_err {\n",
+        "  if b { my_err::timeout } else { my_err::nope }\n",
+        "}\n",
+        "const v = g(true).err((e: my_err) => 0)\n",
+    ));
+    clean(concat!(
+        "enum my_err { timeout, nope }\n",
+        "const c = my_err::timeout\n",
+        "const v = c.err((e: my_err) => 4)\n",
+    ));
+    clean("extern fn load () -> config | io_err\nconst cfg = load().err((e) => 0)\n");
+}

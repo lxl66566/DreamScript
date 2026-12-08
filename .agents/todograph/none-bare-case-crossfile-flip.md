@@ -1,12 +1,13 @@
 ---
 id: none-bare-case-crossfile-flip
 description: "A bare enum case none is transparent within its own file only: under the ambient it flips the ambient's sentinel uses (9 DS4017 into std/ambient.ds)"
-status: open
+status: in_progress
 priority: 2
 type: task
 tags: [check, diag]
+assignee: lane-nonevis
 created_at: 2026-12-07T20:37:09.86264847Z
-updated_at: 2026-12-07T20:37:09.86264847Z
+updated_at: 2026-12-07T20:54:07.528226327Z
 ---
 Found 2026-12-08 by lane/nonecase's sibling probe after the tag gate landed (e4086443). Held out of that gate: the face predates it and the transparency ruling needs its own decision.
 

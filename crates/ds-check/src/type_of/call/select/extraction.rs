@@ -244,6 +244,25 @@ impl Bodies<'_> {
                 let recv_val = self.expr(recv, None);
                 let total = recv_val.ty;
                 let annotated = param.ty.as_ref().and_then(|t| self.solve_here(t));
+                // The same receiver gate the `.err`/`.ok` handlers carry:
+                // the handler inlines over the receiver's tag word, and a
+                // receiver whose checked type carries none only ever
+                // trapped at lowering's tag read, so the gate refuses here
+                // at the call's own span. The body still walks, its own
+                // diagnostics surfacing beside the gate.
+                if !recv_val.poisoned && !self.dispatches_a_tag(total) {
+                    self.error(
+                        ErrorCode::TypeMismatch,
+                        format!(
+                            "`map_err` dispatches a union receiver; `{}` carries no tag word",
+                            self.decls.universe.render(total)
+                        ),
+                        span,
+                        "receiver is not a union",
+                    );
+                    self.handler_body(handler_params, body, annotated.unwrap_or(total));
+                    return self.empty_val();
+                }
                 let diags_mark = self.diags.len();
                 let value_pos = self.value_pos;
                 let mut body_val =

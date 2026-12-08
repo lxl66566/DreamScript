@@ -1505,3 +1505,79 @@ fn the_error_box_routes_the_boxed_member_out_and_extracts_the_payload() {
          0 (port not an int)\nboxed cfg malformed\npayload parse_err\nclean 41\n",
     );
 }
+
+/// The check/run parity face: `.ok` over a plain receiver checked clean
+/// and trapped DS4009 at run ("the checker accepted it"); the receiver
+/// gate refuses at the check, both verbs report the one diagnostic at
+/// the call's own span, and the DS4009 door is unreachable. The valid
+/// tagged receivers keep running — the shadowing free fn's plain call
+/// answers, the error union's `.err` handler dispatches.
+#[test]
+fn the_handler_over_a_plain_receiver_refuses_at_the_check_not_the_run() {
+    let dir = support::guarded_dir("ds-cli-ds4009-parity-");
+    let refused = dir.join("handler_plain_receiver.ds");
+    fs::write(
+        &refused,
+        "const v = 5.ok((x: int) => x)\nprintln(\"${v}\")\n",
+    )
+    .expect("the fixture writes");
+    for verb in ["check", "run"] {
+        let out = ds()
+            .arg(verb)
+            .arg(&refused)
+            .output()
+            .expect("the binary runs");
+        assert_eq!(out.status.code(), Some(1), "{verb} refuses");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("error[DS2001]")
+                && stderr
+                    .contains("`.err`/`.ok` dispatch a union receiver; `int` carries no tag word")
+                && stderr.contains("handler_plain_receiver.ds:1:11"),
+            "{verb} reports the gate at the call's own span: {stderr}"
+        );
+        assert!(
+            !stderr.contains("DS4009"),
+            "{verb} never reaches the lowering door: {stderr}"
+        );
+    }
+
+    // The shadowed native's plain call keeps running: the free fn claims
+    // the site, the deterministic dispatch answers the user body.
+    let shadow = dir.join("first_shadow_plain.ds");
+    fs::write(
+        &shadow,
+        "fn first(xs: list[int]) -> int { 99 }\nprintln(\"${[7, 8].first()}\")\n",
+    )
+    .expect("the fixture writes");
+    let out = ds()
+        .arg("run")
+        .arg(&shadow)
+        .output()
+        .expect("the binary runs");
+    assert_eq!(out.status.code(), Some(0), "the shadow answers");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "99\n");
+
+    // The tagged receivers keep running: the error union's `.err`
+    // handler dispatches its tag and the kept member flows.
+    let union = dir.join("handler_err_union.ds");
+    fs::write(
+        &union,
+        concat!(
+            "enum my_err { timeout, nope }\n",
+            "fn g(b: bool) -> int | my_err::timeout {\n",
+            "  if b { 3 } else { my_err::timeout }\n",
+            "}\n",
+            "const v = g(true).err((e: my_err::timeout) => 1)\n",
+            "println(\"${v}\")\n",
+        ),
+    )
+    .expect("the fixture writes");
+    let out = ds()
+        .arg("run")
+        .arg(&union)
+        .output()
+        .expect("the binary runs");
+    assert_eq!(out.status.code(), Some(0), "the union handler runs");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "3\n");
+}

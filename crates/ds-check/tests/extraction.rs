@@ -197,3 +197,23 @@ fn map_err_keeps_the_ok_side_on_the_unannotated_handler() {
         ]
     );
 }
+
+#[test]
+fn a_map_err_receiver_without_a_tag_word_refuses_at_the_call() {
+    // The same receiver gate the `.err`/`.ok` handlers carry: over a
+    // scalar the handler inlines onto no tag word and only ever trapped
+    // at lowering's tag read.
+    assert_eq!(
+        check("fn f(x: int) -> int {\n  x.map_err((e: int) => 0)\n}\n"),
+        ["DS2001 `map_err` dispatches a union receiver; `int` carries no tag word",]
+    );
+    // The tagged receivers keep checking clean.
+    assert_eq!(
+        check("pub fn f(x: int?) -> int {\n  x.map_err((n: none) => 0)\n}\n"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        check("pub fn f(x: bool | missing) -> int | bool {\n  x.map_err((m: missing) => 0)\n}\n"),
+        Vec::<String>::new()
+    );
+}

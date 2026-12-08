@@ -4,6 +4,56 @@
 use super::super::super::*;
 
 impl Bodies<'_> {
+    /// Whether the receiver's checked type spells the tag word a handler
+    /// dispatch tests: a union over several members, a declared enum, an
+    /// enum application (a sole bare case lays out as its own Tag word, a
+    /// sole payloaded case as the case's own field span), or a lone unit
+    /// tag. The primitive scalars and `bytes` spell their own word, the
+    /// containers, structs, tuples, and fn values carry no tag, and a type
+    /// variable's word kind is the caller's runtime fact — a handler over
+    /// any of them only ever trapped at lowering's tag read, so the
+    /// caller gate refuses it here and the run never reaches the dispatch.
+    pub(in crate::type_of) fn dispatches_a_tag(&self, total: Ty) -> bool {
+        let members = self.decls.universe.members(total).to_vec();
+        if members.len() >= 2 {
+            return true;
+        }
+        let [atom] = members.as_slice() else {
+            return false;
+        };
+        let Ok(decl) = self.decls.universe.atom_decl(*atom) else {
+            return false;
+        };
+        match &decl.kind {
+            AtomKind::Enum(_) => true,
+            AtomKind::Unit => {
+                !decl.name.starts_with('$')
+                    && !matches!(
+                        crate::import::primitive_word(&decl.name),
+                        Some(
+                            crate::import::PrimitiveWord::Scalar(_)
+                                | crate::import::PrimitiveWord::Bytes
+                        )
+                    )
+            },
+            AtomKind::Apply(ctor, _) => {
+                let enum_head = self
+                    .decls
+                    .defs_of_atoms
+                    .get(ctor)
+                    .is_some_and(|def| self.decls.enums.contains_key(def));
+                if !enum_head {
+                    return false;
+                }
+                match self.decls.apply_enums.get(atom) {
+                    Some(cases) if cases.len() == 1 => cases[0].slots.is_none(),
+                    _ => true,
+                }
+            },
+            _ => false,
+        }
+    }
+
     /// `.err(h)`/`.ok(h)`: difference-typed handlers. The handled set
     /// is the handler's annotated parameter, or — unannotated — everything
     /// except what the handler's own result keeps of the operand; that set
@@ -54,6 +104,28 @@ impl Bodies<'_> {
             .first()
             .and_then(|p| p.ty.as_ref())
             .and_then(|t| self.solve_here(t));
+        // The handler dispatches the receiver's tag word: a receiver whose
+        // checked type carries none only ever trapped at lowering's tag
+        // read, so the gate refuses here at the call's own span and the
+        // run never reaches the dispatch. The body still walks, its own
+        // diagnostics surfacing beside the gate.
+        if !recv_val.poisoned && !self.dispatches_a_tag(total) {
+            self.error(
+                ErrorCode::TypeMismatch,
+                format!(
+                    "`.err`/`.ok` dispatch a union receiver; `{}` carries no tag word",
+                    self.decls.universe.render(total)
+                ),
+                span,
+                "receiver is not a union",
+            );
+            self.handler_body(handler_params, body, annotated.unwrap_or(total));
+            return Val {
+                ty: self.empty(),
+                diverges: false,
+                poisoned: false,
+            };
+        }
         let diags_mark = self.diags.len();
         let value_pos = self.value_pos;
         let mut body_val = self.handler_body(handler_params, body, annotated.unwrap_or(total));
