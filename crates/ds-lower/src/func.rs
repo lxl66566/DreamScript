@@ -72,7 +72,9 @@ use extraction::AmbientExtern;
 use facts::*;
 use instance::{BodyTypes, Instance, InstanceKey};
 pub(crate) use instance::{GenericFn, ReplayBody};
-pub(crate) use member::{GenericMember, MemberSiteKey};
+pub(crate) use member::{
+    GenericMember, MemberSiteKey, member_body_is_per_instance_only, member_one_body_defers,
+};
 use op::*;
 use path::*;
 use place::*;

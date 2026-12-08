@@ -1187,6 +1187,12 @@ fn plan_impl(
         // runtime evidence demands plans its ONE body here — the
         // demand's chain names the serving body under some instance of
         // this trait, and the site baking the chain may sit in any item.
+        // A member whose body holds a per-instance `for comptime` loop
+        // keeps no lowerable ONE shape (the loop's fields are a fact of
+        // each concrete entering shape), so the demand defers for it:
+        // the chains serve the bodies the checked bound answers name,
+        // and only a site still naming a variable plans the ONE body —
+        // whose loop then refuses at the seeding site's blame.
         if !imp.generics.is_empty() {
             plan.register_generic_member(func::GenericMember {
                 name,
@@ -1209,7 +1215,9 @@ fn plan_impl(
                 bounds: evidence.bounds,
                 default_of: None,
             });
-            if plan.member_is_demanded(&only.name, &f.name.name, analyzed) {
+            if plan.member_is_demanded(&only.name, &f.name.name, analyzed)
+                && !func::member_one_body_defers(analyzed, item.span, &f.name.name, body)
+            {
                 plan.member_one_body_named(analyzed, item.span, &f.name.name);
             }
             continue;

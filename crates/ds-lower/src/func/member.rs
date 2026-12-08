@@ -13,9 +13,68 @@
 //! whose objects name table entries, and the chain's entering site may
 //! sit far from the member's own item, so the body plans where the
 //! declaration guarantees it: the plan stays a pure function of the
-//! trees, which is what the served splice pins.
+//! trees, which is what the served splice pins. The exception is the
+//! member whose body holds a per-instance `for comptime` loop: its ONE
+//! shape refuses at emission unconditionally, so when the checker has
+//! seeded a concrete expansion for the member the declaration plans
+//! nothing — the demand defers, the runtime-evidence chains serve the
+//! bodies the checked bound answers name (a per-shape instance by the
+//! demand's answered shape, or the serving impl's own declared body),
+//! and only a site still naming a variable plans the ONE body, whose
+//! loop refuses at the seeding site's blame. A chain with no body to
+//! name refuses at its bake.
 
 use super::*;
+
+/// Whether the member body keeps no lowerable ONE shape: it holds a
+/// `for comptime` loop the once-check marked per-instance, whose
+/// projected fields are a fact of each concrete entering shape, so the
+/// ONE Raw-word body refuses at its own emission no matter what names
+/// it.
+pub(crate) fn member_body_is_per_instance_only(analyzed: &Analyzed, span: Span) -> bool {
+    analyzed.checked.comptime_loops.iter().any(|(&at, info)| {
+        info.per_instance.is_some()
+            && at.file == span.file
+            && at.start >= span.start
+            && at.end <= span.end
+    })
+}
+
+/// Whether the declaration-side demand plan defers for one generic
+/// impl's member: the body holds a per-instance `for comptime` loop
+/// (its ONE Raw-word shape refuses at emission no matter what names
+/// it), and the checker seeded at least one concrete expansion for this
+/// member — a dispatch site entered a shape, the per-shape bodies lower
+/// for it, and the runtime-evidence chains answer at the seams that
+/// read them. A member with no seeded shape keeps the declaration-side
+/// plan: the ONE body is the only body the program holds, and its loop
+/// refuses naming the transit door.
+pub(crate) fn member_one_body_defers(
+    analyzed: &Analyzed,
+    impl_site: Span,
+    member: &str,
+    body: &BlockExpr,
+) -> bool {
+    let span = body.span;
+    let holds_loop = analyzed.checked.comptime_loops.iter().any(|(&at, info)| {
+        info.per_instance.is_some()
+            && at.file == span.file
+            && at.start >= span.start
+            && at.end <= span.end
+    });
+    holds_loop
+        && analyzed
+            .checked
+            .comptime_instance_loops
+            .keys()
+            .any(|(scope, ..)| {
+                matches!(
+                    scope,
+                    ds_check::type_of::InstanceBody::Member { impl_site: site, member: name }
+                        if *site == impl_site && name == member
+                )
+            })
+}
 
 /// The site key a member instance's entering sites look their target up
 /// by: the impl item, the member, the receiver type, and the solved

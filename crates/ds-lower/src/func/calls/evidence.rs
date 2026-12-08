@@ -513,23 +513,22 @@ impl FnLower<'_, '_, '_> {
     /// repeated state shares its entry, which is also the termination
     /// story — a cyclic demand graph builds a cyclic table the
     /// dispatches walk lazily, one hop per call.
+    /// `recv` is the demand's answered type at the entry level (the
+    /// substituted solved type the staging site holds): the per-instance
+    /// serving lookup reads it, and the chain's own recursion passes
+    /// `None` — a deeper level's substituted members carry no handle,
+    /// and such a member keeps its ONE body or refuses honestly.
     pub(in crate::func) fn chain_for(
         &mut self,
         method: MethodId,
         instance: InstanceId,
         start: Option<&[TypeId]>,
+        recv: Option<Ty>,
         what: &'static str,
         span: Span,
     ) -> Result<u32, LowerError> {
         let universe = self.universe();
         let env = &self.analyzed.decls.instances;
-        // the one-word instantiation boundary: this level's serving body
-        // is entered by a nested dispatch that stages the bound
-        // variable's single runtime word, so a substitution spanning more
-        // must refuse at this entering site, where the type is concrete
-        if let Some(members) = start {
-            self.guard_one_word_instantiation(members, what, span)?;
-        }
         let key = (method, instance, start.map(<[TypeId]>::to_vec));
         if let Some(&index) = self.plan.chain_memo.get(&key) {
             return Ok(index);
@@ -547,7 +546,18 @@ impl FnLower<'_, '_, '_> {
                     "the serving instance's impl item is missing from the declaration tables",
                 )
             })?;
-        let func = self.serving_body(impl_site, method, what, span)?;
+        let (func, by_instance) = self.serving_body(impl_site, method, recv, what, span)?;
+        // the one-word instantiation boundary: the ONE Raw-word body is
+        // entered by a nested dispatch that stages the bound variable's
+        // single runtime word, so a substitution spanning more must
+        // refuse at this entering site, where the type is concrete. A
+        // per-shape instance serving instead claims the answered type's
+        // whole span as its receiver — exactly the words the dispatching
+        // frame stages for its own static receiver type — so the wider
+        // shape rides it and only the ONE body keeps the guard.
+        if !by_instance && let Some(members) = start {
+            self.guard_one_word_instantiation(members, what, span)?;
+        }
         // the chain is a baked route to the serving body under this
         // instance: the internal-exercise fact the link layering reads
         self.plan.mark_exercised(instance.index());
@@ -612,6 +622,7 @@ impl FnLower<'_, '_, '_> {
                         pair.method,
                         next_instance,
                         Some(&next_members),
+                        None,
                         what,
                         span,
                     )?);
@@ -651,7 +662,7 @@ impl FnLower<'_, '_, '_> {
             self.guard_one_word_instantiation(members, what, span)?;
         }
         if pair.var == "Self" {
-            return self.chain_for(pair.method, instance, start, what, span);
+            return self.chain_for(pair.method, instance, start, None, what, span);
         }
         let universe = self.universe();
         let env = &self.analyzed.decls.instances;
@@ -713,7 +724,14 @@ impl FnLower<'_, '_, '_> {
             // the same boundary one level down: the next link's serving
             // body receives this substitution as its receiver
             self.guard_one_word_instantiation(&next_members, what, span)?;
-            return self.chain_for(pair.method, next_instance, Some(&next_members), what, span);
+            return self.chain_for(
+                pair.method,
+                next_instance,
+                Some(&next_members),
+                None,
+                what,
+                span,
+            );
         }
         // the argument is concrete: it names the substituted type itself
         if !members
@@ -731,7 +749,7 @@ impl FnLower<'_, '_, '_> {
                 ));
             };
             self.guard_one_word_instantiation(members, what, span)?;
-            return self.chain_for(pair.method, next_instance, Some(members), what, span);
+            return self.chain_for(pair.method, next_instance, Some(members), None, what, span);
         }
         Err(LowerError::unsupported(
             span,
@@ -741,25 +759,60 @@ impl FnLower<'_, '_, '_> {
         ))
     }
 
-    /// The dispatch target one solved instance names for one member: the
-    /// impl's spelled body, or — when the impl spells no member — the
-    /// trait's declared default body (the member is omittable exactly
-    /// because the declaration carries the dispatch target).
+    /// The body one baked chain names, with whether the per-shape
+    /// instance served it: the impl's spelled body — the member's ONE
+    /// Raw-word form when the declaration planned it — or, when the impl
+    /// spells no member, the trait's declared default body (the member
+    /// is omittable exactly because the declaration carries the dispatch
+    /// target). A member whose ONE body never planned — its body holds a
+    /// per-instance `for comptime` loop, so the declaration-side demand
+    /// deferred — serves its chain with the head-only per-shape instance
+    /// the entering sites planned, keyed by the demand's answered
+    /// receiver: the chain reaches the runtime dispatch only under that
+    /// answer's own shape, the instance reads the same checker-seeded
+    /// rows and stages the same evidence pairs the ONE body would, and
+    /// its
+    /// receiver claims the answered type's whole span.
     pub(in crate::func) fn serving_body(
         &self,
         impl_site: Span,
         method: MethodId,
+        recv: Option<Ty>,
         what: &'static str,
         span: Span,
-    ) -> Result<u32, LowerError> {
+    ) -> Result<(u32, bool), LowerError> {
         let method = self.analyzed.package.method(method);
         if let Some(index) = self.plan.impl_body(impl_site, &method.name) {
-            return Ok(index);
+            return Ok((index, false));
         }
         if let MethodOwner::Trait(def) = method.owner
             && let Some(index) = self.plan.default_body(def, &method.name)
         {
-            return Ok(index);
+            return Ok((index, false));
+        }
+        if let Some(recv) = recv
+            && let Some(index) =
+                self.plan
+                    .member_target(impl_site, &method.name, recv, Rc::new(Vec::new()))
+        {
+            return Ok((index, true));
+        }
+        // A member whose body holds a per-instance `for comptime` loop
+        // plans no ONE body for the demand (the declaration-side gate
+        // defers), and no per-shape instance answers this demand's
+        // answered shape: the runtime-evidence form has no body to name,
+        // so the chain refuses naming the loop rather than a planning
+        // gap.
+        if let Some(generic) = self.plan.generic_member(impl_site, &method.name)
+            && member_body_is_per_instance_only(self.analyzed, generic.body.span())
+        {
+            return Err(LowerError::unsupported(
+                span,
+                what,
+                "the serving impl member's body holds a per-instance `for comptime` loop, so no \
+                 ONE Raw-word body plans for the runtime-evidence demand; a concrete entering \
+                 shape must serve the dispatch statically",
+            ));
         }
         Err(LowerError::unsupported(
             span,
@@ -861,6 +914,7 @@ impl FnLower<'_, '_, '_> {
                     pair.method,
                     *instance,
                     Some(&start),
+                    Some(recv),
                     what,
                     span,
                 )?)])
@@ -953,7 +1007,7 @@ impl FnLower<'_, '_, '_> {
         }
         let mut keyed = Vec::with_capacity(members.len());
         for (instance, member) in table.iter().zip(members.iter()) {
-            let chain = self.chain_for(method, *instance, Some(&[*member]), what, span)?;
+            let chain = self.chain_for(method, *instance, Some(&[*member]), None, what, span)?;
             let tag = self.shapes.tag_id(*member)?;
             keyed.push((tag, chain));
         }
@@ -1118,6 +1172,7 @@ impl FnLower<'_, '_, '_> {
                     pair.method,
                     *instance,
                     Some(&start),
+                    Some(solved),
                     what,
                     span,
                 )?)])

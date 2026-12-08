@@ -417,12 +417,12 @@ fn an_int_list_answer_embeds_and_runs() {
 fn an_empty_list_answer_embeds() {
     let out = output_of(&source(concat!(
         "struct page { title: string }\n",
-        "fn none(comptime t: type) -> list[int] {\n",
+        "fn no_items(comptime t: type) -> list[int] {\n",
         "  list[int]()\n",
         "}\n",
         "fn main() -> () {\n",
         "  var total = 0\n",
-        "  for d in none(page) {\n",
+        "  for d in no_items(page) {\n",
         "    total += 1\n",
         "  }\n",
         "  println(\"count: ${total}\")\n",

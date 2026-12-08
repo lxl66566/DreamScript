@@ -163,10 +163,12 @@ fn the_member_bodys_generic_call_expands_the_callees_per_instance_loop() {
 /// run refuses at the lowering — the wrapper's body is a runtime-evidence
 /// demand source naming the member, so the member's ONE Raw-word body
 /// plans at its own declaration and the per-instance loop inside that
-/// body refuses. The door holds past the expansion worklist: closing the
-/// transit seed alone (the worklist composing the edge and unrolling the
-/// member per shape) leaves this refusal standing, so the boundary is the
-/// demand-side ONE-entry ruling, not the seed.
+/// body refuses. The program spells no concrete dispatch site into the
+/// member, so no per-shape expansion seeds and the demand keeps the
+/// declaration-side plan (a shape-carrying site defers it — see the
+/// demanded-chains pin); behind this door stand two more recorded ones,
+/// the one-word evidence boundary and the transit seeding, which the
+/// comptime-demand card records.
 #[test]
 fn the_generic_wrappers_member_dispatch_holds_the_door() {
     let source = "struct na { a: int, b: int }\nstruct ca { w: int }\ntrait counts { fn \
@@ -205,6 +207,51 @@ fn the_generic_wrappers_member_dispatch_holds_the_door() {
         "the refusal names the ONE body's own door: {stderr}"
     );
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// A per-instance-only member demanded impl-blindly by a wrapper whose
+/// evidence demand rides the wrapped element, entered both directly
+/// (concrete sites seeding the checker's per-shape expansions) and
+/// through the wrapper: the demand plans no ONE Raw-word body for the
+/// loop-holding member (the element hop's chains name the element impls'
+/// declared bodies), the wrapper's own dispatches ride the evidence
+/// slots, and the run answers each shape through the served artifacts
+/// and bypassing every cache alike.
+#[test]
+fn the_demanded_per_instance_member_serves_its_chains_per_shape() {
+    let source = "struct na { a: int }\nstruct ca { w: int }\ntrait counts { fn count(self) -> \
+                  string }\nimpl counts for na { fn count(self) -> string { \"na\" } }\nimpl \
+                  counts for ca { fn count(self) -> string { \"ca\" } }\n\nstruct box2[t] { item: \
+                  t }\n\nimpl [t: counts] counts for box2[t] {\n  fn count(self) -> string {\n    \
+                  var n = 0\n    for comptime f in fields(t) {\n      n += 1\n    }\n    \
+                  n.show()\n  }\n}\n\nfn wrap[u: counts](b: box2[u]) -> string { b.item.count() \
+                  }\n\nfn main() -> () {\n  const a: box2[na] = box2 { item: na { a: 1 } }\n  \
+                  const c: box2[ca] = box2 { item: ca { w: 3 } }\n  println(a.count())\n  \
+                  println(c.count())\n  println(wrap(a))\n  println(wrap(c))\n}\n";
+    for mode in ["", "--no-cache"] {
+        let dir = workdir("demanded-chains");
+        let path = dir.join("demanded_chains.ds");
+        fs::write(&path, source).expect("the fixture writes");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ds"));
+        command
+            .arg("run")
+            .arg(&path)
+            .env("DS_CACHE", dir.join("cache"));
+        if !mode.is_empty() {
+            command.arg(mode);
+        }
+        let out = run(&mut command, &dir);
+        assert!(
+            out.status.success(),
+            "the demanded per-instance member run passes ({mode}): {out:?}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "1\n1\nna\nca\n",
+            "the static sites answer per shape and the wrapper's chains serve the element impls \
+             ({mode})"
+        );
+    }
 }
 
 /// A generic impl's `show` body holding a per-instance loop, entered
