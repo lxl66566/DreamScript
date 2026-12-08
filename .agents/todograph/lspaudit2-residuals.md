@@ -1,13 +1,14 @@
 ---
 id: lspaudit2-residuals
 description: "dsi/lsp audit residuals: the duplicate-open gate freeze, the stat-memo window, the None-keys row"
-status: in_progress
+status: done
 priority: 3
 type: task
 tags: [audit, lsp, dsi]
 assignee: lane-lsp
 created_at: 2026-12-06T00:07:28.141194276Z
-updated_at: 2026-12-06T19:39:37.528331686Z
+updated_at: 2026-12-06T19:46:43.772322889Z
+done_at: 2026-12-06T19:46:43.772322889Z
 ---
 Near-misses and read-only verdicts from the fresh-eyes audit of the dsi format, the linked tier, the publish cycle, and the session state machine (lane audit-lsp2, branch lane/audit-lsp2). The one confirmed defect landed as a fix with its pin: a didChange that moves another open document's verdict never republished that document — the open and the close fan out, a change only scheduled its own document's publish, so renaming away a duplicate in one file left the other file's DS2005 marker on the client until an open/close/save touched it again (red-checked over the wire harness, `crates/ds-lsp/tests/edit_fanout.rs`; fix in `Backend::schedule_republish` beside `did_change`, `crates/ds-lsp/src/server.rs`).
 
@@ -18,3 +19,10 @@ Near-misses and read-only verdicts from the fresh-eyes audit of the dsi format, 
 3. `keys_for` (`crates/ds-cli/src/lsp.rs`) records `(None, keys)` when the fingerprint read fails but resolution succeeds — one stale-key window that self-heals on the next fingerprint miss.
 
 Read-only verdicts, probed or traced and clean: the .dsi digest covers the whole body (version byte plus postcard payload) and every header byte is compared against caller-held expectations before any parse, so a hostile file corrupts nothing the reader trusts ahead of verification (`decode_prefix`); `header_serves` answers presence probes alone (the run-cache back-fill) and every consumer decodes fully; the LSP's serving path (`dep_surface`) runs `decode_prefix` then the full `serve_prefix` conversion, so the decode-only fuzz leg's gap (card `dsiaudit-dsi-serve-fuzz-leg`) reaches no serving path; the token cache keys on the global revision and identical-text writes no-op, so post-edit tokens cannot serve; the session edges hold (a request racing shutdown answers by worker FIFO or channel close, a close mid-analysis queues behind it, negotiate precedes any document open); the surface band's `leading` (`package_ambient_files`) matches the generation's registration on both consumer sites.
+Landed 2026-12-07 (lane lane-lsp, branch lane/lsp).
+
+1. Duplicate-open ruling (machine, 2026-12-07): a duplicate didOpen on an already-open document is the client re-asserting the document's content and re-anchoring its version numbering, so the gate re-anchors with it — the open's publish path resets `last` and `reported` under the gate lock and ships the open's own publish unconditionally. This is the same contract the close/reopen cycle already honors (the close's untagged publish sets `last = None` so the reopen's numbering starts fresh); the duplicate open reaches that state without demanding a close first. It is the smallest contract that cannot freeze publishes because reset and ship hold one gate lock and no behind-tag can slip between them. Refuse-or-ignore at the session layer cannot substitute: the freeze comes from the client's new numbering running behind `gate.last`, which only a reset cures, and ignoring the open's text would desync the copies behind the user's back. The entry's locks, timers, and generation stay reused as before (the generation stays monotonic so the bump retires exactly the in-flight debounce timers). Scope: the ruling covers one re-anchor per open; a client interleaving tags from the old numbering after a duplicate open is not a shape any gate ordering can serve and stays out of contract. Guard: `publish_open` in `crates/ds-lsp/src/server.rs` (`did_open` rides it), pinned over the wire by `a_duplicate_open_re_anchors_the_publish_gate` in `crates/ds-lsp/tests/edit_fanout.rs` (duplicate open at version 1 behind a shipped tag 5, then the new numbering's publish at 2).
+2. Stat-memo verdict (read-only, no code change): the per-directory stat memo in `path_dep_hash` (`crates/ds-cli/src/package.rs`) answers stale surfaces only under an in-place dep edit that preserves byte length within one mtime tick — a hostile clock, not a live path. Any stat drift re-derives the content hash, and the artifact decode re-keys on identity, so a stale surface cannot survive into a serving decision. Closed as clean.
+3. None-keys row (landed, tightening): `keys_for` (`crates/ds-cli/src/lsp.rs`) no longer records a `(None, keys)` memo row — a failed fingerprint read keys nothing, the held row stays, and the next successful read proves it or re-resolves; the hit compare therefore needs no `None` branch. The one-demand stale-key window is gone; during a persistently failing read the root re-probes per demand, the same recomputing-negatives cost the negative policy already pays. Pinned by `a_failed_fingerprint_read_records_no_row`.
+
+Verification: cargo fmt, clippy -p ds-lsp -p ds-cli --all-targets -D warnings clean, nextest -p ds-lsp -p ds-cli 1099/1099.

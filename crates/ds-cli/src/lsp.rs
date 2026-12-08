@@ -154,7 +154,8 @@ fn providers_over(
     // second resolution only lands the same keys, the double-check
     // keeping one incumbent), positives re-resolving exactly when the
     // inputs changed, a miss recording nothing so the next demand
-    // re-probes — the one walk both tiers read.
+    // re-probes, a failed fingerprint read recording no row — the one
+    // walk both tiers read.
     fn keys_for<F>(
         memo: &Mutex<Memo>,
         doc: &Path,
@@ -186,10 +187,18 @@ fn providers_over(
             .roots
             .get(root)
             .is_none_or(|(_, keys)| *keys != resolved);
-        memo.roots
-            .insert(root.to_path_buf(), (print, resolved.clone()));
         if changed {
             memo.surfaces.retain(|(held, _), _| held != root);
+        }
+        // A failed fingerprint read records no row: `None` names an
+        // unseen input set, so a row keyed on it could answer a later
+        // failing demand with keys a changed tree outdated — and only
+        // the read's own next success would heal it. The held row
+        // stays; the next successful read proves it or re-resolves,
+        // which is why the hit above needs no `None` branch.
+        if let Some(print) = print {
+            memo.roots
+                .insert(root.to_path_buf(), (Some(print), resolved.clone()));
         }
         Some(resolved)
     }
@@ -621,6 +630,60 @@ mod tests {
             probes.load(Ordering::SeqCst),
             3,
             "the memo hit re-resolves nothing"
+        );
+    }
+
+    /// A failed fingerprint read records no row: the demand still
+    /// resolves and serves, but every demand under the failing read
+    /// re-probes — a `None`-keyed row could answer a later failure
+    /// with keys a changed tree outdated. The read's success
+    /// re-resolves once and the memo stands from there.
+    #[test]
+    fn a_failed_fingerprint_read_records_no_row() {
+        let probes = Arc::new(AtomicUsize::new(0));
+        let readable = Arc::new(Mutex::new(false));
+        let (_surface, names) = providers_over(
+            {
+                let probes = Arc::clone(&probes);
+                move |doc: &Path| {
+                    assert!(doc.ends_with("main.ds"), "the seam sees the document");
+                    probes.fetch_add(1, Ordering::SeqCst);
+                    Some(keys_of(Hash128::compute(b"lib-v1")))
+                }
+            },
+            {
+                let readable = Arc::clone(&readable);
+                move |doc: &Path| {
+                    assert!(doc.ends_with("main.ds"), "the seam sees the document");
+                    readable
+                        .lock()
+                        .expect("uncontended")
+                        .then(|| Hash128::compute(b"manifest"))
+                }
+            },
+        );
+        let doc = Path::new("worktree/main.ds");
+        // the read fails: every demand resolves, none memoizes
+        assert_eq!(names(doc), ["@lib"]);
+        assert_eq!(names(doc), ["@lib"]);
+        assert_eq!(
+            probes.load(Ordering::SeqCst),
+            2,
+            "a demand under a failed read never hits a `None` row"
+        );
+        // the read heals: one resolve memoizes, the next demand hits
+        *readable.lock().expect("uncontended") = true;
+        assert_eq!(names(doc), ["@lib"]);
+        assert_eq!(
+            probes.load(Ordering::SeqCst),
+            3,
+            "the healed read re-resolves once"
+        );
+        assert_eq!(names(doc), ["@lib"]);
+        assert_eq!(
+            probes.load(Ordering::SeqCst),
+            3,
+            "the memo hit stands on the healed read"
         );
     }
 }

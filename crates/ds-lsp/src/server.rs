@@ -71,7 +71,8 @@ struct DocState {
 /// text, and the protocol's version field names the text they describe),
 /// and the debounce generation. Version tags are positions on the
 /// protocol's i32 ring, so "newer" and "older" read the ring's forward
-/// distance, never the flat order.
+/// distance, never the flat order. An open re-anchors both tags: the
+/// numbering its notification names starts fresh.
 #[derive(Default)]
 struct Publish {
     last: Option<i32>,
@@ -148,7 +149,9 @@ impl Backend {
     /// Registers the open document's entry before its worker command goes
     /// out, so a close racing the open always finds the entry to evict;
     /// the stamp keeps a close stamped ahead of this open from evicting
-    /// it. A held entry keeps its gate (a duplicate open reuses it).
+    /// it. A held entry keeps its locks and timers (a duplicate open
+    /// reuses them); the version anchor re-anchors at the open's own
+    /// publish.
     fn register(&self, uri: &lsp::Url, stamp: u64) {
         self.retired
             .lock()
@@ -234,14 +237,38 @@ impl Backend {
     }
 
     /// Publishes the document's diagnostics now, superseding any
-    /// scheduled publish (the generation bump retires its timer). Open
-    /// and close ride this path: both are once-per-event notifications.
+    /// scheduled publish (the generation bump retires its timer). A
+    /// close and the cap's retirement ride this path: both are
+    /// once-per-event notifications, and both clear.
     async fn publish_now(&self, uri: &lsp::Url, version: Option<i32>) {
         let Some(state) = self.state(uri) else {
             return;
         };
         let mut gate = state.publish.lock().await;
         gate.generation += 1;
+        gate.note_reported(version);
+        ship(&self.client, &self.tx, &mut gate, uri, version).await;
+    }
+
+    /// Publishes the opened document's diagnostics through a
+    /// re-anchored gate. An open states the client's content and
+    /// version numbering afresh, so the reset and the publish hold one
+    /// gate lock and no behind-tag can slip between them: a duplicate
+    /// open on a held entry whose new numbering starts behind the last
+    /// shipped tag would otherwise drop every publish for the document
+    /// until the client's versions climbed past the stale tag (the
+    /// gate drops the behind-tags, the reported one never lowers).
+    /// The entry itself — its locks, its in-flight debounce timers —
+    /// is reused as before, and the generation stays monotonic so the
+    /// bump retires exactly those timers.
+    async fn publish_open(&self, uri: &lsp::Url, version: Option<i32>) {
+        let Some(state) = self.state(uri) else {
+            return;
+        };
+        let mut gate = state.publish.lock().await;
+        gate.generation += 1;
+        gate.last = None;
+        gate.reported = None;
         gate.note_reported(version);
         ship(&self.client, &self.tx, &mut gate, uri, version).await;
     }
@@ -604,7 +631,7 @@ impl LanguageServer for Backend {
         }
         // The document is open from here on: its entry is what a change
         // or save finds, and what the next open or close republishes.
-        self.publish_now(&doc.uri, Some(doc.version)).await;
+        self.publish_open(&doc.uri, Some(doc.version)).await;
         self.republish_open(&doc.uri).await;
     }
 

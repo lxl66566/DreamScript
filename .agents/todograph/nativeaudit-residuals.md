@@ -1,13 +1,13 @@
 ---
 id: nativeaudit-residuals
 description: "Lane nativeaudit residuals: the non-UTF-8 export drop and the FFI data-kind seam"
-status: open
+status: in_progress
 priority: 3
 type: task
 tags: [audit, vm, ffi]
+assignee: lane-ffi2
 created_at: 2026-12-04T07:48:01.319623494Z
-updated_at: 2026-12-05T14:35:00.000000000Z
-assignee: lane-ffiexport
+updated_at: 2026-12-06T19:43:09.194767838Z
 ---
 Read-audit residuals from the native-surface lane (ds-vm/ds-ffi, 2026-12-04). The lane's landed fixes: the net argument guards (a port outside the u16 vocabulary, a non-positive read bound) answered `net_err::refused` and now floor on `net_other`, pinned by `argument_guards_floor_on_net_other`; the builtin gap pin `the_builtin_table_is_row_driven` hand-listed its reserved slots and missed 115/116/124/125 (sort_by, min, list_count, map_count), now covered.
 
