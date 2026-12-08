@@ -43,6 +43,7 @@ mod rows {
     pub const LIST_NEW: u32 = ds_abi::native::BUILTIN_LIST_NEW;
     pub const LIST_GET: u32 = ds_abi::native::BUILTIN_LIST_GET;
     pub const LIST_PUSH: u32 = ds_abi::native::BUILTIN_LIST_PUSH;
+    pub const LIST_PUSH_UNIQUE: u32 = ds_abi::native::BUILTIN_LIST_PUSH_UNIQUE;
     pub const MAP_NEW: u32 = ds_abi::native::BUILTIN_MAP_NEW;
     pub const MAP_GET: u32 = ds_abi::native::BUILTIN_MAP_GET;
     pub const MAP_SET: u32 = ds_abi::native::BUILTIN_MAP_SET;
@@ -4615,4 +4616,877 @@ fn tier_pair_a_native_trap_rides_the_record() {
     // both tiers run
     let bogus = Value::Ref(RefId::new(FiberId(u32::MAX - 1), 999));
     assert_tier_trap_pair(MODULE, &[trapper], "trapper", &[bogus], &["trapper"]);
+}
+// The mutation-row call-out pins: the 170 trigger's shape, the
+// construction push's free leg, the owned element's count hand-off, and
+// the hook fact mint through the compiled call.
+
+/// The 170 trigger's shape: one member push loop compiling end to end.
+/// The receiver crosses the page hop as a `Ref` parameter, the loop's
+/// pushes ride the span call-out (the staged span parks into the window:
+/// the receiver, the element, and the kinds word trailing them), the back
+/// edge rides the stop door, and the pushed contents read back through
+/// the covered list equality against the literal the construction push
+/// builds in the same page — the free leg beside the trigger.
+#[test]
+fn tier_pair_a_member_push_loop_compiles_end_to_end() {
+    let push_loop = fix_insts(
+        "push_loop",
+        &[
+            SlotType::Ref,  // 0: xs
+            SlotType::I64,  // 1: n
+            SlotType::I64,  // 2: i
+            SlotType::Bool, // 3: t
+            SlotType::Ref,  // 4: lit
+            SlotType::Bool, // 5: eq
+            SlotType::Raw,  // 6: overlay head
+            SlotType::Raw,  // 7
+        ],
+        2,
+        2,
+        vec![
+            Pool::Builtin(rows::LIST_NEW),         // 0
+            Pool::Builtin(rows::LIST_PUSH),        // 1
+            Pool::Builtin(rows::LIST_PUSH_UNIQUE), // 2
+            Pool::Builtin(rows::LIST_EQ),          // 3
+            Pool::Int(0),                          // 4
+            Pool::Int(1),                          // 5
+            Pool::Int(2),                          // 6
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 8 }.into(), // 0
+            kimm(2, 4).into(),                    // 1: i = 0
+            Uop::LtI64 {
+                dst: 3,
+                lhs: 2,
+                rhs: 1,
+            }
+            .into(), // 2
+            Uop::JmpifNot {
+                cond: 3,
+                target: 11,
+            }
+            .into(), // 3
+            mov(6, 0).into(),                     // 4: stage xs
+            mov(7, 2).into(),                     // 5: stage the element
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }
+            .into(), // 6: push
+            mov(0, 6).into(),                     // 7: xs = the answer
+            kimm(7, 5).into(),                    // 8
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 7,
+            }
+            .into(), // 9: i += 1
+            Uop::Jmp { target: 2 }.into(),        // 10: the back edge
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }
+            .into(), // 11: the literal
+            mov(4, 6).into(),                     // 12
+            mov(6, 4).into(),                     // 13
+            kimm(7, 4).into(),                    // 14: the element 0
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 2,
+            }
+            .into(), // 15: push_unique
+            mov(4, 6).into(),                     // 16
+            mov(6, 4).into(),                     // 17
+            kimm(7, 5).into(),                    // 18: the element 1
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 2,
+            }
+            .into(), // 19
+            mov(4, 6).into(),                     // 20
+            mov(6, 4).into(),                     // 21
+            kimm(7, 6).into(),                    // 22: the element 2
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 2,
+            }
+            .into(), // 23
+            mov(4, 6).into(),                     // 24
+            mov(6, 0).into(),                     // 25: stage xs
+            mov(7, 4).into(),                     // 26: stage the literal
+            Uop::Call {
+                callee: ConstIdx(3),
+                nargs: 2,
+            }
+            .into(), // 27: list_eq
+            mov(5, 6).into(),                     // 28
+            Inst::Rc(RcOp::Dec { src: 0 }),       // 29: the receiver's death
+            ret(5).into(),                        // 30
+        ],
+    );
+    let entry = fix_insts(
+        "entry",
+        &[
+            SlotType::Ref,  // 0: xs
+            SlotType::Bool, // 1: eq
+            SlotType::Raw,  // 2: overlay head
+            SlotType::Raw,  // 3
+        ],
+        0,
+        2,
+        vec![
+            Pool::Builtin(rows::LIST_NEW), // 0
+            Pool::Callee("push_loop"),     // 1
+            Pool::Int(3),                  // 2
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 4 }.into(), // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }
+            .into(), // 1: the newborn list
+            mov(0, 2).into(),                     // 2
+            mov(2, 0).into(),                     // 3: stage xs
+            kimm(3, 2).into(),                    // 4: n = 3
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }
+            .into(), // 5: the loop
+            mov(1, 2).into(),                     // 6
+            Inst::Rc(RcOp::Dec { src: 0 }),       // 7: the entry's receiver dies
+            ret(1).into(),                        // 8
+        ],
+    );
+    let defs = vec![push_loop, entry];
+    assert_tier_pair(MODULE, &defs, "entry", &[], Some(&[NWord::B(true)]), &[
+        "push_loop",
+        "entry",
+    ]);
+}
+
+/// The owned element's count hand-off observable through the page: the
+/// concatenation's fresh row (its claim the producer's own) pushes onto a
+/// member-built list, the staged word's flush dec rides the page's RC
+/// shim after the call-out, and the contents read back through the
+/// covered list equality against the literal's own fresh row — the same
+/// acquire, flush, and release shape both tiers run.
+#[test]
+fn tier_pair_an_owned_element_push_moves_its_count_through_the_page() {
+    let defs = vec![fix_insts(
+        "owned_push",
+        &[
+            SlotType::Ref,  // 0: the first borrow
+            SlotType::Ref,  // 1: the second borrow
+            SlotType::Ref,  // 2: the fresh row
+            SlotType::Ref,  // 3: x
+            SlotType::Ref,  // 4: y
+            SlotType::Bool, // 5: eq
+            SlotType::Raw,  // 6: overlay head
+            SlotType::Raw,  // 7
+        ],
+        0,
+        2,
+        vec![
+            Pool::Builtin(rows::STR_CONCAT),       // 0
+            Pool::Builtin(rows::LIST_NEW),         // 1
+            Pool::Builtin(rows::LIST_PUSH),        // 2
+            Pool::Builtin(rows::LIST_PUSH_UNIQUE), // 3
+            Pool::Builtin(rows::LIST_EQ),          // 4
+            Pool::Str("ab"),                       // 5
+            Pool::Str("cd"),                       // 6
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 8 }.into(), // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(5),
+            }
+            .into(), // 1
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(6),
+            }
+            .into(), // 2
+            Uop::StrCat {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }
+            .into(), // 3: the fresh row
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 0,
+            }
+            .into(), // 4: x = new
+            mov(3, 6).into(),                     // 5
+            mov(6, 3).into(),                     // 6: stage x
+            mov(7, 2).into(),                     // 7: stage the fresh row
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 2,
+            }
+            .into(), // 8: the push
+            mov(3, 6).into(),                     // 9
+            Inst::Rc(RcOp::Dec { src: 2 }),       // 10: the flush dec
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 0,
+            }
+            .into(), // 11: y = new
+            mov(4, 6).into(),                     // 12
+            mov(6, 4).into(),                     // 13: stage y
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(5),
+            }
+            .into(), // 14
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(6),
+            }
+            .into(), // 15
+            Uop::StrCat {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }
+            .into(), // 16
+            mov(7, 2).into(),                     // 17: stage the fresh row
+            Uop::Call {
+                callee: ConstIdx(3),
+                nargs: 2,
+            }
+            .into(), // 18: push_unique
+            mov(4, 6).into(),                     // 19
+            Inst::Rc(RcOp::Dec { src: 2 }),       // 20: the flush dec
+            mov(6, 3).into(),                     // 21: stage x
+            mov(7, 4).into(),                     // 22: stage y
+            Uop::Call {
+                callee: ConstIdx(4),
+                nargs: 2,
+            }
+            .into(), // 23: list_eq
+            mov(5, 6).into(),                     // 24
+            Inst::Rc(RcOp::Dec { src: 3 }),       // 25: x's death
+            Inst::Rc(RcOp::Dec { src: 4 }),       // 26: y's death
+            ret(5).into(),                        // 27
+        ],
+    )];
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "owned_push",
+        &[],
+        Some(&[NWord::B(true)]),
+        &["owned_push"],
+    );
+}
+
+/// The hook fact mint through the compiled span call-out: the push stages
+/// the flat stamp trailing the element span, the shim mints against the
+/// context's version and module faces (the calling frame's own context
+/// exactly), and the element's death at the list's release fires the
+/// minted hook. The hook's body calls the byte-length row over its scalar
+/// element, whose staged-kind refusal traps the drive at the fire — the
+/// trap parity across the tiers proving the mint resolved the same hook
+/// body, and the no-trap control run beside it proving the trap came from
+/// the hook the mint named, not from the machinery.
+#[test]
+fn tier_pair_a_push_mints_its_hook_fact_through_the_page() {
+    // the control hook: it answers without reading its span, so the fire
+    // runs clean and the drive answers the entry's own word
+    let quiet = fix(
+        "hook",
+        &[SlotType::I64, SlotType::Bool, SlotType::Raw],
+        1,
+        1,
+        vec![Pool::Bool(false)],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            Uop::Kconst {
+                dst: 1,
+                kidx: ConstIdx(0),
+            }, // 1
+            Uop::Ret { src: 1 },           // 2
+        ],
+    );
+    // the sounding hook: the byte-length row over the scalar element
+    // refuses the staged kind, and the trap rides the fire out
+    let loud = fix(
+        "hook",
+        &[SlotType::I64, SlotType::Bool, SlotType::Raw],
+        1,
+        1,
+        vec![Pool::Builtin(rows::STR_BYTE_LEN), Pool::Bool(false)],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            mov(2, 0),                     // 1: stage the element word
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 2: the kind refusal
+            Uop::Kconst {
+                dst: 1,
+                kidx: ConstIdx(1),
+            }, // 3
+            Uop::Ret { src: 1 },           // 4
+        ],
+    );
+    // the pusher: the compiled page whose span push mints the fact and
+    // whose dec releases the list inside the page, so the fire queues
+    // before the page returns
+    let entry_for = |_hook_row: usize| {
+        fix_insts(
+            "pusher",
+            &[
+                SlotType::Ref,  // 0: l
+                SlotType::Bool, // 1: r
+                SlotType::Raw,  // 2: overlay head
+                SlotType::Raw,  // 3
+                SlotType::Raw,  // 4
+                SlotType::Raw,  // 5: the stamp tag
+            ],
+            0,
+            4,
+            vec![
+                Pool::Builtin(rows::LIST_NEW),  // 0
+                Pool::Builtin(rows::LIST_PUSH), // 1
+                Pool::Int(5),                   // 2: the element
+                Pool::Int(1),                   // 3: the mint's index word: the hook's row
+                Pool::Bool(true),               // 4
+            ],
+            vec![
+                Uop::Funcf { frame_slots: 6 }.into(), // 0
+                Uop::Call {
+                    callee: ConstIdx(0),
+                    nargs: 0,
+                }
+                .into(), // 1: the list
+                mov(0, 2).into(),                     // 2
+                mov(2, 0).into(),                     // 3: stage the receiver
+                kimm(3, 2).into(),                    // 4: the element 5
+                kimm(4, 3).into(),                    // 5: the mint's index word
+                Uop::TagNew {
+                    dst: 5,
+                    tag: ds_abi::native::HOOK_STAMP,
+                }
+                .into(), // 6: the stamp
+                Uop::Call {
+                    callee: ConstIdx(1),
+                    nargs: 4,
+                }
+                .into(), // 7: the span push
+                Inst::Rc(RcOp::Dec { src: 0 }),       // 8: the replaced word's count dies
+                mov(0, 2).into(),                     // 9: l = the answer (adopted)
+                Inst::Rc(RcOp::Dec { src: 0 }),       // 10: the list dies: the fire queues
+                Uop::Kconst {
+                    dst: 1,
+                    kidx: ConstIdx(4),
+                }
+                .into(), // 11
+                Uop::Ret { src: 1 }.into(),           // 12
+            ],
+        )
+    };
+    // the boundary leaf: the interpreted caller's one call after the page,
+    // whose dispatch boundary drains the queued fire mid-run
+    let leaf = || {
+        fix(
+            "leaf",
+            &[SlotType::Bool],
+            0,
+            0,
+            vec![Pool::Bool(true)],
+            vec![
+                Uop::Funcf { frame_slots: 1 }, // 0
+                Uop::Kconst {
+                    dst: 0,
+                    kidx: ConstIdx(0),
+                }, // 1
+                Uop::Ret { src: 0 },           // 2
+            ],
+        )
+    };
+    // the root: the pusher's page, then the boundary call
+    let main = || {
+        fix_insts(
+            "main",
+            &[
+                SlotType::Bool, // 0: r
+                SlotType::Raw,  // 1: overlay head
+            ],
+            0,
+            1,
+            vec![
+                Pool::Callee("pusher"), // 0
+                Pool::Callee("leaf"),   // 1
+            ],
+            vec![
+                Uop::Funcf { frame_slots: 2 }.into(), // 0
+                Uop::Call {
+                    callee: ConstIdx(0),
+                    nargs: 0,
+                }
+                .into(), // 1: the page
+                mov(0, 1).into(),                     // 2
+                Uop::Call {
+                    callee: ConstIdx(1),
+                    nargs: 0,
+                }
+                .into(), // 3: the boundary
+                mov(0, 1).into(),                     // 4
+                ret(0).into(),                        // 5
+            ],
+        )
+    };
+    let quiet_defs = vec![entry_for(1), quiet, leaf(), main()];
+    let loud_defs = vec![entry_for(1), loud, leaf(), main()];
+    let run = |defs: &[FnFix], tier2: bool| -> Result<FrameAnswer, Trap> {
+        let mut reg = ModuleRegistry::new();
+        reg.install_native(
+            ds_vm::native::BUILTIN_MODULE,
+            ds_vm::native::builtin_module(),
+        );
+        let mut vm = Vm::new(reg);
+        if tier2 {
+            vm.enable_tier2();
+        }
+        let row = vm
+            .install_dsmod(record_module("hookmint", defs))
+            .expect("the fixture installs");
+        let version = vm.registry().version(row).expect("the row is live");
+        if tier2 && ds_jit::word1::available() {
+            assert_eq!(
+                version.functions()[0].entry.tier(),
+                Tier::Compiled,
+                "the mint's page flips: the span push compiles"
+            );
+        }
+        vm.run("hookmint", "main", &[])
+    };
+    // the mint's page flips and the quiet fire answers clean on both tiers
+    let quiet_off = run(&quiet_defs, false);
+    let quiet_on = run(&quiet_defs, true);
+    assert_eq!(
+        vm_words(&quiet_off.expect("the quiet fire runs clean")),
+        vm_words(&quiet_on.expect("the quiet fire runs clean")),
+        "the quiet mint disagrees across the tiers"
+    );
+    // the loud fire's trap rides the minted identity out on both tiers
+    let loud_off = run(&loud_defs, false);
+    let loud_on = run(&loud_defs, true);
+    assert!(
+        loud_off.is_err() && loud_on.is_err(),
+        "the minted hook's refusal surfaced on both tiers: {loud_off:?} vs {loud_on:?}"
+    );
+}
+
+// The count-door pins (card 170's JIT half): where the member push's
+// `count_is_unique` read lives in a compiled page, measured on the
+// harness's deterministic Ir counter, beside the shared-count copy
+// semantics the door's runtime answer carries through the compiled leg.
+
+/// The shared-receiver member push through the compiled leg: the sibling
+/// pair's push rides the page's span call-out, whose shim body runs the
+/// copy-before-write door — the shared count reads above one, the fresh
+/// copy answers the call site, and the original keeps its span. `which`
+/// picks the observation the fixture returns: `0` the sibling's
+/// equality, `1` the copy's.
+fn shared_push_for(which: u8) -> FnFix {
+    fix_insts(
+        "shared_push",
+        &[
+            SlotType::Ref,  // 0: xs
+            SlotType::Ref,  // 1: ys
+            SlotType::Ref,  // 2: lit
+            SlotType::Bool, // 3: the sibling's eq
+            SlotType::Bool, // 4: the copy's eq
+            SlotType::Raw,  // 5: overlay head
+            SlotType::Raw,  // 6
+        ],
+        0,
+        2,
+        vec![
+            Pool::Builtin(rows::LIST_NEW),         // 0
+            Pool::Builtin(rows::LIST_PUSH),        // 1
+            Pool::Builtin(rows::LIST_PUSH_UNIQUE), // 2
+            Pool::Builtin(rows::LIST_EQ),          // 3
+            Pool::Int(1),                          // 4
+            Pool::Int(2),                          // 5
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 7 }.into(), // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }
+            .into(), // 1: xs = new
+            mov(0, 5).into(),                     // 2
+            mov(5, 0).into(),                     // 3: stage xs
+            kimm(6, 4).into(),                    // 4: the element 1
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 2,
+            }
+            .into(), // 5: push_unique: xs = [1]
+            mov(0, 5).into(),                     // 6
+            Inst::Rc(RcOp::Inc { src: 0 }),       // 7: the second owner's count
+            mov(1, 0).into(),                     // 8: ys = xs, two owners
+            mov(5, 1).into(),                     // 9: stage ys
+            kimm(6, 5).into(),                    // 10: the element 2
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }
+            .into(), // 11: the member push over the shared receiver
+            Inst::Rc(RcOp::Dec { src: 1 }),       // 12: ys's old claim dies
+            mov(1, 5).into(),                     // 13: ys = the copy
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }
+            .into(), // 14
+            mov(2, 5).into(),                     // 15
+            mov(5, 2).into(),                     // 16
+            kimm(6, 4).into(),                    // 17
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 2,
+            }
+            .into(), // 18: push_unique: [1]
+            mov(2, 5).into(),                     // 19
+            mov(5, 0).into(),                     // 20: stage xs
+            mov(6, 2).into(),                     // 21: stage the literal
+            Uop::Call {
+                callee: ConstIdx(3),
+                nargs: 2,
+            }
+            .into(), // 22: eq
+            mov(3, 5).into(),                     // 23
+            Inst::Rc(RcOp::Dec { src: 2 }),       // 24: the literal dies
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }
+            .into(), // 25
+            mov(2, 5).into(),                     // 26
+            mov(5, 2).into(),                     // 27
+            kimm(6, 4).into(),                    // 28
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 2,
+            }
+            .into(), // 29
+            mov(2, 5).into(),                     // 30
+            mov(5, 2).into(),                     // 31
+            kimm(6, 5).into(),                    // 32
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 2,
+            }
+            .into(), // 33
+            mov(2, 5).into(),                     // 34
+            mov(5, 1).into(),                     // 35: stage ys
+            mov(6, 2).into(),                     // 36: stage the literal
+            Uop::Call {
+                callee: ConstIdx(3),
+                nargs: 2,
+            }
+            .into(), // 37: eq
+            mov(4, 5).into(),                     // 38
+            Inst::Rc(RcOp::Dec { src: 2 }),       // 39: the literal dies
+            Inst::Rc(RcOp::Dec { src: 0 }),       // 40: xs dies
+            Inst::Rc(RcOp::Dec { src: 1 }),       // 41: the copy dies
+            if which == 0 { ret(3).into() } else { ret(4).into() }, // 42
+        ],
+    )
+}
+
+/// The door's runtime answer, behaviorally: the shared receiver's push
+/// copies through the page — the sibling keeps its span, the copy the
+/// call site answers carries the pushed element — identical on both
+/// tiers, the page flipped.
+#[test]
+fn tier_pair_a_shared_member_push_copies_through_the_page() {
+    // `0`: the sibling keeps its span; `1`: the copy answers the call site
+    for which in [0u8, 1u8] {
+        let defs = vec![shared_push_for(which)];
+        assert_tier_pair(
+            MODULE,
+            &defs,
+            "shared_push",
+            &[],
+            Some(&[NWord::B(true)]),
+            &["shared_push"],
+        );
+    }
+}
+
+/// The shared push's count balance observable through the page: the
+/// fixture answers the surviving sibling, and the drive's store must
+/// hold exactly it — the copy died at the fixture's own dec, the
+/// sibling's count reads exactly one (the shared push neither stole a
+/// count into the copy nor left the copy's claim on the original), and
+/// its span is the untouched `[1]`. Inspected on both tiers' stores.
+#[test]
+fn tier_pair_the_shared_member_pushs_counts_balance_and_drain() {
+    let defs = vec![fix_insts(
+        "shared_sibling",
+        &[
+            SlotType::Ref, // 0: xs
+            SlotType::Ref, // 1: ys
+            SlotType::Raw, // 2: overlay head
+            SlotType::Raw, // 3
+        ],
+        0,
+        2,
+        vec![
+            Pool::Builtin(rows::LIST_NEW),         // 0
+            Pool::Builtin(rows::LIST_PUSH),        // 1
+            Pool::Builtin(rows::LIST_PUSH_UNIQUE), // 2
+            Pool::Int(1),                          // 3
+            Pool::Int(2),                          // 4
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 4 }.into(), // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }
+            .into(), // 1: xs = new
+            mov(0, 2).into(),                     // 2
+            mov(2, 0).into(),                     // 3: stage xs
+            kimm(3, 3).into(),                    // 4: the element 1
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 2,
+            }
+            .into(), // 5: push_unique: xs = [1]
+            mov(0, 2).into(),                     // 6
+            Inst::Rc(RcOp::Inc { src: 0 }),       // 7: the second owner's count
+            mov(1, 0).into(),                     // 8: ys = xs, two owners
+            mov(2, 1).into(),                     // 9: stage ys
+            kimm(3, 4).into(),                    // 10: the element 2
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }
+            .into(), // 11: the shared receiver's member push
+            Inst::Rc(RcOp::Dec { src: 1 }),       // 12: ys's old claim dies
+            mov(1, 2).into(),                     // 13: ys = the copy
+            Inst::Rc(RcOp::Dec { src: 1 }),       // 14: the copy dies
+            ret(0).into(),                        // 15: the sibling delivered
+        ],
+    )];
+    let run = |tier2: bool| -> (Vm, FrameAnswer) {
+        let mut vm = Vm::new(ModuleRegistry::new());
+        if tier2 {
+            vm.enable_tier2();
+        }
+        let row = vm
+            .install_dsmod(record_module("siblingdrain", &defs))
+            .expect("the fixture installs");
+        let version = vm.registry().version(row).expect("the row is live");
+        if tier2 && ds_jit::word1::available() {
+            let flipped = version
+                .functions()
+                .iter()
+                .find(|f| f.name == "shared_sibling")
+                .expect("the fixture function is in the table")
+                .entry
+                .tier();
+            assert_eq!(flipped, Tier::Compiled, "the shared push's page flips");
+        }
+        let answer = vm
+            .run("siblingdrain", "shared_sibling", &[])
+            .expect("the drive answers");
+        (vm, answer)
+    };
+    let (off_vm, off_answer) = run(false);
+    let (on_vm, on_answer) = run(true);
+    let sibling = |answer: &FrameAnswer, tier: &str| -> RefId {
+        match answer.as_slice() {
+            [Value::Ref(word)] => *word,
+            other => panic!("{tier}: the fixture answers the sibling, got {other:?}"),
+        }
+    };
+    let off_word = sibling(&off_answer, "tier1");
+    let on_word = sibling(&on_answer, "tier2");
+    assert_eq!(off_word, on_word, "the tiers allocate identically");
+    for (tier, vm, word) in [("tier1", &off_vm, off_word), ("tier2", &on_vm, on_word)] {
+        let objects = vm.objects_of(word);
+        assert_eq!(
+            objects.rc_at(word.id()),
+            Ok(1),
+            "{tier}: the sibling's count survives exactly its own claim"
+        );
+        assert_eq!(
+            objects.list_at(word.id()),
+            Ok(&[Value::I64(1)][..]),
+            "{tier}: the sibling's span is untouched"
+        );
+        assert_eq!(
+            objects.len(),
+            1,
+            "{tier}: only the sibling survives, the copy drained behind the door"
+        );
+    }
+}
+
+/// The count door's locus, measured: the member push loop resident in
+/// one page decodes no instruction per iteration — the interpreted twin
+/// decodes its body every iteration (the dispatcher's fusions own the
+/// exact count), the compiled
+/// twin's whole drive decodes only the page-hop frames (the loop stays
+/// under the back-edge door's threshold window, so no observation
+/// charges the window either). The push and
+/// its `count_is_unique` read therefore ride the span call-out's shim
+/// body — `Vm::list_store` inside the call-out — and the page carries no
+/// count load-and-branch to guard with: the read is inside the dominant
+/// call-out, not a page-level cost.
+#[test]
+fn tier_pair_the_member_pushs_count_door_lives_in_the_shim_body() {
+    const N: i64 = 1000;
+    const FUEL: u64 = 10_000_000;
+    let push_loop = fix_insts(
+        "push_loop",
+        &[
+            SlotType::Ref,  // 0: xs
+            SlotType::I64,  // 1: n
+            SlotType::I64,  // 2: i
+            SlotType::Bool, // 3: t
+            SlotType::Raw,  // 4: overlay head
+            SlotType::Raw,  // 5
+        ],
+        2,
+        2,
+        vec![
+            Pool::Builtin(rows::LIST_PUSH), // 0
+            Pool::Int(0),                   // 1
+            Pool::Int(1),                   // 2
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 6 }.into(), // 0
+            kimm(2, 1).into(),                    // 1: i = 0
+            Uop::LtI64 {
+                dst: 3,
+                lhs: 2,
+                rhs: 1,
+            }
+            .into(), // 2: t = i < n
+            Uop::JmpifNot {
+                cond: 3,
+                target: 11,
+            }
+            .into(), // 3
+            mov(4, 0).into(),                     // 4: stage xs
+            mov(5, 2).into(),                     // 5: stage the element i
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }
+            .into(), // 6: push
+            mov(0, 4).into(),                     // 7: xs = the answer
+            kimm(5, 2).into(),                    // 8: the step 1
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 5,
+            }
+            .into(), // 9: i += 1
+            Uop::Jmp { target: 2 }.into(),        // 10: the back edge
+            ret(2).into(),                        // 11: the final i
+        ],
+    );
+    let entry = fix_insts(
+        "entry",
+        &[
+            SlotType::Ref, // 0: xs
+            SlotType::I64, // 1: the answer
+            SlotType::Raw, // 2: overlay head
+            SlotType::Raw, // 3
+        ],
+        0,
+        2,
+        vec![
+            Pool::Builtin(rows::LIST_NEW), // 0
+            Pool::Callee("push_loop"),     // 1
+            Pool::Int(N),                  // 2
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 4 }.into(), // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }
+            .into(), // 1: xs = new
+            mov(0, 2).into(),                     // 2
+            mov(2, 0).into(),                     // 3: stage xs
+            kimm(3, 2).into(),                    // 4: n = 1000
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }
+            .into(), // 5: the loop, the answer i
+            mov(1, 2).into(),                     // 6
+            Inst::Rc(RcOp::Dec { src: 0 }),       // 7: xs dies
+            ret(1).into(),                        // 8
+        ],
+    );
+    let defs = vec![push_loop, entry];
+    let run = |tier2: bool| -> u64 {
+        let mut vm = Vm::new(ModuleRegistry::new());
+        if tier2 {
+            vm.enable_tier2();
+        }
+        let row = vm
+            .install_dsmod(record_module("doorlocus", &defs))
+            .expect("the fixture installs");
+        let version = vm.registry().version(row).expect("the row is live");
+        if tier2 && ds_jit::word1::available() {
+            // both fixture functions carry only covered stencils, so both
+            // flip: the loop's page residency is what the measurement reads
+            for name in ["push_loop", "entry"] {
+                let flipped = version
+                    .functions()
+                    .iter()
+                    .find(|f| f.name == name)
+                    .unwrap_or_else(|| panic!("{name} is in the table"))
+                    .entry
+                    .tier();
+                assert_eq!(
+                    flipped,
+                    Tier::Compiled,
+                    "{name}: the tier state disagrees with coverage"
+                );
+            }
+        }
+        let answer = vm
+            .run_with_budget("doorlocus", "entry", &[], FUEL, 0)
+            .expect("the loop answers");
+        assert_eq!(vm_words(&answer), vec![NWord::I(N)], "the loop's answer");
+        FUEL - vm.last_fuel_left()
+    };
+    let interp = run(false);
+    let compiled = run(true);
+    // the interpreted loop decodes its body per iteration (the fusion
+    // set owns the exact count; the floor is the compare, the branch,
+    // the call, and the back edge)
+    assert!(
+        interp >= 4 * u64::try_from(N).expect("the iteration count fits"),
+        "the interpreted twin decodes per iteration: {interp}"
+    );
+    // the compiled legs' decoded stream is the two page hops' frames
+    // alone: no decoded instruction carries the push or its door read
+    assert!(
+        compiled <= 256,
+        "the compiled twin decodes no per-iteration instruction: {compiled}"
+    );
+    assert!(
+        compiled < interp,
+        "the door read is not a page-level cost: compiled {compiled} vs interpreted {interp}"
+    );
 }

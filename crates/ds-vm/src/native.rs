@@ -945,9 +945,49 @@ mod tests {
             assert_eq!(slot.channel, None, "index {index} carries no channel step");
             assert_eq!(slot.timer, None, "index {index} carries no timer race");
             assert_eq!(slot.cell, None, "index {index} mints no cell hook");
-            assert_eq!(slot.list, None, "index {index} mints no list hook");
             assert_eq!(slot.map, None, "index {index} mints no map hook");
             assert_eq!(slot.arena, None, "index {index} mints no arena hook");
+            let row = ds_abi::native::NATIVES
+                .iter()
+                .find(|row| row.module == NativeModule::Builtin && row.index == index)
+                .unwrap_or_else(|| panic!("index {index} is a builtin row"));
+            if ds_abi::word1::native_call::span_row(index) {
+                // the span rows: the list store's hooked pushes. The
+                // dispatch marker names a store that never parks, the
+                // staged span is one element's whole inline span beside
+                // the receiver (the wildcard kinds are the staged words',
+                // the packed kinds word carries them), and the answer is
+                // the receiver's own word. The runtime trap surface over
+                // honest programs is the corrupted-receiver arm alone —
+                // the stride and stamp facts are lowering-proven — so the
+                // record's one payload word carries it verbatim.
+                let want = if index == BUILTIN_LIST_PUSH {
+                    ListNative::Push
+                } else {
+                    ListNative::PushUnique
+                };
+                assert_eq!(
+                    slot.list,
+                    Some(want),
+                    "index {index} rides the list store's hooked seam"
+                );
+                assert!(
+                    slot.variadic,
+                    "index {index} stages one element's whole span"
+                );
+                assert_eq!(
+                    slot.params.first(),
+                    Some(&SlotType::Ref),
+                    "index {index} stages the receiver first"
+                );
+                assert!(
+                    matches!(row.shape, NativeShape::Total(SlotType::Ref)),
+                    "{} answers the receiver's own word",
+                    row.name
+                );
+                continue;
+            }
+            assert_eq!(slot.list, None, "index {index} mints no list hook");
             assert!(!slot.variadic, "index {index} stages a fixed span");
             assert!(
                 slot.params.len() <= 2,
@@ -966,10 +1006,6 @@ mod tests {
                     "index {index} stages a fixed kind, never a wildcard"
                 );
             }
-            let row = ds_abi::native::NATIVES
-                .iter()
-                .find(|row| row.module == NativeModule::Builtin && row.index == index)
-                .unwrap_or_else(|| panic!("index {index} is a builtin row"));
             assert!(
                 matches!(row.shape, NativeShape::Total(_) | NativeShape::Borrowed),
                 "{} answers a discriminant-free span",

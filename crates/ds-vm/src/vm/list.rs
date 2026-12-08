@@ -56,11 +56,42 @@ impl Vm {
         // stamp trailing it — the staged words strip down to the span the
         // store takes
         let skip = list.staged_prefix_words();
-        let mut words = (skip..usize::from(nargs))
+        let words = (skip..usize::from(nargs))
             .map(|index| control_word(&self.stack, fp, caller, index))
             .collect::<Result<Vec<_>, Trap>>()?;
+        let index = if matches!(list, ListNative::Push | ListNative::PushUnique) {
+            None
+        } else {
+            Some(control_i64(&self.stack, fp, caller, 1)?)
+        };
+        self.list_store(list, Value::Ref(receiver), index, words, version, module)
+    }
+
+    /// One hooked store over the staged span: the receiver read already
+    /// checked (the frame slot's kind interpreted-side, the page's packed
+    /// kinds word compiled-side), the index beside it for the store rows,
+    /// and the element span the strip leaves behind. The hook fact mints
+    /// from the calling frame's own context — the version row and module
+    /// id the interpreted frame carries and the compiled seam's context
+    /// faces stamp — so a compiled call-out mints the same fact the
+    /// interpreted arm does. The receiver's copy-before-write door (the
+    /// construction push's unique door excepted — its newborn receiver
+    /// skips the read), then the hooked store, then the refused fire on a
+    /// store refusal.
+    pub(super) fn list_store(
+        &mut self,
+        list: ListNative,
+        receiver: Value,
+        index: Option<i64>,
+        mut words: Vec<Value>,
+        version: VersionIdx,
+        module: u32,
+    ) -> Result<NativeResult, Trap> {
+        let Value::Ref(receiver) = receiver else {
+            return Err(Trap::UnknownObject { obj: 0 });
+        };
         if !matches!(list, ListNative::Push | ListNative::PushUnique) {
-            let index = control_i64(&self.stack, fp, caller, 1)?;
+            let index = index.expect("the store rows stage their index beside the receiver");
             let hook = take_hook_stamp(&mut words, version, module)?;
             let refused = hook.clone();
             let (target, answer) = match self.heaps().list_mutation_word(receiver) {

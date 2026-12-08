@@ -99,6 +99,10 @@ const OPS: &[(&str, RoleKind)] = &[
     ("KIDX", RoleKind::Imm),
     ("SHIM", RoleKind::Imm),
     ("PAYLOAD", RoleKind::Slot),
+    // The span call-out's parked window base: the slot the shim reads the
+    // staged span from, patched like every slot hole (the addressing's
+    // scale is the compiler's own choice, the extraction records it).
+    ("SPAN_BASE", RoleKind::Slot),
 ];
 
 /// The Rust spelling of one operand role: the manifest's spelling with
@@ -741,6 +745,34 @@ const STENCILS: &[StencilSpec] = &[
         end: End::Goto,
         ops: &[
             "DST", "LHS", "RHS", "PAYLOAD", "SHIM", "PC", "FN", "EXIT", "ALT",
+        ],
+        checked: true,
+        calls: true,
+    },
+    // The span call-out: one checked calling stencil over the covered
+    // span rows (the list store's hooked pushes). The staged span is
+    // parked beforehand into consecutive scratch words with a trailing
+    // kinds word the writer packs from the staged vregs' kinds; this
+    // stencil passes the window's base address and the span's word count
+    // through the shim class's two registers, and the answer word lands
+    // in the destination overlay the shim writes through. The same
+    // checked shape as the register call-out: a nonzero code writes the
+    // record (the payload riding the destination word) and takes the trap
+    // exit; the clean arm falls through. Appended past the register
+    // call-out, so every baked table offset stays stable.
+    StencilSpec {
+        name: "native_call_span",
+        end: End::Goto,
+        ops: &[
+            "DST",
+            "SPAN_BASE",
+            "IMM",
+            "PAYLOAD",
+            "SHIM",
+            "PC",
+            "FN",
+            "EXIT",
+            "ALT",
         ],
         checked: true,
         calls: true,

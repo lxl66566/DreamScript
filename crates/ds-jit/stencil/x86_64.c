@@ -708,6 +708,41 @@ void s_native_call(void) {
     goto *(void *)M(native_call, ALT);
 }
 
+// The span call-out: one checked calling stencil over the covered span
+// rows (the list store's hooked pushes, whose hook fact mint runs through
+// the context's version and module faces). The staged span was parked
+// beforehand into consecutive scratch words with a trailing kinds word
+// the writer packed from the staged words' kinds; this stencil passes the
+// window's base address (the slot hole, the addressing's scale the
+// compiler's own choice) and the span's word count through the shim
+// class's two registers, and the answer span address passes where the
+// other shims take the answer word — the covered span rows write one
+// word, so the clean arm copies nothing. A nonzero code writes the record
+// with the call site's own pc and function (the payload riding the
+// destination word, the same spelling the other shims answer) and exits;
+// the clean arm falls through. The payload read takes its own hole (the
+// paste patches it with the destination slot's word again): a constant
+// live across the call would sit in a callee-saved register, whose save
+// the terminal computed gotos drop. The calling class: one indirect call,
+// the persistent registers preserved by the wrapper the other shims
+// share.
+void s_native_call_span(void) {
+    const void *ctx = (const void *)slots[TRAP_CTX_SLOT];
+    shim_t shim = SHIM_OF(ctx, native_call_span);
+    uint64_t code;
+    SHIM_CALL(code, shim, ctx, &slots[M(native_call_span, DST)],
+              (uint64_t)(slots + M(native_call_span, SPAN_BASE)),
+              M(native_call_span, IMM));
+    if (code != 0) {
+        *ans = slots[M(native_call_span, PAYLOAD)];
+        slots[TRAP_KIND_SLOT] = code;
+        slots[TRAP_PC_SLOT] = M(native_call_span, PC);
+        slots[TRAP_FN_SLOT] = M(native_call_span, FN);
+        goto *(void *)M(native_call_span, EXIT);
+    }
+    goto *(void *)M(native_call_span, ALT);
+}
+
 // The post-call trap take: reads the callee's record where its scratch
 // array sits (the caller's region words), copies it verbatim into this
 // page's own record so the innermost position stands through the chain,

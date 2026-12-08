@@ -18,10 +18,13 @@
 //! never a kind-dispatching entrypoint — and a new operation appends its
 //! pointer, keeping every baked offset stable. The native call-out rides
 //! the same discipline per builtin row: one shim slot past the faces per
-//! page-covered row, the slot the writer bakes and the VM stamps.
+//! page-covered row, the slot the writer bakes and the VM stamps. Faces
+//! discovered later append past the row slots, so a slot baked before the
+//! appends never moves.
 
 /// The context's word indices. The shim pointers come first; the faces
-/// follow.
+/// follow; the covered rows' call-out slots and the later mint faces
+/// close the layout.
 pub mod ctx {
     /// The borrow-intern shim (`KSTR_BORROW`'s op).
     pub const INTERN_BORROW: usize = 0;
@@ -83,33 +86,57 @@ pub mod ctx {
     /// The covered builtin rows' shim slots' base, past the faces. One
     /// slot per row of [`native_call::ROWS`], in the same order.
     pub const NATIVE_BASE: usize = 18;
-    /// The context's word count: the faces, the two call-out faces, and
-    /// the covered rows' shim slots.
-    pub const WORDS: usize = super::native_call::WORDS;
+    /// The entered function's version row, the mutation rows' hook-fact
+    /// mint owner: the fire drive runs the minted hook's body through it,
+    /// exactly the calling frame's own version the interpreted store arm
+    /// stamps.
+    pub const VERSION: usize = super::native_call::WORDS;
+    /// The entered function's module install id, the mint's second owner
+    /// word: the fire resolves the hook's body through it, the same id the
+    /// interpreted arm reads off the calling frame's version.
+    pub const MODULE: usize = super::native_call::WORDS + 1;
+    /// The context's word count: the faces, the two call-out faces, the
+    /// covered rows' shim slots, and the mint faces appended past them.
+    pub const WORDS: usize = MODULE + 1;
 }
 
 /// The builtin rows a compiled page calls out to, and the context slots
 /// their shims occupy. A row here is the whole coverage contract: builtin
-/// core, a served body no dispatch marker intercepts, fixed arity of at
-/// most two parameters against no wildcard kind, and a total or borrowed
-/// result shape whose answer words carry no discriminant. The VM stamps
-/// one shim pointer per row and the writer refuses any `Callee::Native`
-/// site whose row misses the list, so the two can only drift apart by a
-/// function staying interpreted.
+/// core, a served body, and a total or borrowed result shape whose answer
+/// words carry no discriminant. The rows split into two calling classes:
+/// the register rows stage at most two fixed-kind words through the shim
+/// class's two registers (no dispatch marker intercepts them), and the
+/// span rows — the list store's hooked pushes, whose hook fact mint runs
+/// through the context's version and module faces — stage one element's
+/// whole inline word span beside the receiver, parking the span into
+/// consecutive scratch words with a trailing kinds word the writer packs.
+/// The VM stamps one shim pointer per row and the writer refuses any
+/// `Callee::Native` site whose row misses the list, so the two can only
+/// drift apart by a function staying interpreted.
 ///
-/// The audit behind today's list: every row's body raises at most
+/// The register rows' audit: every row's body raises at most
 /// `Trap::UnknownObject` over a corrupted word (the scalar and float rows
 /// raise nothing at all), so the record's one payload word carries the
-/// trap verbatim. Rows whose trap arms carry structured payloads
-/// (`OutOfRange`, the stale-reference family) and the span shapes with
-/// discriminants stay off the list until the record's payload spelling
-/// grows.
+/// trap verbatim.
+///
+/// The span rows' audit: the list store's pushes raise `UnknownObject`
+/// over a corrupted receiver in every honest program — the remaining arms
+/// (`ElementStride`, `MalformedHookStamp`) name corrupted bytecode alone,
+/// the stride and the stamp being lowering-proven facts — and those arms
+/// ride the shim's zero-payload tripwire rather than a silent answer.
+/// The store rows that trap at runtime over honest input (`list_set`'s
+/// and `list_insert`'s `ListIndex`, whose payload carries the index and
+/// length beside the object id) stay off the list until the record's
+/// payload spelling grows, as do the dispatch rows that park (the
+/// control, channel, and timer seams) and the hooked stores outside the
+/// list family (the map's key-side stamp, the box and arena seams).
 pub mod native_call {
     use crate::native;
 
     /// The covered rows, builtin-table order. The VM's shim stamping and
     /// the writer's slot lookup read the same list; a row added here
     /// needs its ds-vm audit pin and its differential leg together.
+    /// Appends only: a row's slot is its position, and pages bake it.
     const ROW_IDS: &[u32] = &[
         native::BUILTIN_CONCAT,
         native::BUILTIN_LIST_NEW,
@@ -124,6 +151,8 @@ pub mod native_call {
         native::BUILTIN_STR_STARTS_WITH,
         native::BUILTIN_STR_ENDS_WITH,
         native::BUILTIN_STR_BYTE_LEN,
+        native::BUILTIN_LIST_PUSH,
+        native::BUILTIN_LIST_PUSH_UNIQUE,
     ];
 
     /// The covered rows' builtin-table indices, the list the VM's shim
@@ -133,9 +162,22 @@ pub mod native_call {
     /// The call-out slots' base: [`crate::word1::ctx::NATIVE_BASE`].
     pub const BASE: usize = crate::word1::ctx::NATIVE_BASE;
 
-    /// The context's word count: the faces and call-out faces, then one
-    /// shim slot per covered row.
+    /// The context's word count through the rows' slots: the faces and
+    /// call-out faces, then one shim slot per covered row. The mint faces
+    /// append past this.
     pub const WORDS: usize = BASE + ROW_IDS.len();
+
+    /// Whether the row stages one element's whole inline span through the
+    /// span calling stencil (the list store's hooked pushes) rather than
+    /// the two-register calling stencil. The writer picks the stencil and
+    /// the shim body's decode by this answer.
+    #[must_use]
+    pub const fn span_row(row: u32) -> bool {
+        matches!(
+            row,
+            native::BUILTIN_LIST_PUSH | native::BUILTIN_LIST_PUSH_UNIQUE
+        )
+    }
 
     /// The context slot the row's shim pointer occupies, or `None` when
     /// the row is not page-covered and the writer refuses the site.
@@ -149,6 +191,54 @@ pub mod native_call {
             at += 1;
         }
         None
+    }
+}
+
+/// The span calling convention's staging facts: the parked window's
+/// trailing kinds word packs one nibble per staged word, and the span's
+/// word count is the writer's own site constant. The writer packs and the
+/// shim decodes through these two fns, so one spelling owns the codes.
+pub mod span {
+    use crate::SlotType;
+
+    /// The widest staged span the kinds word encodes: twelve nibbles
+    /// inside one machine word. A wider element refuses the function (the
+    /// span shape stays the interpreter's) rather than packing past the
+    /// word.
+    pub const MAX_WORDS: usize = 12;
+
+    /// One word's kind nibble, or `None` for a kind the span convention
+    /// does not carry (a callable or raw word stages no element span).
+    #[must_use]
+    pub const fn kind_code(ty: SlotType) -> Option<u64> {
+        match ty {
+            SlotType::I64 => Some(0),
+            SlotType::F64 => Some(1),
+            SlotType::Bool => Some(2),
+            SlotType::Tag => Some(3),
+            SlotType::Ref => Some(4),
+            _ => None,
+        }
+    }
+
+    /// The kind a nibble names, or `None` for a code no staged word
+    /// carries — the shim's decode tripwire.
+    #[must_use]
+    pub const fn kind_of(code: u64) -> Option<SlotType> {
+        match code {
+            0 => Some(SlotType::I64),
+            1 => Some(SlotType::F64),
+            2 => Some(SlotType::Bool),
+            3 => Some(SlotType::Tag),
+            4 => Some(SlotType::Ref),
+            _ => None,
+        }
+    }
+
+    /// One word's nibble shift.
+    #[must_use]
+    pub const fn nibble(at: usize) -> u64 {
+        4 * at as u64
     }
 }
 
@@ -213,8 +303,8 @@ impl Ctx {
 
 #[cfg(test)]
 mod tests {
-    use super::{Ctx, Shim, ctx, native_call};
-    use crate::native;
+    use super::{Ctx, Shim, ctx, native_call, span};
+    use crate::{SlotType, native};
 
     /// A shim round-trips through the word array at its named index, so
     /// the writer's baked offsets and the VM's table stay one spelling.
@@ -285,29 +375,27 @@ mod tests {
 
     /// The native call-out's faces and slots: the sink and scratch-end
     /// faces append past the driving VM, the covered rows' slots follow,
-    /// and every covered row answers its own slot while an uncovered one
-    /// answers `None` — the writer's refusal contract.
+    /// every covered row answers its own slot, and the mint faces append
+    /// past the rows — the appends-only discipline keeping every baked
+    /// offset stable.
     #[test]
     fn the_native_call_slots_follow_the_faces() {
         assert_eq!(ctx::OUT, ctx::VM + 1);
         assert_eq!(ctx::SCRATCH_END, ctx::OUT + 1);
         assert_eq!(ctx::NATIVE_BASE, ctx::SCRATCH_END + 1);
         assert_eq!(native_call::BASE, ctx::NATIVE_BASE);
-        assert_eq!(ctx::WORDS, native_call::WORDS);
+        assert_eq!(ctx::WORDS, ctx::MODULE + 1);
+        assert_eq!(ctx::VERSION, native_call::WORDS);
+        assert_eq!(ctx::MODULE, ctx::VERSION + 1);
         assert_eq!(
             native_call::slot(native::BUILTIN_CONCAT),
             Some(ctx::NATIVE_BASE)
         );
-        assert_eq!(
-            native_call::slot(native::BUILTIN_LIST_PUSH),
-            None,
-            "the intercepted mutation rows stay off the list"
-        );
         let last = native_call::ROWS[native_call::ROWS.len() - 1];
         assert_eq!(
             native_call::slot(last),
-            Some(ctx::WORDS - 1),
-            "the last row's slot is the context's last word"
+            Some(ctx::WORDS - 3),
+            "the last row's slot closes the rows' run, the mint faces past it"
         );
         for (at, &row) in native_call::ROWS.iter().enumerate() {
             assert_eq!(
@@ -315,6 +403,64 @@ mod tests {
                 Some(ctx::NATIVE_BASE + at),
                 "row {row}'s slot is its list position"
             );
+        }
+    }
+
+    /// The span rows' classification: the list store's hooked pushes ride
+    /// the span calling stencil (their hook fact mint needs the context's
+    /// version and module faces), the register rows answer false, and an
+    /// uncovered row is neither.
+    #[test]
+    fn the_span_rows_name_the_list_pushes() {
+        assert!(native_call::span_row(native::BUILTIN_LIST_PUSH));
+        assert!(native_call::span_row(native::BUILTIN_LIST_PUSH_UNIQUE));
+        assert_eq!(
+            native_call::slot(native::BUILTIN_LIST_PUSH),
+            Some(ctx::NATIVE_BASE + 13),
+            "the pushes append past the register rows"
+        );
+        for &row in native_call::ROWS {
+            if !native_call::span_row(row) {
+                let served = native::NATIVES
+                    .iter()
+                    .find(|r| r.module == crate::NativeModule::Builtin && r.index == row)
+                    .expect("a covered row is a builtin row");
+                assert!(
+                    !served.variadic && served.params.len() <= 2,
+                    "a register row stages a fixed span through the two registers"
+                );
+            }
+        }
+    }
+
+    /// The kinds nibbles round-trip through the pack's two fns, a kind
+    /// the span convention does not carry answers `None` on both sides,
+    /// and the widest span stays inside one machine word.
+    #[test]
+    fn the_span_kinds_pack_into_one_word() {
+        const _: () = assert!(span::MAX_WORDS <= 16, "the nibbles stay inside the word");
+        let kinds = [
+            SlotType::I64,
+            SlotType::F64,
+            SlotType::Bool,
+            SlotType::Tag,
+            SlotType::Ref,
+        ];
+        for (at, &ty) in kinds.iter().enumerate() {
+            let code = span::kind_code(ty).expect("the staged kinds encode");
+            assert_eq!(span::kind_of(code), Some(ty), "code {code} round-trips");
+            assert_eq!(
+                span::kind_of(code + 5),
+                None,
+                "a past-the-codes nibble decodes to nothing"
+            );
+            assert_eq!(span::nibble(at), 4 * at as u64);
+        }
+        for ty in [SlotType::I32, SlotType::Fn, SlotType::Raw] {
+            assert_eq!(span::kind_code(ty), None, "{ty:?} stages no span word");
+        }
+        for code in 5..16 {
+            assert_eq!(span::kind_of(code), None, "nibble {code} names no kind");
         }
     }
 }

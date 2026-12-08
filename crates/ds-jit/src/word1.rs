@@ -62,7 +62,15 @@
 //! transfer below), and a covered native call rides a call-out stencil
 //! through the context's per-row shim slot — the shim runs the same body
 //! fn the interpreted CALL arm runs, the answer words landing in the
-//! destination overlay slots (one word, or a discriminant-free span). A
+//! destination overlay slots (one word, or a discriminant-free span).
+//! The covered span rows — the list store's hooked pushes — stage one
+//! element's whole inline span beside the receiver through the span
+//! calling stencil: the staged words park into consecutive scratch
+//! words with a trailing kinds word the writer packs from the staged
+//! vregs' kinds, the stencil passes the window's base address and the
+//! span's word count, and the shim mints the element's hook fact
+//! against the context's version and module faces, exactly the calling
+//! frame's own context the interpreted store arm mints from. A
 //! call whose callee refused, a plain call cycle, a tail cycle of distinct
 //! functions, a native tail transfer, uncovered or generic native rows,
 //! callable words, claiming loads, and the error mark refuse: the
@@ -525,6 +533,12 @@ struct CallSites {
     /// its arguments down into the parameter slots, so it stages them
     /// first through a window that wide, past every vreg word.
     tail_args: usize,
+    /// The widest span site's parked window: the staged words plus the
+    /// kinds word trailing them, past every vreg word.
+    span_words: usize,
+    /// The span sites' packed kinds words, in site order; the emitter
+    /// consumes one per span call-out paste.
+    span_kinds: Vec<u64>,
 }
 
 /// Walks the call sites: a plain call demands a compiled callee and its
@@ -538,6 +552,8 @@ fn call_sites(f: &SsaFunction, links: &[Option<Link>], func: u32) -> Result<Call
         region_width: 0,
         plain: false,
         tail_args: 0,
+        span_words: 0,
+        span_kinds: Vec::new(),
     };
     for block in &f.blocks {
         for ins in &block.insts {
@@ -568,10 +584,28 @@ fn call_sites(f: &SsaFunction, links: &[Option<Link>], func: u32) -> Result<Call
                 // call-out slot: the stencil calls the row's shim like
                 // every heap op, staging nothing past the page's own
                 // scratch. A native tail transfer and every uncovered row
-                // stay the interpreter's
+                // stay the interpreter's. A span row stages one element's
+                // whole inline span: its parked window carries the staged
+                // words plus the kinds word trailing them, and a staged
+                // kind the span convention does not carry keeps the
+                // function interpreted
                 Callee::Native(index) => {
                     if *tail || ds_abi::word1::native_call::slot(index).is_none() {
                         return Err(Refused::Instruction);
+                    }
+                    if ds_abi::word1::native_call::span_row(index) {
+                        if args.is_empty() || args.len() > ds_abi::word1::span::MAX_WORDS {
+                            return Err(Refused::Instruction);
+                        }
+                        let mut kinds = 0u64;
+                        for (at, v) in args.iter().enumerate() {
+                            let Some(code) = ds_abi::word1::span::kind_code(f.ty(*v)) else {
+                                return Err(Refused::SlotKind);
+                            };
+                            kinds |= code << ds_abi::word1::span::nibble(at);
+                        }
+                        sites.span_words = sites.span_words.max(args.len() + 1);
+                        sites.span_kinds.push(kinds);
                     }
                 },
                 // a generic row dispatches at runtime: the one body a
@@ -725,6 +759,16 @@ fn compile_x64(
     } else {
         (0, 0, 0)
     };
+    // the span sites' parked window, past every vreg word: one window
+    // serves every site (one call completes before the next), its width
+    // the widest staged span plus its kinds word
+    let span_at = if sites.span_words > 0 {
+        let at = scratch;
+        scratch += sites.span_words;
+        at
+    } else {
+        0
+    };
     if TRAP_WORDS + scratch > SCRATCH_SLOTS {
         return Err(Refused::ScratchOverflow);
     }
@@ -739,6 +783,9 @@ fn compile_x64(
         spill: spill_at,
         region: region_at,
         staging: staging_at,
+        span: span_at,
+        span_kinds: sites.span_kinds,
+        span_kinds_at: 0,
         out: Vec::new(),
         values: Vec::new(),
         targets: Vec::new(),
@@ -907,6 +954,12 @@ struct Emitter<'a> {
     region: usize,
     /// The tail sites' staging window base, past every vreg word.
     staging: usize,
+    /// The span sites' parked window base, past every vreg word.
+    span: usize,
+    /// The span sites' packed kinds words, in site order, with the
+    /// cursor the pastes consume them by.
+    span_kinds: Vec<u64>,
+    span_kinds_at: usize,
     out: Vec<u8>,
     /// Value holes: `(byte offset, word)`.
     values: Vec<(usize, u64)>,
@@ -1120,6 +1173,76 @@ impl Emitter<'_> {
         );
     }
 
+    /// The covered span row's call-out paste: the staged span parks into
+    /// the window's consecutive words first (the sources are vreg words,
+    /// the window past every vreg word, so the copies cannot interfere),
+    /// the kinds word the sites pass packed trails them, and the stencil
+    /// passes the window's base address and the span's word count through
+    /// the shim class's registers. The payload word rides its own hole
+    /// (the destination slot again), so no address constant lives across
+    /// the shim call — a constant live across it would sit in a
+    /// callee-saved register, whose save the terminal computed gotos
+    /// drop.
+    fn paste_span_callout(&mut self, index: u32, args: &[Vreg], dst: usize, pc: u32) {
+        for (at, v) in args.iter().enumerate() {
+            let src = self.scratch_of[v.0 as usize];
+            self.paste_slots(stencil::MOVE, &[
+                (Role::Dst, self.span + at),
+                (Role::Lhs, src),
+            ]);
+        }
+        let kinds = self.span_kinds[self.span_kinds_at];
+        self.span_kinds_at += 1;
+        self.paste_imm(stencil::LOAD_I64, self.span + args.len(), kinds);
+        let slot = ds_abi::word1::native_call::slot(index)
+            .expect("the call sites checked the row's coverage");
+        self.paste_trap(
+            stencil::NATIVE_CALL_SPAN,
+            &[
+                (Role::Dst, dst),
+                (Role::SpanBase, self.span),
+                (Role::Payload, dst),
+            ],
+            &[
+                (
+                    Role::Shim,
+                    u64::try_from(slot * 8).expect("a byte offset fits u64"),
+                ),
+                (Role::Imm, args.len() as u64),
+                (Role::Pc, u64::from(pc)),
+                (Role::Fn, u64::from(self.func)),
+            ],
+        );
+    }
+
+    /// One covered native call site: the answer word lands in the
+    /// destination slot the shim writes through; a span row parks its
+    /// staged span first, a register row passes its two words directly.
+    fn native_call_site(
+        &mut self,
+        index: u32,
+        dst: Vreg,
+        args: &[Vreg],
+        pc: u32,
+    ) -> Result<(), Refused> {
+        if ds_abi::word1::native_call::slot(index).is_none() {
+            return Err(Refused::Instruction);
+        }
+        let dst = self.scratch_of[dst.0 as usize];
+        if ds_abi::word1::native_call::span_row(index) {
+            self.paste_span_callout(index, args, dst, pc);
+        } else {
+            self.paste_callout(
+                index,
+                dst,
+                args.first().map_or(0, |v| self.scratch_of[v.0 as usize]),
+                args.get(1).map_or(0, |v| self.scratch_of[v.0 as usize]),
+                pc,
+            );
+        }
+        Ok(())
+    }
+
     fn ins(&mut self, ins: &Ins) -> Result<(), Refused> {
         use stencil::*;
         match *ins {
@@ -1329,19 +1452,7 @@ impl Emitter<'_> {
                 pc,
                 tail: false,
             } => {
-                // the covered row's call-out: the answer word lands in the
-                // destination slot the shim writes through
-                if ds_abi::word1::native_call::slot(index).is_none() {
-                    return Err(Refused::Instruction);
-                }
-                let dst = self.scratch_of[dst.0 as usize];
-                self.paste_callout(
-                    index,
-                    dst,
-                    args.first().map_or(0, |v| self.scratch_of[v.0 as usize]),
-                    args.get(1).map_or(0, |v| self.scratch_of[v.0 as usize]),
-                    pc,
-                );
+                self.native_call_site(index, dst, args, pc)?;
             },
             Ins::CallSpan {
                 ref dsts,
@@ -1584,6 +1695,7 @@ mod pins {
             stencil::RC_DEC,
             stencil::STOP_DOOR,
             stencil::NATIVE_CALL,
+            stencil::NATIVE_CALL_SPAN,
             stencil::TRAP_TAKE,
             stencil::TRAP_EXIT,
         ] {

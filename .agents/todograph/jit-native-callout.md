@@ -1,13 +1,14 @@
 ---
 id: jit-native-callout
 description: The word-1 writer lowers builtin native callees over a call-out stencil through the ctx shim calling class; unblocks 170-jit-elision
-status: in_progress
+status: done
 priority: 2
 type: task
 tags: [M3, performance, JIT, word-1]
 assignee: lane-mutrow
 created_at: 2026-12-06T19:30:03.473304907Z
-updated_at: 2026-12-06T20:18:46.090139092Z
+updated_at: 2026-12-06T21:24:13.635989223Z
+done_at: 2026-12-06T21:24:13.635989223Z
 ---
 ## Facts
 
@@ -32,3 +33,14 @@ This card carries word1-calls' chained remainder "native and generic callees fro
 - Pins: the ds-vm audit pin (`the_page_covered_rows_are_servable`: served body, no dispatch marker, fixed kinds, at most two parameters, Total or Borrowed shape), the ctx-stamp unit pin (every covered slot nonzero, its slot its list position), the writer pins (a covered call compiles, an uncovered row refuses, a Ref parameter compiles, a Raw body slot refuses), and the differential tier-pair legs (scalar totals, a Ref parameter through a page hop, owned Ref answers, the borrowed span, the native trap). ds-jit + ds-vm suites green (939 legs), clippy `-D warnings` clean, fmt clean.
 - Still refused, recorded not faked: native tail transfers; `GenericNative` and callable-word bodies; every intercepted row (the control/channel/timer/cell/list/map/arena markers — the mutation rows list_push, list_set, map_set, box_set among them, whose hook fact mint needs the interpreted frame context); the TaglessTotal rows (str_char_step, arena_ref — their OutOfRange and stale-reference trap arms carry structured payloads wider than the record's one payload word); the span shapes with discriminants (Fallible, Checked, FallibleByResultType) and the Raw-kind TotalBy answers.
 - Next slice: the mutation-row call-out (the hook mint routed through the ctx's VM face, the last piece 170-jit-elision's trigger needs), then the structured-trap payload spelling and the fallible tag shapes.
+
+
+## Landed 2026-12-07 (the mutation-row call-out: the list store's hooked pushes, lane mutrow)
+
+- The span calling class: the covered list grows by the list store's hooked pushes (`list_push`, `list_push_unique`), riding one new checked calling stencil `s_native_call_span` — the staged span (the receiver, the element's whole inline word span, the trailing stamp) parks into consecutive scratch words with a trailing kinds word the writer packs from the staged vregs' kinds (four bits a word, twelve words the cap), the stencil passes the window's base address and the span's word count through the shim class's two registers, and the answer stays the one word the shim writes through. The window is the page's own scratch, bounded by the writer's budget check, so only the answer write bounds-checks.
+- The mint faces: two ctx words append past the rows' slots (`VERSION`, `MODULE` — `ctx::WORDS` is now `native_call::WORDS + 2`), stamped in `word1_ctx` from the entered function's version row and the registry's module id, so the shim mints the hook fact against the calling frame's own context exactly (`take_hook_stamp`'s version and module words) — ds-jit still bakes offsets by name against ds-abi's constants, appends only.
+- The shim body: one const-generic instantiation per row (`shim_native_call_span::<ROW>`; the stamp macro picks the class by `native_call::span_row`), reconstructing the driving VM through the ctx VM face (the stop-door precedent, the seam's registry/stack borrows untouched) and running the refactored `Vm::list_store` — the interpreted arm's own hooked store (the mint, the receiver's copy-before-write door, the refused fire) — the answer marshaled bounds-checked, the corrupted receiver riding the record with its payload, the corrupted-bytecode arms (stride, stamp) the zero-payload tripwire. The audit pin splits: register rows (no marker, fixed kinds, at most two parameters) versus span rows (the list marker names a non-parking store, variadic, `Total(Ref)`).
+- Pins: the 170 trigger's shape (one member push loop compiling end to end — a `Ref` receiver through the page hop, the span call-out, the back-edge stop door — the loop's contents read back through the covered list equality against the literal the construction push builds in the same page: the free leg folded in), the owned element's count hand-off (a concat's fresh row pushed, the flush dec riding the page's RC shim, the contents equality), and the hook-fact mint through the compiled call (the flat stamp staging through the span, the mint resolving the same hook body on both tiers — the loud hook's staged-kind refusal surfacing its trap at the fire, the quiet control answering clean beside it). ds-abi + ds-jit + ds-vm suites green (1010 legs), clippy `-D warnings` clean, fmt clean.
+- Fixture lesson: the push's answer carries the door's own fresh count (`list_mutation_word` incs), so a hand-assembled push site releases the replaced word's count and re-stores the answer before the slot's own death dec — the lowered shape's `staged_native_keep` + re-store discipline.
+- Still refused, recorded not faked: `list_set`/`list_insert` (their `ListIndex` trap carries the index and length — structured payloads wait for the record's payload spelling), the map's key-side stamp, the box and arena seams, and every parking row (control, channel, timer). The writer refuses span sites wider than twelve words and staged kinds outside the five, and native tail transfers stay the interpreter's.
+- 170-jit-elision's trigger fires: a mutation loop compiles and answers end to end.
