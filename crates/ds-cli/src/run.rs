@@ -411,8 +411,7 @@ fn run_source(args: &RunArgs) -> Result<PreparedRun> {
     }
     let cache = RunCache::discover(!args.no_cache, args.no_ambient);
     let prefix = crate::dsi_cache::PrefixCache::discover(!args.no_cache, args.no_ambient);
-    if let Some((module, sidecar)) = cache.lookup(&args.file) {
-        let verdicts = crate::verdict::decode(&sidecar, module.tags()).unwrap_or_else(no_verdicts);
+    if let Some((module, verdicts)) = cache.lookup(&args.file) {
         return run_cached(module, verdicts);
     }
     let compiled = source::compile(
@@ -455,8 +454,7 @@ fn run_package(args: &RunArgs, graph: &package::Graph, script: bool) -> Result<P
     // identities do: a manifest root composes every member of its
     // namespace, and the composed fold re-keys on a sibling edit
     let members = package::root_members(&args.file)?;
-    if let Some((module, sidecar)) = cache.lookup_root(&args.file, &members) {
-        let verdicts = crate::verdict::decode(&sidecar, module.tags()).unwrap_or_else(no_verdicts);
+    if let Some((module, verdicts)) = cache.lookup_root(&args.file, &members) {
         return run_cached_package(module, verdicts, graph, &cache);
     }
     // the same dep identities, artifact pins, and ambient shape key the

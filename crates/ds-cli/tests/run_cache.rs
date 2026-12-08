@@ -346,6 +346,55 @@ fn a_flipped_artifact_byte_misses_and_is_repaired() {
     let _ = fs::remove_dir_all(&cache);
 }
 
+/// An int-answer entry: the verdict sidecar records the declared int,
+/// the verdict the drive turns into the exit code.
+const INT_MAIN: &str = "fn main() -> int {\n  42\n}\n";
+
+#[test]
+fn a_corrupt_verdict_sidecar_misses_and_is_repaired() {
+    let cache = cache_dir("sidecar");
+    let source = source_file("sidecar", INT_MAIN);
+    let (code, _, err) = ds_run_code(&cache, &["run", &run_path(&source)]);
+    assert_eq!(
+        code,
+        Some(42),
+        "the cold run answers the recorded int verdict (stderr: {err})"
+    );
+    let artifact = artifacts(&cache)[0].clone();
+    let verdict_path = artifact.with_extension("verdict");
+    let sidecar = fs::read(&verdict_path).expect("the cold sidecar reads");
+    assert!(
+        !sidecar.is_empty(),
+        "the cold run records the entry verdict"
+    );
+
+    fs::write(&verdict_path, &sidecar[..sidecar.len() / 2]).expect("the truncation writes");
+    let (code, out, err) = ds_run_code(&cache, &["run", &run_path(&source)]);
+    assert!(
+        err.contains("cache: miss"),
+        "a sidecar that does not decode is a miss, never a serve: {err}"
+    );
+    assert_eq!(
+        code,
+        Some(42),
+        "the miss falls back to the compile and answers the same verdict (stderr: {err})"
+    );
+    assert_eq!(out, "", "the int answer stays silent under no switch");
+
+    let (code, _, err) = ds_run_code(&cache, &["run", &run_path(&source)]);
+    assert!(
+        err.contains("cache: hit"),
+        "the miss's compile repaired the pair: {err}"
+    );
+    assert_eq!(code, Some(42), "the warm run answers the int verdict again");
+    assert_eq!(
+        fs::read(&verdict_path).expect("the repaired sidecar reads"),
+        sidecar,
+        "the repair lands the compile's own bytes"
+    );
+    let _ = fs::remove_dir_all(&cache);
+}
+
 #[test]
 fn a_checking_failure_writes_nothing() {
     let cache = cache_dir("fails");

@@ -538,12 +538,12 @@ impl RunCache {
         cache
     }
 
-    /// The cached artifact for this source plus its verdict sidecar;
-    /// `None` is the miss every caller falls back from. An unreadable
+    /// The cached artifact for this source beside its sidecar's decoded
+    /// verdicts; `None` is the miss every caller falls back from. An unreadable
     /// source and an unreadable, stale, or corrupt artifact are all
     /// misses — never errors — and so is an artifact whose sidecar went
-    /// missing: the two land together or not at all.
-    pub(crate) fn lookup(&self, file: &Path) -> Option<(Module, Vec<u8>)> {
+    /// missing or does not decode: the two land together or not at all.
+    pub(crate) fn lookup(&self, file: &Path) -> Option<(Module, crate::verdict::EntryVerdicts)> {
         let root = self.root.as_ref()?;
         // a source that cannot be read is a miss; the compile path reports it
         let source = std::fs::read_to_string(file).ok()?;
@@ -568,7 +568,7 @@ impl RunCache {
         &self,
         file: &Path,
         members: &[crate::package::Member],
-    ) -> Option<(Module, Vec<u8>)> {
+    ) -> Option<(Module, crate::verdict::EntryVerdicts)> {
         let root = self.root.as_ref()?;
         let name = module_stem(file)?;
         let identity = crate::package::member_identity(members);
@@ -578,15 +578,16 @@ impl RunCache {
     /// One cached artifact's keyed read for `(name, display, identity)`
     /// beside its verdict sidecar: the fold already keys on all three, so
     /// the header check pins the artifact honestly against the demand, and
-    /// the sidecar's bytes are as pinned as the artifact's (the fold's
-    /// inputs determine them both).
+    /// the sidecar's decode against the served module's own tags pins it
+    /// the same way — bytes the compile never recorded are the corruption
+    /// every other artifact shape answers with a miss, never a serve.
     fn lookup_at(
         &self,
         root: &Path,
         name: &str,
         display: &str,
         identity: Hash128,
-    ) -> Option<(Module, Vec<u8>)> {
+    ) -> Option<(Module, crate::verdict::EntryVerdicts)> {
         let artifact = cache_path(root, TARGET_SEGMENT, self.key(name, display, identity));
         let Ok(module) = read_artifact(&artifact) else {
             return self.miss(Family::Run, &artifact);
@@ -594,7 +595,17 @@ impl RunCache {
         if module.source_hash() != identity || module.name() != name {
             return self.miss(Family::Run, &artifact);
         }
-        let Some(verdicts) = read_verdict_sidecar(&artifact) else {
+        let Some(sidecar) = read_verdict_sidecar(&artifact) else {
+            return self.miss(Family::Run, &artifact);
+        };
+        // the fold's inputs determine the sidecar's bytes, so a sidecar
+        // that does not decode against the served module's tags is
+        // corruption — truncation, bit rot, a lost rename — and serving
+        // it would answer a run with verdicts the compile never
+        // recorded (a failure rendered as data, an int answer exiting
+        // 0). The miss sends the caller's compile here, and the store
+        // rewrites the pair.
+        let Some(verdicts) = crate::verdict::decode(&sidecar, module.tags()) else {
             return self.miss(Family::Run, &artifact);
         };
         self.report(Family::Run, "hit", &artifact);

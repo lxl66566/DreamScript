@@ -317,8 +317,7 @@ fn run_one(
         ambient: AmbientMode::Session,
     });
     let members = package::test_members(root, file)?;
-    if let Some((module, sidecar)) = cache.lookup_root(file, &members) {
-        let verdicts = crate::verdict::decode(&sidecar, module.tags()).unwrap_or_default();
+    if let Some((module, verdicts)) = cache.lookup_root(file, &members) {
         return run::run_test_entry(module, verdicts, &graph, &cache, scheduler);
     }
     let compiled = package::compile_test(file, &members, &graph)?;
