@@ -1,9 +1,10 @@
 //! The expansion's identity contract: the tree an expansion answers is a
 //! fixed point (expanding it again synthesizes nothing and mints nothing
-//! new), a refused argument is the only work an attribute keeps, and two
+//! new), a refused argument is the only work an attribute keeps — and an
+//! attribute that names nothing keeps nothing, refusing whole — and two
 //! expansions of one source agree byte-for-byte.
 
-use ds_diag::{Diagnostic, Files};
+use ds_diag::{Diagnostic, ErrorCode, Files, LabelStyle, Span};
 use ds_meta::expand_derives;
 use ds_parse::{Ast, ItemKind, parse};
 
@@ -80,10 +81,27 @@ fn expanding_an_expanded_tree_synthesizes_nothing() {
         once, twice,
         "the expanded tree is the expansion's fixed point"
     );
+    // The refusals a kept argument reports repeat verbatim; the empty
+    // list's refusal does not — the attribute names nothing, so the
+    // first expansion consumes it whole and it reports exactly once.
+    let messages =
+        |diags: &[Diagnostic]| diags.iter().map(|d| d.message.clone()).collect::<Vec<_>>();
     assert_eq!(
-        diags.iter().map(|d| d.message.clone()).collect::<Vec<_>>(),
-        again.iter().map(|d| d.message.clone()).collect::<Vec<_>>(),
-        "the refusals a kept argument reports repeat verbatim"
+        messages(&diags),
+        vec![
+            "`mystery` is not a derive name".to_owned(),
+            "`bogus` is not a derive name".to_owned(),
+            "a derive attribute names nothing: the list is empty".to_owned(),
+        ],
+        "each refused argument once, the empty list once"
+    );
+    assert_eq!(
+        messages(&again),
+        vec![
+            "`mystery` is not a derive name".to_owned(),
+            "`bogus` is not a derive name".to_owned(),
+        ],
+        "kept arguments re-report verbatim; the spent empty attribute does not"
     );
 }
 
@@ -103,6 +121,11 @@ fn a_kept_attribute_carries_only_the_refused_arguments() {
         "the spent `show` attribute leaves; the refused `bogus` argument stays"
     );
     assert_eq!(
+        kept_derives(&expanded, "r"),
+        Vec::<Vec<String>>::new(),
+        "the empty list's attribute keeps no arguments and leaves the tree"
+    );
+    assert_eq!(
         impls(&expanded),
         vec!["show".to_owned(), "ord".to_owned(), "show".to_owned()],
         "`p` answers its `show` and `ord` impls, `q` its one `show` impl"
@@ -117,6 +140,69 @@ fn two_expansions_of_one_source_agree() {
     let (second, second_diags) = expand(SOURCE);
     assert_eq!(first, second);
     assert_eq!(first_diags, second_diags);
+}
+
+/// The derive attribute a fresh parse keeps, before any expansion: its
+/// own span, so the empty-list refusal can pin its primary label to it.
+fn parsed_derive_span(source: &str) -> Span {
+    let mut files = Files::new();
+    let id = files.add_source("m.ds", source);
+    let ast = parse(&files, id).unwrap_or_else(|diags| panic!("parses: {diags:?}"));
+    ast.blocks
+        .iter()
+        .flat_map(|block| block.items.iter())
+        .find_map(|item| match &item.kind {
+            ItemKind::Struct(decl) if decl.name.name == "r" => item
+                .attrs
+                .iter()
+                .find(|attr| attr.name.name == "derive")
+                .map(|attr| attr.span),
+            _ => None,
+        })
+        .expect("the derive attribute parses")
+}
+
+/// An attribute that names nothing — `#[derive]` bare or `#[derive()]` —
+/// refuses at the attribute's own span with one diagnostic and leaves
+/// the tree carrying no kept work: the spelling's entire effect is
+/// absent, so it is a refusal, never a silent no-op.
+#[test]
+fn an_empty_list_refuses_at_the_attribute() {
+    for spelling in [
+        "#[derive] struct r { z: int }",
+        "#[derive()] struct r { z: int }",
+    ] {
+        let source = format!("tag int\n{spelling}\n");
+        let span = parsed_derive_span(&source);
+        let (expanded, diags) = expand(&source);
+        assert_eq!(diags.len(), 1, "one refusal per empty attribute: {diags:?}");
+        assert_eq!(diags[0].code, ErrorCode::DeriveEmptyList);
+        assert_eq!(diags[0].code.as_str(), "DS2063");
+        assert_eq!(
+            diags[0]
+                .labels
+                .iter()
+                .filter(|label| label.style == LabelStyle::Primary
+                    && label.span.file == span.file
+                    && label.span.start == span.start
+                    && label.span.end == span.end)
+                .count(),
+            1,
+            "the primary label covers the attribute's own bytes: {diags:?}"
+        );
+        assert_eq!(
+            kept_derives(&expanded, "r"),
+            Vec::<Vec<String>>::new(),
+            "the refused attribute keeps no arguments"
+        );
+        // The refusal is total: expanding the expanded tree reports
+        // nothing again.
+        let (_, again) = expand_derives(std::slice::from_ref(&expanded));
+        assert!(
+            again.is_empty(),
+            "the spent attribute re-reports: {again:?}"
+        );
+    }
 }
 
 /// A package the cold path expands through the owned entry and the same

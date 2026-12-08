@@ -11,7 +11,9 @@
 //! family mints through the shared vocabulary of `mint`.
 //!
 //! `==` refuses (equality is universal and never
-//! derived); unknown names refuse naming the vocabulary; a
+//! derived); unknown names refuse naming the vocabulary; an
+//! empty list refuses at the attribute (the spelling names
+//! nothing, so its whole effect is absent); a
 //! function-typed or `~Copyable` part refuses naming the part; a
 //! generic declaration passes its check-side doors (a generic struct
 //! through the added bound, a unit-only generic enum through arms that
@@ -236,6 +238,15 @@ fn expand_item(
             attrs.push(attr.clone());
             continue;
         }
+        // An attribute that names nothing — `#[derive]` bare or
+        // `#[derive()]` — refuses at its own span: the spelling's
+        // entire effect is absent, and a silent no-op would leave the
+        // author's words unaccounted for. There are no arguments to
+        // keep, so the attribute is consumed whole.
+        if attr.args.is_empty() {
+            diags.push(empty_list(attr));
+            continue;
+        }
         let mut refused: Vec<Path> = Vec::new();
         for arg in &attr.args {
             let Some(name) = single_segment(arg) else {
@@ -314,6 +325,17 @@ fn unknown(span: Span, name: &str) -> Diagnostic {
         format!("`{name}` is not a derive name"),
     )
     .with_primary(span, "not in the ruled set")
+    .with_note(format!("the ruled set is: {RULED_SET}"))
+}
+
+/// The empty-list refusal: the attribute names no family, so there is
+/// no expansion to owe and no argument to keep.
+fn empty_list(attr: &Attribute) -> Diagnostic {
+    Diagnostic::error(
+        ErrorCode::DeriveEmptyList,
+        "a derive attribute names nothing: the list is empty",
+    )
+    .with_primary(attr.span, "this derive names no family")
     .with_note(format!("the ruled set is: {RULED_SET}"))
 }
 

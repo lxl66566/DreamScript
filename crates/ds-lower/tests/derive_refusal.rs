@@ -125,6 +125,33 @@ fn an_unknown_name_refuses_naming_the_ruled_set() {
     }
 }
 
+/// An attribute that names nothing — `#[derive]` bare or `#[derive()]` —
+/// refuses at the attribute: the spelling's entire effect is absent, so
+/// it never reaches the expansion and drops without a word.
+#[test]
+fn an_empty_derive_list_refuses_at_the_attribute() {
+    let rendered = refusals(concat!(
+        "tag int\n",
+        "#[derive]\n",
+        "struct bare { v: int }\n",
+        "#[derive()]\n",
+        "struct paren { v: int }\n",
+        "fn main() -> int { 0 }\n",
+    ));
+    assert_eq!(
+        rendered.len(),
+        2,
+        "one refusal per empty list: {rendered:?}"
+    );
+    for one in &rendered {
+        assert!(one.contains("DS2063"), "{one}");
+        assert!(
+            one.contains("a derive attribute names nothing: the list is empty"),
+            "{one}"
+        );
+    }
+}
+
 /// A function-typed or `~Copyable` part refuses naming the part.
 #[test]
 fn carved_out_parts_refuse_by_name() {

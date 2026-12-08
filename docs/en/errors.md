@@ -97,6 +97,7 @@ The tutorial's [Types are sets](tutorial.md#types-are-sets) section teaches the 
 | `DS2060` | A trait's supertrait graph reaches back to the trait itself, directly or transitively. |
 | `DS2061` | The checker's instance machinery failed: a declaration door met a typed error it never renders, or the closure pass over the closed instance set refused a row the declarations had accepted. Never a judgment about the source's construct; the message asks for a bug report. |
 | `DS2062` | A linked package's exported consts read one another in a cycle: no dependency order exists, so no value fact embodies them. The message names the ring. |
+| `DS2063` | A derive attribute that names nothing: `#[derive]` bare or `#[derive()]` with an empty list. The attribute's entire effect is absent, so it refuses at the attribute instead of silently dropping. |
 
 ## Linearity and ownership (DS3xxx)
 The tutorial's [Linearity](tutorial.md#linearity) section teaches the ownership rules these codes enforce.

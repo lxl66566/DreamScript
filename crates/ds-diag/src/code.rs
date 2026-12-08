@@ -259,6 +259,8 @@ error_codes! {
     InternalCheckError => "DS2061", Type,
     /// A linked package's exported consts read one another in a cycle: no dependency order exists, so no value fact embodies them. The message names the ring.
     LinkedConstCycle => "DS2062", Type,
+    /// A derive attribute that names nothing: `#[derive]` bare or `#[derive()]` with an empty list. The attribute's entire effect is absent, so it refuses at the attribute instead of silently dropping.
+    DeriveEmptyList => "DS2063", Type,
     /// Binding used after being moved.
     MovedThenUsed => "DS3001", Linearity,
     /// Binding read on a path where it may not be initialized yet.
@@ -439,6 +441,7 @@ mod tests {
             ("SuperCycle", "DS2060", ErrorClass::Type),
             ("InternalCheckError", "DS2061", ErrorClass::Type),
             ("LinkedConstCycle", "DS2062", ErrorClass::Type),
+            ("DeriveEmptyList", "DS2063", ErrorClass::Type),
             ("MovedThenUsed", "DS3001", ErrorClass::Linearity),
             ("UninitializedUse", "DS3002", ErrorClass::Linearity),
             ("LinearCopy", "DS3003", ErrorClass::Linearity),

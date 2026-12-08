@@ -731,10 +731,28 @@ fn mint_binder(mint: &mut Mint, prefix: &str, index: usize) -> Ident {
 }
 
 /// One inherent-member call over a receiver expression:
-/// `recv.name(args)` — the collection face's member spellings.
+/// `recv.name(args)` — the collection face's member spellings. The
+/// whole-shape callers keep the minted span; a per-part row presents
+/// through [`member_call_at`].
 pub(super) fn member_call(recv: Expr, name: &str, args: Vec<Expr>, mint: &mut Mint) -> Expr {
+    let span = mint.span();
+    member_call_at(recv, name, span, args, mint)
+}
+
+/// One inherent-member call presenting at `present` (a byte inside the
+/// part's own written extent, claimed through the mint's skip list):
+/// the value-tier member refusal labels the call's span, so a missing
+/// face member over a part names the part's written source instead of
+/// a minted slice of the attribute.
+pub(super) fn member_call_at(
+    recv: Expr,
+    name: &str,
+    present: Span,
+    args: Vec<Expr>,
+    mint: &mut Mint,
+) -> Expr {
     Expr::Call {
-        span: mint.span(),
+        span: present,
         callee: Box::new(Expr::Field {
             span: mint.span(),
             recv: Box::new(recv),
