@@ -1107,6 +1107,52 @@ fn a_reserved_word_in_name_position_names_itself_at_its_own_span() {
     assert_eq!(code, ErrorCode::UnexpectedToken);
 }
 
+/// The `for` flag slot's refusal names the binding it ate: the flag never
+/// backtracks once matched, so `for comptime in xs` is the author's
+/// binding name consumed by the flag, and the reserved word ahead is no
+/// longer framed as the offender.
+#[test]
+fn a_for_flag_consumption_names_the_eaten_binding() {
+    let src = "fn main() -> int {\n    for comptime in xs {\n        0\n    }\n    0\n}\n";
+    let mut files = Files::new();
+    let f = files.add_source("t.ds", src);
+    let diags = parse(&files, f).expect_err("the eaten binding refuses");
+    let d = &diags[0];
+    assert_eq!(d.code, ErrorCode::ReservedWord);
+    assert!(
+        d.message
+            .contains("`comptime` was consumed as the `for` flag"),
+        "{:?}",
+        d.message
+    );
+    assert!(
+        !d.message.contains("is a reserved word"),
+        "the reserved word ahead is not the offender: {:?}",
+        d.message
+    );
+    let primary = &d.labels[0];
+    assert_eq!(
+        &src[primary.span.start as usize..primary.span.end as usize],
+        "comptime"
+    );
+    let secondary = &d.labels[1];
+    assert_eq!(
+        &src[secondary.span.start as usize..secondary.span.end as usize],
+        "in"
+    );
+}
+
+/// `comptime` stays a contextual keyword outside the `for` flag slot: a
+/// binding, a parenthesized tuple pattern's member, a function name, and
+/// an interpolation hole all keep reading it as an ordinary name.
+#[test]
+fn comptime_stays_contextual_outside_the_flag_slot() {
+    ok("const comptime = 1\n");
+    ok("fn main() -> int {\n    for (comptime, x) in pairs {\n        0\n    }\n    0\n}\n");
+    ok("fn comptime() -> int {\n    0\n}\n");
+    ok("fn main() -> int {\n    const s = \"$comptime\"\n    0\n}\n");
+}
+
 #[test]
 fn parenthesized_regrouping_and_one_comparison_parse() {
     // The refusal names the unparenthesized chain only: one comparison
@@ -2930,6 +2976,61 @@ fn a_brace_map_colon_names_the_constructor_spelling() {
 
     let mut files = Files::new();
     let f = files.add_source("t.ds", "const x = 1 :\n");
+    let diags = parse(&files, f).expect_err("the stray colon refuses");
+    assert!(
+        diags[0]
+            .notes
+            .iter()
+            .all(|note| !note.contains("map[k, v]()")),
+        "{:?}",
+        diags[0].notes
+    );
+}
+
+/// A `"` inside a char literal is payload, never a string edge: the
+/// map-colon note still attaches past one, where a quote-blind walk
+/// loses the brace and drops the hint.
+#[test]
+fn a_char_literal_quote_never_hides_the_map_colon_brace() {
+    let mut files = Files::new();
+    let f = files.add_source("t.ds", "const q = '\"'\nconst m = { 1 :\n0\n}\n");
+    let diags = parse(&files, f).expect_err("the refused map shape refuses");
+    assert_eq!(diags[0].code, ErrorCode::UnexpectedToken);
+    assert!(
+        diags[0]
+            .notes
+            .iter()
+            .any(|note| note.contains("map[k, v]()")),
+        "{:?}",
+        diags[0].notes
+    );
+}
+
+/// A `"` inside a raw-string body is payload, never a string edge: the
+/// note keeps attaching past an odd-quote body, and a brace living inside
+/// the body never routes the hint.
+#[test]
+fn a_raw_string_quote_never_moves_the_map_colon_brace() {
+    let mut files = Files::new();
+    let f = files.add_source("t.ds", "const s = r#\"a\"b\"#\nconst m = { 1 :\n0\n}\n");
+    let diags = parse(&files, f).expect_err("the refused map shape refuses");
+    assert_eq!(diags[0].code, ErrorCode::UnexpectedToken);
+    assert!(
+        diags[0]
+            .notes
+            .iter()
+            .any(|note| note.contains("map[k, v]()")),
+        "{:?}",
+        diags[0].notes
+    );
+
+    // The char literal opens the walk's quote parity, so the body's own
+    // brace lands outside every literal only for a scanner-aware walk.
+    let mut files = Files::new();
+    let f = files.add_source(
+        "t.ds",
+        "const q = '\"'\nconst s = r#\"{x\"#\nconst t = 1 :\n0\n}\n",
+    );
     let diags = parse(&files, f).expect_err("the stray colon refuses");
     assert!(
         diags[0]

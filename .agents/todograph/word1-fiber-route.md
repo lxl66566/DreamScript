@@ -1,12 +1,14 @@
 ---
 id: word1-fiber-route
 description: A compiled page holds no fiber, so the string and RC holes have no runtime route; decide the route and its contract
-status: open
+status: done
 priority: 1
 type: decision
 tags: [M8, word-1, jit]
+assignee: lane-fiber
 created_at: 2026-12-04T07:44:01.522431986Z
-updated_at: 2026-12-05T23:38:17.647433174Z
+updated_at: 2026-12-06T19:14:13.78888114Z
+done_at: 2026-12-06T19:14:13.78888114Z
 ---
 ```yaml
 id: word1-fiber-route
@@ -80,3 +82,7 @@ Slice 5 (StrCat) landed on `lane/word1-strcat` (commits 07a9d051 feat, eaebe1ac 
 
 slices 1-5 landed across lane/word1-impl, lane/word1-rc, and lane/word1-strcat; the remaining remainders (claims' operands, Raw/generic slots, cross-module callees, callable-word bodies) stay refused by contract
 StrCat landed on lane/word1-strcat; the remainders (claims' operands, Raw/generic slots, cross-module callees, callable-word bodies) stay refused by contract
+
+## Landed/ruled (2026-12-07, lane fiber, machine)
+
+The ruling and slices 1-5 were already recorded on this card by the manager and the word-1 lanes (impl, rc, strcat); this lane closed the card's remaining deliverable, the decision record. docs/en/design-decisions.md gained H1.5a (commit 58338546 on lane/fiber): the base-record context word with the full contract — the record's seventh word (`TRAP_CTX_SLOT = 6`) stamped per entry by the entering seam, left standing by the entry, forwarded by `s_call`, the context's frame (the seam's) outliving the whole compiled chain; the context's layout in ds-abi (per-op shim pointers first, faces after, appends keep every baked offset stable, ds-jit bakes offsets and names no ds-vm symbol); the five-SysV-word entry ABI unchanged; the shim signature (`unsafe extern "C" fn(*const Ctx, *mut u64, u64, u64) -> u64`) with a shim's extra operand on r9; the host-stack budget line H1.5 owed (a shim frame below the call site's host stack pointer, a stack-neutral frame-free paste, the wrappers preserving the paste's persistent registers, alignment by the SysV entry invariant); borrow shapes only — claiming loads (`Refused::ClaimedLoad`), Ref-kind parameters and Raw slots refused; `PoolKind`/`UnknownObject` the record's new kinds, the seam's map exhaustive; H1.5 extended, not changed; the rejected routes recorded (per-fiber pages, per-entry thunks, page-carried pre-interned rows, register-carried pointers). The H1.5 KSTR invariant clause now names the context-word spelling. Fresh verification at the landed tip lane/word1-strcat (eaebe1ac, detached temp worktree, removed after): `cargo nextest run -p ds-jit -j 4` 97/97 green (word1, differential, and the ctx_probe legs), `cargo nextest run -p ds-vm --test tier_switch -j 4` 10/10 green (the context, RC, and concat seam legs included). Pins per slice stand on the card's landed notes above (writer probes, the differential tier-pair legs, the tier-switch seam legs). No residuals on this card; the refused remainders (claiming loads' own scope, Raw/generic slots, cross-module callees, callable-word bodies) stay refused by contract on the landed lanes' record.

@@ -1,12 +1,13 @@
 ---
 id: solver-argbound-generic-silent-unit
 description: A member call binds trait-application generics from its arguments only on the Ambiguous path; elsewhere params check untyped and the result silently types unit
-status: open
+status: in_progress
 priority: 2
 type: task
 tags: [solver, audit]
+assignee: lane-solver
 created_at: 2026-12-06T05:23:05.506569134Z
-updated_at: 2026-12-06T06:16:36.538627345Z
+updated_at: 2026-12-06T19:11:00.711117568Z
 ---
 ## Facts
 

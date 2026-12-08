@@ -887,6 +887,122 @@ fn raw_open(b: &[u8], i: usize) -> Option<usize> {
     (b.get(i + 1 + k) == Some(&b'"')).then_some(k)
 }
 
+/// The `{` offsets outside every literal and comment in `src[..until]`:
+/// one walk with the scanner's own literal awareness — string escapes,
+/// char and byte literals, hash-counted raw strings, both comment forms,
+/// separator lines — so a quote inside a char literal or a raw body never
+/// reads as a string edge. The brace-map note gate reuses this walk
+/// instead of keeping a second, divergent literal understanding.
+pub(crate) fn braces_outside_literals(src: &str, until: usize) -> Vec<usize> {
+    let b = src.as_bytes();
+    let end = until.min(b.len());
+    let mut openers = Vec::new();
+    let mut i = 0;
+    while i < end {
+        let prev = if i > 0 { Some(b[i - 1]) } else { None };
+        match b[i] {
+            b'/' if b.get(i + 1) == Some(&b'/') => i = line_tail(b, i + 2, end),
+            b'/' if b.get(i + 1) == Some(&b'*') => i = block_comment_tail(b, i + 2, end),
+            b'#' if matches!(prev, None | Some(b'\n')) && b.get(i + 1) == Some(&b'#') => {
+                // A line-initial `##` opens a separator line; the rest of
+                // the line is separator text, invisible to the walk.
+                i = line_tail(b, i + 2, end);
+            },
+            b'"' => i = string_tail(b, i + 1, end),
+            b'\'' => i = char_tail(b, i + 1, end),
+            c if c == b'r' && boundary_prev(prev) => {
+                i = match raw_open(b, i) {
+                    Some(k) => raw_tail(b, i + 1 + k + 1, k, end),
+                    // A hash run with no quote opens no literal: the `r`
+                    // stays an identifier byte.
+                    None => i + 1,
+                };
+            },
+            c if c == b'b' && boundary_prev(prev) && b.get(i + 1) == Some(&b'\'') => {
+                i = char_tail(b, i + 2, end);
+            },
+            b'{' => {
+                openers.push(i);
+                i += 1;
+            },
+            b'}' => {
+                openers.pop();
+                i += 1;
+            },
+            _ => i += 1,
+        }
+    }
+    openers
+}
+
+/// Advances past the rest of a line, as a line comment or a separator's
+/// text: the newline byte itself stays for the walk.
+fn line_tail(b: &[u8], mut i: usize, end: usize) -> usize {
+    while i < end && b[i] != b'\n' {
+        i += 1;
+    }
+    i
+}
+
+/// Advances past a block comment body from just after its opener: the
+/// first `*/` ends it, and an unterminated body runs to `end`.
+fn block_comment_tail(b: &[u8], mut i: usize, end: usize) -> usize {
+    while i < end {
+        if b[i] == b'*' && b.get(i + 1) == Some(&b'/') {
+            return i + 2;
+        }
+        i += 1;
+    }
+    i
+}
+
+/// Advances past a string body from just inside its opening quote: an
+/// escape jumps whole, the closing quote ends it, a line break ends it
+/// (ordinary strings are single-line).
+fn string_tail(b: &[u8], mut i: usize, end: usize) -> usize {
+    while i < end {
+        match b[i] {
+            b'\\' => i += escape_len(b, i).unwrap_or(1),
+            b'"' => return i + 1,
+            b'\n' => return i,
+            _ => i += 1,
+        }
+    }
+    i
+}
+
+/// Advances past a char (or byte) literal body from just inside its
+/// opening quote: an escape jumps whole, the closing quote ends it, a
+/// line break ends it (the scanner refuses the line stop).
+fn char_tail(b: &[u8], mut i: usize, end: usize) -> usize {
+    while i < end {
+        match b[i] {
+            b'\\' => i += escape_len(b, i).unwrap_or(1),
+            b'\'' => return i + 1,
+            b'\n' => return i,
+            _ => i += 1,
+        }
+    }
+    i
+}
+
+/// Advances past a raw-string body from just inside its opening quote:
+/// the terminator is a quote followed by at least the opening hash
+/// count, the same rule `end_of_raw` answers the scan with.
+fn raw_tail(b: &[u8], mut i: usize, hashes: usize, end: usize) -> usize {
+    while let Some(p) = memchr::memchr(b'"', &b[i..end]) {
+        let mut k = 0;
+        while b.get(i + p + 1 + k) == Some(&b'#') {
+            k += 1;
+        }
+        if k >= hashes {
+            return i + p + 1 + hashes;
+        }
+        i += p + 1 + k;
+    }
+    end
+}
+
 /// Length of a valid escape sequence starting at `b[i] == '\\'`, if any.
 fn escape_len(b: &[u8], i: usize) -> Option<usize> {
     let simple = |c: u8| matches!(c, b'n' | b't' | b'r' | b'0' | b'\\' | b'"' | b'$' | b'\'');

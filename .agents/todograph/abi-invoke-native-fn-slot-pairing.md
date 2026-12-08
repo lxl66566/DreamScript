@@ -1,12 +1,13 @@
 ---
 id: abi-invoke-native-fn-slot-pairing
 description: invoke_native's staged-word kind check lacks the callable-defaulted Ref-against-Fn exemption slide_plan and generic_kind_check implement
-status: open
+status: in_progress
 priority: 3
 type: task
 tags: [abi, vm, calls]
-created_at: 2026-12-07T00:00:00.000000Z
-updated_at: 2026-12-07T00:00:00.000000Z
+assignee: lane-abi
+created_at: 2026-12-07T00:00:00Z
+updated_at: 2026-12-06T19:17:17.532166275Z
 ---
 ## Current state
 

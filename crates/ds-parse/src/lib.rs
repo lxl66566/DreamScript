@@ -236,36 +236,54 @@ pub(crate) fn keyword_word(word: &str) -> Option<&str> {
     DsParser::parse(Rule::keyword, word).ok().map(|_| word)
 }
 
-/// The whole word sitting immediately before `pos` on the same line
-/// (horizontal spacing between), when that word is `let`. A failure
-/// landing just after it is the Python/Rust binding spelling arriving
-/// where the grammar takes a `const`/`var` binding or an ordinary
-/// expression, so the diagnostic names the surface's own binding
-/// spellings instead of the generic token list. Across a newline the
-/// `let` is its own expression statement, never a misspelling.
-fn let_binding_before(src: &str, pos: usize) -> Option<(usize, usize)> {
+/// The whole identifier-shaped word sitting immediately before `pos` on
+/// the same line (horizontal spacing between): the byte-neighbour word a
+/// near-miss refusal can name. Across a newline the previous word is its
+/// own statement, never a neighbour.
+fn word_before(src: &str, pos: usize) -> Option<(usize, usize)> {
     let head = src.get(..pos)?;
     let mut chars = head.char_indices().rev().peekable();
     while matches!(chars.peek(), Some((_, ' ' | '\t'))) {
         chars.next();
     }
     let mut start = None;
-    let mut word = Vec::new();
+    let mut len = 0usize;
     for (i, c) in chars {
         if c.is_ascii_alphanumeric() || c == '_' {
             start = Some(i);
-            word.push(c);
+            len += 1;
         } else {
             break;
         }
     }
-    let spelled = word.iter().rev().collect::<String>();
-    if spelled == "let" {
-        let start = start?;
-        Some((start, start + "let".len()))
-    } else {
-        None
+    let start = start?;
+    Some((start, start + len))
+}
+
+/// The whole word sitting immediately before `pos` on the same line
+/// (horizontal spacing between), when that word is `let`. A failure
+/// landing just after it is the Python/Rust binding spelling arriving
+/// where the grammar takes a `const`/`var` binding or an ordinary
+/// expression, so the diagnostic names the surface's own binding
+/// spellings instead of the generic token list.
+fn let_binding_before(src: &str, pos: usize) -> Option<(usize, usize)> {
+    let (start, end) = word_before(src, pos)?;
+    (&src[start..end] == "let").then_some((start, end))
+}
+
+/// The `for` flag slot's eaten binding name: `for comptime` sitting just
+/// before the failure, across horizontal spacing. The flag never
+/// backtracks once matched, so a loop binding spelled `comptime` is
+/// consumed as the flag and the pattern position lands on the token
+/// ahead; the refusal names the eaten name instead of framing that token
+/// as the offender.
+fn for_flag_before(src: &str, pos: usize) -> Option<(usize, usize)> {
+    let (start, end) = word_before(src, pos)?;
+    if &src[start..end] != "comptime" {
+        return None;
     }
+    let (head_start, head_end) = word_before(src, start)?;
+    (&src[head_start..head_end] == "for").then_some((start, end))
 }
 
 /// The integer suffix spellings the grammar accepts; a literal takes one.
@@ -880,6 +898,23 @@ fn pest_error(file: FileId, src: &str, err: pest::error::Error<Rule>) -> Diagnos
                 return head;
             }
             if let Some(word) = reserved_at(src, pos) {
+                if let Some((start, end)) = for_flag_before(src, pos) {
+                    return Diagnostic::error(
+                        ErrorCode::ReservedWord,
+                        format!(
+                            "`comptime` was consumed as the `for` flag; the loop binding before \
+                             `{word}` needs a different name"
+                        ),
+                    )
+                    .with_primary(
+                        Span::from_offsets(file, start, end),
+                        "consumed as the `for` flag",
+                    )
+                    .with_secondary(
+                        Span::from_offsets(file, pos, pos + word.len()),
+                        "the loop pattern is missing before here",
+                    );
+                }
                 return Diagnostic::error(
                     ErrorCode::ReservedWord,
                     format!("`{word}` is a reserved word"),
@@ -952,39 +987,14 @@ fn pest_error(file: FileId, src: &str, err: pest::error::Error<Rule>) -> Diagnos
 
 /// Whether a `:` failure sits inside a brace that carries an expression
 /// ahead of it: the written shape of the refused map literal, the note
-/// naming the constructor spelling that builds one. String quotes are
-/// skipped so a `{` or `:` inside a text literal never routes the hint.
+/// naming the constructor spelling that builds one. The brace walk runs
+/// the scanner's own literal awareness, so a quote inside a char literal
+/// or a raw-string body never hides a brace or routes the hint.
 fn brace_map_colon(src: &str, pos: usize) -> bool {
     if src.as_bytes().get(pos) != Some(&b':') {
         return false;
     }
-    let mut openers: Vec<usize> = Vec::new();
-    let mut in_string = false;
-    let mut escaped = false;
-    for (i, ch) in src.char_indices() {
-        if i >= pos {
-            break;
-        }
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_string = true,
-            '{' => openers.push(i),
-            '}' => {
-                openers.pop();
-            },
-            _ => {},
-        }
-    }
-    let Some(brace) = openers.last().copied() else {
+    let Some(brace) = lexscan::braces_outside_literals(src, pos).pop() else {
         return false;
     };
     src[brace + 1..pos].chars().any(|ch| !ch.is_whitespace())

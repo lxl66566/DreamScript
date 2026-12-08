@@ -1,13 +1,13 @@
 ---
 id: derive-driver-part-spans
 description: The json pair's and `default`'s part dispatches report a missing member at a minted slice of the declaration, not at the part's own extent
-status: open
+status: in_progress
 priority: 2
 type: task
 tags: [derive, diagnostics, span]
-assignee: lane-derive-spans
+assignee: lane-derive
 created_at: 2026-12-05T23:10:00Z
-updated_at: 2026-12-06T05:44:53.628022295Z
+updated_at: 2026-12-06T19:11:01.719311602Z
 ---
 Found 2026-12-05 (lane r5-metaudit) while landing the four trait families' part-span fix: the same class remains in the driver pair and `default`. Probe on the real check:
 

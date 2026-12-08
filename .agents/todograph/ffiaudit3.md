@@ -1,12 +1,13 @@
 ---
 id: ffiaudit3
 description: "The ffi audit's clean sweeps and two near-misses: the arena-word Str coupling in invoke_bound, and the runtime-derived Sig face"
-status: open
+status: in_progress
 priority: 3
 type: task
 tags: [ffi, audit]
+assignee: lane-abi
 created_at: 2026-12-06T10:20:00Z
-updated_at: 2026-12-06T10:20:00Z
+updated_at: 2026-12-06T19:17:17.532438014Z
 ---
 Fresh-eyes ffi audit (lane/audit-ffi, base 12191043). Verified clean against a real gcc-compiled C twin — the existing pins build Rust cdylibs, so this is the classification's first coverage by a foreign compiler: both dispatch tiers' aggregate shapes (a two-int64 struct parameter crossing in the register pair on SysV, wide returns on the enumerated and CIF tiers, pairs staged between scalar words past the envelope), the string/bytes return pairs (a callee-owned static buffer copied out after the foreign frame returned, a null-or-zero pair answering empty, a non-UTF-8 buffer answering as `bytes` with no false text refusal, a CIF-tier pair answer), and the handle claim story end to end with a C-side close log read back through the face itself: a borrowed handle fired zero closes while alive and exactly one at its binding's death, a discarded returned handle closed exactly once, a moved handle left the C side's close alone, a handle inside a wide aggregate spent at its own field word on both tiers and through the value-used stub, and repeated borrows fired nothing. A bare-handle consume and a string parameter through the callable-value stub answered exactly (the pins only lower-checked that path before).
 
