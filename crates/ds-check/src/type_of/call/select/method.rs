@@ -55,6 +55,7 @@ impl Bodies<'_> {
         let mut survivors: Vec<(MethodId, Arc<FnSig>, Option<Resolution>)> = Vec::new();
         let mut miss = None;
         let mut selected_miss = None;
+        let mut head_miss: Option<(MethodId, Ty)> = None;
         for &candidate in candidates {
             let Some(sig) = self.member_sig(candidate) else {
                 continue;
@@ -96,8 +97,24 @@ impl Bodies<'_> {
                     if sig.params.first().is_none_or(|p| p.name != "self") {
                         continue;
                     }
-                    if self.inherent_accepts(target, recv_val.ty) {
-                        survivors.push((candidate, sig, None));
+                    if !self.inherent_accepts(target, recv_val.ty) {
+                        continue;
+                    }
+                    // The owner rule matched; the written head's own
+                    // application still decides (`impl list[string]`
+                    // answers `list[string]` alone, never every list
+                    // application). A head the receiver misses is the
+                    // near-miss the empty-survivor report names.
+                    match self.inherent_impl_head(candidate) {
+                        None => survivors.push((candidate, sig, None)),
+                        Some(head) if self.decls.universe.contains(head, recv_val.ty) => {
+                            survivors.push((candidate, sig, None));
+                        },
+                        Some(head) => {
+                            if head_miss.is_none() {
+                                head_miss = Some((candidate, head));
+                            }
+                        },
                     }
                 },
             }
@@ -129,6 +146,34 @@ impl Bodies<'_> {
             }
             if let (Some(selection), Some(trait_id)) = (selection, selected_miss) {
                 self.unknown_selection(trait_id, recv_val.ty, selection, span);
+                for arg in args {
+                    self.expr(&arg.value, None);
+                }
+                return Val {
+                    ty: self.empty(),
+                    diverges: false,
+                    poisoned: false,
+                };
+            }
+            // The owner rule matched but the impl head's written
+            // application refused the receiver: the member exists over
+            // another application, so the refusal names both types — a
+            // sharper reading than the bare no-method message — and it
+            // precedes the field tier, a member-tier miss never handing
+            // the call to a field.
+            if let Some((candidate, head)) = head_miss {
+                let member = self.package.method(candidate).name.clone();
+                self.diags.push(
+                    Diagnostic::error(
+                        ErrorCode::TypeMismatch,
+                        format!(
+                            "member `{member}` takes a `{}` receiver, `{}` given",
+                            self.decls.universe.render(head),
+                            self.decls.universe.render(recv_val.ty),
+                        ),
+                    )
+                    .with_primary(span, "receiver type mismatch"),
+                );
                 for arg in args {
                     self.expr(&arg.value, None);
                 }
@@ -342,6 +387,35 @@ impl Bodies<'_> {
                     Ok(decl) if matches!(decl.kind, AtomKind::Apply(ctor, _) if ctor == owner)
                 )
         })
+    }
+
+    /// The written head a monomorphic inherent impl spells as an applied
+    /// receiver (`impl list[string]`): the solved head the receiver must
+    /// sit in beside the owner rule. `None` keeps the owner rule alone —
+    /// a generic impl's variable head covers every application of its
+    /// constructor, a bare head spells no arguments to disagree with,
+    /// and an unsolvable head or a declaring item the tree walk cannot
+    /// find reports at the impl's own checking, not here.
+    pub(in crate::type_of) fn inherent_impl_head(&mut self, method: MethodId) -> Option<Ty> {
+        let impl_site = *self.decls.inherent_impls.get(&method)?;
+        let member = self.package.method(method).name.clone();
+        let (_, MemberDecl::Impl { imp, .. }) = self.member_decl_at(impl_site, &member)? else {
+            return None;
+        };
+        if !imp.generics.is_empty() {
+            return None;
+        }
+        let written = match &imp.target {
+            Type::Paren { inner, .. } => inner.as_ref(),
+            other => other,
+        };
+        let Type::Path { args, .. } = written else {
+            return None;
+        };
+        if args.is_empty() {
+            return None;
+        }
+        self.solve_here(&imp.target)
     }
 
     /// Whether an inherent impl's owner accepts the receiver: the

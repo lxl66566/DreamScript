@@ -1,12 +1,13 @@
 ---
 id: jit-native-callout
 description: The word-1 writer lowers builtin native callees over a call-out stencil through the ctx shim calling class; unblocks 170-jit-elision
-status: open
+status: in_progress
 priority: 2
 type: task
 tags: [M3, performance, JIT, word-1]
+assignee: lane-mutrow
 created_at: 2026-12-06T19:30:03.473304907Z
-updated_at: 2026-12-06T20:13:30.207124124Z
+updated_at: 2026-12-06T20:18:46.090139092Z
 ---
 ## Facts
 

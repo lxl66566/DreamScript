@@ -913,3 +913,93 @@ fn the_field_tiers_miss_keeps_the_dot_refusals() {
         "a non-callable field refuses at the call: {rendered}"
     );
 }
+
+/// The applied-head story: two monomorphic inherent impls whose heads
+/// spell the element type, the shapes the stdlib's `join`
+/// (`list[string]`) and `sum` (`list[int]`) spell.
+const APPLIED_HEAD_STORY: &str = concat!(
+    "tag int\n",
+    "tag string\n",
+    "struct list[t]\n",
+    "extern fn println (s: string) -> ()\n",
+    "impl list[string] {\n",
+    "  fn join (self, sep: string) -> string { \"\" }\n",
+    "}\n",
+    "impl list[int] {\n",
+    "  fn sum (self) -> int { 0 }\n",
+    "}\n",
+);
+
+/// The impl head's written application decides beside the owner rule: a
+/// `list[int]` receiver refuses `list[string]`'s `join` at the dot with
+/// DS2001 naming both types — never a clean check that traps at the VM's
+/// word read — and no dispatch records for the lowering.
+#[test]
+fn an_applied_head_refuses_a_mismatched_receiver() {
+    let source = format!(
+        "{APPLIED_HEAD_STORY}fn main() -> () {{\n  const xs = [1, 2, 3]\n           \
+         println(xs.join(\",\"))\n}}\n"
+    );
+    let (ast, analyzed) = analyze_source("applied_head.ds", &source);
+    let rendered = render(&analyzed);
+    assert!(
+        rendered
+            .contains("DS2001 member `join` takes a `list[string]` receiver, `list[int]` given"),
+        "the refusal names the member's receiver and the given one: {rendered}"
+    );
+    let spans = call_spans(&ast);
+    assert!(
+        spans
+            .iter()
+            .all(|span| !analyzed.checked.inherent_calls.contains_key(span)),
+        "a refused receiver records no dispatch: {:?}",
+        analyzed.checked.inherent_calls
+    );
+}
+
+/// The mirror shape over the int impl's `sum`: a `list[string]` receiver
+/// refuses with the same both-types voice, the hole never being
+/// member-specific.
+#[test]
+fn the_mirror_applied_head_refuses_the_same_way() {
+    let source = format!(
+        "{APPLIED_HEAD_STORY}fn main() -> () {{\n  const xs = [\"a\"]\n           \
+         println(xs.sum())\n}}\n"
+    );
+    let (_, analyzed) = analyze_source("applied_head_mirror.ds", &source);
+    let rendered = render(&analyzed);
+    assert!(
+        rendered.contains("DS2001 member `sum` takes a `list[int]` receiver, `list[string]` given"),
+        "the mirror refusal names both types: {rendered}"
+    );
+}
+
+/// The well-typed faces keep answering: the string list joins, the int
+/// list totals, both recording their solved dispatch.
+#[test]
+fn the_matching_receivers_still_answer() {
+    let source = format!(
+        "{APPLIED_HEAD_STORY}fn main() -> int {{\n  const xs = [\"a\", \"b\"]\n           \
+         println(xs.join(\",\"))\n  const ys = [1, 2, 3]\n           ys.sum()\n}}\n"
+    );
+    let (ast, analyzed) = analyze_source("applied_head_ok.ds", &source);
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the well-typed receivers check clean: {}",
+        render(&analyzed)
+    );
+    let spans = call_spans(&ast);
+    let member_sites = spans
+        .iter()
+        .filter_map(|span| analyzed.checked.inherent_calls.get(span))
+        .collect::<Vec<_>>();
+    assert_eq!(member_sites.len(), 2, "both member calls record: {spans:?}");
+    for &method in member_sites {
+        let decl = analyzed.package.method(method);
+        assert!(
+            matches!(&decl.owner, MethodOwner::Inherent(_)),
+            "the recorded dispatch is the inherent member: {:?}",
+            decl.owner
+        );
+    }
+}

@@ -556,7 +556,11 @@ impl Bodies<'_> {
                     }
                 },
                 MethodOwner::Inherent(target) => {
-                    if self.inherent_accepts(target, ty) {
+                    if self.inherent_accepts(target, ty)
+                        && self
+                            .inherent_impl_head(candidate)
+                            .is_none_or(|head| self.decls.universe.contains(head, ty))
+                    {
                         survivors.push(candidate);
                     }
                 },
