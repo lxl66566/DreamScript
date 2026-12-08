@@ -4134,3 +4134,149 @@ fn tier_pair_a_raw_rc_operand_stays_interpreted() {
     let defs = vec![rawrc, entry];
     assert_tier_pair(MODULE, &defs, "entry", &[], Some(&[NWord::I(7)]), &[]);
 }
+
+/// The two-operand concatenation through the compiled path: the shim
+/// joins the borrowed words on the running store and the fresh row
+/// compares equal to the same content borrowed whole — the produced
+/// `Ref` answers exactly the interpreted arm's value, both switch
+/// states, the concat page flipped.
+#[test]
+fn tier_pair_a_concat_compiles_and_answers_identically() {
+    let defs = vec![fix(
+        "cat",
+        &[
+            SlotType::Ref,  // 0: ab
+            SlotType::Ref,  // 1: cd
+            SlotType::Ref,  // 2: the produced row
+            SlotType::Ref,  // 3: abcd borrowed whole
+            SlotType::Bool, // 4: eq
+        ],
+        0,
+        0,
+        vec![Pool::Str("ab"), Pool::Str("cd"), Pool::Str("abcd")],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }, // 1
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(1),
+            }, // 2
+            Uop::StrCat {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 3: the fresh row, the producer's claim
+            Uop::KstrBorrow {
+                dst: 3,
+                kidx: ConstIdx(2),
+            }, // 4
+            Uop::EqStr {
+                dst: 4,
+                lhs: 2,
+                rhs: 3,
+            }, // 5: T
+            ret(4),                        // 6
+        ],
+    )];
+    assert_tier_pair(MODULE, &defs, "cat", &[], Some(&[NWord::B(true)]), &["cat"]);
+}
+
+/// The claiming operand keeps the concatenation interpreted: the claim
+/// fact rides the load's own refusal, so the mixed body compiles nothing
+/// and both tier states answer identically — a compiled body claims no
+/// count beyond its produced row's own.
+#[test]
+fn tier_pair_the_claim_refusal_covers_a_concat_body() {
+    let defs = vec![fix(
+        "mixed",
+        &[
+            SlotType::Ref, // 0: the claimed load
+            SlotType::Ref, // 1: the borrowed load
+            SlotType::Ref, // 2: the produced row
+            SlotType::I64, // 3: the answer
+        ],
+        0,
+        0,
+        vec![Pool::Str("ab"), Pool::Str("cd"), Pool::Int(9)],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            Uop::Kstr {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }, // 1: the claim shape, the concat's first operand
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(1),
+            }, // 2
+            Uop::StrCat {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 3
+            kimm(3, 2),                    // 4
+            ret(3),                        // 5
+        ],
+    )];
+    assert_tier_pair(MODULE, &defs, "mixed", &[], Some(&[NWord::I(9)]), &[]);
+}
+
+/// The concat shim's failure across a page hop: the borrowed pin decs
+/// away (the object frees while the second operand holds another id) and
+/// the concatenation reads the freed word — the same UnknownObject, at
+/// the same word, with the same payload, both tiers, the interpreted
+/// entry riding the compiled leaf's trap.
+#[test]
+fn tier_pair_a_concat_failure_traps_identically_across_the_hop() {
+    let leaf = fix_insts(
+        "catboom",
+        &[SlotType::Ref, SlotType::Ref, SlotType::Ref, SlotType::I64],
+        0,
+        0,
+        vec![Pool::Str("dying"), Pool::Str("x"), Pool::Int(0)],
+        vec![
+            Uop::Funcf { frame_slots: 4 }.into(), // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }
+            .into(), // 1: the pin holds the only count
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(1),
+            }
+            .into(), // 2: the second operand, a different id
+            Inst::Rc(RcOp::Dec { src: 0 }),       // 3: the pin's own count: freed
+            Uop::StrCat {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }
+            .into(), // 4: the freed word: UnknownObject
+            kimm(3, 2).into(),                    // 5
+            ret(3).into(),                        // 6
+        ],
+    );
+    let entry = fix(
+        "entry",
+        &[SlotType::I64, SlotType::I64],
+        0,
+        1,
+        vec![Pool::Callee("catboom")],
+        vec![
+            Uop::Funcf { frame_slots: 2 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1
+            mov(0, 1),                     // 2
+            ret(0),                        // 3
+        ],
+    );
+    let defs = vec![leaf, entry];
+    // both pages flip: the shim failure rides the page-to-page hop, the
+    // take forwarding the kind and payload out of the callee's record
+    assert_tier_trap_pair(MODULE, &defs, "entry", &[], &["catboom", "entry"]);
+}

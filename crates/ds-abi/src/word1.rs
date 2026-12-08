@@ -31,30 +31,35 @@ pub mod ctx {
     pub const RC_INC: usize = 3;
     /// The count-decrement shim (`RCDEC`'s op).
     pub const RC_DEC: usize = 4;
+    /// The string-concatenation shim (`STRCAT`'s op): it interns the
+    /// operands' joined bytes and spends the produced row's claim through
+    /// the claims face, so the answer's count is the producer's own.
+    pub const STR_CAT: usize = 5;
     /// The entered function's constant pool base: the `Const` slice the
     /// string loads index, carried here because the lowering's module
     /// carries no pool and the writer stays pool-agnostic.
-    pub const POOL: usize = 5;
+    pub const POOL: usize = 6;
     /// The entered function's constant pool length.
-    pub const POOL_LEN: usize = 6;
+    pub const POOL_LEN: usize = 7;
     /// The fiber pool base, the cross-heap routing table a word's owner
     /// half indexes.
-    pub const FIBERS: usize = 7;
+    pub const FIBERS: usize = 8;
     /// The fiber pool length; the claim ledgers run parallel to it, so it
     /// sizes the claim slice too.
-    pub const FIBERS_LEN: usize = 8;
+    pub const FIBERS_LEN: usize = 9;
     /// The running fiber's object store, the intern face's receiver.
-    pub const OBJECTS: usize = 9;
+    pub const OBJECTS: usize = 10;
     /// The running fiber's id.
-    pub const CURRENT: usize = 10;
+    pub const CURRENT: usize = 11;
     /// Whether the store face is live (the seam runs only while it is).
-    pub const CTX_LIVE: usize = 11;
+    pub const CTX_LIVE: usize = 12;
     /// The claim ledgers' base, parallel to the fiber pool: the count
     /// moves' bookkeeping — the row an inc enters, the row a dec leaves,
-    /// and the gated foreign-dec check's reading.
-    pub const CLAIMS: usize = 12;
+    /// the gated foreign-dec check's reading, and the concatenation's
+    /// spent claim.
+    pub const CLAIMS: usize = 13;
     /// The context's word count.
-    pub const WORDS: usize = 13;
+    pub const WORDS: usize = 14;
 }
 
 /// One heap shim: the context pointer, the answer word's address, two
@@ -139,7 +144,27 @@ mod tests {
         assert_eq!(ctx::NEQ_STR, 2);
         assert_eq!(ctx::RC_INC, 3, "the increment shim rides index 3");
         assert_eq!(ctx::RC_DEC, 4, "the decrement shim rides index 4");
-        assert_eq!(ctx::POOL, ctx::RC_DEC + 1, "the faces follow the table");
+        assert_eq!(
+            ctx::POOL,
+            ctx::STR_CAT + 1,
+            "the faces follow the table's tail"
+        );
+        assert_eq!(ctx::CLAIMS, ctx::WORDS - 1);
+    }
+
+    /// The concatenation shim appends past the RC pair: indices 0-4 are
+    /// the spellings every earlier page baked, the concat shim takes 5,
+    /// and the faces follow — the table only ever appends, so a baked
+    /// offset never moves.
+    #[test]
+    fn the_str_cat_shim_appends_past_the_rc_pair() {
+        assert_eq!(ctx::INTERN_BORROW, 0);
+        assert_eq!(ctx::EQ_STR, 1);
+        assert_eq!(ctx::NEQ_STR, 2);
+        assert_eq!(ctx::RC_INC, 3);
+        assert_eq!(ctx::RC_DEC, 4, "the five spellings the pages baked stay");
+        assert_eq!(ctx::STR_CAT, 5, "the concat shim rides index 5");
+        assert_eq!(ctx::POOL, ctx::STR_CAT + 1, "the faces follow the table");
         assert_eq!(ctx::CLAIMS, ctx::WORDS - 1);
     }
 }

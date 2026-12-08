@@ -650,3 +650,135 @@ fn the_compiled_rc_shim_moves_the_count_the_interpreted_arm_moves() {
         "the shim's inc is the count that survived the run: it moved through the context"
     );
 }
+
+/// The concatenation's claims-seam leg: the compiled page's concat shim
+/// interns the joined bytes and spends the produced row's claim on the
+/// running fiber's ledger — the count the producer owns — and the row
+/// releases exactly at the owner's death door (the next run's reset, the
+/// ledger drain), the same numbers the interpreted arm leaves.
+fn concat_claim_module() -> Module {
+    let leaf = Function::new(
+        "catmove",
+        layout(&[Ref, Ref, Ref, I64], 0, 0),
+        vec![
+            Constant::Str("ab".to_owned()),
+            Constant::Str("cd".to_owned()),
+            Constant::I64(7),
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 4 },          // 0
+            Uop::KstrBorrow { dst: 0, kidx: k(0) }, // 1: the pinned canonical word
+            Uop::KstrBorrow { dst: 1, kidx: k(1) }, // 2
+            Uop::StrCat {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 3: the fresh row, the producer's claim
+            Uop::Kimm { dst: 3, kidx: k(2) },       // 4
+            Uop::Ret { src: 3 },                    // 5
+        ],
+    )
+    .expect("valid function");
+    let main = Function::new(
+        "main",
+        layout(&[I64], 0, 1),
+        vec![Constant::FuncRef {
+            key: FuncRefKey::Dep(0),
+            func: 0,
+        }],
+        vec![
+            Uop::Funcf { frame_slots: 1 }, // 0
+            Uop::Call {
+                callee: k(0),
+                nargs: 0,
+            }, // 1
+            Uop::Halt { slot: 0 },         // 2: the answer overlays the staged word
+        ],
+    )
+    .expect("valid function");
+    // a scalar entry that allocates nothing: its run's reset door is the
+    // death walk that releases the previous drive's kept claims
+    let main2 = Function::new("main2", layout(&[I64], 0, 1), vec![Constant::I64(0)], vec![
+        Uop::Funcf { frame_slots: 1 },    // 0
+        Uop::Kimm { dst: 0, kidx: k(0) }, // 1
+        Uop::Halt { slot: 0 },            // 2
+    ])
+    .expect("valid function");
+    Module::new("concat", TargetClass::Bytecode, Hash128::compute(b"concat"))
+        .with_function(leaf)
+        .with_function(main)
+        .with_function(main2)
+}
+
+#[test]
+fn the_compiled_concat_claims_the_row_the_interpreted_arm_claims() {
+    // tier 1 first: the same numbers the compiled arm must answer
+    let mut off = Vm::new(ModuleRegistry::new());
+    off.install_dsmod(concat_claim_module())
+        .expect("module installs");
+    let off_answer = off
+        .run("concat", "main", &[])
+        .expect("the off drive answers");
+    assert_eq!(off_answer, FrameAnswer::one(Value::I64(7)));
+    // the produced row lives past the run on the producer's claim alone
+    // (the completed root's death released the borrow pins; the ledger
+    // claim is the one count that survives it)
+    assert_eq!(
+        off.objects().len(),
+        1,
+        "the one produced row is the store's only live object"
+    );
+    assert_eq!(
+        off.objects().rc_at(2),
+        Ok(1),
+        "the producer's claim is the row's whole count"
+    );
+    // the owner's death door: the next run's reset drains the ledger and
+    // releases the pins, and the produced row frees with the constants
+    let off_reset = off
+        .run("concat", "main2", &[])
+        .expect("the reset drive answers");
+    assert_eq!(off_reset, FrameAnswer::one(Value::I64(0)));
+    assert!(
+        off.objects().is_empty(),
+        "the produced row released at the owner's death door: {} live",
+        off.objects().len()
+    );
+
+    let mut on = Vm::new(ModuleRegistry::new());
+    on.enable_tier2();
+    let row = on
+        .install_dsmod(concat_claim_module())
+        .expect("module installs");
+    let version = on.registry().version(row).expect("the row is live");
+    if ds_jit::word1::available() {
+        let leaf = &version.functions()[0];
+        assert_eq!(leaf.entry.tier(), Tier::Compiled, "the concat leaf flips");
+        let facts = version
+            .word1(0)
+            .expect("the leaf's facts row rode the flip");
+        assert_eq!(facts.answer, I64);
+        assert!(facts.scratch <= ds_jit::word1::SCRATCH_SLOTS);
+    }
+    let on_answer = on.run("concat", "main", &[]).expect("the on drive answers");
+    assert_eq!(on_answer, FrameAnswer::one(Value::I64(7)));
+    assert_eq!(
+        on.objects().len(),
+        1,
+        "the shim's row is the one produced object, the pins already released"
+    );
+    assert_eq!(
+        on.objects().rc_at(2),
+        Ok(1),
+        "the shim spent the claim: the row's count is the producer's own"
+    );
+    let on_reset = on
+        .run("concat", "main2", &[])
+        .expect("the reset drive answers");
+    assert_eq!(on_reset, FrameAnswer::one(Value::I64(0)));
+    assert!(
+        on.objects().is_empty(),
+        "the shim's claim released at the owner's death door: {} live",
+        on.objects().len()
+    );
+}

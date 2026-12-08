@@ -685,6 +685,92 @@ unsafe extern "C" fn shim_rc_move_core(
     code
 }
 
+/// The concatenation's shim body: both operands decode to their own
+/// counted words (the slot gate proves a concat operand holds a `Ref`
+/// word), and the router concatenates exactly as the interpreter's
+/// `STRCAT` arm runs it — each operand's content read from its own heap,
+/// the fresh object born on the running fiber's store, the produced
+/// row's claim entered on the running fiber's ledger. The answer is the
+/// owner-stamped word of the fresh row; a refusal answers the bogus-id
+/// kind with the object id — the payload the calling stencil forwards
+/// through the trap record.
+///
+/// # Safety
+///
+/// [`intern_borrow_body`]'s contract.
+#[inline(never)]
+unsafe extern "C" fn str_cat_body(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+    let faces = unsafe { Faces::of(ctx) };
+    #[allow(clippy::cast_possible_truncation)]
+    let (x, y) = (
+        RefId::new(FiberId((a >> 32) as u32), a as u32),
+        RefId::new(FiberId((b >> 32) as u32), b as u32),
+    );
+    // the faces are the seam's stamping, read back through raw casts: the
+    // fiber confinement makes this router the only mutator of the stores
+    // it names for the shim's duration, and the ledgers run parallel to
+    // the pool (the pool's length sizes them)
+    let current = unsafe { &mut *(faces.word(word1::ctx::OBJECTS) as *mut Objects) };
+    let fibers = unsafe {
+        std::slice::from_raw_parts_mut(
+            faces.word(word1::ctx::FIBERS) as *mut Fiber,
+            faces.pool_len(),
+        )
+    };
+    let claims = unsafe {
+        std::slice::from_raw_parts_mut(
+            faces.word(word1::ctx::CLAIMS) as *mut ClaimTable,
+            faces.pool_len(),
+        )
+    };
+    let mut heaps = Heaps::new(faces.current(), current, fibers, claims, faces.ctx_live());
+    match heaps.concat(x, y) {
+        Ok(id) => {
+            unsafe { *out = ref_word(faces.current(), id) };
+            0
+        },
+        Err(Trap::UnknownObject { obj }) => {
+            unsafe { *out = u64::from(obj) };
+            TrapKind::UnknownObject as u64
+        },
+        // the router's concat face refuses only with the bogus-id arm
+        // today; any future variant still traps here (named by the word it
+        // refused) rather than answering a word no row owns
+        Err(_) => {
+            unsafe { *out = u64::from(x.id()) };
+            TrapKind::UnknownObject as u64
+        },
+    }
+}
+
+/// `STRCAT`'s shim pointer: the wrapper preserving the paste's persistent
+/// registers around [`str_cat_body`], one call at the SysV alignment.
+///
+/// # Safety
+///
+/// [`str_cat_body`]'s contract.
+unsafe extern "C" fn shim_str_cat(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+    let code;
+    unsafe {
+        std::arch::asm!(
+            "push r11",
+            "push r10",
+            "push r8",
+            "call {body}",
+            "pop r8",
+            "pop r10",
+            "pop r11",
+            body = sym str_cat_body,
+            in("rdi") ctx,
+            in("rsi") out,
+            in("rdx") a,
+            in("rcx") b,
+            out("rax") code,
+        );
+    }
+    code
+}
+
 /// Builds the per-entry heap context a compiled page reaches through the
 /// record's context word: the running fiber's intern and count faces, the
 /// cross-heap routing faces with their claim ledgers, and the entered
@@ -714,6 +800,7 @@ pub(super) fn word1_ctx(
         .with_shim(word1::ctx::NEQ_STR, shim_str_neq)
         .with_shim(word1::ctx::RC_INC, shim_rc_inc)
         .with_shim(word1::ctx::RC_DEC, shim_rc_dec)
+        .with_shim(word1::ctx::STR_CAT, shim_str_cat)
         .with_word(word1::ctx::POOL, pool.as_ptr() as u64)
         .with_word(word1::ctx::POOL_LEN, pool.len() as u64)
         .with_word(word1::ctx::FIBERS, fibers.as_ptr() as u64)

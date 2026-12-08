@@ -682,6 +682,19 @@ const STENCILS: &[StencilSpec] = &[
         checked: true,
         calls: true,
     },
+    // The concatenation: the shim joins the operands' bytes on the
+    // running fiber's store and spends the produced row's claim through
+    // the claims face — the produced row's count is the producer's own,
+    // the one claim a compiled body may hold. The string pair's checked
+    // shape carries the shim's failure. Appended past the RC pair, so
+    // every baked table offset stays stable.
+    StencilSpec {
+        name: "str_cat",
+        end: End::Goto,
+        ops: &["DST", "LHS", "RHS", "SHIM", "PC", "FN", "EXIT", "ALT"],
+        checked: true,
+        calls: true,
+    },
     // The post-call trap take: reads the callee's record where its scratch
     // array sits (the caller's region words), copies it verbatim into this
     // page's own record, records the callee base's offset as the chain

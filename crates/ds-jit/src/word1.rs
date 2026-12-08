@@ -23,17 +23,23 @@
 //! leaves it standing like the caller record words, and the call stencil
 //! forwards it into the callee region beside the staged arguments, so a
 //! chain of pages rides one entry's context. The heap stencils (a
-//! borrowing string load, the two string comparisons, and the placed RC
-//! pair) call the one shim their op names through the context's per-op
-//! table, each joining the call stencil's calling class: one indirect
-//! call, the persistent registers restored around it, the paste
-//! stack-neutral. Only the borrow shape compiles: a compiled body claims
-//! no count and moves none across its boundary, so a claiming load
-//! refuses (`Refused::ClaimedLoad`) and a `Ref`-kind parameter slot
-//! refuses with the slot kinds (`Refused::SlotKind`) — the seam stages no
-//! `Ref` word. The RC pair moves counts inside the body only: the shims
-//! enter and leave the running fiber's own ledger rows through the heap
-//! face tier 1 routes, and no count crosses the seam boundary.
+//! borrowing string load, the two string comparisons, the placed RC
+//! pair, and the concatenation) call the one shim their op names through
+//! the context's per-op table, each joining the call stencil's calling
+//! class: one indirect call, the persistent registers restored around
+//! it, the paste stack-neutral. Only the borrow shape compiles: a
+//! compiled body claims no count and moves none across its boundary, so
+//! a claiming load refuses (`Refused::ClaimedLoad`) — and with it every
+//! concatenation it would feed, the operand's claim fact riding the
+//! load's own refusal — and a `Ref`-kind parameter slot refuses with the
+//! slot kinds (`Refused::SlotKind`) — the seam stages no `Ref` word. The
+//! RC pair moves counts inside the body only: the shims enter and leave
+//! the running fiber's own ledger rows through the heap face tier 1
+//! routes, and no count crosses the seam boundary. The concatenation is
+//! the one producer: its shim interns the joined bytes and spends the
+//! fresh row's claim on the running fiber's ledger, so the produced
+//! row's count is the producer's own — held past the body's return and
+//! released at the owner's death door, the ledger drain.
 //!
 //! # The covered subset
 //!
@@ -46,8 +52,9 @@
 //! conversion's range trap, branches, the one-word return, the tag
 //! discriminant word's construction and its two tests, the placed RC pair
 //! over a `Ref`-kind operand register (the count move rides the
-//! context's RC shims), and intra-module
-//! calls whose callee compiled: a plain call reaches the callee's page
+//! context's RC shims), the string concatenation over `Ref`-kind operands
+//! (the fresh row's claim rides the context's concat shim), and
+//! intra-module calls whose callee compiled: a plain call reaches the callee's page
 //! through the pasted call stencil, its staged arguments riding the
 //! caller's own scratch array, and a tail call transfers into the callee's
 //! body with the caller's array, keeping this page's frame (see the tail
@@ -132,7 +139,7 @@
 //! functions still answers interpreted, where tier 1's reuse bounds it.
 
 #[cfg(ds_jit_stencil_target)]
-use crate::ssa::{Bin, Callee, Cvt, Ins, Term};
+use crate::ssa::{Bin, Callee, Cvt, Ins, Term, Vreg};
 use crate::{lower::LoweredModule, ssa::SsaFunction};
 
 /// The scratch word budget one compiled leaf may demand: the trap record's
@@ -594,12 +601,25 @@ fn compile_x64(
     // slot kinds (tier 1 traps the mismatch at runtime; a `Raw` slot
     // refuses in the gate above), and a body with no RC word compiles on
     // unchanged
+    // the strict-word gate: tier 1's strict reads — a count move and a
+    // concatenation — serve `Ref`-kind registers, and a compiled page
+    // carries no slot kinds to check the words against (a `Raw` vreg
+    // slips the lowering's read — it admits every kind — so the writer
+    // re-checks, the same face the runtime runs)
     for block in &f.blocks {
         for ins in &block.insts {
-            if let Ins::Rc { src, .. } = ins {
-                if f.ty(*src) != SlotType::Ref {
-                    return Err(Refused::SlotKind);
-                }
+            let strict: &[Vreg] = match ins {
+                Ins::Rc { src, .. } => std::slice::from_ref(src),
+                Ins::Binary {
+                    op: Bin::StrCat,
+                    lhs,
+                    rhs,
+                    ..
+                } => &[*lhs, *rhs],
+                _ => continue,
+            };
+            if strict.iter().any(|v| f.ty(*v) != SlotType::Ref) {
+                return Err(Refused::SlotKind);
             }
         }
     }
@@ -1006,7 +1026,7 @@ impl Emitter<'_> {
                     self.scratch_of[lhs.0 as usize],
                     self.scratch_of[rhs.0 as usize],
                 );
-                let id = stencil_of(op)?;
+                let id = stencil_of(op);
                 if CHECKED[id] {
                     // the manifest's checked rows carry the trap report
                     // words — the trapping word's stream pc and the
@@ -1016,10 +1036,11 @@ impl Emitter<'_> {
                     // context's table
                     let mut imms =
                         Vec::from([(Role::Pc, u64::from(pc)), (Role::Fn, u64::from(self.func))]);
-                    if matches!(op, Bin::EqStr | Bin::NeqStr) {
+                    if matches!(op, Bin::EqStr | Bin::NeqStr | Bin::StrCat) {
                         let at = match op {
                             Bin::EqStr => ds_abi::word1::ctx::EQ_STR,
-                            _ => ds_abi::word1::ctx::NEQ_STR,
+                            Bin::NeqStr => ds_abi::word1::ctx::NEQ_STR,
+                            _ => ds_abi::word1::ctx::STR_CAT,
                         };
                         imms.push((
                             Role::Shim,
@@ -1275,11 +1296,12 @@ fn slot_word(slot: usize, scaled: bool) -> u64 {
     if scaled { at * 8 } else { at }
 }
 
-/// The covered operation set, one stencil each; every other form refuses.
+/// The covered binary operations, one stencil each: the match names
+/// every variant, so a new `Bin` lands only with its row.
 #[cfg(ds_jit_stencil_target)]
-fn stencil_of(op: Bin) -> Result<usize, Refused> {
+fn stencil_of(op: Bin) -> usize {
     use stencil::*;
-    Ok(match op {
+    match op {
         Bin::WrapAddI64 => WRAP_ADD,
         Bin::WrapSubI64 => WRAP_SUB,
         Bin::WrapMulI64 => WRAP_MUL,
@@ -1313,8 +1335,8 @@ fn stencil_of(op: Bin) -> Result<usize, Refused> {
         Bin::ShrI64 => SHR_I64,
         Bin::EqStr => EQ_STR,
         Bin::NeqStr => NEQ_STR,
-        Bin::StrCat => return Err(Refused::Instruction),
-    })
+        Bin::StrCat => STR_CAT,
+    }
 }
 
 /// The manifest and the writer agree on every row, a pin over the
@@ -1401,9 +1423,7 @@ mod pins {
             reached[id] = true;
         }
         for op in BIN_OPS {
-            if let Ok(id) = stencil_of(op) {
-                reached[id] = true;
-            }
+            reached[stencil_of(op)] = true;
         }
         let missed: Vec<usize> = reached
             .iter()

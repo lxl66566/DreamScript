@@ -934,6 +934,10 @@ mod ctx_probe {
     static RC_DECS: AtomicU32 = AtomicU32::new(0);
     static RC_WORD: AtomicU64 = AtomicU64::new(0);
     static RC_FAIL: AtomicBool = AtomicBool::new(false);
+    static CAT_CALLS: AtomicU32 = AtomicU32::new(0);
+    static CAT_A: AtomicU64 = AtomicU64::new(0);
+    static CAT_B: AtomicU64 = AtomicU64::new(0);
+    static CAT_FAIL: AtomicBool = AtomicBool::new(false);
 
     /// The toy intern: one id per distinct content, owner-stamped. A set
     /// `FAIL_NOW` answers `UnknownObject` with a fixed payload, driving
@@ -1130,6 +1134,46 @@ mod ctx_probe {
         unsafe { toy_rc_move(ctx, out, a, b, 1) }
     }
 
+    /// The toy concatenation: it records the two operand words it served
+    /// and answers a fixed fresh-row word; a set `CAT_FAIL` answers
+    /// `UnknownObject` with a fixed payload, driving the trap path.
+    unsafe extern "C" fn toy_str_cat_body(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+        SEEN_CTX.store(ctx as usize, Ordering::SeqCst);
+        CAT_CALLS.fetch_add(1, Ordering::SeqCst);
+        CAT_A.store(a, Ordering::SeqCst);
+        CAT_B.store(b, Ordering::SeqCst);
+        if CAT_FAIL.load(Ordering::SeqCst) {
+            unsafe { *out = 42 };
+            return TrapKind::UnknownObject as u64;
+        }
+        unsafe { *out = (u64::from(FIBER) << 32) | 9 };
+        0
+    }
+
+    /// The wrapper: the paste's persistent registers survive the Rust
+    /// body, three pushes keeping the SysV alignment.
+    unsafe extern "C" fn toy_str_cat(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+        let code;
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym toy_str_cat_body,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                out("rax") code,
+            );
+        }
+        code
+    }
+
     /// The toy context, the same word spellings the seam stamps.
     fn toy_ctx() -> Ctx {
         Ctx::zeroed()
@@ -1138,6 +1182,7 @@ mod ctx_probe {
             .with_shim(ds_abi::word1::ctx::NEQ_STR, toy_str_neq)
             .with_shim(ds_abi::word1::ctx::RC_INC, toy_rc_inc)
             .with_shim(ds_abi::word1::ctx::RC_DEC, toy_rc_dec)
+            .with_shim(ds_abi::word1::ctx::STR_CAT, toy_str_cat)
     }
 
     fn reset_probe() {
@@ -1148,6 +1193,10 @@ mod ctx_probe {
         RC_DECS.store(0, Ordering::SeqCst);
         RC_WORD.store(0, Ordering::SeqCst);
         RC_FAIL.store(false, Ordering::SeqCst);
+        CAT_CALLS.store(0, Ordering::SeqCst);
+        CAT_A.store(0, Ordering::SeqCst);
+        CAT_B.store(0, Ordering::SeqCst);
+        CAT_FAIL.store(false, Ordering::SeqCst);
     }
 
     /// A frame: one borrowed load answered raw, the intern map's pinned
@@ -1721,6 +1770,189 @@ mod ctx_probe {
                 Err(ds_jit::lower::LowerError::UndefSlotRead { .. })
             ),
             "the out-of-span operand refuses the lowering"
+        );
+    }
+
+    /// A concat frame: two borrowed loads of distinct contents (the toy
+    /// pool's "abc" and "xyz"), the concatenation over them, the fresh
+    /// row as the answer kind.
+    fn concat_leaf() -> Module {
+        let leaf = Function::new(
+            "cat",
+            FrameLayout::new(vec![SlotType::Ref, SlotType::Ref, SlotType::Ref], 0, 0)
+                .expect("fixture layout"),
+            vec![
+                Constant::Str("ab".to_owned()),
+                Constant::Str("cd".to_owned()),
+                Constant::Str("xy".to_owned()),
+            ],
+            vec![
+                Uop::Funcf { frame_slots: 3 }, // 0
+                Uop::KstrBorrow {
+                    dst: 0,
+                    kidx: ConstIdx(0),
+                }, // 1: the toy's first content
+                Uop::KstrBorrow {
+                    dst: 1,
+                    kidx: ConstIdx(2),
+                }, // 2: the toy's third content
+                Uop::StrCat {
+                    dst: 2,
+                    lhs: 0,
+                    rhs: 1,
+                }, // 3
+                Uop::Ret { src: 2 },           // 4
+            ],
+        )
+        .expect("fixture function");
+        Module::new("w1cat", TargetClass::Bytecode, Hash128::ZERO).with_function(leaf)
+    }
+
+    /// The concatenation compiles and runs through the context's table:
+    /// the shim receives both canonical words, the destination takes the
+    /// fresh row's word the shim answered, and the record stays zero.
+    #[test]
+    fn a_concat_compiles_through_the_context() {
+        if !stencils() {
+            return;
+        }
+        reset_probe();
+        let lowered = lower(&concat_leaf()).expect("the fixture lowers");
+        let (body, facts) = word1::compile(&lowered.functions[0], 0).expect("the concat compiles");
+        assert_eq!(
+            facts.answer,
+            SlotType::Ref,
+            "the answer kind is the produced Ref"
+        );
+        let ctx = toy_ctx();
+        let mut scratch = vec![0u64; facts.scratch];
+        scratch[word1::TRAP_CTX_SLOT] = std::ptr::from_ref(&ctx) as u64;
+        let mut answer = 0u64;
+        unsafe {
+            enter(
+                body.code_ptr(),
+                scratch.as_mut_ptr(),
+                scratch.len(),
+                std::ptr::from_mut(&mut answer),
+            );
+        }
+        assert_eq!(
+            CAT_CALLS.load(Ordering::SeqCst),
+            1,
+            "the concat shim served once, through its table slot"
+        );
+        assert_eq!(
+            CAT_A.load(Ordering::SeqCst),
+            (u64::from(FIBER) << 32) | 1,
+            "the first operand rode its canonical word"
+        );
+        assert_eq!(
+            CAT_B.load(Ordering::SeqCst),
+            (u64::from(FIBER) << 32) | 3,
+            "the second operand rode its canonical word"
+        );
+        assert_eq!(
+            answer,
+            (u64::from(FIBER) << 32) | 9,
+            "the destination takes the row the shim produced"
+        );
+        assert_eq!(
+            scratch[TRAP_KIND_SLOT], 0,
+            "a clean concat leaves the record zero"
+        );
+    }
+
+    /// A concat shim failure traps through the record with its kind and
+    /// payload across the page hop: the caller's take forwards the word
+    /// the shim left in the answer pointer, the record naming the leaf's
+    /// own trapping word.
+    #[test]
+    fn a_concat_failure_traps_through_the_record_across_the_hop() {
+        if !stencils() {
+            return;
+        }
+        reset_probe();
+        CAT_FAIL.store(true, Ordering::SeqCst);
+        let lowered = lower(&caller_over(concat_leaf())).expect("the fixture lowers");
+        let bodies = word1::compile_module(&lowered);
+        assert!(bodies.iter().all(Option::is_some), "both pages compile");
+        let (caller_body, caller_facts) = bodies[1].as_ref().expect("the caller compiles");
+        let ctx = toy_ctx();
+        let mut scratch = vec![0u64; caller_facts.scratch];
+        scratch[word1::TRAP_CTX_SLOT] = std::ptr::from_ref(&ctx) as u64;
+        let mut answer = 0u64;
+        unsafe {
+            enter(
+                caller_body.code_ptr(),
+                scratch.as_mut_ptr(),
+                scratch.len(),
+                std::ptr::from_mut(&mut answer),
+            );
+        }
+        assert_eq!(
+            scratch[TRAP_KIND_SLOT],
+            TrapKind::UnknownObject as u64,
+            "the kind code propagated through the take"
+        );
+        assert_eq!(answer, 42, "the payload rode the forwarded answer word");
+        assert_eq!(
+            scratch[TRAP_FN_SLOT], 0,
+            "the record names the trapping page's function"
+        );
+        assert_eq!(
+            scratch[TRAP_PC_SLOT], 3,
+            "the record names the concatenation's word index"
+        );
+    }
+
+    /// A claiming operand keeps the concatenation interpreted: the claim
+    /// fact rides the load's own instruction (`Refused::ClaimedLoad`), so
+    /// the load refuses the function and every concatenation it would
+    /// feed — a compiled body claims no count beyond its produced row's
+    /// own.
+    #[test]
+    fn a_claiming_concat_operand_refuses_the_writer() {
+        if !stencils() {
+            return;
+        }
+        let claiming = Function::new(
+            "claimcat",
+            FrameLayout::new(vec![SlotType::Ref, SlotType::Ref, SlotType::Ref], 0, 0)
+                .expect("fixture layout"),
+            vec![
+                Constant::Str("ab".to_owned()),
+                Constant::Str("cd".to_owned()),
+            ],
+            vec![
+                Uop::Funcf { frame_slots: 3 }, // 0
+                Uop::Kstr {
+                    dst: 0,
+                    kidx: ConstIdx(0),
+                }, // 1: the claim shape, the concat's first operand
+                Uop::KstrBorrow {
+                    dst: 1,
+                    kidx: ConstIdx(1),
+                }, // 2
+                Uop::StrCat {
+                    dst: 2,
+                    lhs: 0,
+                    rhs: 1,
+                }, // 3
+                Uop::Ret { src: 2 },           // 4
+            ],
+        )
+        .expect("fixture function");
+        let module =
+            Module::new("w1claimcat", TargetClass::Bytecode, Hash128::ZERO).with_function(claiming);
+        let lowered = lower(&module).expect("the claim concat body lowers");
+        assert_eq!(
+            word1::compile(&lowered.functions[0], 0).err(),
+            Some(word1::Refused::ClaimedLoad),
+            "the claiming operand's load refuses by name"
+        );
+        assert!(
+            word1::compile_module(&lowered).iter().all(Option::is_none),
+            "the refusal flips nothing"
         );
     }
 }

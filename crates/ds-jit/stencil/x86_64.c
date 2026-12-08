@@ -610,6 +610,28 @@ void s_rc_dec(void) {
     goto *(void *)M(rc_dec, ALT);
 }
 
+// The concatenation: the shim reads both operands' words, joins their
+// bytes on the running fiber's store, and spends the produced row's
+// claim through the claims face — the produced row's count is the
+// producer's own, exactly the interpreted arm's placement. The same
+// checked shape as the string pair: a nonzero code writes the record
+// (the payload riding the answer word) and exits, the clean arm stores
+// the fresh row's word and falls through.
+void s_str_cat(void) {
+    const void *ctx = (const void *)slots[TRAP_CTX_SLOT];
+    shim_t shim = SHIM_OF(ctx, str_cat);
+    uint64_t code;
+    SHIM_CALL(code, shim, ctx, ans, slots[M(str_cat, LHS)], slots[M(str_cat, RHS)]);
+    if (code != 0) {
+        slots[TRAP_KIND_SLOT] = code;
+        slots[TRAP_PC_SLOT] = M(str_cat, PC);
+        slots[TRAP_FN_SLOT] = M(str_cat, FN);
+        goto *(void *)M(str_cat, EXIT);
+    }
+    slots[M(str_cat, DST)] = *ans;
+    goto *(void *)M(str_cat, ALT);
+}
+
 // The post-call trap take: reads the callee's record where its scratch
 // array sits (the caller's region words), copies it verbatim into this
 // page's own record so the innermost position stands through the chain,
