@@ -11,14 +11,15 @@
 
 use ds_vm::{
     Const, ConstFuncRef, FiberState, FrameAnswer, FuncRef, FunctionDef, ModuleRegistry,
-    ModuleVersion, Trap, Value, Vm,
+    ModuleVersion, NativeFunction, NativeResult, OutputSink, Trap, Value, Vm,
     abi::{
-        ConstIdx, FrameLayout, SlotType,
+        ConstIdx, FrameLayout, SlideError, SlotType,
         SlotType::{Bool, Fn as FnSlot, I64, Raw, Ref},
         uop::Uop,
     },
     assemble, native,
     native::PLATFORM_NONE,
+    object::Heaps,
 };
 
 fn k(idx: u16) -> ConstIdx {
@@ -1333,5 +1334,120 @@ fn a_dead_evidence_sentinel_read_traps_naming_the_slot() {
         vm.run("dead", "drive", &[Value::I64(-1)]),
         Err(Trap::DeadEvidenceChain { slot: 0 }),
         "the sentinel read answers a structured trap naming the slot"
+    );
+}
+
+/// The synthetic native row the invoke_native pairing pins run against:
+/// one `[Fn]` parameter, one-word result, the body echoing its argument
+/// word back.
+fn fn_row() -> NativeFunction {
+    // the body never fails, but the `NativeFn` pointer type carries the Result
+    #[allow(clippy::unnecessary_wraps)]
+    fn echo_first(
+        _heaps: &mut Heaps,
+        _out: &mut OutputSink,
+        args: &[Value],
+    ) -> Result<NativeResult, Trap> {
+        Ok(NativeResult::Word(args[0]))
+    }
+    NativeFunction {
+        name: "fn_row",
+        params: &[FnSlot],
+        variadic: false,
+        refused: None,
+        result_words: 1,
+        control: None,
+        channel: None,
+        timer: None,
+        cell: None,
+        list: None,
+        map: None,
+        arena: None,
+        func: echo_first,
+    }
+}
+
+/// The callable-defaulted pairing at the native seam: a closure `Ref`
+/// staged against a table row declaring `[Fn]` passes invoke_native's
+/// kind check — the same exemption the slide plan and the generic
+/// dispatch admit — and the body receives the closure word itself.
+#[test]
+fn a_closure_ref_stages_against_a_fn_native_row() {
+    let mut reg = ModuleRegistry::new();
+    reg.install_native("natfn", vec![fn_row()]);
+    reg.install(
+        ModuleVersion::new("nfn", vec![def(
+            "pass",
+            &[Ref, Raw],
+            1,
+            1,
+            vec![Const::FuncRef(ConstFuncRef::Named {
+                module: "natfn".into(),
+                func: 0,
+            })],
+            &[
+                Uop::Funcf { frame_slots: 2 },
+                Uop::Mov { dst: 1, src: 0 }, // stage the closure word into the arg area
+                Uop::Call {
+                    callee: k(0),
+                    nargs: 1,
+                },
+                Uop::Halt { slot: 1 }, // the answer overlays arg word 0
+            ],
+        )])
+        .expect("valid nfn module"),
+    );
+    let mut vm = Vm::new(reg);
+    let closure = vm.alloc_closure(
+        FuncRef::new(vm.registry().module_id("nfn").expect("installed"), 0),
+        vec![Value::I64(41)],
+    );
+    assert_eq!(
+        vm.run("nfn", "pass", &[closure]),
+        Ok(FrameAnswer::one(closure)),
+        "the [Fn] row admits the closure Ref; the body receives the word itself"
+    );
+}
+
+/// The exemption is the pairing only: a non-callable word against the
+/// same `[Fn]` row still refuses at the call site, naming the staged
+/// kind and the `Fn` expectation.
+#[test]
+fn a_non_callable_word_against_a_fn_native_row_traps() {
+    let mut reg = ModuleRegistry::new();
+    reg.install_native("natfn", vec![fn_row()]);
+    reg.install(
+        ModuleVersion::new("nfn", vec![def(
+            "refuse",
+            &[Raw],
+            0,
+            1,
+            vec![
+                Const::FuncRef(ConstFuncRef::Named {
+                    module: "natfn".into(),
+                    func: 0,
+                }),
+                Const::I64(7),
+            ],
+            &[
+                Uop::Funcf { frame_slots: 1 },
+                Uop::Kimm { dst: 0, kidx: k(1) }, // stage the i64
+                Uop::Call {
+                    callee: k(0),
+                    nargs: 1,
+                },
+                Uop::Halt { slot: 0 },
+            ],
+        )])
+        .expect("valid nfn module"),
+    );
+    let mut vm = Vm::new(reg);
+    assert_eq!(
+        vm.run("nfn", "refuse", &[]),
+        Err(Trap::CallLayout(SlideError::TypeMismatch {
+            index: 0,
+            staged: I64,
+            expected: FnSlot,
+        }))
     );
 }

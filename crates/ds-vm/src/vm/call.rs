@@ -152,9 +152,14 @@ pub(super) fn invoke_native(
     for (index, (&value, &want)) in args.iter().zip(nf.params).enumerate() {
         // a `Raw` parameter is the wildcard: the native's argument kind
         // varies by call site (list_push's element), so the body receives
-        // whatever word staged
+        // whatever word staged. A `Ref` word against a `Fn` parameter is
+        // the callable-defaulted slot: the arriving word may be a
+        // capturing lambda's closure object, and the body resolves the
+        // callee by the word's runtime kind — the same exemption
+        // `slide_plan` and `generic_kind_check` admit.
         let kind = value.slot_type();
-        if kind != want && want != SlotType::Raw {
+        if kind != want && want != SlotType::Raw && !(kind == SlotType::Ref && want == SlotType::Fn)
+        {
             return Err(Trap::CallLayout(SlideError::TypeMismatch {
                 index,
                 staged: kind,
@@ -475,6 +480,11 @@ pub(super) fn invoke_bound(
                 }
             },
             Value::Arena(handle) => {
+                // the arena word marshals by its bytes alone: sound while
+                // string concat is the only arena-word minter. A bytes
+                // arena producer must land with this arm gated on the
+                // declared parameter's encoding, or every legal `bytes`
+                // argument dies in the UTF-8 check below.
                 let (chunk, offset, len) = handle.unpack();
                 let bytes = heaps.pool[heaps.owner.index()]
                     .arena
