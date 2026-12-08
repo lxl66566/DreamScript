@@ -951,7 +951,7 @@ where
         FxHashMap::default();
     let mut nested_loops: FxHashMap<(Option<InstanceScope>, Vec<u32>, Span), ComptimeLoop> =
         FxHashMap::default();
-    let mut comptime_sites: FxHashMap<Span, (InstanceBody, Vec<Ty>)> = FxHashMap::default();
+    let mut comptime_sites: FxHashMap<Span, Vec<(InstanceBody, Vec<Ty>)>> = FxHashMap::default();
     for (ast, res) in trees.iter().zip(resolutions) {
         let mut bodies = Bodies {
             files,
@@ -1213,7 +1213,7 @@ where
 /// expansion alone.
 struct InstanceTables {
     comptime_loops: FxHashMap<Span, ComptimeLoop>,
-    sites: FxHashMap<Span, (InstanceBody, Vec<Ty>)>,
+    sites: FxHashMap<Span, Vec<(InstanceBody, Vec<Ty>)>>,
     instance_records: ComptimeInstanceRecords,
     instance_loops: FxHashMap<(InstanceBody, Rc<Vec<Ty>>, Span), ComptimeLoop>,
     nested_loops: FxHashMap<(Option<InstanceScope>, Vec<u32>, Span), ComptimeLoop>,
@@ -1322,18 +1322,20 @@ fn transit_walk_bodies(
     trees: &[&Ast],
     positions: &FilePositions,
     package: &Package,
-    sites: &FxHashMap<Span, (InstanceBody, Vec<Ty>)>,
+    sites: &FxHashMap<Span, Vec<(InstanceBody, Vec<Ty>)>>,
     per_instance: &[Span],
 ) -> FxHashSet<InstanceBody> {
     // Every distinct recorded callee resolves to its span once; the sort
     // keeps the edge scan independent of the table's iteration order.
     let mut candidates: Vec<(InstanceBody, Span)> = Vec::new();
     let mut resolved: FxHashSet<InstanceBody> = FxHashSet::default();
-    for (body, _) in sites.values() {
-        if resolved.insert(body.clone())
-            && let Some(span) = walked_body_span(trees, positions, package, body)
-        {
-            candidates.push((body.clone(), span));
+    for rows in sites.values() {
+        for (body, _) in rows {
+            if resolved.insert(body.clone())
+                && let Some(span) = walked_body_span(trees, positions, package, body)
+            {
+                candidates.push((body.clone(), span));
+            }
         }
     }
     candidates.sort_by_key(|(_, span)| (span.file.as_u32(), span.start, span.end));
@@ -1347,16 +1349,20 @@ fn transit_walk_bodies(
     // Reverse edges, callee to caller: a site's caller is the innermost
     // candidate body containing its span.
     let mut callers: FxHashMap<InstanceBody, Vec<InstanceBody>> = FxHashMap::default();
-    for (span, (callee, _)) in sites {
-        let owner = candidates
-            .iter()
-            .filter(|(_, at)| span.file == at.file && span.start >= at.start && span.end <= at.end)
-            .max_by_key(|(_, at)| (at.start, std::cmp::Reverse(at.end)));
-        if let Some((owner, _)) = owner {
-            callers
-                .entry(callee.clone())
-                .or_default()
-                .push(owner.clone());
+    for (span, rows) in sites {
+        for (callee, _) in rows {
+            let owner = candidates
+                .iter()
+                .filter(|(_, at)| {
+                    span.file == at.file && span.start >= at.start && span.end <= at.end
+                })
+                .max_by_key(|(_, at)| (at.start, std::cmp::Reverse(at.end)));
+            if let Some((owner, _)) = owner {
+                callers
+                    .entry(callee.clone())
+                    .or_default()
+                    .push(owner.clone());
+            }
         }
     }
     let mut transit: FxHashSet<InstanceBody> = FxHashSet::default();
@@ -1501,13 +1507,17 @@ fn expand_comptime_instances(
     let mut seeded: Vec<Span> = tables.sites.keys().copied().collect();
     seeded.sort_by_key(|span| (span.file.as_u32(), span.start));
     for span in seeded {
-        let (body, args) = &tables.sites[&span];
-        if seen.insert((body.clone(), args.clone()))
-            && args
-                .iter()
-                .all(|&ty| names_no_variable(&decls.universe, ty))
-        {
-            queue.push((body.clone(), Rc::new(args.clone())));
+        let Some(rows) = tables.sites.get(&span) else {
+            continue;
+        };
+        for (body, args) in rows {
+            if seen.insert((body.clone(), args.clone()))
+                && args
+                    .iter()
+                    .all(|&ty| names_no_variable(&decls.universe, ty))
+            {
+                queue.push((body.clone(), Rc::new(args.clone())));
+            }
         }
     }
     let positions = FilePositions::new(trees);
@@ -1615,7 +1625,10 @@ fn expand_comptime_instances(
         let sites_before: HashSet<(Span, InstanceBody, Vec<Ty>)> = tables
             .sites
             .iter()
-            .map(|(&span, (body, args))| (span, body.clone(), args.clone()))
+            .flat_map(|(&span, rows)| {
+                rows.iter()
+                    .map(move |(body, args)| (span, body.clone(), args.clone()))
+            })
             .collect();
         let mut bodies = Bodies {
             files,
@@ -1690,19 +1703,23 @@ fn expand_comptime_instances(
             WalkBody::Member(decl) => bodies.instance_member_body(decl, &args),
         }
         let mut walk_diags = std::mem::take(&mut bodies.diags);
-        // The nested sites the walk re- solved (a span whose solved
-        // arguments changed counts), in walk order.
-        let mut fresh: Vec<Span> = tables
+        // The nested sites the walk re-recorded (a span whose rows grew
+        // a shape it did not hold before counts), as (span, callee,
+        // solved arguments) triples in walk order, stable-sorted by span.
+        let mut fresh: Vec<(Span, InstanceBody, Vec<Ty>)> = tables
             .sites
             .iter()
-            .filter(|&(span, (body, args))| {
-                !sites_before.contains(&(*span, body.clone(), args.clone()))
+            .flat_map(|(&span, rows)| {
+                let before = &sites_before;
+                rows.iter()
+                    .filter(move |(body, args)| {
+                        !before.contains(&(span, body.clone(), args.clone()))
+                    })
+                    .map(move |(body, args)| (span, body.clone(), args.clone()))
             })
-            .map(|(&span, _)| span)
             .collect();
-        fresh.sort_by_key(|span| (span.file.as_u32(), span.start));
-        for span in fresh {
-            let (callee, callee_args) = &tables.sites[&span];
+        fresh.sort_by_key(|(span, ..)| (span.file.as_u32(), span.start));
+        for (_, callee, callee_args) in fresh {
             if seen.insert((callee.clone(), callee_args.clone()))
                 && callee_args
                     .iter()
@@ -1954,9 +1971,10 @@ struct Bodies<'a> {
     /// The nested `fields(<record>.type)` loops' projections, keyed by
     /// the enclosing copy path and the nested loop's span.
     comptime_nested_loops: &'a mut FxHashMap<(Option<InstanceScope>, Vec<u32>, Span), ComptimeLoop>,
-    /// Every solved free-fn call site: the callee's body identity and
-    /// the solved argument types, the expansion worklist's source.
-    comptime_sites: &'a mut FxHashMap<Span, (InstanceBody, Vec<Ty>)>,
+    /// Every solved free-fn call and member dispatch site: per span,
+    /// the (callee body, solved arguments) rows in record order, the
+    /// expansion worklist's source.
+    comptime_sites: &'a mut FxHashMap<Span, Vec<(InstanceBody, Vec<Ty>)>>,
     /// The memoized member-decl lookups of this walk, keyed by the
     /// declaring item's span and the member name: the values borrow from
     /// `trees`, so the memo answers with the walk's own 'a lifetime.

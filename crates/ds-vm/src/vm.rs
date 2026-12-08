@@ -557,6 +557,11 @@ pub struct Vm {
     /// of the dispatch loop alone, so every unbounded drive ignores it
     /// and its dispatch cost is unchanged.
     fuel: u64,
+    /// The last budgeted drive's unconsumed steps, captured before the
+    /// post-drive reset: the steps the drive was charged and never
+    /// spent, which a caller charging several sites against one
+    /// compile-wide pool keeps instead of debiting the full charge.
+    last_fuel_left: u64,
     /// The budgeted drive's object-heap word cap (`0` disarms it) and the
     /// materialized-word count its entry observed: the drive charges the
     /// payload words the store allocates past that baseline, so the cap
@@ -890,6 +895,7 @@ impl Vm {
             fuel_tick: FUEL_QUANTA,
             samples: BTreeMap::new(),
             fuel: 0,
+            last_fuel_left: 0,
             heap_cap: 0,
             heap_base: 0,
             fork_pool: false,

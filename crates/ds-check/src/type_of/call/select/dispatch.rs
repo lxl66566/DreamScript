@@ -256,8 +256,7 @@ impl Bodies<'_> {
         {
             return;
         }
-        self.comptime_sites
-            .insert(span, (InstanceBody::Member { impl_site, member }, args));
+        self.record_site(span, InstanceBody::Member { impl_site, member }, args);
     }
 
     /// The impl's declared generic names bound by one receiver: the

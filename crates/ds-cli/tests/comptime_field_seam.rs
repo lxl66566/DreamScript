@@ -963,3 +963,188 @@ fn copy_local_directed_labels_bake_their_own_applications_tags() {
         );
     }
 }
+
+/// The site table one span re-records keeps every shape: a written
+/// `for comptime` loop's copies re-record the copy-local call or
+/// member dispatch at the same span, so the rows accumulate per span —
+/// the old fold to one (callee, solved arguments) pair left every
+/// earlier shape's expansion unqueued and the lowering refused DS4009
+/// at the callee's own loop. The family rows: the free callee's two
+/// shapes over one written loop, its structurally-identical but
+/// distinct-atom pair (shape-class sharing never papered over the
+/// missing seed), the member dispatch seeded per shape through the
+/// generic impl member's own loop, and the copy-local call inside a
+/// per-instance walk's own copy (one entering shape, both callee
+/// shapes). The controls hold the old green: the two shapes at two
+/// straight-line sites, and the same nominal type answering both
+/// copies. Served and fresh agree.
+#[test]
+fn the_site_span_keeps_every_shape_the_written_copies_re_record() {
+    let families: &[(&str, &str)] = &[
+        (
+            "struct inner { a: int, b: int }
+struct nums2 { a: int, b: int }
+struct two { l: inner, r: nums2 }
+
+fn per_sum[t](p: t) -> int {
+  var total = 0
+  for comptime f in fields(t) {
+    total += p.[f.name]
+  }
+  total
+}
+
+fn main() -> () {
+  const x = two { l: inner { a: 1, b: 2 }, r: nums2 { a: 3, b: 4 } }
+  for comptime f in fields(two) {
+    println(per_sum(x.[f.name]).show())
+  }
+}
+",
+            "3\n7\n",
+        ),
+        (
+            "struct inner { a: int, b: int }
+struct inner2 { a: int, b: int }
+struct two { l: inner, r: inner2 }
+
+fn per_sum[t](p: t) -> int {
+  var total = 0
+  for comptime f in fields(t) {
+    total += p.[f.name]
+  }
+  total
+}
+
+fn main() -> () {
+  const x = two { l: inner { a: 1, b: 2 }, r: inner2 { a: 3, b: 4 } }
+  for comptime f in fields(two) {
+    println(per_sum(x.[f.name]).show())
+  }
+}
+",
+            "3\n7\n",
+        ),
+        (
+            "struct inner { a: int, b: int }
+struct nums2 { a: int, b: int }
+struct slot[t] { item: t }
+struct holder { one: slot[inner], two: slot[nums2] }
+
+trait shows { fn show(self) -> string }
+
+impl [t] shows for slot[t] {
+  fn show(self) -> string {
+    var total = 0
+    for comptime f in fields(t) {
+      total += self.item.[f.name]
+    }
+    total.show()
+  }
+}
+
+fn main() -> () {
+  const h = holder { one: slot { item: inner { a: 1, b: 2 } }, two: slot { item: nums2 { a: 3, b: \
+             4 } } }
+  for comptime f in fields(holder) {
+    println(h.[f.name].show())
+  }
+}
+",
+            "3\n7\n",
+        ),
+        (
+            "struct inner { a: int, b: int }
+struct nums2 { a: int, b: int }
+struct two { l: inner, r: nums2 }
+
+fn per_sum[t](p: t) -> int {
+  var total = 0
+  for comptime f in fields(t) {
+    total += p.[f.name]
+  }
+  total
+}
+
+fn mid[t](x: t) -> () {
+  for comptime f in fields(t) {
+    println(per_sum(x.[f.name]).show())
+  }
+}
+
+fn main() -> () {
+  mid(two { l: inner { a: 1, b: 2 }, r: nums2 { a: 3, b: 4 } })
+}
+",
+            "3\n7\n",
+        ),
+        (
+            "struct inner { a: int, b: int }
+struct nums2 { a: int, b: int }
+struct two { l: inner, r: nums2 }
+
+fn per_sum[t](p: t) -> int {
+  var total = 0
+  for comptime f in fields(t) {
+    total += p.[f.name]
+  }
+  total
+}
+
+fn main() -> () {
+  const x = two { l: inner { a: 1, b: 2 }, r: nums2 { a: 3, b: 4 } }
+  println(per_sum(x.l).show())
+  println(per_sum(x.r).show())
+}
+",
+            "3\n7\n",
+        ),
+        (
+            "struct inner { a: int, b: int }
+struct two { l: inner, r: inner }
+
+fn per_sum[t](p: t) -> int {
+  var total = 0
+  for comptime f in fields(t) {
+    total += p.[f.name]
+  }
+  total
+}
+
+fn main() -> () {
+  const x = two { l: inner { a: 1, b: 2 }, r: inner { a: 3, b: 4 } }
+  for comptime f in fields(two) {
+    println(per_sum(x.[f.name]).show())
+  }
+}
+",
+            "3\n7\n",
+        ),
+    ];
+    for (index, (source, golden)) in families.iter().enumerate() {
+        for mode in ["", "--no-cache"] {
+            let dir = workdir("site-shapes");
+            let path = dir.join(format!("site_shape{index}.ds"));
+            fs::write(&path, source).expect("the fixture writes");
+            let mut command = Command::new(env!("CARGO_BIN_EXE_ds"));
+            command
+                .arg("run")
+                .arg(&path)
+                .env("DS_CACHE", dir.join("cache"));
+            if !mode.is_empty() {
+                command.arg(mode);
+            }
+            let out = run(&mut command, &dir);
+            assert!(
+                out.status.success(),
+                "the shape row {index} runs ({mode}): {:?}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                *golden,
+                "the shape row {index} answers its own copies ({mode})"
+            );
+        }
+    }
+}

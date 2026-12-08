@@ -71,8 +71,10 @@ mod admission;
 
 use admission::Admission;
 
-/// The fenced run's total step budget, one step per decoded instruction:
-/// 2^28. Measured on the debug CLI, a 10^7-iteration comptime build loop
+/// One fenced run's step budget — the one call site's wall, beside the
+/// compile-wide pool [`COMPTIME_TOTAL_STEPS`] draws down across sites —
+/// one step per decoded instruction: 2^28. Measured on the debug CLI, a
+/// 10^7-iteration comptime build loop
 /// (~7e7 steps) evaluates in ~3 s, so the budget holds ~3.8x that step
 /// count while a runaway fenced run answers in ~14 s instead of hanging.
 const COMPTIME_FUEL: u64 = 1 << 28;
@@ -87,6 +89,71 @@ const COMPTIME_FUEL: u64 = 1 << 28;
 /// that grows a payload every iteration (a list grown in place, a string
 /// doubled by concatenation) refuses here instead of exhausting memory.
 const COMPTIME_HEAP_WORDS: u64 = COMPTIME_FUEL / 64;
+
+/// The compile's total comptime step pool, drawn down across every site
+/// one evaluation drives: 64 calls' worth of the per-site budget. The
+/// per-site budget alone bounds one call, so N runaway bodies cost N
+/// refusals' wall time and nothing bounded the whole drive; the pool
+/// bounds it. A site's charge — its own wall, capped at what the pool
+/// still holds — draws the pool down by the steps the run actually
+/// spends, and a site the pool cannot charge in full whose run then
+/// runs dry, or a site left with no charge at all, refuses the whole
+/// compile at that site in the same voice the per-site refusal uses
+/// with the total fact stated. 64 full-budget sites is generous
+/// headroom over any realistic derive set, so a legitimate multi-site
+/// compile never touches the wall. (Machine ruling, 2026-12-06.)
+const COMPTIME_TOTAL_STEPS: u64 = 64 * COMPTIME_FUEL;
+
+/// One evaluation drive's budgets: the fence charges the one site's
+/// step wall and the object-heap word cap beside the compile-wide pool
+/// the sites draw down together. The pool survives the drive's own
+/// shape (the comptime loop's one VM, the const drive's per-level VM
+/// rebuilds), so every site of one evaluation spends against one
+/// total. The explicit-budget entries let a pin drive low values; the
+/// production entries charge [`COMPTIME_HEAP_WORDS`],
+/// [`COMPTIME_FUEL`], and [`COMPTIME_TOTAL_STEPS`].
+struct Budgets {
+    /// The one fenced run's object-heap word cap (`0` leaves the heap
+    /// unbounded).
+    heap_words: u64,
+    /// The one site's step wall.
+    site_steps: u64,
+    /// The pool's total: the fact the pool refusal states.
+    total_steps: u64,
+    /// What the pool still holds.
+    pool_left: u64,
+}
+
+impl Budgets {
+    fn new(heap_words: u64, site_steps: u64, total_steps: u64) -> Self {
+        Self {
+            heap_words,
+            site_steps,
+            total_steps,
+            pool_left: total_steps,
+        }
+    }
+
+    /// The charge one site draws: its own wall, capped at what the pool
+    /// still holds. A zero charge refuses the compile before the site
+    /// runs — no steps remain to drive it with.
+    fn charge(&self) -> u64 {
+        self.site_steps.min(self.pool_left)
+    }
+
+    /// Draws the pool down by the steps one charged run spent: the
+    /// charge minus what the drive never consumed, so a site answering
+    /// well inside its charge costs the pool only what it ran.
+    fn spend(&mut self, charge: u64, unconsumed: u64) {
+        self.pool_left = self.pool_left.saturating_sub(charge - unconsumed);
+    }
+
+    /// Whether the pool, not the site's own wall, cut a dry run off:
+    /// the charge sat below the site's wall.
+    fn pool_cut(&self, charge: u64) -> bool {
+        charge < self.site_steps
+    }
+}
 
 /// Evaluates every comptime call in the package: the answers keyed by
 /// each call's span, or the diagnostics that refuse the evaluation. The
@@ -114,13 +181,15 @@ pub fn evaluate<T>(
 where
     T: std::borrow::Borrow<Ast>,
 {
-    evaluate_with_heap_cap(
+    evaluate_with_budgets(
         module_name,
         source_hash,
         asts,
         analyzed,
         effects,
         COMPTIME_HEAP_WORDS,
+        COMPTIME_FUEL,
+        COMPTIME_TOTAL_STEPS,
     )
 }
 
@@ -135,6 +204,45 @@ pub fn evaluate_with_heap_cap<T>(
     analyzed: &Analyzed,
     effects: &ds_check::Effects,
     heap_words: u64,
+) -> Result<ComptimeValues, Vec<Diagnostic>>
+where
+    T: std::borrow::Borrow<Ast>,
+{
+    evaluate_with_budgets(
+        module_name,
+        source_hash,
+        asts,
+        analyzed,
+        effects,
+        heap_words,
+        COMPTIME_FUEL,
+        COMPTIME_TOTAL_STEPS,
+    )
+}
+
+/// [`evaluate`] under explicit budgets: the object-heap word cap, the
+/// one call's step budget, and the compile-wide step pool the drive
+/// draws down across its sites. The production entry charges
+/// [`COMPTIME_HEAP_WORDS`], [`COMPTIME_FUEL`], and
+/// [`COMPTIME_TOTAL_STEPS`]; the explicit form lets a pin reach the
+/// pool's wall in bounded time instead of the production walls.
+///
+/// # Errors
+///
+/// The same refusals [`evaluate`] answers, plus the pool's own: a call
+/// the pool cannot charge in full whose run then runs dry — or a call
+/// left with no charge at all — refuses the whole evaluation at that
+/// call, naming it, instead of driving one more site.
+#[allow(clippy::too_many_arguments)] // each knob is one distinct budget the fence charges
+pub fn evaluate_with_budgets<T>(
+    module_name: &str,
+    source_hash: Hash128,
+    asts: &[T],
+    analyzed: &Analyzed,
+    effects: &ds_check::Effects,
+    heap_words: u64,
+    site_steps: u64,
+    total_steps: u64,
 ) -> Result<ComptimeValues, Vec<Diagnostic>>
 where
     T: std::borrow::Borrow<Ast>,
@@ -242,6 +350,7 @@ where
         })]);
     }
     let mut values = ComptimeValues::default();
+    let mut budgets = Budgets::new(heap_words, site_steps, total_steps);
     for (site, staged) in staged_sites {
         let Some(function) = fns.iter().find(|f| f.def == site.def) else {
             // a bodiless `fn` signature: the callee rows comptime at the
@@ -263,13 +372,20 @@ where
             );
             continue;
         };
-        match vm.run_with_budget(
+        let charge = budgets.charge();
+        if charge == 0 {
+            diags.push(comptime_pool_refusal(site.span, &budgets));
+            break;
+        }
+        let answer = vm.run_with_budget(
             module_name,
             &function.name,
             &staged,
-            COMPTIME_FUEL,
-            heap_words,
-        ) {
+            charge,
+            budgets.heap_words,
+        );
+        budgets.spend(charge, vm.last_fuel_left());
+        match answer {
             Ok(answer) => {
                 // the call's own checked type gates the embed (the runtime
                 // lowering stages each element literal from it); the host
@@ -287,13 +403,19 @@ where
                 // the budget's refusal names the runaway shape, so the
                 // message reads the same on every host
                 if matches!(trap, ds_vm::Trap::OutOfFuel) {
+                    if budgets.pool_cut(charge) {
+                        // the pool, not the site, cut this run off: the
+                        // whole compile refuses at this call
+                        diags.push(comptime_pool_refusal(site.span, &budgets));
+                        break;
+                    }
                     diags.push(
                         Diagnostic::error(
                             ErrorCode::ComptimeEvalRefusal,
                             format!(
-                                "the comptime evaluation ran past its {COMPTIME_FUEL}-step \
-                                 budget: a pure fn's non-terminating loop or recursion never \
-                                 answers on its own"
+                                "the comptime evaluation ran past its {}-step budget: a pure fn's \
+                                 non-terminating loop or recursion never answers on its own",
+                                budgets.site_steps
                             ),
                         )
                         .with_primary(site.span, "the comptime call"),
@@ -366,7 +488,7 @@ pub fn evaluate_consts<T>(
 where
     T: std::borrow::Borrow<Ast>,
 {
-    evaluate_consts_with_heap_cap(
+    evaluate_consts_with_budgets(
         module_name,
         source_hash,
         asts,
@@ -374,6 +496,8 @@ where
         effects,
         ambient_files,
         COMPTIME_HEAP_WORDS,
+        COMPTIME_FUEL,
+        COMPTIME_TOTAL_STEPS,
     )
 }
 
@@ -389,6 +513,48 @@ pub fn evaluate_consts_with_heap_cap<T>(
     effects: &ds_check::Effects,
     ambient_files: usize,
     heap_words: u64,
+) -> Result<HashMap<DefId, ds_check::ConstFact>, Vec<Diagnostic>>
+where
+    T: std::borrow::Borrow<Ast>,
+{
+    evaluate_consts_with_budgets(
+        module_name,
+        source_hash,
+        asts,
+        analyzed,
+        effects,
+        ambient_files,
+        heap_words,
+        COMPTIME_FUEL,
+        COMPTIME_TOTAL_STEPS,
+    )
+}
+
+/// [`evaluate_consts`] under explicit budgets: the object-heap word
+/// cap, the one initializer's step budget, and the compile-wide step
+/// pool the evaluation draws down across its sites — the same pool
+/// shape the comptime call drive charges. The production entry charges
+/// [`COMPTIME_HEAP_WORDS`], [`COMPTIME_FUEL`], and
+/// [`COMPTIME_TOTAL_STEPS`]; the explicit form lets a pin reach the
+/// pool's wall in bounded time.
+///
+/// # Errors
+///
+/// The same refusals [`evaluate_consts`] answers, plus the pool's own:
+/// an initializer the pool cannot charge in full whose run then runs
+/// dry — or one left with no charge at all — refuses the whole
+/// evaluation at that const, naming it, instead of evaluating one more.
+#[allow(clippy::too_many_arguments)] // each knob is one distinct budget the fence charges
+pub fn evaluate_consts_with_budgets<T>(
+    module_name: &str,
+    source_hash: Hash128,
+    asts: &[T],
+    analyzed: &Analyzed,
+    effects: &ds_check::Effects,
+    ambient_files: usize,
+    heap_words: u64,
+    site_steps: u64,
+    total_steps: u64,
 ) -> Result<HashMap<DefId, ds_check::ConstFact>, Vec<Diagnostic>>
 where
     T: std::borrow::Borrow<Ast>,
@@ -413,6 +579,10 @@ where
     let mut diags = Vec::new();
     let mut reflection = Reflection::new(analyzed);
     let guard = ds_vm::comptime::set_reflection(reflection.table_mut());
+    // the compile-wide pool the levels draw down together: it survives
+    // the per-level slice and VM rebuilds, so every initializer of one
+    // evaluation spends against one total
+    let mut budgets = Budgets::new(heap_words, site_steps, total_steps);
     // one slice lowering per dependency level: every fact a level's
     // initializers read is already solved when that level lowers, so no
     // body ever reads an unanswered site
@@ -444,15 +614,19 @@ where
             return Err(vec![fence_load_refusal(&error, &FenceVoice::Const(&sites))]);
         }
         for &index in level {
-            run_const_site(
+            if !run_const_site(
                 &sites[index],
                 &mut vm,
                 module_name,
                 analyzed,
-                heap_words,
+                &mut budgets,
                 &mut facts,
                 &mut diags,
-            );
+            ) {
+                // the pool ran dry at this initializer: the whole
+                // evaluation refuses, no further level drives
+                break;
+            }
         }
         if !diags.is_empty() {
             break;
@@ -476,12 +650,19 @@ fn run_const_site(
     vm: &mut Vm,
     module_name: &str,
     analyzed: &Analyzed,
-    heap_words: u64,
+    budgets: &mut Budgets,
     facts: &mut ds_check::IdTable<DefId, ds_check::ConstFact>,
     diags: &mut Vec<Diagnostic>,
-) {
+) -> bool {
     let ty = analyzed.checked.def_types.get(&site.def).copied();
-    match vm.run_with_budget(module_name, &site.name, &[], COMPTIME_FUEL, heap_words) {
+    let charge = budgets.charge();
+    if charge == 0 {
+        diags.push(const_pool_refusal(site, budgets));
+        return false;
+    }
+    let answer = vm.run_with_budget(module_name, &site.name, &[], charge, budgets.heap_words);
+    budgets.spend(charge, vm.last_fuel_left());
+    match answer {
         Ok(answer) if answer.as_slice().is_empty() => diags.push(site_refusal(
             site,
             "the initializer answers no word: a unit-typed const carries no value fact, so \
@@ -496,13 +677,22 @@ fn run_const_site(
             },
             Err(message) => diags.push(site_refusal(site, &message)),
         },
-        Err(ds_vm::Trap::OutOfFuel) => diags.push(site_refusal(
-            site,
-            &format!(
-                "the initializer's evaluation ran past its {COMPTIME_FUEL}-step budget: a pure \
-                 initializer's non-terminating loop or recursion never answers on its own"
-            ),
-        )),
+        Err(ds_vm::Trap::OutOfFuel) => {
+            if budgets.pool_cut(charge) {
+                // the pool, not the initializer's budget, cut this run
+                // off: the whole evaluation refuses at this const
+                diags.push(const_pool_refusal(site, budgets));
+                return false;
+            }
+            diags.push(site_refusal(
+                site,
+                &format!(
+                    "the initializer's evaluation ran past its {}-step budget: a pure \
+                     initializer's non-terminating loop or recursion never answers on its own",
+                    budgets.site_steps
+                ),
+            ));
+        },
         Err(ds_vm::Trap::OutOfHeap { words, cap }) => diags.push(site_refusal(
             site,
             &format!(
@@ -520,6 +710,7 @@ fn run_const_site(
             ),
         )),
     }
+    true
 }
 
 /// The sites in dependency order: each level holds the sites whose
@@ -788,6 +979,39 @@ fn site_refusal(site: &ConstSite, message: &str) -> Diagnostic {
     Diagnostic::error(ErrorCode::LinkedConstEvalRefusal, message.to_owned())
         .with_primary(site.span, "the const's initializer")
         .with_secondary(site.decl_span, "the exported const")
+}
+
+/// The compile-wide pool's refusal at one comptime call: the per-site
+/// budget's own voice with the total fact stated — the call whose steps
+/// exhausted what the pool held is the primary, and the whole compile
+/// refuses there instead of driving one more site.
+fn comptime_pool_refusal(span: Span, budgets: &Budgets) -> Diagnostic {
+    Diagnostic::error(
+        ErrorCode::ComptimeEvalRefusal,
+        format!(
+            "the comptime evaluation ran past the compile's {}-step pool: the per-site budget \
+             bounds one call at {} steps, the pool bounds the whole compile, and this call \
+             exhausted what remained, so the compile refuses here instead of driving one more site",
+            budgets.total_steps, budgets.site_steps
+        ),
+    )
+    .with_primary(span, "the comptime call")
+}
+
+/// The compile-wide pool's refusal at one exported const: the same
+/// voice the initializer's per-site refusal uses, naming this const,
+/// the whole evaluation refusing instead of evaluating one more.
+fn const_pool_refusal(site: &ConstSite, budgets: &Budgets) -> Diagnostic {
+    site_refusal(
+        site,
+        &format!(
+            "the initializer's evaluation ran past the compile's {}-step pool: the per-site \
+             budget bounds one initializer at {} steps, the pool bounds the whole evaluation, and \
+             this initializer exhausted what remained, so the build refuses here instead of \
+             evaluating one more const",
+            budgets.total_steps, budgets.site_steps
+        ),
+    )
 }
 
 /// One fenced run's trap, as an evaluation refusal's clause: the deliberate

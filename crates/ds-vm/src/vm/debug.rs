@@ -360,6 +360,15 @@ impl Vm {
         self.run_budgeted(module, func, args, Some(fuel), heap_words)
     }
 
+    /// The last budgeted drive's unconsumed steps: the charge it never
+    /// spent. A caller driving several budgeted runs against one
+    /// compile-wide pool draws the pool down by the spent difference,
+    /// so a drive that answers well inside its charge costs the pool
+    /// only what it ran.
+    pub fn last_fuel_left(&self) -> u64 {
+        self.last_fuel_left
+    }
+
     /// The two run entries' shared setup and drive: `fuel` selects the
     /// dispatch loop's instantiation, so the unbounded run's dispatch
     /// cost stays untouched (the pin table's contract), and `heap_words`
@@ -410,7 +419,11 @@ impl Vm {
                 self.fuel = fuel;
                 self.heap_cap = heap_words;
                 self.heap_base = self.objects.materialized_words();
-                self.root_drive::<true>(active)
+                let answer = self.root_drive::<true>(active);
+                // the leftover before the reset: the steps the drive was
+                // charged and never spent, which the calling pool keeps
+                self.last_fuel_left = self.fuel;
+                answer
             },
             None => self.root_drive::<false>(active),
         };

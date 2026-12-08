@@ -7,7 +7,7 @@
 use std::fmt::Write;
 
 use ds_check::{DeclaredRows, Effect, EffectRow, WorldCaps, analyze, effects};
-use ds_comptime::{evaluate, evaluate_with_heap_cap};
+use ds_comptime::{evaluate, evaluate_with_budgets, evaluate_with_heap_cap};
 use ds_diag::{Diagnostic, Files};
 use ds_mod::Hash128;
 use ds_parse::parse;
@@ -157,6 +157,48 @@ fn evaluate_with_cap_refused(name: &str, source: &str, heap_words: u64) -> Strin
         heap_words,
     ) {
         Ok(_) => panic!("the evaluation refuses"),
+        Err(diags) => rendered(&diags),
+    }
+}
+
+/// The evaluation's budget refusal rendered with its codes: the same
+/// entry under a small per-site budget and a small compile-wide pool,
+/// so a pin reaches both walls in bounded time instead of the
+/// production walls.
+fn budget_refused(name: &str, source: &str, site_steps: u64, total_steps: u64) -> String {
+    let (asts, analyzed, hash) = checked(name, source);
+    match evaluate_with_budgets(
+        name,
+        hash,
+        &asts,
+        &analyzed,
+        &rows_of(&asts, &analyzed),
+        0,
+        site_steps,
+        total_steps,
+    ) {
+        Ok(_) => panic!("the evaluation refuses"),
+        Err(diags) => rendered(&diags),
+    }
+}
+
+/// The dep-side const evaluation's budget refusal rendered with its
+/// codes: the same entry under a small per-site budget and a small
+/// compile-wide pool.
+fn const_budget_refused(name: &str, source: &str, site_steps: u64, total_steps: u64) -> String {
+    let (asts, analyzed, hash) = checked(name, source);
+    match ds_comptime::evaluate_consts_with_budgets(
+        name,
+        hash,
+        &asts,
+        &analyzed,
+        &rows_of(&asts, &analyzed),
+        0,
+        0,
+        site_steps,
+        total_steps,
+    ) {
+        Ok(_) => panic!("the const evaluation refuses"),
         Err(diags) => rendered(&diags),
     }
 }
@@ -1185,6 +1227,159 @@ fn a_large_terminating_computation_passes_the_budget() {
         "}\n",
     )));
     assert_eq!(out, "1999999000000\n");
+}
+
+/// Four runaway sites refuse at the compile-wide pool naming the fourth:
+/// each earlier site burns its own wall against the pool, and the site
+/// the pool can no longer charge refuses the whole compile without
+/// running — well before four per-site walls. The pin drives a
+/// 500-step site wall against a 1500-step pool, so the whole drive
+/// costs milliseconds, not walls.
+#[test]
+fn runaway_sites_refuse_at_the_compile_pool_naming_the_exhausting_site() {
+    let text = source(concat!(
+        "fn spin(comptime n: int) -> int {\n",
+        "  var i = n\n",
+        "  while i > 0 {\n",
+        "    i = i + 1\n",
+        "  }\n",
+        "  i\n",
+        "}\n",
+        "fn main() -> () {\n",
+        "  println(\"${spin(1)}${spin(1)}${spin(1)}${spin(1)}\")\n",
+        "}\n",
+    ));
+    let (asts, analyzed, hash) = checked("pool_sites", &text);
+    let diags = evaluate_with_budgets(
+        "pool_sites",
+        hash,
+        &asts,
+        &analyzed,
+        &rows_of(&asts, &analyzed),
+        0,
+        500,
+        1500,
+    )
+    .expect_err("the pool refuses the compile");
+    let rendered = rendered(&diags);
+    assert!(
+        rendered.contains("DS2034")
+            && rendered.contains("1500-step pool")
+            && rendered.contains("instead of driving one more site"),
+        "the pool refusal states the total: {rendered}"
+    );
+    // three per-site walls burn against the pool, then the pool's wall
+    assert_eq!(
+        rendered.matches("step budget").count(),
+        3,
+        "three sites answer the per-site refusal, the fourth the pool's: {rendered}"
+    );
+    // the pool refusal parks on the fourth call, the one whose charge
+    // the pool could not cover
+    let pool = diags
+        .iter()
+        .find(|diag| diag.message.contains("pool"))
+        .expect("the pool refusal is among the diagnostics");
+    let fourth = text
+        .rfind("spin(1)")
+        .expect("the fourth call is in the source");
+    assert_eq!(
+        pool.labels[0].span.start as usize, fourth,
+        "the pool refusal parks on the fourth call: {:?}",
+        pool.labels[0].span
+    );
+}
+
+/// A legitimate multi-site compile — derive-like field walks beside
+/// comptime build loops — stays far under the pool: the production pool
+/// holds 64 full site budgets and these sites spend a few million steps
+/// together, so every site answers and the compile passes.
+#[test]
+fn a_legitimate_multi_site_compile_stays_under_the_pool() {
+    let out = output_of(&source(concat!(
+        "struct point { x: int, y: int }\n",
+        "struct pair { a: int, b: int, c: int }\n",
+        "fn count(comptime t: type) -> int {\n",
+        "  var n = 0\n",
+        "  for f in fields(t) {\n",
+        "    n += 1\n",
+        "  }\n",
+        "  n\n",
+        "}\n",
+        "fn sum(comptime n: int) -> int {\n",
+        "  var acc = 0\n",
+        "  var i = 0\n",
+        "  while i < n {\n",
+        "    acc = acc + i\n",
+        "    i = i + 1\n",
+        "  }\n",
+        "  acc\n",
+        "}\n",
+        "fn main() -> () {\n",
+        "  println(\"${count(point)} ${count(pair)} ${sum(100000)} ${sum(200000)}\")\n",
+        "}\n",
+    )));
+    assert_eq!(out, "2 3 4999950000 19999900000\n");
+}
+
+/// A single runaway body still answers the per-site refusal, not the
+/// pool's: the site wall sits below the pool wall, so the site's own
+/// voice fires first. The pin keeps the production 64x pool ratio.
+#[test]
+fn a_single_runaway_body_refuses_at_the_site_wall_before_the_pool() {
+    let rendered = budget_refused(
+        "single_spin",
+        &source(concat!(
+            "fn spin(comptime n: int) -> int {\n",
+            "  var i = n\n",
+            "  while i > 0 {\n",
+            "    i = i + 1\n",
+            "  }\n",
+            "  i\n",
+            "}\n",
+            "fn main() -> () {\n",
+            "  println(\"${spin(1)}\")\n",
+            "}\n",
+        )),
+        500,
+        64 * 500,
+    );
+    assert!(
+        rendered.contains("DS2034")
+            && rendered.contains("500-step budget")
+            && !rendered.contains("pool"),
+        "the site wall fires first, in the site's own voice: {rendered}"
+    );
+}
+
+/// The dep-side const drive rides the same pool: two runaway
+/// initializers burn one per-site wall each against a pool sized for
+/// one, and the second initializer refuses the whole evaluation at the
+/// pool's wall without running.
+#[test]
+fn runaway_const_initializers_refuse_at_the_compile_pool() {
+    let rendered = const_budget_refused(
+        "const_pool",
+        &source(concat!(
+            "fn spin(n: int) -> int {\n",
+            "  var i = n\n",
+            "  while i > 0 {\n",
+            "    i = i + 1\n",
+            "  }\n",
+            "  i\n",
+            "}\n",
+            "pub const one: int = spin(1)\n",
+            "pub const two: int = spin(1)\n",
+        )),
+        500,
+        500,
+    );
+    assert!(
+        rendered.contains("DS2043")
+            && rendered.contains("500-step pool")
+            && rendered.matches("step budget").count() == 1,
+        "the first initializer answers the site wall, the second the pool's: {rendered}"
+    );
 }
 
 /// A comptime body that grows a payload every iteration answers the
