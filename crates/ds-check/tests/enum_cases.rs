@@ -161,6 +161,17 @@ fn a_case_label_beside_a_value_follows_the_fn_at_call_form() {
         "const v = make(1)\n",
     ));
     assert!(found.is_empty(), "{found:?}");
+    // The escape hatch keeps the case reachable beside the fn: the
+    // qualified construction spells the case while the call form keeps
+    // meaning the fn, so neither reading is lost.
+    let found = codes(concat!(
+        "tag int\n",
+        "enum e { make(int) }\n",
+        "fn make(n: int) -> int { n }\n",
+        "const v = make(1)\n",
+        "const w: e = e::make(1)\n",
+    ));
+    assert!(found.is_empty(), "{found:?}");
     let found = codes("tag int\ntag page\nfn page() -> int { 1 }\nconst v = page()\n");
     assert!(found.is_empty(), "{found:?}");
     let found = codes(concat!(

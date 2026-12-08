@@ -965,3 +965,41 @@ fn a_std_declared_root_serves_the_select_member() {
     );
     fs::remove_dir_all(&linked).expect("the temp tree removes");
 }
+
+/// The UFCS free-first order pins across the string member tier's own
+/// names: a user free fn whose first parameter takes the string
+/// receiver takes the dot call for every member spelling alike — the
+/// one order the route states (free functions first, then trait and
+/// inherent methods). The same shape once answered member-first for
+/// `len` alone.
+#[test]
+fn a_user_free_fn_wins_every_string_member_spelling() {
+    let file = script(
+        "free-first",
+        concat!(
+            "fn len(s: string) -> int { 99 }\n",
+            "fn byte_len(s: string) -> int { 98 }\n",
+            "fn trim(s: string) -> string { \"LOCAL\" }\n",
+            "fn to_upper(s: string) -> string { \"UP\" }\n",
+            "fn parse_int(s: string) -> string { \"local\" }\n",
+            "fn contains(s: string, n: string) -> bool { true }\n",
+            "fn get(s: string, i: int) -> int { 7 }\n",
+            "println(\"${\"ab\".len()} ${\"ab\".byte_len()}\")\n",
+            "println(\"${\"  x  \".trim()} ${\"ab\".to_upper()}\")\n",
+            "println(\"${\"12\".parse_int()} ${\"ab\".contains(\"zz\")} ${\"ab\".get(0)}\")\n",
+        ),
+    );
+    let out = run(&["run", file.to_str().expect("temp path is UTF-8")]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the free-first run exits 0: {}",
+        text(&out.stderr)
+    );
+    assert_eq!(
+        text(&out.stdout),
+        "99 98\nLOCAL UP\nlocal true 7\n",
+        "every member spelling keeps the free reading"
+    );
+    fs::remove_dir_all(file.parent().expect("the temp dir")).expect("the temp tree removes");
+}

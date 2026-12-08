@@ -1,12 +1,13 @@
 ---
 id: probe-dup-claim-ambient-fn-collision
 description: "A user type-namespace claim over an ordinary ambient fn the ambient itself call-forms floods DS2014 at the ambient's sites (struct panic: 5)"
-status: open
+status: in_progress
 priority: 3
 type: task
 tags: [check, diag]
+assignee: lane-fncol
 created_at: 2026-12-07T21:11:30.275026922Z
-updated_at: 2026-12-07T21:11:30.275026922Z
+updated_at: 2026-12-07T21:34:43.456102131Z
 ---
 Sibling of probe-dup-claim-ambient-flood (landed 49d6e64c), measured by lane-dupclaim, 2026-12-08, post-fix binary.
 
