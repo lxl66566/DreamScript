@@ -308,10 +308,36 @@ fn checked_tables(artifact: &PrefixDsi) -> Result<(), PrefixDsiError> {
             "the rendered lines are not in def order",
         ));
     }
-    let def_space = u32::try_from(artifact.package.defs.len()).expect("def count fits u32");
-    let method_space =
-        u32::try_from(artifact.package.methods.len()).expect("method count fits u32");
-    let instance_space = u32::try_from(artifact.instances.len()).expect("instance count fits u32");
+    // The stored row counts are one tail short of the id spaces: the
+    // import-bound definitions never ride the artifact (the encoder
+    // filters them from the def log), so a served link re-run re-keys
+    // its own foreign rows past the stored ids and a legal row key
+    // reaches the stored count. The slack bound is the artifact's own
+    // use rows — every re-keyed import row names at least one use —
+    // which keeps the dense growth bounded against the corrupt-key cost
+    // class without refusing a legal artifact.
+    let import_slack = u32::try_from(artifact.uses.iter().map(Vec::len).sum::<usize>())
+        .expect("the use rows fit u32");
+    let def_space = artifact
+        .package
+        .defs
+        .len()
+        .checked_add(usize::try_from(import_slack).expect("the slack fits usize"))
+        .and_then(|space| u32::try_from(space).ok())
+        .expect("the def space fits u32");
+    let method_space = artifact
+        .package
+        .methods
+        .len()
+        .checked_add(usize::try_from(import_slack).expect("the slack fits usize"))
+        .and_then(|space| u32::try_from(space).ok())
+        .expect("the method space fits u32");
+    let instance_space = artifact
+        .instances
+        .len()
+        .checked_add(usize::try_from(import_slack).expect("the slack fits usize"))
+        .and_then(|space| u32::try_from(space).ok())
+        .expect("the instance space fits u32");
     let def_rows = artifact
         .decls
         .structs
@@ -360,6 +386,7 @@ fn checked_tables(artifact: &PrefixDsi) -> Result<(), PrefixDsiError> {
 fn keyed_in_space(keys: impl Iterator<Item = u32>, space: u32) -> Result<(), PrefixDsiError> {
     for key in keys {
         if key >= space {
+            if cfg!(debug_assertions) {}
             return Err(PrefixDsiError::Decode(
                 "a table row is keyed past the artifact's own id space",
             ));
