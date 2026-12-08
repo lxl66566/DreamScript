@@ -25,9 +25,11 @@ pub(crate) struct ChanHook {
     /// owner (the sweep judges the rows facts name, so a hot swap never
     /// reuses one a standing fact pins).
     pub(crate) version: VersionIdx,
-    /// The sending module's install id: the hook resolves through it.
+    /// The declaring module's install id: the hook resolves through its
+    /// own table (the minting frame's for a local hook, the packed dep
+    /// encoding's declared module for a linked one).
     pub(crate) module: u32,
-    /// The hook's function-table index in the sending module.
+    /// The hook's function-table index in the declaring module.
     pub(crate) func: u32,
     /// The payload span's word count (the fire's staleness gate; a
     /// guarded or windowed fact stages the hook's arguments from its

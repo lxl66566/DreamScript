@@ -4944,16 +4944,16 @@ fn the_generic_deinit_struct_keeps_its_selection_refusal() {
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 
-/// The hook-fact mint sites refuse a linked deinit-carrying payload:
-/// the stamp carries the minting module's own function-table row
-/// alone, so a linked producer's hook index cannot ride it — every
-/// entry (the plain send, the deadline send, the box construction,
-/// the box store) refuses at the lowering while the check stays
-/// clean, the per-span deinit claim seam's own discipline.
+/// A linked deinit value crosses the container doors: the fact's index
+/// word carries the producer's declaring module beside its table index,
+/// so the channel delivery, the deadline loss, the channel death, the
+/// box store's displaced value, the take-out, and the lambda capture
+/// each fire the producer's hook exactly once — the same stamp a local
+/// payload stages, resolved through the declaring module's own table.
 #[test]
-fn the_mint_sites_refuse_a_linked_deinit_payload() {
+fn the_container_doors_fire_a_linked_deinit_once() {
     let (work, pkg_id) = bespoke_pkg(
-        "deinit-mint-refusal",
+        "deinit-doors",
         concat!(
             "pub struct counter: ~Copyable {\n",
             "  id: int\n",
@@ -4966,67 +4966,132 @@ fn the_mint_sites_refuse_a_linked_deinit_payload() {
             "}\n",
         ),
     );
-    let entries: &[(&str, &str)] = &[
-        (
-            "the plain send",
-            concat!(
-                "import @lib (counter)\n",
-                "\n",
-                "fn main() -> int {\n",
-                "  const ch = chan[counter](1)\n",
-                "  ch.send(counter.make(7))\n",
-                "  0\n",
-                "}\n",
-            ),
+    // the delivery, the box, and the capture doors over one root: the
+    // sent value's hook fires at the receiver's end, the store's
+    // displaced value at the set, the taken value at its scope end,
+    // and the captured value at the child frame's end
+    let (ok, out, err) = bespoke_run(
+        &work,
+        &pkg_id,
+        concat!(
+            "import @std/io\n",
+            "import @lib (counter)\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const ch = chan[counter](1)\n",
+            "  const _ = nursery {\n",
+            "    spawn {\n",
+            "      const got = ch.recv()\n",
+            "      println(\"recv got ${got.id}\")\n",
+            "    }\n",
+            "    spawn {\n",
+            "      ch.send(counter.make(2))\n",
+            "    }\n",
+            "  }\n",
+            "  println(\"delivered\")\n",
+            "  const b = box[counter](counter.make(3))\n",
+            "  b.set(counter.make(4))\n",
+            "  const taken = b.unbox()\n",
+            "  println(\"held ${taken.id}\")\n",
+            "  const f = counter.make(5)\n",
+            "  const _ = nursery {\n",
+            "    spawn {\n",
+            "      const g = f\n",
+            "      println(\"captured ${g.id}\")\n",
+            "    }\n",
+            "  }\n",
+            "  println(\"captured\")\n",
+            "  0\n",
+            "}\n",
         ),
-        (
-            "the deadline send",
-            concat!(
-                "import @lib (counter)\n",
-                "\n",
-                "fn main() -> int {\n",
-                "  const ch = chan[counter](1)\n",
-                "  ch.send_deadline(500000000, counter.make(7)).err((e) => 0)\n",
-                "  0\n",
-                "}\n",
-            ),
+    );
+    assert!(ok, "the container doors run clean (stderr: {err})");
+    assert_eq!(
+        out,
+        concat!(
+            "recv got 2\ndying 2\ndelivered\ndying 3\nheld 4\n",
+            "dying 5\ncaptured 5\ncaptured\ndying 4\n0\n",
         ),
-        (
-            "the box construction",
-            concat!(
-                "import @lib (counter)\n",
-                "\n",
-                "fn main() -> int {\n",
-                "  const b = box[counter](counter.make(7))\n",
-                "  0\n",
-                "}\n",
-            ),
+        "every door fires the producer's hook exactly once: {out}"
+    );
+    // the loss doors: the deadline send's refused payload fires at the
+    // loss, the buffered value at the channel's own death
+    let (ok, out, err) = bespoke_run(
+        &work,
+        &pkg_id,
+        concat!(
+            "import @std/io\n",
+            "import @lib (counter)\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const ch = chan[counter](1)\n",
+            "  ch.send(counter.make(1))\n",
+            "  const _ = ch.send_deadline(1000, counter.make(2)).err((e) => 0)\n",
+            "  println(\"after deadline\")\n",
+            "  0\n",
+            "}\n",
         ),
-        (
-            "the box store",
-            concat!(
-                "import @lib (counter)\n",
-                "\n",
-                "fn main() -> int {\n",
-                "  const b = box[counter](counter.make(1))\n",
-                "  b.set(counter.make(2))\n",
-                "  0\n",
-                "}\n",
-            ),
+    );
+    assert!(ok, "the loss doors run clean (stderr: {err})");
+    assert_eq!(
+        out, "dying 2\ndying 1\nafter deadline\n0\n",
+        "the loss and death doors fire once each: {out}"
+    );
+    // the local faces keep their bytes: a root declaring the same
+    // struct locally answers the delivery, box, and capture doors
+    // byte for byte like the linked crossing
+    let (ok, local, err) = bespoke_run(
+        &work,
+        &pkg_id,
+        concat!(
+            "import @std/io\n",
+            "\n",
+            "struct counter: ~Copyable {\n",
+            "  id: int\n",
+            "  deinit { println(\"dying ${self.id}\") }\n",
+            "}\n",
+            "\n",
+            "fn make(id: int) -> counter {\n",
+            "  counter { id: id }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const ch = chan[counter](1)\n",
+            "  const _ = nursery {\n",
+            "    spawn {\n",
+            "      const got = ch.recv()\n",
+            "      println(\"recv got ${got.id}\")\n",
+            "    }\n",
+            "    spawn {\n",
+            "      ch.send(make(2))\n",
+            "    }\n",
+            "  }\n",
+            "  println(\"delivered\")\n",
+            "  const b = box[counter](make(3))\n",
+            "  b.set(make(4))\n",
+            "  const taken = b.unbox()\n",
+            "  println(\"held ${taken.id}\")\n",
+            "  const f = make(5)\n",
+            "  const _ = nursery {\n",
+            "    spawn {\n",
+            "      const g = f\n",
+            "      println(\"captured ${g.id}\")\n",
+            "    }\n",
+            "  }\n",
+            "  println(\"captured\")\n",
+            "  0\n",
+            "}\n",
         ),
-    ];
-    for (site, source) in entries {
-        let (ok, _, err) = bespoke_run(&work, &pkg_id, source);
-        assert!(!ok, "{site} refuses the linked payload (stderr: {err})");
-        assert!(
-            err.contains("a linked deinit-carrying"),
-            "{site} names the linked payload's refusal class: {err}"
-        );
-        assert!(
-            err.contains("per-span deinit claims own the seam"),
-            "{site} names the seam: {err}"
-        );
-    }
+    );
+    assert!(ok, "the local doors run clean (stderr: {err})");
+    assert_eq!(
+        local,
+        concat!(
+            "recv got 2\ndying 2\ndelivered\ndying 3\nheld 4\n",
+            "dying 5\ncaptured 5\ncaptured\ndying 4\n0\n",
+        ),
+        "the local faces keep their bytes: {local}"
+    );
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 

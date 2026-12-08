@@ -1,13 +1,14 @@
 //! The owning container's hooked seams: the construction and the store
 //! over a deinit-carrying held value. The held value's hook fact is code
 //! identity beside the container's edge counts — the fact the hook's
-//! function-table index plus the version row pinning the body — minted
-//! from the calling frame's own context (the same mint the channel
-//! send's stamp performs) and fired at whichever door ends the held
-//! value's life: the container's own death cascade, the store's replaced
-//! value, or the take's move-out, whose fact dies with the emptied
-//! container while the answer's own claim registration owns the hook
-//! from there.
+//! module-scoped index word (the function-table index beside the
+//! declaring module's dep encoding) plus the version row pinning the
+//! body — decoded to the declaring module's own identity (the same mint
+//! the channel send's stamp performs) and fired at whichever door ends
+//! the held value's life: the container's own death cascade, the store's
+//! replaced value, or the take's move-out, whose fact dies with the
+//! emptied container while the answer's own claim registration owns the
+//! hook from there.
 
 use ds_abi::native::{CELL_SHARED_STAMP, HOOK_STAMP, HOOK_STAMP_GUARDED, MAP_KEY_STAMP};
 
@@ -69,7 +70,7 @@ impl Vm {
                     let held = self.heaps().alloc_shared_cell(&words)?;
                     return Ok(NativeResult::Word(held));
                 }
-                let hook = take_hook_stamp(&mut words, version, module)?;
+                let hook = take_hook_stamp(&self.registry, &mut words, version, module)?;
                 let held = self.heaps().alloc_cell(&words, hook)?;
                 Ok(NativeResult::Word(held))
             },
@@ -81,7 +82,7 @@ impl Vm {
                 let mut words = (cell.staged_prefix_words()..count)
                     .map(|index| control_word(&self.stack, fp, caller, index))
                     .collect::<Result<Vec<_>, Trap>>()?;
-                let hook = take_hook_stamp(&mut words, version, module)?;
+                let hook = take_hook_stamp(&self.registry, &mut words, version, module)?;
                 let refused = hook.clone();
                 // the shared cell's store writes in place at every alias
                 // count — the flavor, never the count, decides — and
@@ -139,8 +140,60 @@ pub(super) fn stages_hook_fact(last: Option<&Value>) -> bool {
     )
 }
 
+/// One stamped fact's code identity: the hook's function-table index
+/// beside the declaring module's dep encoding — the lower packs the
+/// encoding into the index word's high half (the FuncRef dep spelling:
+/// `0` the minting module itself, `n` its dep list's `n-1`-th entry),
+/// so a linked producer's hook names its own module the way the
+/// scope-death claim's FuncRef names it.
+#[derive(Debug, PartialEq)]
+struct StampRef {
+    func: u32,
+    dep: u32,
+    guard: Option<HookGuard>,
+}
+
+/// Unpacks the module-scoped index word: the low half the function
+/// index, the high half the dep encoding. A negative or oversized word
+/// (no lower mint writes one) answers an encoding the identity walk
+/// refuses as malformed.
+pub(super) fn unpack_stamp_index(idx: i64) -> (u32, u32) {
+    let bits = idx.cast_unsigned();
+    // the packing's own split: the halves are the decode, and a packed
+    // word's truncation to its halves loses nothing the mint staged
+    #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+    (bits as u32, (bits >> 32) as u32)
+}
+
+/// The fact's own identity: the minting frame's (module id, version
+/// row) for the local encoding, and for a foreign one the packed dep
+/// position's declared module — its install id beside its current row —
+/// the same resolution the claim directory performs for a scope-death
+/// hook's foreign FuncRef.
+pub(super) fn hook_identity(
+    registry: &ModuleRegistry,
+    version: VersionIdx,
+    module: u32,
+    dep: u32,
+) -> Result<(u32, VersionIdx), Trap> {
+    if dep == 0 {
+        return Ok((module, version));
+    }
+    let at = usize::try_from(dep - 1).map_err(|_| Trap::MalformedHookStamp)?;
+    let name = registry
+        .pinned(version)
+        .dep_name(at)
+        .ok_or(Trap::MalformedHookStamp)?;
+    let id = registry.module_id(name).ok_or(Trap::MalformedHookStamp)?;
+    let row = registry
+        .slots(name)
+        .map(ModuleSlots::current_idx)
+        .ok_or(Trap::MalformedHookStamp)?;
+    Ok((id, row))
+}
+
 /// Strips one trailing hook-fact stamp off a staged span: the last word
-/// the stamp tag names the fact (the `$deinit` function-table index
+/// the stamp tag names the fact (the module-scoped `$deinit` index word
 /// riding the word before it). A guarded stamp carries its guard band
 /// ahead of the index — one packed member word per union nesting level
 /// (outermost first), then the window word holding the hook's argument
@@ -150,7 +203,7 @@ pub(super) fn stages_hook_fact(last: Option<&Value>) -> bool {
 /// values are reserved platform discriminants no user tag mints, so the
 /// last staged word decides the staging's shape. The fact's width is the
 /// caller's read of what the strip leaves behind.
-fn strip_hook_stamp(words: &mut Vec<Value>) -> Result<Option<(u32, Option<HookGuard>)>, Trap> {
+fn strip_hook_stamp(words: &mut Vec<Value>) -> Result<Option<StampRef>, Trap> {
     if !stages_hook_fact(words.last()) {
         return Ok(None);
     }
@@ -179,22 +232,25 @@ fn strip_hook_stamp(words: &mut Vec<Value>) -> Result<Option<(u32, Option<HookGu
     } else {
         None
     };
-    let func = u32::try_from(idx).map_err(|_| Trap::MalformedHookStamp)?;
-    Ok(Some((func, guard)))
+    let (func, dep) = unpack_stamp_index(idx);
+    Ok(Some(StampRef { func, dep, guard }))
 }
 
 /// Strips the trailing hook-fact stamp off a staged span, answering the
-/// fact the calling frame's version row and module id mint: the owning
+/// fact its own packed module identity mints (the minting frame's for a
+/// local hook, the declaring dep's for a linked one): the owning
 /// container's construction and store stages one fact.
 pub(super) fn take_hook_stamp(
+    registry: &ModuleRegistry,
     words: &mut Vec<Value>,
     version: VersionIdx,
     module: u32,
 ) -> Result<Option<ChanHook>, Trap> {
-    let Some((func, guard)) = strip_hook_stamp(words)? else {
+    let Some(StampRef { func, dep, guard }) = strip_hook_stamp(words)? else {
         return Ok(None);
     };
     let width = u8::try_from(words.len()).map_err(|_| Trap::MalformedHookStamp)?;
+    let (module, version) = hook_identity(registry, version, module, dep)?;
     Ok(Some(ChanHook {
         version,
         module,
@@ -211,6 +267,7 @@ pub(super) fn take_hook_stamp(
 /// writes — the key is one machine word, so its fact carries no band.
 /// `width` is the key span the fire door gates on.
 pub(super) fn take_key_stamp(
+    registry: &ModuleRegistry,
     words: &mut Vec<Value>,
     version: VersionIdx,
     module: u32,
@@ -226,7 +283,8 @@ pub(super) fn take_key_stamp(
     if tag != HOOK_STAMP {
         return Err(Trap::MalformedHookStamp);
     }
-    let func = u32::try_from(idx).map_err(|_| Trap::MalformedHookStamp)?;
+    let (func, dep) = unpack_stamp_index(idx);
+    let (module, version) = hook_identity(registry, version, module, dep)?;
     words.drain(..3);
     Ok(Some(ChanHook {
         version,
@@ -244,26 +302,29 @@ pub(super) fn take_key_stamp(
 /// strip just took. Every fact's width is the span the strip leaves, the
 /// fire door's staleness gate.
 pub(super) fn take_hook_stamps(
+    registry: &ModuleRegistry,
     words: &mut Vec<Value>,
     version: VersionIdx,
     module: u32,
 ) -> Result<Vec<ChanHook>, Trap> {
     let mut facts = Vec::new();
-    while let Some((func, guard)) = strip_hook_stamp(words)? {
-        facts.push((func, guard));
+    while let Some(StampRef { func, dep, guard }) = strip_hook_stamp(words)? {
+        facts.push((func, dep, guard));
     }
     let width = u8::try_from(words.len()).map_err(|_| Trap::MalformedHookStamp)?;
     facts.reverse();
-    Ok(facts
-        .into_iter()
-        .map(|(func, guard)| ChanHook {
+    let mut hooks = Vec::with_capacity(facts.len());
+    for (func, dep, guard) in facts {
+        let (module, version) = hook_identity(registry, version, module, dep)?;
+        hooks.push(ChanHook {
             version,
             module,
             func,
             width,
             guard,
-        })
-        .collect())
+        });
+    }
+    Ok(hooks)
 }
 
 #[cfg(test)]
@@ -295,7 +356,7 @@ mod tests {
             Value::I64(9),
             Value::Tag(HOOK_STAMP_GUARDED),
         ];
-        let hook = take_hook_stamp(&mut words, VersionIdx(0), 0)
+        let hook = take_hook_stamp(&ModuleRegistry::new(), &mut words, VersionIdx(0), 0)
             .expect("the stamp decodes")
             .expect("the stamp names a fact");
         assert_eq!(hook.func, 9);
@@ -316,7 +377,7 @@ mod tests {
             Value::I64(9),
             Value::Tag(HOOK_STAMP_GUARDED),
         ];
-        let hook = take_hook_stamp(&mut words, VersionIdx(0), 0)
+        let hook = take_hook_stamp(&ModuleRegistry::new(), &mut words, VersionIdx(0), 0)
             .expect("the stamp decodes")
             .expect("the stamp names a fact");
         let guard = hook.guard.expect("a guarded fact");
@@ -339,7 +400,7 @@ mod tests {
             Value::I64(3),
             Value::Tag(HOOK_STAMP_GUARDED),
         ];
-        let hook = take_hook_stamp(&mut words, VersionIdx(0), 0)
+        let hook = take_hook_stamp(&ModuleRegistry::new(), &mut words, VersionIdx(0), 0)
             .expect("the stamp decodes")
             .expect("the stamp names a fact");
         assert_eq!(hook.func, 3);
@@ -364,7 +425,7 @@ mod tests {
             Value::Tag(HOOK_STAMP),
             Value::I64(7),
         ];
-        let hook = take_key_stamp(&mut words, VersionIdx(0), 0)
+        let hook = take_key_stamp(&ModuleRegistry::new(), &mut words, VersionIdx(0), 0)
             .expect("the stamp decodes")
             .expect("the marker names a fact");
         assert_eq!(hook.func, 9);
@@ -372,7 +433,7 @@ mod tests {
         assert!(hook.guard.is_none(), "a key fact carries no band");
         assert_eq!(words, [Value::I64(7)], "the value span remains");
         assert!(
-            take_key_stamp(&mut words, VersionIdx(0), 0)
+            take_key_stamp(&ModuleRegistry::new(), &mut words, VersionIdx(0), 0)
                 .expect("a span without the marker answers no fact")
                 .is_none()
         );
@@ -393,7 +454,8 @@ mod tests {
             Value::I64(4),
             Value::Tag(HOOK_STAMP_GUARDED),
         ];
-        let hooks = take_hook_stamps(&mut words, VersionIdx(0), 0).expect("the stamps decode");
+        let hooks = take_hook_stamps(&ModuleRegistry::new(), &mut words, VersionIdx(0), 0)
+            .expect("the stamps decode");
         assert_eq!(
             words,
             [Value::I64(7), Value::I64(9)],
@@ -431,7 +493,7 @@ mod tests {
         let mut headless_key = vec![Value::Tag(MAP_KEY_STAMP)];
         assert!(
             matches!(
-                take_key_stamp(&mut headless_key, VersionIdx(0), 0),
+                take_key_stamp(&ModuleRegistry::new(), &mut headless_key, VersionIdx(0), 0),
                 Err(Trap::MalformedHookStamp)
             ),
             "the key marker stands with no fact behind it"

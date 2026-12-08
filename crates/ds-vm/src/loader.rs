@@ -474,11 +474,13 @@ pub fn build(
             registry, &name, own_id, local_len, &deps, function,
         )?);
     }
+    let dep_names = deps.iter().map(|dep| dep.name.clone()).collect();
     Ok(ModuleVersion::new(name, function_defs)
         .map_err(LoadError::Build)?
         .with_chains(chains)
         .map_err(LoadError::Build)?
         .with_tags(tags)
+        .with_dep_names(dep_names)
         .with_content_hash(content_hash)
         .with_spans(spans)
         .with_lowering(lowering)

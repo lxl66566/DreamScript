@@ -124,9 +124,11 @@ pub(crate) struct Hook {
     pub(crate) pool: u16,
     /// The hook's own module in the FuncRef dep encoding: 0 the
     /// enclosing module, a linked dep's list position plus one
-    /// otherwise. The channel-hook mint stamps the minting module's
-    /// table row, so a foreign hook index cannot ride it — the mint
-    /// sites refuse.
+    /// otherwise. The container mints stamp this encoding beside the
+    /// table index in the fact's index word, so a linked producer's
+    /// hook resolves through its declaring module's own table — the
+    /// scope-death claim's foreign FuncRef transfer, one spelling for
+    /// every door.
     pub(crate) module: u32,
     /// The function-table index of the synthesized `$deinit` body: the
     /// channel hook fact's identity — the send's staging hands it to the
@@ -148,6 +150,26 @@ pub(crate) struct Hook {
     /// so a union value carrying another member — at any nesting depth —
     /// fires nothing. A bare deinit value holds none.
     pub(crate) guards: Rc<[(u8, u8)]>,
+}
+
+impl Hook {
+    /// The stamp's module-scoped index word: the synthesized `$deinit`
+    /// body's function-table index beside this hook's own module in the
+    /// FuncRef dep encoding, packed into one i64 (the dep word in the
+    /// high half). A local hook packs zero high bits — the bare index
+    /// the minting-module spelling stages — so a local mint's bytes are
+    /// unchanged; a linked producer's hook names its declaring module
+    /// the way the scope-death claim's FuncRef names it, and the
+    /// container fire doors resolve the hook through that module's own
+    /// table.
+    pub(crate) fn stamp_index(&self) -> i64 {
+        // the packed word's halves reinterpreted beside each other: the
+        // wrapping is the packing itself, the decode splits the halves
+        // back apart
+        #[allow(clippy::cast_possible_wrap)]
+        let packed = ((u64::from(self.module) << 32) | u64::from(self.func)).cast_signed();
+        packed
+    }
 }
 
 /// One outstanding reference count this frame must account for.

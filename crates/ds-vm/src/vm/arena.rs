@@ -54,7 +54,7 @@ impl Vm {
         let mut words = (arena.staged_prefix_words()..usize::from(nargs))
             .map(|index| control_word(&self.stack, fp, caller, index))
             .collect::<Result<Vec<_>, Trap>>()?;
-        let hook = take_hook_stamp(&mut words, version, module)?;
+        let hook = take_hook_stamp(&self.registry, &mut words, version, module)?;
         let refused = hook.clone();
         match arena {
             ArenaNative::Insert => match self.heaps().arena_insert_hooked(receiver, &words, hook) {

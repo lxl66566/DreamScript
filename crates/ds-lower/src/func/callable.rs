@@ -179,17 +179,11 @@ impl FnLower<'_, '_, '_> {
         // alone.
         for (base, claim) in &claims {
             let anchor = usize::from(*base) + usize::from(claim.offset);
-            // the fact's index word names the minting module's own
-            // function-table row: a linked producer's hook cannot
-            // ride it
-            if claim.hook.module != 0 {
-                return Err(LowerError::unsupported(
-                    span,
-                    "a lambda capturing a linked deinit value",
-                    "the hook fact stamps the minting module's own function-table row, so a \
-                     linked producer's hook index cannot ride it",
-                ));
-            }
+            // the fact's index word carries the hook's declaring module
+            // beside the table index (a local hook's bare index), so a
+            // linked producer's capture stages the same stamp a local
+            // one does — the cascade fire resolves the hook through the
+            // declaring module's own table
             let at = staged.len();
             match claim.hook.guards.as_ref() {
                 [] => {
@@ -205,7 +199,7 @@ impl FnLower<'_, '_, '_> {
                         self.guard_staged_count(at + 2)?;
                         staged.push(SlotType::I64);
                         staged.push(SlotType::Tag);
-                        let kidx = self.pool(Constant::I64(i64::from(claim.hook.func)));
+                        let kidx = self.pool(Constant::I64(claim.hook.stamp_index()));
                         self.emit(Op::Kimm {
                             dst: Slot::overlay(u8::try_from(at).expect("overlay word fits u8")),
                             kidx,
@@ -233,7 +227,7 @@ impl FnLower<'_, '_, '_> {
                             dst: Slot::overlay(u8::try_from(at).expect("overlay word fits u8")),
                             kidx,
                         });
-                        let kidx = self.pool(Constant::I64(i64::from(claim.hook.func)));
+                        let kidx = self.pool(Constant::I64(claim.hook.stamp_index()));
                         self.emit(Op::Kimm {
                             dst: Slot::overlay(u8::try_from(at + 1).expect("overlay word fits u8")),
                             kidx,
@@ -301,7 +295,7 @@ impl FnLower<'_, '_, '_> {
                         ),
                         kidx,
                     });
-                    let kidx = self.pool(Constant::I64(i64::from(claim.hook.func)));
+                    let kidx = self.pool(Constant::I64(claim.hook.stamp_index()));
                     self.emit(Op::Kimm {
                         dst: Slot::overlay(
                             u8::try_from(at + guards.len() + 1).expect("overlay word fits u8"),

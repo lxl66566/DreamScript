@@ -937,34 +937,12 @@ impl FnLower<'_, '_, '_> {
             };
             hook_claim = claim;
             hook_live = live;
-            // the mint stamps the minting module's own function-table
-            // row: a linked producer's hook index names a body the
-            // minting module cannot resolve, so the mint sites refuse
-            // the payload whole — the fact carrying its own module is
-            // the per-span deinit claim seam's own discipline
-            if let Some((hook, _)) = hook_claim.as_ref()
-                && hook.module != 0
-            {
-                return Err(LowerError::unsupported(
-                    arg.span(),
-                    if channel_payload {
-                        "a linked deinit-carrying channel payload"
-                    } else if list_payload {
-                        "a linked deinit-carrying list element"
-                    } else if map_payload && map_set_key && index == 1 {
-                        "a linked deinit-carrying map key"
-                    } else if map_payload {
-                        "a linked deinit-carrying map value"
-                    } else if arena_payload {
-                        "a linked deinit-carrying arena element"
-                    } else {
-                        "a linked deinit-carrying box payload"
-                    },
-                    "the hook fact stamps the sending module's own function-table row, so a \
-                     linked producer's hook index cannot ride it; per-span deinit claims own the \
-                     seam",
-                ));
-            }
+            // the fact's index word carries the hook's declaring module
+            // beside the table index (a local hook's bare index), so a
+            // linked producer's payload stages the same stamp a local
+            // one does — every fire door resolves the hook through the
+            // declaring module's own table, the scope-death claim's
+            // foreign FuncRef transfer
             if !deinit.is_empty() {
                 // the key side stages one machine word, so its fact is the
                 // whole-span pair the store decodes behind the key-side

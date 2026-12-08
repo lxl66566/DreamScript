@@ -211,7 +211,7 @@ impl Vm {
             .registry
             .module_id(self.registry.pinned(version).name())
             .unwrap_or(u32::MAX);
-        let Ok(hook) = take_hook_stamp(&mut words, version, module) else {
+        let Ok(hook) = take_hook_stamp(&self.registry, &mut words, version, module) else {
             return;
         };
         self.queue_refused_fire(hook.as_ref(), &words);

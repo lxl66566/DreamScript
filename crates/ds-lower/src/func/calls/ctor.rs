@@ -228,12 +228,15 @@ impl<'a> FnLower<'a, '_, '_> {
     }
 
     /// Emits one claim's hook-fact stamp onto the overlay at `at` (its
-    /// slots already reserved): the flat fact's function-table index
-    /// and stamp tag, or the guarded fact's band — one packed member
-    /// word per union nesting level (the member tag beside the payload
-    /// word holding it, outermost first), then the window word (the
-    /// hook's argument window plus the band's member count in its spare
-    /// byte) — beside the index and the guarded stamp tag. `offset` is
+    /// slots already reserved): the flat fact's module-scoped index
+    /// word and stamp tag, or the guarded fact's band — one packed
+    /// member word per union nesting level (the member tag beside the
+    /// payload word holding it, outermost first), then the window word
+    /// (the hook's argument window plus the band's member count in its
+    /// spare byte) — beside the index and the guarded stamp tag. The
+    /// index word packs the hook's declaring module (a local hook's
+    /// bare table index, byte-identical), so a linked producer's hook
+    /// resolves through its own module's table at the fire. `offset` is
     /// the claim's anchor word inside the payload span; the shared
     /// `take_hook_stamp` decode reads the same shape at every fire door.
     pub(in crate::func) fn stage_hook_stamp(
@@ -244,7 +247,7 @@ impl<'a> FnLower<'a, '_, '_> {
         whole: u8,
     ) -> Result<(), LowerError> {
         let at_word = u8::try_from(at).expect("overlay word fits u8");
-        let func = self.pool(Constant::I64(i64::from(hook.func)));
+        let func = self.pool(Constant::I64(hook.stamp_index()));
         let band = hook.guards.len();
         if band == 0 {
             if offset != 0 || hook.width != whole {
@@ -262,7 +265,7 @@ impl<'a> FnLower<'a, '_, '_> {
                     dst: Slot::overlay(at_word),
                     kidx,
                 });
-                let kidx = self.pool(Constant::I64(i64::from(hook.func)));
+                let kidx = self.pool(Constant::I64(hook.stamp_index()));
                 self.emit(Op::Kimm {
                     dst: Slot::overlay(at_word + 1),
                     kidx,
@@ -500,19 +503,10 @@ impl<'a> FnLower<'a, '_, '_> {
                 },
             }
         };
-        // the mint stamps the minting module's own function-table row: a
-        // linked producer's hook index names a body the minting module
-        // cannot resolve
-        if let Some((hook, _)) = hook_claim.as_ref()
-            && hook.module != 0
-        {
-            return Err(LowerError::unsupported(
-                span,
-                "a linked deinit-carrying list element",
-                "the hook fact stamps the storing module's own function-table row, so a linked \
-                 producer's hook index cannot ride it; per-span deinit claims own the seam",
-            ));
-        }
+        // the fact's index word carries the hook's declaring module (a
+        // local hook's bare index), so a linked producer's element
+        // stages the same stamp a local one does — the fire resolves
+        // the hook through the declaring module's own table
         let push = crate::native::unique_push_row()
             .expect("the construction push's unique door is covered by the native table");
         let mut staged = vec![SlotType::Ref];
@@ -805,20 +799,10 @@ impl<'a> FnLower<'a, '_, '_> {
                  encoding",
             ));
         }
-        // the construction stamps the minting module's own
-        // function-table row: a linked producer's hook index names
-        // a body the minting module cannot resolve, so the mint
-        // refuses the held value whole
-        if let Some((_, hook)) = claim.as_ref()
-            && hook.module != 0
-        {
-            return Err(LowerError::unsupported(
-                value.value.span(),
-                "a linked deinit-carrying box value",
-                "the hook fact stamps the sending module's own function-table row, so a linked \
-                 producer's hook index cannot ride it; per-span deinit claims own the seam",
-            ));
-        }
+        // the fact's index word carries the hook's declaring module (a
+        // local hook's bare index), so a linked producer's held value
+        // stages the same stamp a local one does — the fire resolves
+        // the hook through the declaring module's own table
         let mut incoming = incoming;
         if incoming.ty != elem {
             // a claim payload never re-spans: the claim anchors the

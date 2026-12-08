@@ -3,7 +3,10 @@
 
 use ds_abi::native::{HOOK_STAMP, HOOK_STAMP_GUARDED};
 
-use super::*;
+use super::{
+    cell::{hook_identity, unpack_stamp_index},
+    *,
+};
 
 impl Vm {
     /// One channel step: the fast
@@ -444,13 +447,14 @@ impl Vm {
     /// site overlays (the plain waiter's one-word answer would leave the
     /// span's payload word stale at the site).
     /// The send's trailing stamp read: a deinit-carrying payload stages
-    /// its `$deinit` function-table index then the reserved stamp tag
-    /// after the payload span, so the last staged word decides the
-    /// staging's shape — the mint point of the channel hook fact (code
-    /// identity beside the buffer's edge counts; no count, no ledger
-    /// row). A guarded payload stages its guard band ahead of the index:
-    /// one packed member word per union nesting level (the member tag
-    /// with the payload word holding it, outermost first), then the
+    /// its module-scoped `$deinit` index word (the function-table index
+    /// beside the declaring module's dep encoding) then the reserved
+    /// stamp tag after the payload span, so the last staged word decides
+    /// the staging's shape — the mint point of the channel hook fact
+    /// (code identity beside the buffer's edge counts; no count, no
+    /// ledger row), decoded to the declaring module's own identity. A guarded payload stages its
+    /// guard band ahead of the index: one packed member word per union nesting level (the member
+    /// tag with the payload word holding it, outermost first), then the
     /// window word packing the hook's argument window (offset plus width)
     /// beside the band's member count — the fire doors test every level's
     /// tag word and stage the hook's arguments from the innermost member's
@@ -469,7 +473,8 @@ impl Vm {
             Value::Tag(tag) if tag == HOOK_STAMP => {
                 let idx = control_i64(&self.stack, fp, caller, usize::from(nargs) - 2)?;
                 payload.pop();
-                let func = u32::try_from(idx).map_err(|_| Trap::MalformedHookStamp)?;
+                let (func, dep) = unpack_stamp_index(idx);
+                let (module, version) = hook_identity(&self.registry, version, module, dep)?;
                 payload.pop();
                 Some(ChanHook {
                     version,
@@ -497,7 +502,8 @@ impl Vm {
                 for _ in 0..count + 3 {
                     payload.pop();
                 }
-                let func = u32::try_from(idx).map_err(|_| Trap::MalformedHookStamp)?;
+                let (func, dep) = unpack_stamp_index(idx);
+                let (module, version) = hook_identity(&self.registry, version, module, dep)?;
                 Some(ChanHook {
                     version,
                     module,

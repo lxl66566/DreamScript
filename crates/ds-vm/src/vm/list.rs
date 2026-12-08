@@ -92,7 +92,7 @@ impl Vm {
         };
         if !matches!(list, ListNative::Push | ListNative::PushUnique) {
             let index = index.expect("the store rows stage their index beside the receiver");
-            let hook = take_hook_stamp(&mut words, version, module)?;
+            let hook = take_hook_stamp(&self.registry, &mut words, version, module)?;
             let refused = hook.clone();
             let (target, answer) = match self.heaps().list_mutation_word(receiver) {
                 Ok(pair) => pair,
@@ -111,7 +111,7 @@ impl Vm {
             }
             return Ok(NativeResult::Word(answer));
         }
-        let hook = take_hook_stamp(&mut words, version, module)?;
+        let hook = take_hook_stamp(&self.registry, &mut words, version, module)?;
         let refused = hook.clone();
         // the construction push's static door: the receiver is the
         // constructing frame's newborn list word, its count one by the

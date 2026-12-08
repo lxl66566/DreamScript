@@ -60,8 +60,8 @@ impl Vm {
         let mut words = (map.staged_prefix_words()..usize::from(nargs))
             .map(|index| control_word(&self.stack, fp, caller, index))
             .collect::<Result<Vec<_>, Trap>>()?;
-        let key_hook = take_key_stamp(&mut words, version, module)?;
-        let hook = take_hook_stamp(&mut words, version, module)?;
+        let key_hook = take_key_stamp(&self.registry, &mut words, version, module)?;
+        let hook = take_hook_stamp(&self.registry, &mut words, version, module)?;
         let refused_key = key_hook.clone();
         let refused = hook.clone();
         let (target, answer) = match self.heaps().map_mutation_word(receiver) {

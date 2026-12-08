@@ -239,6 +239,12 @@ fn content_hash(layout: &ds_abi::FrameLayout, code: &[u32], pool: &[Const]) -> u
 pub struct ModuleVersion {
     name: String,
     functions: Vec<Function>,
+    /// The dependency list's names in header order: the dep-position
+    /// encoding a stamped hook fact carries resolves its declaring
+    /// module's install id through this list (position `n` names
+    /// `dep_names[n - 1]`), the container fact's own module-scoped
+    /// identity walk. A directly built version carries none.
+    dep_names: Vec<String>,
     /// The evidence-chain table: one entry per chain object the
     /// staged evidence words index. Module-local — a chain's `func` and
     /// `next` indexes address this version's own tables, resolved at
@@ -306,6 +312,7 @@ impl ModuleVersion {
         Ok(Self {
             name: name.into(),
             functions,
+            dep_names: Vec::new(),
             chains: Vec::new(),
             tags: Vec::new(),
             index,
@@ -340,6 +347,7 @@ impl ModuleVersion {
         Self {
             name: name.into(),
             functions,
+            dep_names: Vec::new(),
             chains: Vec::new(),
             tags: Vec::new(),
             index,
@@ -403,6 +411,24 @@ impl ModuleVersion {
     pub fn with_spans(mut self, spans: Option<ds_mod::SpanTable>) -> Self {
         self.spans = spans;
         self
+    }
+
+    /// Records the dependency list's names in header order: the load
+    /// path stamps them from the module's header, so a stamped hook
+    /// fact's dep-position encoding resolves its declaring module. A
+    /// host building a version directly records none.
+    #[must_use]
+    pub fn with_dep_names(mut self, names: Vec<String>) -> Self {
+        self.dep_names = names;
+        self
+    }
+
+    /// The dependency name a dep-position encoding addresses: encoding
+    /// `n` (one based, `0` the enclosing module itself) names the
+    /// `n - 1`-th entry.
+    #[must_use]
+    pub fn dep_name(&self, at: usize) -> Option<&str> {
+        self.dep_names.get(at).map(String::as_str)
     }
 
     /// Attaches the tier-2 lowering the load path built behind the tier

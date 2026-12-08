@@ -81,7 +81,7 @@ use crate::{
     },
     fiber::{ERR_RING_CAP, ErrHop, FIBER_ROOT, Fiber, FiberId, FiberState, ResumePoint, Segment},
     loader::{LoadError, StagedSite},
-    module::{Function, ModuleRegistry, ModuleVersion, VersionIdx},
+    module::{Function, ModuleRegistry, ModuleSlots, ModuleVersion, VersionIdx},
     native::{
         CellNative, ChannelNative, ControlNative, NURSERY_BOUNDARY_ERR, NURSERY_BOUNDARY_OK,
         NativeFunction, NativeResult, OutputSink, PLATFORM_CANCELLED, PLATFORM_IO_OK,

@@ -1420,8 +1420,13 @@ impl Vm {
                             .registry
                             .module_id(self.registry.pinned(active.version).name())
                             .unwrap_or(u32::MAX);
-                        let hooks = cell::take_hook_stamps(&mut captures, active.version, module)
-                            .map_err(|e| (e, pc))?;
+                        let hooks = cell::take_hook_stamps(
+                            &self.registry,
+                            &mut captures,
+                            active.version,
+                            module,
+                        )
+                        .map_err(|e| (e, pc))?;
                         for (at, word) in captures.iter().enumerate() {
                             let Value::Ref(obj) = *word else { continue };
                             // the object adopts the block: one edge count
