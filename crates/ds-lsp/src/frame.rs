@@ -76,10 +76,11 @@ const NEXT_FRAME: &[u8] = b"Content-Length";
 /// The header block's terminator.
 const BOUNDARY: &[u8] = b"\r\n\r\n";
 
-/// The stretch the guard buffers without progress before it gives up
-/// on the bytes: no conformant frame names no boundary past four
-/// mebibytes, and a flood of boundary-less garbage ends by policy
-/// instead of growing without bound.
+/// The stretch the guard buffers before it gives up on the bytes: no
+/// conformant frame names no boundary past four mebibytes, and the cap
+/// sits on the buffer's growth itself, so a flood of garbage —
+/// boundary-less or block-shaped — ends by policy instead of growing
+/// without bound.
 const GARBAGE_CAP: usize = 4 << 20;
 
 /// The two ends of the guard: the read half needs a queue to hand
@@ -142,18 +143,19 @@ pub(super) async fn reads<I>(
                     continue;
                 }
             },
-            Step::Wait => {
-                // A header block that never completes and names no
-                // frame boundary would buffer forever; past the cap
-                // the stretch ends by policy.
-                if buf.len() > GARBAGE_CAP && resync_point(&buf, 0) == 0 {
-                    buf.clear();
-                    answered = false;
-                    if errors.send(parse_error_frame()).await.is_err() {
-                        return;
-                    }
-                }
-            },
+            Step::Wait => {},
+        }
+        // The buffer-growth path: the arms that keep buffering — a
+        // boundary-less stretch, or a refusal whose bytes name no way
+        // forward — share the cap here, so a flood of blocks that
+        // complete but name no length ends by policy like the
+        // boundary-less one instead of growing without bound.
+        if garbage(&buf) {
+            buf.clear();
+            answered = false;
+            if errors.send(parse_error_frame()).await.is_err() {
+                return;
+            }
         }
         if fill(&mut buf, &mut input).await.is_none() {
             return;
@@ -318,6 +320,14 @@ fn resync_point(buf: &[u8], start: usize) -> usize {
             .unwrap_or(0)
 }
 
+/// Whether a buffered stretch is past the cap and its bytes alone
+/// cannot name the next frame's start: the one cap decision every arm
+/// that keeps buffering reads, so the stretch ends by policy whichever
+/// arm appended the bytes.
+fn garbage(buf: &[u8]) -> bool {
+    buf.len() > GARBAGE_CAP && resync_point(buf, 0) == 0
+}
+
 /// The bytes of the `-32700` parse-error reply, framed the way the
 /// server writes every message: the JSON-RPC envelope spells `id`
 /// null, the answer to a frame whose request could not be read.
@@ -479,7 +489,7 @@ mod tests {
 
     use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, duplex};
 
-    use super::{channels, pipe_depth, writes};
+    use super::{GARBAGE_CAP, NEXT_FRAME, channels, garbage, pipe_depth, writes};
 
     /// The session's sink under test: the bytes pass through to the
     /// reader while every flush the guard issues is counted.
@@ -539,5 +549,46 @@ mod tests {
         );
         drop(server);
         guard.await.expect("the guard ends with the session");
+    }
+
+    /// The factored cap decision the read loop shares: complete header
+    /// blocks that name no `Content-Length` are past-the-cap garbage
+    /// like any other stretch — boundaries on the blocks do not excuse
+    /// the growth.
+    #[test]
+    fn a_header_block_flood_past_the_cap_is_garbage() {
+        let block = b"X: y\r\n\r\n";
+        let mut buf = Vec::new();
+        while buf.len() <= GARBAGE_CAP {
+            buf.extend_from_slice(block);
+        }
+        assert!(garbage(&buf));
+    }
+
+    /// The boundary-less stretch the cap answered before the decision
+    /// was shared.
+    #[test]
+    fn a_boundaryless_stretch_past_the_cap_is_garbage() {
+        let buf = vec![b'a'; GARBAGE_CAP + 1];
+        assert!(garbage(&buf));
+    }
+
+    /// Under the cap the stretch keeps buffering whatever its shape.
+    #[test]
+    fn a_stretch_under_the_cap_is_not_garbage() {
+        let blocks = b"X: y\r\n\r\n".repeat(GARBAGE_CAP / 8);
+        assert_eq!(blocks.len(), GARBAGE_CAP);
+        assert!(!garbage(&blocks));
+        let boundaryless = vec![b'a'; GARBAGE_CAP];
+        assert!(!garbage(&boundaryless));
+    }
+
+    /// Past the cap but naming where the next frame can start: the
+    /// bytes name their own way out, so the decision keeps the buffer.
+    #[test]
+    fn a_stretch_naming_a_frame_start_is_not_garbage() {
+        let mut buf = vec![b'a'; GARBAGE_CAP + 1];
+        buf.extend_from_slice(NEXT_FRAME);
+        assert!(!garbage(&buf));
     }
 }

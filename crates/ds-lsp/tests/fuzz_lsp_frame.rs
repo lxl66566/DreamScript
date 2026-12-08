@@ -90,6 +90,34 @@ fn a_content_length_past_the_extent_refuses() {
     assert!(is_parse_error(&replies[0]), "{replies:?}");
 }
 
+/// A flood of header blocks that complete but name no `Content-Length`
+/// ends by policy at the guard's cap: the same `-32700` refusal the
+/// boundary-less stretch answers — one per cap-width stretch and one
+/// per breach, never per burst — and the next real frame still resyncs
+/// to its answer.
+#[test]
+fn a_header_flood_without_a_length_ends_at_the_cap_and_the_next_frame_answers() {
+    // The guard's cap spelled here: one cap-width of blocks plus
+    // slack, so a breach must fire while a tail of blocks stays
+    // buffered behind it for the next stretch.
+    const CAP: usize = 4 << 20;
+    const SLACK: usize = 64 << 10;
+    let block = b"X: y\r\n\r\n";
+    let mut input = block.repeat((CAP + SLACK) / block.len());
+    input.extend(request(7));
+    let replies = replies(&input);
+    let parse_errors = replies.iter().filter(|reply| is_parse_error(reply)).count();
+    assert!(
+        (2..32).contains(&parse_errors),
+        "one refusal per stretch and per breach, never per burst: {parse_errors} of {replies:?}"
+    );
+    let answer = replies
+        .iter()
+        .find(|reply| reply["id"] == 7)
+        .expect("the session survives the flood and resyncs");
+    assert_eq!(answer["error"]["code"], -32002, "{answer}");
+}
+
 /// A well-framed body decodes to a request, reaches the server, and its `id`
 /// rides the answer back: the reply is the un-initialized session's own
 /// refusal, never the guard's `-32700`.
