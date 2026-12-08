@@ -151,7 +151,7 @@ pub(crate) fn ambient_member_seam(
         .find(|seam| seam.target == target && seam.member == member)
 }
 
-/// The comptime fence's member door: one [`AMBIENT_MEMBER_SEAMS`]
+/// The comptime fence's member door: one `AMBIENT_MEMBER_SEAMS`
 /// row's native name — the door admits exactly the members the
 /// lowering's routing serves, because both read the one table.
 #[must_use]

@@ -84,7 +84,7 @@ pub mod ctx {
     /// buffer the entry stages.
     pub const SCRATCH_END: usize = 17;
     /// The covered builtin rows' shim slots' base, past the faces. One
-    /// slot per row of [`native_call::ROWS`], in the same order.
+    /// slot per row of [`super::native_call::ROWS`], in the same order.
     pub const NATIVE_BASE: usize = 18;
     /// The entered function's version row, the mutation rows' hook-fact
     /// mint owner: the fire drive runs the minted hook's body through it,
@@ -96,7 +96,7 @@ pub mod ctx {
     /// interpreted arm reads off the calling frame's version.
     pub const MODULE: usize = super::native_call::WORDS + 1;
     /// The covered generic rows' shim slots' base, past the mint faces:
-    /// the generic call-out appends one slot per [`generic_call::ROWS`]
+    /// the generic call-out appends one slot per [`super::generic_call::ROWS`]
     /// row, in the same order.
     pub const GENERIC_BASE: usize = MODULE + 1;
     /// The context's word count: the faces, the two call-out faces, the

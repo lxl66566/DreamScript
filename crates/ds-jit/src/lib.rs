@@ -21,7 +21,7 @@
 //! # The IR in one paragraph
 //!
 //! Functions are blocks of typed instructions over virtual registers
-//! ([`ssa::Vreg`], typed by [`SlotType`], the frame slot's own vocabulary).
+//! ([`ssa::Vreg`], typed by [`ds_abi::SlotType`], the frame slot's own vocabulary).
 //! Control flow is explicit: every block ends in one [`ssa::Term`], and
 //! every non-entry block takes one parameter per frame body slot in slot
 //! order — the whole environment, so an edge transfers the frame state

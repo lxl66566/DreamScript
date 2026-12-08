@@ -72,7 +72,7 @@ mod admission;
 use admission::Admission;
 
 /// One fenced run's step budget — the one call site's wall, beside the
-/// compile-wide pool [`COMPTIME_TOTAL_STEPS`] draws down across sites —
+/// compile-wide pool `COMPTIME_TOTAL_STEPS` draws down across sites —
 /// one step per decoded instruction: 2^28. Measured on the debug CLI, a
 /// 10^7-iteration comptime build loop
 /// (~7e7 steps) evaluates in ~3 s, so the budget holds ~3.8x that step
@@ -110,8 +110,8 @@ const COMPTIME_TOTAL_STEPS: u64 = 64 * COMPTIME_FUEL;
 /// shape (the comptime loop's one VM, the const drive's per-level VM
 /// rebuilds), so every site of one evaluation spends against one
 /// total. The explicit-budget entries let a pin drive low values; the
-/// production entries charge [`COMPTIME_HEAP_WORDS`],
-/// [`COMPTIME_FUEL`], and [`COMPTIME_TOTAL_STEPS`].
+/// production entries charge `COMPTIME_HEAP_WORDS`,
+/// `COMPTIME_FUEL`, and `COMPTIME_TOTAL_STEPS`.
 struct Budgets {
     /// The one fenced run's object-heap word cap (`0` leaves the heap
     /// unbounded).
@@ -194,7 +194,7 @@ where
 }
 
 /// [`evaluate`] under an explicit object-heap word cap: the production
-/// entry charges [`COMPTIME_HEAP_WORDS`], and the parameter lets a pin
+/// entry charges `COMPTIME_HEAP_WORDS`, and the parameter lets a pin
 /// drive a low cap so the heap refusal is reachable without materializing
 /// the production bound.
 pub fn evaluate_with_heap_cap<T>(
@@ -223,8 +223,8 @@ where
 /// [`evaluate`] under explicit budgets: the object-heap word cap, the
 /// one call's step budget, and the compile-wide step pool the drive
 /// draws down across its sites. The production entry charges
-/// [`COMPTIME_HEAP_WORDS`], [`COMPTIME_FUEL`], and
-/// [`COMPTIME_TOTAL_STEPS`]; the explicit form lets a pin reach the
+/// `COMPTIME_HEAP_WORDS`, `COMPTIME_FUEL`, and
+/// `COMPTIME_TOTAL_STEPS`; the explicit form lets a pin reach the
 /// pool's wall in bounded time instead of the production walls.
 ///
 /// # Errors
@@ -464,7 +464,7 @@ where
 /// induce — so a read substitutes the fact an earlier level solved; a
 /// read ring refuses [`ErrorCode::LinkedConstCycle`] naming it.
 /// `ambient_files` is the compile's ambient band: the ambient's own
-/// definitions never export. The fenced run charges [`COMPTIME_HEAP_WORDS`],
+/// definitions never export. The fenced run charges `COMPTIME_HEAP_WORDS`,
 /// the same object-heap word cap the comptime path's production entry
 /// charges.
 ///
@@ -502,7 +502,7 @@ where
 }
 
 /// [`evaluate_consts`] under an explicit object-heap word cap: the
-/// production entry charges [`COMPTIME_HEAP_WORDS`], and the parameter
+/// production entry charges `COMPTIME_HEAP_WORDS`, and the parameter
 /// lets a pin drive a low cap so an initializer's heap refusal is
 /// reachable without materializing the production bound.
 pub fn evaluate_consts_with_heap_cap<T>(
@@ -534,8 +534,8 @@ where
 /// cap, the one initializer's step budget, and the compile-wide step
 /// pool the evaluation draws down across its sites — the same pool
 /// shape the comptime call drive charges. The production entry charges
-/// [`COMPTIME_HEAP_WORDS`], [`COMPTIME_FUEL`], and
-/// [`COMPTIME_TOTAL_STEPS`]; the explicit form lets a pin reach the
+/// `COMPTIME_HEAP_WORDS`, `COMPTIME_FUEL`, and
+/// `COMPTIME_TOTAL_STEPS`; the explicit form lets a pin reach the
 /// pool's wall in bounded time.
 ///
 /// # Errors
