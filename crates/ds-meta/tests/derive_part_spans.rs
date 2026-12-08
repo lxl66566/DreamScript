@@ -1,7 +1,6 @@
-//! The part dispatch's presenting span, per family: a synthesized
-//! `show`/`ord`/`hash`/`clone` call, or the driver pair's and
-//! `default`'s type-keyed call, over a part with no instance names the
-//! part's own written bytes, never a minted slice of the derive
+//! The part dispatch's presenting span, per trait family: a synthesized
+//! `show`/`ord`/`hash`/`clone` call over a part with no instance names
+//! the part's own written bytes, never a minted slice of the derive
 //! attribute. `show`'s presenting span was the first; a family that
 //! leaves the call minted reports the field's missing impl inside the
 //! attribute's bytes instead.
@@ -32,27 +31,6 @@ const AMBIENT: &str = concat!(
     "impl hash for int {\n",
     "  fn hash(self) -> int { self }\n",
     "}\n",
-    // the json face the driver pair's synthesized walks read: the
-    // document type with its default and the object seam as signature
-    // stubs, plus the value-tier delegation traits
-    "pub tag parse_err { pos: int }\n",
-    "pub enum json { json_null }\n",
-    "pub struct map[k, v]\n",
-    "impl json {\n",
-    "  fn default() -> json\n",
-    "  fn enc_object (self, fields: map[string, json]) -> json\n",
-    "  fn dec_object (self) -> map[string, json] | parse_err\n",
-    "  fn dec_member (self, key: string) -> json | none\n",
-    "}\n",
-    "impl[k, v] map[k, v] {\n",
-    "  fn set (mut self, key: k, value: v) -> map[k, v]\n",
-    "}\n",
-    "pub trait encodes[d] {\n",
-    "  fn encode (self, doc: d) -> d\n",
-    "}\n",
-    "pub trait decodes[d] {\n",
-    "  fn decode (self, doc: d) -> Self | parse_err\n",
-    "}\n",
 );
 
 /// One struct and one enum per family, each carrying the same instance-less
@@ -67,14 +45,6 @@ const SOURCE: &str = concat!(
     "#[derive(ord)] enum ord_e { ord_case { keep: plain } }\n",
     "#[derive(hash)] enum hash_e { hash_case { keep: plain } }\n",
     "#[derive(clone)] enum clone_e { clone_case { keep: plain } }\n",
-    "#[derive(from_json)] struct fj_s { keep: plain }\n",
-    "#[derive(to_json)] struct tj_s { keep: plain }\n",
-    "#[derive(default)] struct d_s { keep: plain }\n",
-    "#[derive(from_json)] enum fj_e { fj_case { keep: plain } }\n",
-    "#[derive(to_json)] enum tj_e { tj_case { keep: plain } }\n",
-    "#[derive(default)] enum d_e {\n",
-    "  #[default] d_case { keep: plain }\n",
-    "}\n",
 );
 
 /// Every item of one tree in source order.
@@ -147,9 +117,6 @@ fn every_trait_family_presents_a_missing_part_at_the_parts_own_extent() {
         let Some(family) = family(item) else {
             continue;
         };
-        if !matches!(family, "show" | "ord" | "hash" | "clone") {
-            continue;
-        }
         let extent = part_extent(item);
         let needle = format!("no instance of `{family}`");
         assert!(
@@ -161,60 +128,6 @@ fn every_trait_family_presents_a_missing_part_at_the_parts_own_extent() {
             misses
                 .iter()
                 .filter(|diag| diag.message.starts_with(&needle))
-                .flat_map(|diag| diag
-                    .labels
-                    .iter()
-                    .map(|label| label.span)
-                    .collect::<Vec<_>>())
-                .collect::<Vec<_>>()
-        );
-    }
-}
-
-/// The driver pair's and `default`'s part dispatches: the synthesized
-/// type-keyed call over the instance-less part refuses with the
-/// checker's missing-member diagnostic, the primary label inside the
-/// part's own written extent — the minted slice of the derive
-/// attribute never serves the label. The enum probes walk the same
-/// part through a payloaded case, the annotated enum defaulting over
-/// its one `#[default]` member.
-#[test]
-fn every_driver_family_presents_a_missing_part_at_the_parts_own_extent() {
-    let mut files = Files::new();
-    let amb = files.add_source("ambient.ds", AMBIENT);
-    let id = files.add_source("m.ds", SOURCE);
-    let amb_ast = parse(&files, amb).expect("the ambient parses");
-    let ast = parse(&files, id).expect("the probe parses");
-    let checked = analyze(&files, &[amb_ast, ast.clone()]).checked;
-    let misses: Vec<&Diagnostic> = checked
-        .diags
-        .iter()
-        .filter(|diag| diag.message.contains("carries no member `"))
-        .collect();
-    assert_eq!(
-        misses.len(),
-        6,
-        "one missing member per driver/default declaration: {:?}",
-        misses.iter().map(|d| &d.message).collect::<Vec<_>>()
-    );
-    for item in items(&ast) {
-        let Some(family) = family(item) else {
-            continue;
-        };
-        if !matches!(family, "from_json" | "to_json" | "default") {
-            continue;
-        }
-        let extent = part_extent(item);
-        let needle = format!("type `plain` carries no member `{family}`");
-        assert!(
-            misses
-                .iter()
-                .any(|diag| diag.message == needle && presents_at(diag, extent)),
-            "the `{family}` dispatch over the part at {extent:?} names the part's own bytes, got \
-             {:?}",
-            misses
-                .iter()
-                .filter(|diag| diag.message == needle)
                 .flat_map(|diag| diag
                     .labels
                     .iter()

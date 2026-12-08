@@ -120,10 +120,7 @@ pub(super) fn driver_encode(
     };
     let recv = target_receiver(mint, &name.name, generics);
     let value = self_expr(mint);
-    let minted = mint.span();
-    // the delegation calls the expansion's own member, so the dispatch
-    // always resolves and keeps the minted span
-    let delegate = type_keyed_encode(mint, &recv, value, driver, minted);
+    let delegate = type_keyed_encode(mint, &recv, value, driver);
     vec![
         impl_item(
             attr,
@@ -248,10 +245,7 @@ pub(super) fn driver_decode(
         },
     };
     let recv = target_receiver(mint, &name.name, generics);
-    let minted = mint.span();
-    // the delegation calls the expansion's own member, so the dispatch
-    // always resolves and keeps the minted span
-    let delegate = type_keyed_decode(mint, &recv, "doc", driver, minted);
+    let delegate = type_keyed_decode(mint, &recv, "doc", driver);
     vec![
         impl_item(
             attr,
@@ -453,18 +447,10 @@ fn map_empty(mint: &mut Mint, driver: &str) -> Expr {
     }
 }
 
-/// One member's `set`-member statement, presenting at `present` (the
-/// part's own written byte): a missing `set` member on the driver's
-/// document names the field or case the row fills.
-fn member_set(present: Span, mint: &mut Mint, map: &str, key: Expr, value: Expr) -> Stmt {
+/// One member's `set`-member statement at minted spans.
+fn member_set(mint: &mut Mint, map: &str, key: Expr, value: Expr) -> Stmt {
     let map_read = path_expr(map, mint.span());
-    expr_stmt(member_call_at(
-        map_read,
-        "set",
-        present,
-        vec![key, value],
-        mint,
-    ))
+    expr_stmt(member_call(map_read, "set", vec![key, value], mint))
 }
 
 /// The object walk's member rows: per field the one `set` row through
@@ -500,8 +486,7 @@ fn member_rows(
                 diags,
             )?;
             let mut set = rows;
-            let present = presenting_span(field.span, field.span, mint);
-            set.push(member_set(present, mint, map, key, value));
+            set.push(member_set(mint, map, key, value));
             stmts.push(local(mint, &binder, source.clone(), false));
             stmts.push(presence_narrow(mint, &binder, &inner_name, set));
         } else {
@@ -517,8 +502,7 @@ fn member_rows(
                 diags,
             )?;
             stmts.extend(rows);
-            let present = presenting_span(field.span, field.span, mint);
-            stmts.push(member_set(present, mint, map, key, value));
+            stmts.push(member_set(mint, map, key, value));
         }
     }
     Some(stmts)
@@ -592,11 +576,7 @@ fn encode_part(
                     return Some((Vec::new(), member_call(seed, enc, vec![source], mint)));
                 }
                 let recv = path_expr(&only.name, mint.span());
-                let present = presenting_span(span, span, mint);
-                return Some((
-                    Vec::new(),
-                    type_keyed_encode(mint, &recv, source, driver, present),
-                ));
+                return Some((Vec::new(), type_keyed_encode(mint, &recv, source, driver)));
             }
             // Every other application encodes through the applied
             // type's own member over the fn-type carrier (the
@@ -605,11 +585,7 @@ fn encode_part(
                 span: mint.span(),
                 ty: Box::new(minted_type(ty, mint)),
             };
-            let present = presenting_span(span, span, mint);
-            Some((
-                Vec::new(),
-                type_keyed_encode(mint, &recv, source, driver, present),
-            ))
+            Some((Vec::new(), type_keyed_encode(mint, &recv, source, driver)))
         },
         _ => {
             diags.push(part_refused(
@@ -624,23 +600,13 @@ fn encode_part(
     }
 }
 
-/// One type-keyed encode call: `<recv>.to_<driver>(source)`. The
-/// member name carries `present` (a byte inside the part's own written
-/// extent, claimed through the mint's skip list) — the type-keyed
-/// member refusal labels that identifier, so a nested target carrying
-/// no member names the part's written source.
-fn type_keyed_encode(
-    mint: &mut Mint,
-    recv: &Expr,
-    source: Expr,
-    driver: &str,
-    present: Span,
-) -> Expr {
+/// One type-keyed encode call: `<recv>.to_<driver>(source)`.
+fn type_keyed_encode(mint: &mut Mint, recv: &Expr, source: Expr, driver: &str) -> Expr {
     let callee = Expr::Field {
         span: mint.span(),
         recv: Box::new(recv.clone()),
         name: Ident {
-            span: present,
+            span: mint.span(),
             name: format!("to_{driver}"),
         },
     };
@@ -678,7 +644,6 @@ fn list_write(
 ) -> Option<(Vec<Stmt>, Expr)> {
     let out = fresh_binder(fresh, "w");
     let at = fresh_binder(fresh, "e");
-    let push_present = presenting_span(span, span, mint);
     let empty = Expr::Call {
         span: mint.span(),
         callee: Box::new(Expr::Index {
@@ -698,13 +663,7 @@ fn list_write(
         )?;
         let mut arm = rows;
         let out_read = path_expr(&out, mint.span());
-        arm.push(expr_stmt(member_call_at(
-            out_read,
-            "push",
-            push_present,
-            vec![value],
-            mint,
-        )));
+        arm.push(expr_stmt(member_call(out_read, "push", vec![value], mint)));
         vec![presence_narrow(mint, &at, &inner_name, arm)]
     } else {
         let (rows, value) = encode_part(
@@ -720,13 +679,7 @@ fn list_write(
         )?;
         let mut body = rows;
         let out_read = path_expr(&out, mint.span());
-        body.push(expr_stmt(member_call_at(
-            out_read,
-            "push",
-            push_present,
-            vec![value],
-            mint,
-        )));
+        body.push(expr_stmt(member_call(out_read, "push", vec![value], mint)));
         body
     };
     let pat_span = mint.span();
@@ -801,15 +754,7 @@ fn enum_encode_body(
                     let seed = path_expr(SEED, mint.span());
                     let value = member_call(seed, "enc_object", vec![map_read], mint);
                     let (mut stmts, value) = if wrap {
-                        wrapped_case(
-                            mint,
-                            fresh,
-                            case.span,
-                            &case.name.name,
-                            stmts,
-                            value,
-                            driver,
-                        )
+                        wrapped_case(mint, fresh, &case.name.name, stmts, value, driver)
                     } else {
                         (stmts, value)
                     };
@@ -834,7 +779,6 @@ fn enum_encode_body(
                         selection: None,
                     };
                     let mut stmts = vec![local(mint, &out, empty, true)];
-                    let push_present = presenting_span(case.span, case.span, mint);
                     for (index, item) in items.iter().enumerate() {
                         // a `t?` tuple-payload item narrows at its push —
                         // the presence narrow over the payload binder,
@@ -856,13 +800,7 @@ fn enum_encode_body(
                             )?;
                             let mut arm = rows;
                             let out_read = path_expr(&out, mint.span());
-                            arm.push(expr_stmt(member_call_at(
-                                out_read,
-                                "push",
-                                push_present,
-                                vec![value],
-                                mint,
-                            )));
+                            arm.push(expr_stmt(member_call(out_read, "push", vec![value], mint)));
                             vec![presence_narrow(
                                 mint,
                                 &binders[index].name,
@@ -883,13 +821,7 @@ fn enum_encode_body(
                             )?;
                             let mut set = rows;
                             let out_read = path_expr(&out, mint.span());
-                            set.push(expr_stmt(member_call_at(
-                                out_read,
-                                "push",
-                                push_present,
-                                vec![value],
-                                mint,
-                            )));
+                            set.push(expr_stmt(member_call(out_read, "push", vec![value], mint)));
                             set
                         };
                         stmts.extend(position);
@@ -898,15 +830,7 @@ fn enum_encode_body(
                     let seed = path_expr(SEED, mint.span());
                     let value = member_call(seed, "enc_array", vec![out_read], mint);
                     let (mut stmts, value) = if wrap {
-                        wrapped_case(
-                            mint,
-                            fresh,
-                            case.span,
-                            &case.name.name,
-                            stmts,
-                            value,
-                            driver,
-                        )
+                        wrapped_case(mint, fresh, &case.name.name, stmts, value, driver)
                     } else {
                         (stmts, value)
                     };
@@ -941,7 +865,6 @@ fn enum_encode_body(
 fn wrapped_case(
     mint: &mut Mint,
     fresh: &mut usize,
-    case: Span,
     case_name: &str,
     rows: Vec<Stmt>,
     value: Expr,
@@ -953,7 +876,7 @@ fn wrapped_case(
     let empty = map_empty(mint, driver);
     stmts.push(local(mint, &map, empty, true));
     stmts.extend(rows);
-    stmts.push(member_set(case, mint, &map, key, value));
+    stmts.push(member_set(mint, &map, key, value));
     let map_read = path_expr(&map, mint.span());
     let seed = path_expr(SEED, mint.span());
     (stmts, member_call(seed, "enc_object", vec![map_read], mint))
@@ -985,8 +908,7 @@ fn field_rows(
         let member = fresh_binder(fresh, "m");
         let source_read = path_expr(source, mint.span());
         let key = key_literal(mint, &field.name.name);
-        let present = presenting_span(field.span, field.span, mint);
-        let read = member_call_at(source_read, "dec_member", present, vec![key], mint);
+        let read = member_call(source_read, "dec_member", vec![key], mint);
         stmts.push(local(mint, &member, read, false));
         if !matches!(field.ty, Type::Optional { .. }) {
             stmts.push(none_test(mint, &member, fail));
@@ -1143,8 +1065,7 @@ fn route_read(
                 // carrying none failing at the synthesized call with
                 // the standard missing-member diagnostic.
                 let recv = path_expr(&only.name, mint.span());
-                let present = presenting_span(span, span, mint);
-                let call = type_keyed_decode(mint, &recv, source, driver, present);
+                let call = type_keyed_decode(mint, &recv, source, driver);
                 return Some(member_decode(mint, fresh, call, fail));
             }
             if only.name == "list"
@@ -1161,8 +1082,7 @@ fn route_read(
                 span: mint.span(),
                 ty: Box::new(minted_type(ty, mint)),
             };
-            let present = presenting_span(span, span, mint);
-            let call = type_keyed_decode(mint, &recv, source, driver, present);
+            let call = type_keyed_decode(mint, &recv, source, driver);
             Some(member_decode(mint, fresh, call, fail))
         },
         _ => {
@@ -1229,16 +1149,14 @@ fn optional_else(
             ));
         }
         let recv = path_expr(&only.name, mint.span());
-        let present = presenting_span(span, span, mint);
-        let call = type_keyed_decode(mint, &recv, source, driver, present);
+        let call = type_keyed_decode(mint, &recv, source, driver);
         return Some((call, true));
     }
     let recv = Expr::FnType {
         span: mint.span(),
         ty: Box::new(minted_type(inner, mint)),
     };
-    let present = presenting_span(span, span, mint);
-    let call = type_keyed_decode(mint, &recv, source, driver, present);
+    let call = type_keyed_decode(mint, &recv, source, driver);
     Some((call, true))
 }
 
@@ -1282,23 +1200,13 @@ fn optional_list_row(
     ))
 }
 
-/// One type-keyed decode call: `<recv>.from_<driver>(source)`. The
-/// member name carries `present` (a byte inside the part's own written
-/// extent, claimed through the mint's skip list) — the type-keyed
-/// member refusal labels that identifier, so a nested target carrying
-/// no member names the part's written source.
-fn type_keyed_decode(
-    mint: &mut Mint,
-    recv: &Expr,
-    source: &str,
-    driver: &str,
-    present: Span,
-) -> Expr {
+/// One type-keyed decode call: `<recv>.from_<driver>(source)`.
+fn type_keyed_decode(mint: &mut Mint, recv: &Expr, source: &str, driver: &str) -> Expr {
     let callee = Expr::Field {
         span: mint.span(),
         recv: Box::new(recv.clone()),
         name: Ident {
-            span: present,
+            span: mint.span(),
             name: format!("from_{driver}"),
         },
     };
@@ -1340,7 +1248,6 @@ fn list_read(
     let out = fresh_binder(fresh, "w");
     let index = fresh_binder(fresh, "i");
     let at = fresh_binder(fresh, "e");
-    let present = presenting_span(span, span, mint);
     // The empty accumulator's element type rides the constructor
     // brackets, the ctor-arg vocabulary the language spells.
     let Ok(element_expr) = bracket_arg(element, mint) else {
@@ -1354,7 +1261,7 @@ fn list_read(
         return None;
     };
     let array_source = path_expr(source, mint.span());
-    let array_read = member_call_at(array_source, "dec_array", present, Vec::new(), mint);
+    let array_read = member_call(array_source, "dec_array", Vec::new(), mint);
     let read_array = Expr::Try {
         span: mint.span(),
         expr: Box::new(array_read),
@@ -1372,7 +1279,7 @@ fn list_read(
     };
     let array_read = path_expr(&array, mint.span());
     let index_read = path_expr(&index, mint.span());
-    let get = member_call_at(array_read, "get", present, vec![index_read], mint);
+    let get = member_call(array_read, "get", vec![index_read], mint);
     // An optional element keeps the raw read's own `none` side: the
     // narrow below tests absence off it, so the unwrap to the seed
     // must not run first (a required element unwraps, a missing
@@ -1423,13 +1330,7 @@ fn list_read(
         )?;
         let mut arm = rows;
         let out_read = path_expr(&out, mint.span());
-        arm.push(expr_stmt(member_call_at(
-            out_read,
-            "push",
-            present,
-            vec![value],
-            mint,
-        )));
+        arm.push(expr_stmt(member_call(out_read, "push", vec![value], mint)));
         loop_body.push(presence_narrow(mint, &at, &inner_name, arm));
     } else {
         let (rows, value) = route_read(
@@ -1437,18 +1338,12 @@ fn list_read(
         )?;
         loop_body.extend(rows);
         let out_read = path_expr(&out, mint.span());
-        loop_body.push(expr_stmt(member_call_at(
-            out_read,
-            "push",
-            present,
-            vec![value],
-            mint,
-        )));
+        loop_body.push(expr_stmt(member_call(out_read, "push", vec![value], mint)));
     }
     loop_body.push(assign_add(mint, &index));
     let index_cmp = path_expr(&index, mint.span());
     let array_len_arg = path_expr(&array, mint.span());
-    let array_len = member_call_at(array_len_arg, "len", present, vec![], mint);
+    let array_len = member_call(array_len_arg, "len", vec![], mint);
     let cond = Expr::Binary {
         span: mint.span(),
         op: BinaryOp::Lt,
@@ -1641,8 +1536,7 @@ fn case_decode_arm(
         EnumPayload::Tuple(items) => {
             let array = fresh_binder(fresh, "a");
             let array_source = path_expr(source, mint.span());
-            let present = presenting_span(case.span, case.span, mint);
-            let array_call = member_call_at(array_source, "dec_array", present, Vec::new(), mint);
+            let array_call = member_call(array_source, "dec_array", Vec::new(), mint);
             let array_read = Expr::Try {
                 span: mint.span(),
                 expr: Box::new(array_call),
@@ -1653,13 +1547,7 @@ fn case_decode_arm(
                 let at = fresh_binder(fresh, "e");
                 let array_read = path_expr(&array, mint.span());
                 let index_arg = int_answer(mint, &index.to_string());
-                let get = member_call_at(
-                    array_read,
-                    "get",
-                    presenting_span(item.span(), case.span, mint),
-                    vec![index_arg],
-                    mint,
-                );
+                let get = member_call(array_read, "get", vec![index_arg], mint);
                 // an optional item keeps its element read's own `none`
                 // side: the optional test below reads absence off it,
                 // so the unwrap to the seed must not run first (a
@@ -1749,8 +1637,7 @@ fn payload_probe(
         let member = fresh_binder(fresh, "k");
         let doc = path_expr("v", mint.span());
         let key = key_literal(mint, &case.name.name);
-        let present = presenting_span(case.span, case.span, mint);
-        let read = member_call_at(doc, "dec_member", present, vec![key], mint);
+        let read = member_call(doc, "dec_member", vec![key], mint);
         let cond = Expr::Is {
             span: mint.span(),
             expr: Box::new(path_expr(&member, mint.span())),
