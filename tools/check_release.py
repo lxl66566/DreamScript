@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Check the release path's invariants without running a release.
 
-The tagged tree is the one tree no CI leg builds, and a failed tag push costs a
-manual re-tag, so the facts that build reads are checked here instead. The
+The release matrix starts on the tagged tree beside the CI legs, never behind
+them, and a failed tag push costs a manual re-tag, so the facts that build reads
+are checked here instead. The
 workflow file is parsed and must keep the tag trigger, the write scope a release
 creation needs, the packaged binary's crate, its shipped feature, the packed
 files, a target-to-runner pairing its matrix can satisfy, a job building the

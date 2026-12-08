@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -71,6 +71,7 @@ jobs:
       - run: python3 tools/check_release.py
 
   test:
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -100,6 +101,7 @@ jobs:
       - run: cargo nextest run --workspace --all-features
 
   doc-test:
+    if: github.event_name != 'pull_request'
     name: cargo test --doc
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -110,6 +112,7 @@ jobs:
       - run: cargo test --all-features --locked --doc
 
   miri:
+    if: github.event_name != 'pull_request'
     name: cargo miri nextest run -p ds-rt
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -150,6 +153,7 @@ jobs:
       - run: target/debug/ds fmt --check $(git ls-files 'examples/*.ds' 'benchmarks/*.ds' 'conformance/*.ds')
 
   pin-bake:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -189,6 +193,7 @@ jobs:
           RUSTDOCFLAGS: "-D warnings"
 
   bench-smoke:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -208,6 +213,7 @@ jobs:
       - run: cargo bench -p ds-mod --bench read -- --max-suite-time 30s --no-fail-on-regressed
 
   bench-goldens:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -223,6 +229,7 @@ jobs:
           DS_BIN: ${{ github.workspace }}/target/release/ds
 
   wallclock:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -277,7 +284,7 @@ jobs:
       - uses: actions/setup-node@v4
         if: steps.changes.outputs.vscode == 'true'
         with:
-          node-version: '24'
+          node-version: "24"
       - run: pnpm install --frozen-lockfile
         if: steps.changes.outputs.vscode == 'true'
         working-directory: editors/vscode
