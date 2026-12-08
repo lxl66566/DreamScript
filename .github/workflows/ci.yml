@@ -32,7 +32,7 @@ jobs:
       # is a deliberate change that lands with the reformat it causes.
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: nightly-2026-11-13
+          toolchain: nightly-2026-12-03
           components: rustfmt
       - run: cargo fmt --all --check
 
@@ -282,7 +282,7 @@ jobs:
       - uses: pnpm/action-setup@v4
         if: steps.changes.outputs.vscode == 'true'
         with:
-          version: 12.23.0
+          version: 12.26.0
       - uses: actions/setup-node@v4
         if: steps.changes.outputs.vscode == 'true'
         with:

@@ -21,7 +21,7 @@ ds-vm = { path = "../ds-vm" }
 [build-dependencies]
 cc       = "1"
 iced-x86 = "1"
-object   = "0.39"
+object   = "0.41"
 
 [target.'cfg(all(target_arch = "x86_64", target_os = "linux"))'.dependencies]
 # Cargo cannot read the build script's gate, so the page's syscalls keep
