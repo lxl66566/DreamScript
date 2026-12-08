@@ -149,6 +149,17 @@ impl Package {
         }
     }
 
+    /// Whether `file`'s reads resolve through `def`: a private def
+    /// serves its defining file alone. Readers that answer through the
+    /// shared namespace call this at the read, so a foreign private
+    /// name never claims the reading — an arm label keeps its binder
+    /// reading instead of overriding through a head it cannot reach.
+    #[must_use]
+    pub fn vis_serves(&self, def: DefId, file: Option<ds_diag::FileId>) -> bool {
+        let decl = self.def(def);
+        decl.vis != Vis::Private || Some(decl.span.file) == file
+    }
+
     /// Every declaration, in collection order: the base tier's run first,
     /// the growth tier's after it.
     pub fn defs(&self) -> impl Iterator<Item = &Def> + '_ {

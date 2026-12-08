@@ -1609,7 +1609,14 @@ impl FileResolver<'_> {
             .lookup_type_in(self.file, &name.name)
             .or_else(|| self.package.lookup_case_in(self.file, &name.name))
             .or_else(|| self.import_type_binding(&name.name))
-            .filter(|&def| self.package.def(def).kind.is_constructor())
+            // the override reads the shared namespace, which carries
+            // other files' private defs; a def this file cannot reach
+            // keeps the label its binder reading (an explicit path
+            // pattern stays a use, whose gate reports the crossing)
+            .filter(|&def| {
+                self.package.vis_serves(def, Some(self.file))
+                    && self.package.def(def).kind.is_constructor()
+            })
             .map_or(ArmTag::Binding, ArmTag::Def)
     }
 

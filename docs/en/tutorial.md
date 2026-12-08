@@ -40,7 +40,7 @@ const path = r"C:\root\tmp"                        // raw: no escapes
 const first = 'x'                                  // char (b'x' is a byte)
 ```
 
-Equality is one structural `==` over all data, never overloadable; no `===` exists. Floats compare bit-structurally (`nan == nan` is `true`), function comparison is rejected statically, and mutable cells and `~Copyable` resources compare by identity.
+Equality is one structural `==` over all data, never overloadable; no `===` exists. Floats compare bit-structurally (`0.0 / 0.0 == 0.0 / 0.0` is `true`), function comparison is rejected statically, and mutable cells and `~Copyable` resources compare by identity.
 
 ## Types are sets
 

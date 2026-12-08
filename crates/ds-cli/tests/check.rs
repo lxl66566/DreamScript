@@ -959,14 +959,14 @@ fn literal_bool_arms_exhaust_under_the_ambient() {
 /// the def claimed the case namespace's `none` entry, every sentinel
 /// flipped, and the ambient's own `t | none` unions stopped solving,
 /// flooding the report with over a hundred diagnostics pointing into
-/// the ambient's files. The probe's head name stays off the ambient's
-/// member-match binder names: a head sharing one (the json encode
-/// arm's `e`) drags the private enum's case set into that arm through
-/// the head-arm override path, an orthogonal face that would break
-/// the isolation this pin claims.
+/// the ambient's files. The probe's head deliberately shares the json
+/// encode arm's binder name `e`: the head-arm override used to drag
+/// the private enum's case set into that arm (DS4017/DS2002 pointing
+/// at the ambient's own `e => { e }`), so the colliding name keeps the
+/// isolation this pin claims exercised.
 #[test]
 fn a_payloaded_none_case_refuses_at_the_user_line_only() {
-    let (code, stderr) = ambient_check("ds-cli-check-none-payload-", "enum opt { none(int) }\n");
+    let (code, stderr) = ambient_check("ds-cli-check-none-payload-", "enum e { none(int) }\n");
     assert_eq!(code, 1, "{stderr}");
     assert_eq!(
         stderr.matches("error[").count(),
@@ -982,6 +982,19 @@ fn a_payloaded_none_case_refuses_at_the_user_line_only() {
         !stderr.contains("ambient.ds"),
         "the ambient stays out of the report: {stderr}"
     );
+}
+
+/// The head-name namespace stays user-file-private: a private generic
+/// head sharing the json encode arm's binder name used to override the
+/// ambient's arm label through the shared namespace (DS4017 at the
+/// label, DS2045 at the arm, DS4017/DS2002 at the arm body); the
+/// override now resolves only through defs the match's own file can
+/// reach, so the arm keeps its binder reading and both files check.
+#[test]
+fn a_private_head_name_never_overrides_another_files_arm_binder() {
+    let (code, stderr) = ambient_check("ds-cli-check-head-privacy-", "enum e[T] { some(T) }\n");
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stderr, "", "the ambient stays clean: {stderr}");
 }
 
 /// The tag-side reserved-label flood's regression pin: a tag spelling

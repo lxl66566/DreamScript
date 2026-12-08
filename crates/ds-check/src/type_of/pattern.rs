@@ -1123,6 +1123,9 @@ impl Bodies<'_> {
             .type_def_of(name)
             .or_else(|| self.case_def_of(name))
             .or_else(|| self.decls.foreign_type(name))?;
+        if !self.package.vis_serves(def, self.file) {
+            return None;
+        }
         self.decls.atoms.get(&def).copied()
     }
 
@@ -1134,6 +1137,12 @@ impl Bodies<'_> {
     /// every other constructor keeps its earlier single-atom reading).
     fn enum_head_case_atoms(&mut self, name: &str) -> Option<Vec<TypeId>> {
         let def = self.type_def_of(name)?;
+        // a foreign private head never names the arm's case set: the
+        // label keeps its binder reading, the same boundary the
+        // resolve-side override's gate draws
+        if !self.package.vis_serves(def, self.file) {
+            return None;
+        }
         if self.package.def(def).kind != DefKind::Enum {
             return None;
         }
