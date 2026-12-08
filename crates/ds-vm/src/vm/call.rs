@@ -112,7 +112,11 @@ pub(super) fn stage_closure<'s>(
 
 /// Runs a native in the caller's frame: reads the staged overlay words
 /// as arguments (type-checked against the native's parameter list, the
-/// same discipline a uop callee's layout gets) and invokes the body. The
+/// same discipline a uop callee's layout gets) and invokes the body.
+/// Under `diag` the staged `Ref` words enter their owning stores' borrow
+/// rows for the body's window and leave them at the flush, so a body
+/// that frees a word its staging borrows dies loudly at the dec-death
+/// funnel instead of dangling. The
 /// CALL site then places the result on the caller's overlay words
 /// ([`overlay_native`]); the CALLT site returns it from the tail
 /// position. No frame is pushed and no metadata word moves. A free
@@ -158,7 +162,17 @@ pub(super) fn invoke_native(
             }));
         }
     }
-    (nf.func)(heaps, out, args)
+    #[cfg(not(feature = "diag"))]
+    {
+        (nf.func)(heaps, out, args)
+    }
+    #[cfg(feature = "diag")]
+    {
+        heaps.diag_stage_borrows(args);
+        let driven = (nf.func)(heaps, out, args);
+        heaps.diag_flush_borrows(args);
+        driven
+    }
 }
 
 impl Vm {

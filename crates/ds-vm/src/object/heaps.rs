@@ -105,6 +105,39 @@ impl<'a> Heaps<'a> {
         }
     }
 
+    /// The diag borrow witness's staging half: one row entry per `Ref`
+    /// word of the staged span, on the store owning the word (a foreign
+    /// word's row rides its own store, whose death funnel checks it).
+    /// The native-call staging seam pushes before the body runs; a word
+    /// resolving to no store (hand-assembled garbage past the kind
+    /// check) stages nothing, and the funnel has nothing to witness.
+    #[cfg(feature = "diag")]
+    pub(crate) fn diag_stage_borrows(&mut self, args: &[Value]) {
+        for arg in args {
+            if let Value::Ref(word) = *arg
+                && let Ok(store) = self.store(word)
+            {
+                store.borrows.push(word);
+            }
+        }
+    }
+
+    /// The witness's flush half: the window closed, its entries leave the
+    /// rows. One removal per staged `Ref` word in reverse, so nested
+    /// windows unwind LIFO and a word staged twice (`f(s, s)`) keeps its
+    /// multiplicity.
+    #[cfg(feature = "diag")]
+    pub(crate) fn diag_flush_borrows(&mut self, args: &[Value]) {
+        for arg in args.iter().rev() {
+            if let Value::Ref(word) = *arg
+                && let Ok(store) = self.store(word)
+                && let Some(at) = store.borrows.iter().rposition(|row| *row == word)
+            {
+                store.borrows.swap_remove(at);
+            }
+        }
+    }
+
     /// How many cross-heap operations wait on the store owning `fiber`.
     pub(super) fn queued(&self, fiber: FiberId) -> usize {
         if self.live && fiber == self.owner {

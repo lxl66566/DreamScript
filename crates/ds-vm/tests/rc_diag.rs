@@ -3,7 +3,10 @@
 //! underflow/overflow asserts, the ds-rt diag discipline) guard a fixture
 //! exercising refcounts above one — a call-staging dup hands the callee a
 //! second owner, the callee's drop returns it, and the heap drains on a
-//! scalar-returning program. Only compiled with `--features diag`.
+//! scalar-returning program. The native-call staging seam rides the same
+//! layer: every staged word enters its owning store's borrow row and the
+//! window's flush empties it, so a seeded program's balanced deaths meet
+//! only empty rows. Only compiled with `--features diag`.
 
 #![cfg(feature = "diag")]
 
@@ -938,4 +941,127 @@ fn a_spawned_childs_extra_dec_releases_no_claimed_count() {
         "the root-reset drain frees the leftover pair cleanly"
     );
     assert_eq!(vm.objects().len(), 2, "the second round's own pair");
+}
+
+/// xorshift64*: deterministic, no dependency - the fuzz mirrors' PRNG.
+struct SeedRng(u64);
+
+impl SeedRng {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+}
+
+/// Draws one seed's program: whole balanced blocks (a fresh list, a push
+/// whose staged element's claim decs after the call, a generic len read
+/// staging the list alone, and the killing dec) in a seeded order, so the
+/// program stays balanced whatever the draw. Slots: two Ref locals, one
+/// I64 local, three Raw overlay words (the staged span plus the generic
+/// evidence word).
+fn witness_seed_program(seed: u64) -> FunctionDef {
+    let mut rng = SeedRng(seed | 1);
+    let mut b: Vec<Inst> = Vec::new();
+    macro_rules! op {
+        ($i:expr) => {
+            b.push($i.into());
+        };
+    }
+    let rounds = 1 + (rng.next() % 3) as usize;
+    for _ in 0..rounds {
+        // the fresh list, the frame's claim
+        op!(Uop::Call {
+            callee: k(2),
+            nargs: 0
+        });
+        op!(Uop::Mov { dst: 0, src: 3 });
+        for _ in 0..(1 + rng.next() % 2) {
+            match rng.next() % 2 {
+                0 => {
+                    // the push: the staged element rides the window, its
+                    // claim decs after the call, the member result's own
+                    // count decs at the overlay
+                    op!(Uop::Mov { dst: 3, src: 0 });
+                    op!(Uop::Kstr {
+                        dst: 1,
+                        kidx: k(if rng.next() % 2 == 0 { 0 } else { 1 })
+                    });
+                    op!(Uop::Mov { dst: 4, src: 1 });
+                    op!(Uop::Call {
+                        callee: k(3),
+                        nargs: 2
+                    });
+                    op!(RcOp::Dec { src: 3 });
+                    op!(RcOp::Dec { src: 1 });
+                },
+                _ => {
+                    // the generic len read: the window stages the list alone,
+                    // the evidence word naming the list instance
+                    op!(Uop::Mov { dst: 3, src: 0 });
+                    op!(Uop::Kimm { dst: 4, kidx: k(5) });
+                    op!(Uop::Callg {
+                        callee: k(4),
+                        nargs: 1
+                    });
+                },
+            }
+        }
+        // the killing dec: the cascade's deaths meet whatever rows later
+        // windows still hold - never the dying ids
+        op!(RcOp::Dec { src: 0 });
+    }
+    op!(Uop::Kimm { dst: 2, kidx: k(6) });
+    op!(Uop::Ret { src: 2 });
+    let mut entry = def(
+        "entry",
+        &[
+            SlotType::Ref,
+            SlotType::Ref,
+            SlotType::I64,
+            SlotType::Raw,
+            SlotType::Raw,
+            SlotType::Raw,
+        ],
+        0,
+        3,
+        &b,
+    );
+    entry.pool = vec![
+        Const::Str("a".into()),
+        Const::Str("b".into()),
+        builtin(ds_vm::native::BUILTIN_LIST_NEW),
+        builtin(ds_vm::native::BUILTIN_LIST_PUSH),
+        builtin(ds_vm::native::BUILTIN_LIST_LEN),
+        Const::I64(BuiltinInstance::List as i64),
+        Const::I64(0),
+    ];
+    entry
+}
+
+/// The borrow-witness fuzz mirror seed: seeded balanced programs through
+/// the real dispatch - every native staging pushes and flushes a borrow
+/// row and every death meets the funnel check. The property: the witness
+/// never fires on balanced code (a run answers its scalar and drains the
+/// heap), whatever the block order.
+#[test]
+fn witness_fuzz_seeds_run_balanced_programs_clean() {
+    for seed in 0u64..32 {
+        let entry = witness_seed_program(seed);
+        let mut reg = ModuleRegistry::new();
+        reg.install(ModuleVersion::new("wseed", vec![entry]).expect("valid fixture module"));
+        let mut vm = Vm::new(reg);
+        assert_eq!(
+            vm.run("wseed", "entry", &[]),
+            Ok(FrameAnswer::one(Value::I64(0))),
+            "seed {seed} ran its balanced blocks clean under the witness"
+        );
+        assert!(
+            vm.objects().is_empty(),
+            "seed {seed} drained every claim its blocks drew"
+        );
+    }
 }

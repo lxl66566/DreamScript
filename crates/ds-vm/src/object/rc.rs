@@ -59,6 +59,8 @@ impl Objects {
             collect_cycles: true,
             cycle: CycleScratch::default(),
             spans: SpanPool::default(),
+            #[cfg(feature = "diag")]
+            borrows: Vec::new(),
         }
     }
 
@@ -433,6 +435,21 @@ impl Objects {
         self.scratch.words = spill;
     }
 
+    /// The diag borrow witness's funnel half: a unique death asserts the
+    /// dying id sits in no open borrow row before the cascade runs. A
+    /// staged word holds its frame's claim through its window, so no
+    /// honest dec can free it there - a firing assert names a dangling
+    /// borrow (the payload a window still serves just lost its owner).
+    #[cfg(feature = "diag")]
+    fn diag_assert_unborrowed(&self, id: u32) {
+        let word = RefId::new(self.owner, id);
+        assert!(
+            !self.borrows.contains(&word),
+            "ds-vm diag: object {id} died inside an open native-call borrow window (a body freed \
+             a word its staging still borrows)"
+        );
+    }
+
     /// Frees a collected garbage set whole: every member seeds the
     /// cascade at its current count, the cascade skipping decs whose
     /// target dies in the same pass (a member's count is internal edge
@@ -475,6 +492,8 @@ impl Objects {
         collected: Option<&CollectedSet>,
     ) {
         while let Some((id, header)) = dying.pop() {
+            #[cfg(feature = "diag")]
+            self.diag_assert_unborrowed(id);
             // an interned entry pointing here must not outlive the object:
             // the next intern of the same content allocates a fresh one
             if let Object::Str(s) = self.heap.payload::<Object>(header)

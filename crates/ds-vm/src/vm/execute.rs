@@ -2881,7 +2881,15 @@ impl Vm {
                         // ran inside the body, and the join runs on
                         // the interlock stack, the drive delivering the
                         // answer onto this call site
+                        #[cfg(not(feature = "diag"))]
                         let result = (g.func)(self, evidence, args).map_err(|e| (e, pc))?;
+                        #[cfg(feature = "diag")]
+                        let result = {
+                            self.diag_stage_borrows(args);
+                            let driven = (g.func)(self, evidence, args);
+                            self.diag_flush_borrows(args);
+                            driven.map_err(|e| (e, pc))?
+                        };
                         if let NativeResult::Fork { nursery, stage } = result {
                             return self.fork_park(&active, pc, area, nursery, stage);
                         }
@@ -3129,7 +3137,15 @@ impl Vm {
                                 u8::try_from(start + usize::from(nargs) + i).expect("slot fits u8");
                             read_value(&self.stack, fp, slot, slots, body_len).map_err(|e| (e, pc))
                         })?;
+                        #[cfg(not(feature = "diag"))]
                         let result = (g.func)(self, evidence, args).map_err(|e| (e, pc))?;
+                        #[cfg(feature = "diag")]
+                        let result = {
+                            self.diag_stage_borrows(args);
+                            let driven = (g.func)(self, evidence, args);
+                            self.diag_flush_borrows(args);
+                            driven.map_err(|e| (e, pc))?
+                        };
                         // the answer's whole word span rides a boundary
                         // return (the hosted seam's result channel); every
                         // other outcome keeps its prior words

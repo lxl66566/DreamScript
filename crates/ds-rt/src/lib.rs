@@ -23,7 +23,9 @@
 //! count lifecycles through the raw surface ([`Heap::alloc_store`],
 //! [`Heap::rc_inc_raw`], [`Heap::rc_dec_count`] plus [`Heap::rc_dispose`],
 //! [`Heap::payload`]/[`Heap::payload_mut`]) so its own death order runs
-//! between the count reaching zero and the payload dying; the header layout
+//! between the count reaching zero and the payload dying; the dispose takes
+//! the heap exclusively, so a payload borrow cannot survive the free it
+//! drives. The header layout
 //! is the committed `repr(C)` format carrying the two-hook collector word (bit 0
 //! the store's cycle-candidate mark, the rest reserved for the weak-ref head).
 //! The arena half is the temporaries substrate: each fiber owns one arena serving

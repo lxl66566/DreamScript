@@ -59,8 +59,10 @@ pub struct RcHeader {
     /// mark, set while the block's id sits in its store's buffered candidate
     /// list and cleared once a pass inspects the id (the store's seam owns
     /// the transitions); bits 1-31 stay reserved for the weak-ref head, which
-    /// writes nothing today. A reused block starts with the word zeroed, so a
-    /// pooled block's leftover mark never reaches a fresh object.
+    /// writes nothing today - except under the `diag` feature, where bit 1 is
+    /// the dispose guard, the death work's once-only mark (see
+    /// [`Self::DISPOSED`]). A reused block starts with the word zeroed, so a
+    /// pooled block's leftover marks never reach a fresh object.
     pub(crate) flags: u32,
     /// Static `deinit` dispatch; `None` for types without one. When the
     /// block is a pooled reuse candidate this slot holds the freelist `next`
@@ -76,6 +78,12 @@ impl RcHeader {
     /// The collector's candidate bit: bit 0 of `flags`, set while the block's
     /// id sits in its store's buffered candidate list.
     pub(crate) const CANDIDATE: u32 = 1;
+    /// The diag dispose guard: bit 1 of `flags`, set while the block has run
+    /// its death work, so a second [`crate::Heap::rc_dispose`] asserts instead
+    /// of freeing twice. Behind the `diag` feature only: a release build
+    /// leaves the bit inside the weak-ref reservation and nothing writes it.
+    #[cfg(feature = "diag")]
+    pub(crate) const DISPOSED: u32 = 1 << 1;
 
     /// Fresh header for a uniquely-owned live block.
     pub(crate) fn fresh(size: usize, align: usize, deinit: Option<DeinitFn>) -> Self {

@@ -82,7 +82,7 @@ fn net_outstanding(window: impl FnOnce()) -> usize {
 fn pooled_rows_release_whole_at_drop() {
     let _serial = SERIAL.lock().expect("the counting window is serialized");
     let residue = net_outstanding(|| {
-        let heap = Heap::new();
+        let mut heap = Heap::new();
         // More live blocks of one class than the pool's depth cap, so
         // their deaths leave the row full and one block released direct.
         let blocks: Vec<_> = (0..=POOL_DEPTH)

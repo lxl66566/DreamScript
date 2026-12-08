@@ -374,6 +374,22 @@ impl Vm {
         .with_loss_fires(&mut self.chan_fires)
     }
 
+    /// The diag borrow witness's staging face for the generic-call arms:
+    /// the staged span's `Ref` words enter their owning stores' borrow
+    /// rows (the same rows [`Heaps::diag_stage_borrows`] pushes), so the
+    /// body's decs meet the witness at the death funnel whatever Heaps
+    /// instance routes them - including the hosted drives' own.
+    #[cfg(feature = "diag")]
+    pub(crate) fn diag_stage_borrows(&mut self, args: &[Value]) {
+        self.heaps().diag_stage_borrows(args);
+    }
+
+    /// The staged span's flush, the staging face's pair.
+    #[cfg(feature = "diag")]
+    pub(crate) fn diag_flush_borrows(&mut self, args: &[Value]) {
+        self.heaps().diag_flush_borrows(args);
+    }
+
     /// The text of one delivered string word, for the host's own
     /// rendering of a completed entry's answer (the process face's
     /// verdict lines). The word's owner names the store holding it —

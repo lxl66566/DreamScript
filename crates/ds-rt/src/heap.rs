@@ -221,14 +221,18 @@ impl Heap {
     ///
     /// # Misuse contract
     /// `header` must name a live block of this heap carrying a `T` payload;
-    /// the reference must not outlive the block's death, which only the
-    /// owning store can drive.
+    /// the reference must not outlive the block's death. That death order is
+    /// compiler-gated, not prose alone: the free ([`Heap::rc_dispose`]) takes
+    /// the heap exclusively, so a live borrow of this reference cannot
+    /// coexist with the dispose that ends the block.
     #[must_use]
     pub fn payload<T>(&self, header: NonNull<RcHeader>) -> &T {
         let offset = payload_offset::<T>();
         // SAFETY: the block is live with an initialized `T` payload at
-        // `offset`; the reference borrows from `&self`, so only the owner's
-        // exclusive window (its `&mut`) can end the block's life.
+        // `offset`; the reference borrows from `&self`, and only an exclusive
+        // window can end the block's life - `rc_dispose` takes `&mut self`,
+        // so the borrow checker rejects a payload reference held across the
+        // free.
         unsafe { &*header.byte_add(offset).cast::<T>().as_ptr() }
     }
 
@@ -302,6 +306,10 @@ impl Heap {
     /// words before the payload dies) gets `true` exactly once and owes one
     /// matching [`Heap::rc_dispose`].
     ///
+    /// Stays `&self`: the count move ends no block life, so a payload read may
+    /// interleave with a dec - exclusivity is owed only where the free is
+    /// driven ([`Heap::rc_dispose`]).
+    ///
     /// # Panics (diag only)
     /// On count underflow (double drop, or a dec through a pooled block -
     /// the pool tombstones the count to zero).
@@ -325,9 +333,30 @@ impl Heap {
     /// hook runs exactly once, then the block threads to the reuse pool
     /// or returns to the system allocator.
     ///
+    /// Takes `&mut self`, which seals the payload borrow window structurally:
+    /// [`Heap::payload`]'s reference borrows the heap shared, and this free
+    /// drives the block's death, so exclusivity makes the read-across-free
+    /// shape unrepresentable in safe code - the compiler gates the death
+    /// order the misuse contract used to state as prose.
+    ///
+    /// ```compile_fail
+    /// use ds_rt::{Heap, RcHeader};
+    /// use std::ptr::NonNull;
+    ///
+    /// let mut heap = Heap::new();
+    /// let header: NonNull<RcHeader> = heap.alloc_store(7u64, None);
+    /// let payload = heap.payload::<u64>(header);
+    /// // the payload borrow is live across the free the dispose drives
+    /// heap.rc_dispose::<u64>(header);
+    /// assert_eq!(*payload, 7);
+    /// ```
+    ///
     /// # Misuse contract
     /// Exactly one `rc_dispose` per block; a second one is a double free.
-    pub fn rc_dispose<T>(&self, header: NonNull<RcHeader>) {
+    /// Under `diag` the death work marks the block's flags word (bit 1) and
+    /// asserts the mark clear at entry, so a double dispose and a dispose
+    /// whose death never came (the paired late dispose) panic by name.
+    pub fn rc_dispose<T>(&mut self, header: NonNull<RcHeader>) {
         let offset = payload_offset::<T>();
         // SAFETY: same layout math as the allocation; in-bounds and aligned.
         let payload = unsafe { header.byte_add(offset) }.cast::<u8>();
@@ -337,8 +366,25 @@ impl Heap {
     /// The shared death tail: the block's `deinit` runs once while the block
     /// is dead but not yet pooled, so reentrant allocation can never hand it
     /// out; a panic in deinit leaks the block (sound: it is neither pooled nor
-    /// freed). Then the block threads to the pool or releases.
-    fn dispose(&self, header: NonNull<RcHeader>, payload: NonNull<u8>) {
+    /// freed). Then the block threads to the pool or releases. Takes the heap
+    /// exclusively, one link down from [`Heap::rc_dispose`]'s seal.
+    fn dispose(&mut self, header: NonNull<RcHeader>, payload: NonNull<u8>) {
+        #[cfg(feature = "diag")]
+        {
+            // SAFETY: the header names a dead, allocated block this heap
+            // owns; the guard is confined to this thread and the exclusive
+            // borrow lasts only these statements. The assert runs before the
+            // deinit read, so a second dispose of a pooled block (whose
+            // deinit slot holds the freelist link) names the misuse instead
+            // of calling through the clobbered slot.
+            let h = unsafe { &mut *header.as_ptr() };
+            assert!(
+                (h.flags & RcHeader::DISPOSED) == 0,
+                "ds-rt diag: rc_dispose on a block already disposed (a double free, or a dispose \
+                 without a death)"
+            );
+            h.flags |= RcHeader::DISPOSED;
+        }
         // SAFETY: the header names a dead, allocated block this heap owns.
         let deinit = unsafe { (*header.as_ptr()).deinit };
         if let Some(deinit) = deinit {

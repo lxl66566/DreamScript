@@ -46,10 +46,15 @@
 //! the bracketed delivery classes plus the death cascade, which route
 //! through the pending-foreign queue: the store queues the cross-heap
 //! inc/dec and the routing face (the `Heaps` router over the pool)
-//! drains it, so no `Objects` method reaches another store. The `diag`
-//! feature arms ds-rt's balance tripwires (rc underflow/overflow
-//! asserts, the borrow-at-death check); the store holds no borrows, so
-//! a firing tripwire is a balance bug.
+//! route through the pending-foreign queue: the store queues the cross-heap
+//! inc/dec and the routing face (the `Heaps` router over the pool) drains
+//! it, so no `Objects` method reaches another store. The `diag` feature
+//! arms ds-rt's balance tripwires (rc underflow/overflow asserts) and the
+//! borrow-at-death check: the native-call staging seam stages each `Ref`
+//! argument's word onto the owning store's borrow row and the window's
+//! flush removes it, so a firing funnel assert is a dangling borrow (a
+//! body freed a word its staging still borrows), a firing tripwire a
+//! balance bug.
 
 use std::{
     cell::Cell,
@@ -88,6 +93,8 @@ mod text;
 
 #[cfg(test)]
 mod cycle_tests;
+#[cfg(all(test, feature = "diag"))]
+mod diag_tests;
 #[cfg(test)]
 mod tests;
 
@@ -237,6 +244,14 @@ pub struct Objects {
     /// The element spans dying objects hand back, reused by the next
     /// builder of the same capacity class.
     spans: SpanPool,
+    /// The `Ref` words staged under open native-call borrow windows: the
+    /// diag borrow witness's rows. A staged word holds its frame's claim
+    /// through its window, so a death of one inside the window is a
+    /// dangling borrow - the death funnel asserts before cascading. Rows
+    /// ride the owning store (a foreign staged word's row its own store),
+    /// so every dec path meets the witness however the router is built.
+    #[cfg(feature = "diag")]
+    borrows: Vec<RefId>,
 }
 
 // SAFETY: the store's raw pointers (the table's block headers, the death
