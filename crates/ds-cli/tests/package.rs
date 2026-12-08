@@ -5436,6 +5436,21 @@ fn the_root_impl_member_shadows_the_linked_one_with_the_warning() {
         err.contains("DS2052") && err.contains("shadows") && err.contains("`of`"),
         "the warning names the winner and the loser: {err}"
     );
+    // the primary span sits at the root's own member (the site the
+    // action names), the linked member demoted to the secondary label
+    assert!(
+        err.contains("the winning local member") && err.contains("the shadowed linked member"),
+        "the render labels both sides: {err}"
+    );
+    let warning = &err[err.find("warning[DS2052]").expect("the warning renders")..];
+    let site = warning
+        .lines()
+        .find(|line| line.trim_start().starts_with("-->"))
+        .expect("the warning names a primary site");
+    assert!(
+        site.contains("app.ds"),
+        "the primary span sits at the root's own member, not the producer's: {err}"
+    );
     // the root's own `of` answers (the negated position), the linked
     // producer's own `mk` body serving beside it
     assert_eq!(out, "-5\ne2\n", "the root's member wins the name");
@@ -8596,6 +8611,135 @@ fn the_root_package_impl_shadows_a_dependency_impl_with_a_warning() {
     assert!(
         err.contains("drop @lib@1.0.0's impl to adopt it, or keep the current selection"),
         "the warning names the action: {err}"
+    );
+    // one pair, one warning; the primary span sits at the root's own
+    // impl item (the site the action addresses), the producer's row
+    // demoted to the secondary evidence
+    assert_eq!(
+        err.matches("warning[DS2047]").count(),
+        1,
+        "one warning per shadowing pair (stderr: {err})"
+    );
+    assert!(
+        err.contains("the winning local impl") && err.contains("the shadowed impl"),
+        "the render labels both sides: {err}"
+    );
+    let warning = &err[err.find("warning[DS2047]").expect("the warning renders")..];
+    let site = warning
+        .lines()
+        .find(|line| line.trim_start().starts_with("-->"))
+        .expect("the warning names a primary site");
+    assert!(
+        site.contains("app.ds"),
+        "the primary span sits at the root's own impl, not the producer's: {err}"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// The layered shadowing names each compile's own winner: one run
+/// compiles the mid package beside the root, and each compile's own
+/// root-over-deps pair warns once at its own consumer site — mid's
+/// compile naming mid's impl the winner, the root's naming the root's
+/// own — so no two DS2047 renders repeat byte-identically (the
+/// unnamed-winner render used to print the two compiles' warnings
+/// word for word the same).
+#[test]
+fn the_layered_shadow_warnings_name_each_compile_s_own_winner() {
+    let work = temp_dir("layer-named");
+    let cache = work.join("cache");
+    fs::create_dir_all(&cache).expect("the private cache creates");
+    write_layer_pkg(
+        &work,
+        "@lib",
+        &[],
+        &format!(
+            "{LAYER_CELL}impl greet for cellrow {{\n  fn greet(self) -> string {{\n    \"lib \
+             ${{self.n}}\"\n  }}\n}}\n"
+        ),
+    );
+    write_layer_pkg(
+        &work,
+        "@mid",
+        &["@lib"],
+        concat!(
+            "import @lib (cellrow, greet)\n",
+            "\n",
+            "impl greet for cellrow {\n",
+            "  fn greet(self) -> string {\n",
+            "    \"mid ${self.n}\"\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "pub fn mid_mark() -> int {\n",
+            "  7\n",
+            "}\n",
+        ),
+    );
+    let root = work.join("root");
+    write_pkg(&root, &layer_root_manifest(&["@lib", "@mid"]), &[(
+        "app.ds",
+        concat!(
+            "import @lib (cellrow, greet)\n",
+            "import @mid (mid_mark)\n",
+            "import @std/io (println)\n",
+            "\n",
+            "impl greet for cellrow {\n",
+            "  fn greet(self) -> string {\n",
+            "    \"root ${self.n}\"\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "fn main() -> () {\n",
+            "  println(cellrow { n: 3 }.greet())\n",
+            "  println(\"${mid_mark()}\")\n",
+            "}\n",
+        ),
+    )]);
+    let (ok, out, err) = ds_env(&cache, None, &[
+        "run",
+        "--print-result",
+        root.join("app.ds").to_str().expect("UTF-8"),
+    ]);
+    assert!(ok, "the layered shadowing runs stand (stderr: {err})");
+    assert_eq!(out, "root 3\n7\n", "the root's own impl takes the head");
+    // one warning per shadowing pair per compile: mid's compile pairs
+    // @lib's impl against mid's own, the root's pairs it against the
+    // root's own and pairs @mid's impl against the root's own
+    assert_eq!(
+        err.matches("warning[DS2047]").count(),
+        3,
+        "each compile's pair warns once (stderr: {err})"
+    );
+    assert_eq!(
+        err.matches("`@lib@1.0.0`'s impl is shadowed").count(),
+        2,
+        "@lib's impl warns once per compile beside it (stderr: {err})"
+    );
+    assert_eq!(
+        err.matches("`@mid@1.0.0`'s impl is shadowed").count(),
+        1,
+        "@mid's impl warns once at the root compile (stderr: {err})"
+    );
+    let blocks: Vec<&str> = err.split("warning[DS2047]").skip(1).collect();
+    for (at, a) in blocks.iter().enumerate() {
+        for b in blocks.iter().skip(at + 1) {
+            assert_ne!(a, b, "no two shadow warnings render byte-identical");
+        }
+    }
+    // each render names its own consumer site the winner: mid's
+    // compile points at its own member, the root's at the root's own
+    assert!(
+        blocks.iter().any(|block| block.contains(" --> mid.ds:")
+            && block.contains("the winning local impl")),
+        "mid's compile names its own impl the winner: {err}"
+    );
+    assert_eq!(
+        blocks
+            .iter()
+            .filter(|block| block.contains("app.ds:") && block.contains("the winning local impl"))
+            .count(),
+        2,
+        "the root's compile names its own impl the winner for both losers: {err}"
     );
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }

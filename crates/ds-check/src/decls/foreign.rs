@@ -296,8 +296,11 @@ pub(super) enum LinkOutcome {
     Declare,
     /// The row wins; every stored side it overlaps leaves the tables.
     Wins(Vec<LinkSide>),
-    /// The row loses to a stronger stored side; the spelling names it.
-    Loses(String),
+    /// The row loses to a stronger stored side; the spelling names it,
+    /// and the root winner's own impl item span rides beside it when the
+    /// winner is the root package — the consumer's actionable site, the
+    /// warning's primary span.
+    Loses(String, Option<Span>),
     /// No layer separates the row from the stored sides; the link
     /// refuses naming both packages.
     Refuses(Vec<LinkSide>),

@@ -342,8 +342,8 @@ impl Package {
                                 member.name, fact.target, fact.pkg,
                             ),
                         )
-                        .with_secondary(self.method(first).span, "the winning local member")
-                        .with_primary(member.span, "the shadowed linked member"),
+                        .with_primary(self.method(first).span, "the winning local member")
+                        .with_secondary(member.span, "the shadowed linked member"),
                     );
                     None
                 },

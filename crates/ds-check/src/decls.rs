@@ -639,7 +639,12 @@ fn linked_impl_trait_def(
 /// refusing with both packages named. The losing rows leave the solved
 /// tables and every shadowing warns, but a loser whose own artifact
 /// statically exercises the head refuses — its baked instance words
-/// would keep its behavior under the winner.
+/// would keep its behavior under the winner. A root winner's own impl
+/// item carries the warning's primary span (the consumer's actionable
+/// site), the producer's row demoted to the secondary evidence; each
+/// shadowing pair warns once per compile — `warned_shadowings` keys
+/// the pair by the producer impl's item span and the winner's, keeping
+/// a repeat walk over the same unchanged tables silent.
 #[allow(clippy::too_many_lines)]
 fn declare_linked_impl(
     package: &Package,
@@ -648,6 +653,7 @@ fn declare_linked_impl(
     fact: &crate::import::ImplFact,
     trait_def: DefId,
     trait_id: TraitId,
+    warned_shadowings: &mut FxHashSet<(Span, Option<Span>)>,
 ) {
     if let Some(diag) = sealed_row_refusal(package, decls, trait_def, fact) {
         diags.push(diag);
@@ -738,12 +744,16 @@ fn declare_linked_impl(
     let outcome = if sides.is_empty() {
         LinkOutcome::Declare
     } else if sides.iter().any(|side| side.layer == ImplLayer::Root) {
-        LinkOutcome::Loses(impl_side_spell(None))
+        let root = sides
+            .iter()
+            .find(|side| side.layer == ImplLayer::Root)
+            .and_then(|side| side.span);
+        LinkOutcome::Loses(impl_side_spell(None), root)
     } else if let Some(rival) = sides.iter().find(|side| side.layer == ImplLayer::Origin) {
         if fact_layer == ImplLayer::Origin {
             LinkOutcome::Refuses(vec![rival.clone()])
         } else {
-            LinkOutcome::Loses(impl_side_spell(rival.pkg.as_deref()))
+            LinkOutcome::Loses(impl_side_spell(rival.pkg.as_deref()), None)
         }
     } else if fact_layer == ImplLayer::ThirdParty {
         LinkOutcome::Refuses(sides.clone())
@@ -818,9 +828,29 @@ fn declare_linked_impl(
                 }
             }
         },
-        LinkOutcome::Loses(winner) => {
+        LinkOutcome::Loses(winner, root_impl) => {
             if fact.exercised {
                 diags.push(shadowed_exercised_diag(&fact.pkg, fact));
+            } else if !warned_shadowings.insert((fact.span, root_impl)) {
+                // the pair warned on an earlier walk of the same
+                // producer impl; a Loses row never declares, so the
+                // tables a repeat walk reads are the same and the
+                // outcome would repeat word for word
+            } else if let Some(site) = root_impl {
+                diags.push(
+                    Diagnostic::warning(
+                        ErrorCode::LinkShadowedImpl,
+                        format!(
+                            "{} is shadowed: {} takes the head; drop {}'s impl to adopt it, or \
+                             keep the current selection",
+                            impl_side_spell(Some(&fact.pkg)),
+                            winner,
+                            fact.pkg,
+                        ),
+                    )
+                    .with_primary(site, "the winning local impl")
+                    .with_secondary(fact.span, "the shadowed impl"),
+                );
             } else {
                 diags.push(
                     Diagnostic::warning(
@@ -1040,6 +1070,7 @@ where
     // but a loser whose own artifact statically exercises the head
     // refuses — its baked instance words would keep its behavior under
     // the winner.
+    let mut warned_shadowings: FxHashSet<(Span, Option<Span>)> = FxHashSet::default();
     for fact in package.linked_impl_facts() {
         let Some(trait_def) = linked_impl_trait_def(package, &decls, fact) else {
             continue;
@@ -1047,7 +1078,15 @@ where
         let Some(&trait_id) = decls.traits.get(&trait_def) else {
             continue;
         };
-        declare_linked_impl(package, &mut decls, &mut diags, fact, trait_def, trait_id);
+        declare_linked_impl(
+            package,
+            &mut decls,
+            &mut diags,
+            fact,
+            trait_def,
+            trait_id,
+            &mut warned_shadowings,
+        );
     }
     // The impl doors' supertrait obligations settle here: every
     // instance, the shape pass's own and the linked rows', stands.
