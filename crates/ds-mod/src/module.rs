@@ -1,5 +1,4 @@
-//! The in-memory module value: header data, functions, constants, and
-//! debug spans.
+//! The in-memory module value: header data, functions, and debug spans.
 
 use ds_abi::{BoundRet, EncodeError, FrameLayout, Inst, SlotType, Uop};
 
@@ -488,8 +487,7 @@ pub(crate) const fn slot_from_tag(tag: u8) -> Option<SlotType> {
     }
 }
 
-/// A dsmod module: the full header plus the sections this milestone
-/// carries in memory.
+/// A dsmod module: the full header plus the sections carried in memory.
 ///
 /// The type-metadata and effect-rows sections are versioned placeholders
 /// with no in-memory data yet; the writer always emits their current
@@ -510,7 +508,6 @@ pub struct Module {
     /// the lowering defines the computation. Non-zero values read from a file are
     /// round-tripped, not validated.
     pub(crate) ir_checksum: u32,
-    pub(crate) constants: Vec<Constant>,
     pub(crate) functions: Vec<Function>,
     /// The evidence-chain table: the staged evidence words index it,
     /// the nested runtime dispatches walk it one hop per call.
@@ -525,8 +522,8 @@ pub struct Module {
 
 impl Module {
     /// Creates a module with default flags, the dormant collector, the
-    /// pending fields (zero), no dependencies, no constants, no functions,
-    /// and no debug spans.
+    /// pending fields (zero), no dependencies, no functions, and no debug
+    /// spans.
     #[must_use]
     pub fn new(name: impl Into<String>, target: TargetClass, source_hash: Hash128) -> Self {
         Self {
@@ -538,7 +535,6 @@ impl Module {
             collector: CollectorHooks::dormant(),
             max_call_depth: 0,
             ir_checksum: 0,
-            constants: Vec::new(),
             functions: Vec::new(),
             chains: Vec::new(),
             tags: Vec::new(),
@@ -621,19 +617,6 @@ impl Module {
     #[must_use]
     pub const fn ir_checksum(&self) -> u32 {
         self.ir_checksum
-    }
-
-    /// The constant pool, in stored order.
-    #[must_use]
-    pub fn constants(&self) -> &[Constant] {
-        &self.constants
-    }
-
-    /// Appends a constant.
-    #[must_use]
-    pub fn with_constant(mut self, constant: Constant) -> Self {
-        self.constants.push(constant);
-        self
     }
 
     /// The function records of the blocks payload, in stored order.

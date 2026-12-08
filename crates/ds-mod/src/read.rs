@@ -7,7 +7,7 @@ use ds_abi::{FrameLayout, Inst, uop::MAX_FRAME_SLOTS};
 use ds_diag::{Diagnostic, ErrorCode, FileId, Span};
 
 use crate::{
-    FORMAT_VERSION, MAGIC,
+    BODY_AT, BODY_DIGEST_LEN, FORMAT_VERSION, MAGIC,
     hash::Hash128,
     header::{CollectorHooks, Dep, Flags, SectionKind, TargetClass},
     module::{
@@ -81,6 +81,20 @@ pub enum ReadError {
         /// The hash computed from the presented source bytes.
         computed: Hash128,
     },
+    /// The artifact body does not match the digest its header slot
+    /// stores (DS4004): the bytes behind the slot changed since the
+    /// writer stamped them — one flipped byte, a truncated or spliced
+    /// body, bit rot. The reader refuses before parsing anything behind
+    /// the slot, so corruption answers as the corrupt-artifact class a
+    /// cache miss-and-repair flow recompiles over, never as a wrong
+    /// module.
+    #[error("the artifact body does not match its digest (stored {stored}, computed {computed})")]
+    BodyDigestMismatch {
+        /// The digest the header slot stores.
+        stored: Hash128,
+        /// The digest computed over the bytes behind the slot.
+        computed: Hash128,
+    },
     /// The artifact's target class is not the class the loading tier
     /// expects (DS4031): the bytes are a valid dsmod file of another
     /// class, so the load door refusing them names both classes.
@@ -151,16 +165,17 @@ impl ReadError {
             Self::BadTargetClass { .. } => ErrorCode::ModuleBadTargetClass,
             Self::HashMismatch { .. } => ErrorCode::ModuleHashMismatch,
             Self::TargetClassMismatch { .. } => ErrorCode::ModuleTargetClassMismatch,
+            Self::BodyDigestMismatch { .. }
+            | Self::UnknownFlags { .. }
+            | Self::UnexpectedEof { .. }
+            | Self::MalformedUleb { .. }
+            | Self::InvalidUtf8 { .. }
+            | Self::Malformed { .. } => ErrorCode::BytecodeMalformed,
             Self::UnknownSectionKind { .. }
             | Self::DuplicateSection { .. }
             | Self::MissingSection { .. }
             | Self::SectionOverrun { .. }
             | Self::NonCanonicalSectionOrder { .. } => ErrorCode::ModuleSectionMalformed,
-            Self::UnknownFlags { .. }
-            | Self::UnexpectedEof { .. }
-            | Self::MalformedUleb { .. }
-            | Self::InvalidUtf8 { .. }
-            | Self::Malformed { .. } => ErrorCode::BytecodeMalformed,
         }
     }
 
@@ -172,6 +187,7 @@ impl ReadError {
             Self::UnsupportedVersion { .. } => Some(4),
             Self::BadTargetClass { .. } | Self::TargetClassMismatch { .. } => Some(5),
             Self::UnknownFlags { .. } => Some(6),
+            Self::BodyDigestMismatch { .. } => Some(BODY_AT - BODY_DIGEST_LEN),
             Self::UnexpectedEof { at }
             | Self::MalformedUleb { at }
             | Self::InvalidUtf8 { at }
@@ -230,6 +246,16 @@ pub fn read(bytes: &[u8]) -> Result<Module, ReadError> {
     let collector = CollectorHooks::from_raw(slot0, slot1, collector_flags);
     let max_call_depth = p.u32le()?;
     let ir_checksum = p.u32le()?;
+    // The body digest: verified over every byte behind its slot before
+    // any field behind it parses, so a flipped byte anywhere in the
+    // artifact refuses as the corrupt-artifact class instead of decoding
+    // to a wrong module. The slot sits at the fixed prefix's end; the
+    // hash16 read above proves the file carries it whole.
+    let stored = p.hash16()?;
+    let computed = Hash128::compute(&bytes[BODY_AT..]);
+    if stored != computed {
+        return Err(ReadError::BodyDigestMismatch { stored, computed });
+    }
     // The variable header fields follow the fixed prefix; the triple string
     // comes first among them, before the module name.
     let target = match class {
@@ -279,7 +305,6 @@ pub fn read(bytes: &[u8]) -> Result<Module, ReadError> {
     }
     for kind in [
         SectionKind::Blocks,
-        SectionKind::Constants,
         SectionKind::TypeMetadata,
         SectionKind::EffectRows,
         SectionKind::Templates,
@@ -290,7 +315,7 @@ pub fn read(bytes: &[u8]) -> Result<Module, ReadError> {
     }
     // Canonical kind order: the writer emits kinds in `SectionKind::ALL`
     // order (DebugSpans last and optional), and a directory holds at most
-    // six distinct kinds, so zipping against `ALL` walks every entry.
+    // five distinct kinds, so zipping against `ALL` walks every entry.
     // Transposed rows with equal-length payloads still tile below, but the
     // writer re-emits canonical order, so they must not be accepted.
     for (&(at, kind, ..), &expected) in entries.iter().zip(SectionKind::ALL.iter()) {
@@ -320,8 +345,6 @@ pub fn read(bytes: &[u8]) -> Result<Module, ReadError> {
     }
 
     // Payloads.
-    let (offset, len) = sections[SectionKind::Constants.index()].expect("checked above");
-    let constants = parse_constants(bytes, offset, len, dep_count)?;
     let (offset, len) = sections[SectionKind::Blocks.index()].expect("checked above");
     let (functions, chains, tags) = parse_blocks(bytes, offset, len, dep_count)?;
     for kind in [SectionKind::TypeMetadata, SectionKind::EffectRows] {
@@ -349,7 +372,6 @@ pub fn read(bytes: &[u8]) -> Result<Module, ReadError> {
         collector,
         max_call_depth,
         ir_checksum,
-        constants,
         functions,
         chains,
         tags,
@@ -418,23 +440,6 @@ pub fn read_checked(bytes: &[u8], source: &[u8]) -> Result<Module, ReadError> {
         });
     }
     Ok(module)
-}
-
-/// Parses the locked constants payload: typed entries (i64/f64/bool/string).
-fn parse_constants(
-    bytes: &[u8],
-    offset: usize,
-    len: usize,
-    dep_count: usize,
-) -> Result<Vec<Constant>, ReadError> {
-    let mut p = Cursor::section(bytes, offset, len);
-    let count = p.count()?;
-    let mut constants = Vec::with_capacity(p.capacity_for(count, 2));
-    for _ in 0..count {
-        constants.push(parse_constant(&mut p, dep_count)?);
-    }
-    p.exhausted("trailing bytes in constants section")?;
-    Ok(constants)
 }
 
 /// One constants-pool entry in the locked encoding.

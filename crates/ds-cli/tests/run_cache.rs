@@ -1,8 +1,9 @@
 //! The script-mode dsmod cache through the `ds` binary: a cold run
 //! writes exactly one artifact, a warm run takes the hit path and
 //! reproduces the cold output byte for byte, an edit re-keys, a corrupt
-//! artifact falls back and is repaired, a failing program writes
-//! nothing, an unusable cache root still runs, the off switch forces
+//! or byte-flipped artifact falls back and is repaired, a failing
+//! program writes nothing, an unusable cache root still runs, the off
+//! switch forces
 //! the cold path, an `args()`-reading program answers the verbatim
 //! process arguments identically warm and cold, an entry flag onto a
 //! zero-parameter lambda or a synthesized member serves warm, a trapped
@@ -297,6 +298,49 @@ fn a_corrupt_artifact_falls_back_and_is_repaired() {
     assert!(
         err.contains("cache: hit"),
         "the miss repaired the artifact: {err}"
+    );
+    assert_eq!(artifacts(&cache).len(), 1, "the repair overwrites in place");
+    let _ = fs::remove_dir_all(&cache);
+}
+
+/// The audit probe's twin: one flipped byte inside the cached dsmod's
+/// body — structurally valid framing around a poisoned payload — is a
+/// miss the run falls back from, and the miss repairs the artifact in
+/// place. The v8 body digest is the door: the flip never reads as a
+/// module, so a warm run can never serve the corrupted constant and
+/// answer wrong with exit 0.
+#[test]
+fn a_flipped_artifact_byte_misses_and_is_repaired() {
+    let cache = cache_dir("flip");
+    let source = source_file("flip", WRITTEN_MAIN);
+    let (ok, _, err) = ds_run(&cache, &["run", &run_path(&source)]);
+    assert!(ok, "the cold run succeeds (stderr: {err})");
+    let artifact = artifacts(&cache)[0].clone();
+
+    // Flip one body byte: the digest covers everything behind its header
+    // slot, so any byte past the fixed prefix refuses — where it lands in
+    // the payload tiling is beside the point.
+    let mut bytes = fs::read(&artifact).expect("the artifact reads");
+    let at = bytes.len() / 2;
+    bytes[at] ^= 0x01;
+    fs::write(&artifact, &bytes).expect("the flipped bytes write");
+    let (ok, out, err) = ds_run(&cache, &["run", &run_path(&source)]);
+    assert!(
+        ok,
+        "the run over a flipped artifact succeeds (stderr: {err})"
+    );
+    assert_eq!(out, "warm as toast\n");
+    assert!(
+        err.contains("cache: miss"),
+        "a flipped body byte is a miss: {err}"
+    );
+
+    let (ok, out, err) = ds_run(&cache, &["run", &run_path(&source)]);
+    assert!(ok, "the repaired-cache run succeeds (stderr: {err})");
+    assert_eq!(out, "warm as toast\n");
+    assert!(
+        err.contains("cache: hit"),
+        "the miss repaired the flipped artifact: {err}"
     );
     assert_eq!(artifacts(&cache).len(), 1, "the repair overwrites in place");
     let _ = fs::remove_dir_all(&cache);

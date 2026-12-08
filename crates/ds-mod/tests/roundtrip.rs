@@ -34,26 +34,6 @@ fn sample_module() -> Module {
     )
     .with_dep("std", Hash128::compute(b"std package content"))
     .with_dep("csv", Hash128::compute(b"csv package content"))
-    .with_constant(Constant::I64(-42))
-    .with_constant(Constant::F64(f64::from_bits(0x7ff8_0000_dead_beef))) // NaN payload
-    .with_constant(Constant::F64(3.25))
-    .with_constant(Constant::Bool(true))
-    .with_constant(Constant::Bool(false))
-    .with_constant(Constant::Str("h\u{e9}llo \u{0} world".to_owned()))
-    .with_constant(Constant::FuncRef {
-        // "csv" is the second dependency entry, so position 2
-        key: FuncRefKey::Dep(2),
-        func: 2,
-    })
-    .with_constant(Constant::FuncRef {
-        key: FuncRefKey::Native("builtin".to_owned()),
-        func: 7,
-    })
-    .with_constant(Constant::NativeCall {
-        key: FuncRefKey::Native("builtin".to_owned()),
-        func: 11,
-        answer: vec![SlotType::Tag, SlotType::Ref],
-    })
     // the sample carries no functions, so the table holds the file row
     // alone; the location resolution probe below builds its own function
     .with_pc_spans(ds_mod::SpanTable {
@@ -90,33 +70,6 @@ fn round_trip_preserves_every_field() {
         Hash128::compute(b"csv package content")
     );
     assert_eq!(module.source_hash(), Hash128::compute(SOURCE));
-    assert_eq!(module.constants().len(), 9);
-    assert_eq!(module.constants()[0], Constant::I64(-42));
-    assert_eq!(module.constants()[2], Constant::F64(3.25));
-    assert_eq!(module.constants()[3], Constant::Bool(true));
-    assert_eq!(module.constants()[4], Constant::Bool(false));
-    assert_eq!(
-        module.constants()[5],
-        Constant::Str("h\u{e9}llo \u{0} world".to_owned())
-    );
-    assert_eq!(module.constants()[6], Constant::FuncRef {
-        key: FuncRefKey::Dep(2),
-        func: 2
-    });
-    assert_eq!(module.constants()[7], Constant::FuncRef {
-        key: FuncRefKey::Native("builtin".to_owned()),
-        func: 7
-    });
-    assert_eq!(module.constants()[8], Constant::NativeCall {
-        key: FuncRefKey::Native("builtin".to_owned()),
-        func: 11,
-        answer: vec![SlotType::Tag, SlotType::Ref],
-    });
-    // NaN payloads survive bit-exactly (NaN != NaN under derived equality).
-    match &module.constants()[1] {
-        Constant::F64(value) => assert_eq!(value.to_bits(), 0x7ff8_0000_dead_beef),
-        other => panic!("expected the NaN constant, got {other:?}"),
-    }
     let spans = module.pc_spans().expect("the sample carries the table");
     assert_eq!(spans.files, ["probe.ds"]);
     assert_eq!(spans.funcs, []);
@@ -295,7 +248,6 @@ fn bytecode_target_and_empty_module_round_trip() {
     let read_back = read(&bytes).expect("minimal module");
     assert_eq!(read_back.target(), &TargetClass::Bytecode);
     assert_eq!(read_back.deps(), []);
-    assert_eq!(read_back.constants(), []);
     assert_eq!(read_back.tags(), []);
     assert_eq!(read_back.pc_spans(), None);
     assert_eq!(write(&read_back), bytes);
@@ -561,15 +513,10 @@ fn builder_rejects_jump_escaping_the_body() {
 fn cross_module_funcref_round_trips() {
     // A function whose pool mixes two dependency-position refs (the
     // "std" and "utils" dependency entries) and an enclosing-module
-    // ref (position 0); the module-level constants section carries one
-    // too.
+    // ref (position 0).
     let module = Module::new("app", TargetClass::Bytecode, Hash128::ZERO)
         .with_dep("std", Hash128::ZERO)
         .with_dep("utils", Hash128::ZERO)
-        .with_constant(Constant::FuncRef {
-            key: FuncRefKey::Dep(1), // the "std" entry
-            func: 0,
-        })
         .with_function(
             Function::new(
                 "main",
@@ -602,10 +549,6 @@ fn cross_module_funcref_round_trips() {
     let bytes = write(&module);
     let read_back = read(&bytes).expect("funcref module reads");
     assert_eq!(write(&read_back), bytes);
-    assert_eq!(read_back.constants()[0], Constant::FuncRef {
-        key: FuncRefKey::Dep(1),
-        func: 0
-    });
     assert_eq!(read_back.functions()[0].constants()[0], Constant::FuncRef {
         key: FuncRefKey::Dep(2),
         func: 4

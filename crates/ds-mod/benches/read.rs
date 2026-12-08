@@ -20,9 +20,7 @@ use ds_abi::{
     SlotType::{Bool, I64},
     uop::Uop,
 };
-use ds_mod::{
-    Constant, FuncRefKey, Function, Hash128, Module, TargetClass, read, read_checked, write,
-};
+use ds_mod::{Constant, Function, Hash128, Module, TargetClass, read, read_checked, write};
 
 const SOURCE: &[u8] = b"module reader round trip\n";
 
@@ -80,7 +78,7 @@ fn function(index: usize) -> Function {
 }
 
 /// The serialized fixture: a triple-target module with `FUNCTIONS` records,
-/// module-level constants of every kind, two dependencies, and debug spans.
+/// two dependencies, and debug spans.
 fn fixture_bytes() -> Vec<u8> {
     let mut module = Module::new(
         "reader_fixture",
@@ -88,15 +86,7 @@ fn fixture_bytes() -> Vec<u8> {
         Hash128::compute(SOURCE),
     )
     .with_dep("std", Hash128::compute(b"std package content"))
-    .with_dep("csv", Hash128::compute(b"csv package content"))
-    .with_constant(Constant::I64(-42))
-    .with_constant(Constant::F64(3.25))
-    .with_constant(Constant::Bool(true))
-    .with_constant(Constant::Str("h\u{e9}llo reader".to_owned()))
-    .with_constant(Constant::FuncRef {
-        key: FuncRefKey::Dep(2), // the "csv" dependency entry
-        func: 2,
-    });
+    .with_dep("csv", Hash128::compute(b"csv package content"));
     let mut funcs = Vec::new();
     for index in 0..FUNCTIONS {
         let pc = u32::try_from(index).expect("fixture index fits u32");

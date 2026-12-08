@@ -5,8 +5,8 @@ use std::{io, path::Path};
 
 use ds_diag::FileId;
 use ds_mod::{
-    FORMAT_VERSION, Hash128, LoadError, MAGIC, Module, ReadError, TargetClass, read_file,
-    read_file_expecting, write,
+    BODY_AT, BODY_DIGEST_LEN, FORMAT_VERSION, Hash128, LoadError, MAGIC, Module, ReadError,
+    TargetClass, read_file, read_file_expecting, write,
 };
 
 fn load_expecting(dir: &Path, bytes: &[u8], expected: &TargetClass) -> Result<Module, LoadError> {
@@ -68,6 +68,12 @@ fn an_appended_artifact_refuses_at_the_first_trailing_byte() {
     let bytes = fixture();
     let mut appended = bytes.clone();
     appended.push(0);
+    // The appended byte is body: restamping the digest over it lets the
+    // test pin the trailing-byte door instead of the digest door that
+    // would otherwise fire first.
+    let digest = Hash128::compute(&appended[BODY_AT..]);
+    let at = BODY_AT - BODY_DIGEST_LEN;
+    appended[at..BODY_AT].copy_from_slice(digest.as_bytes());
     assert_eq!(
         format(load(dir.path(), &appended).expect_err("appended")),
         ReadError::Malformed {

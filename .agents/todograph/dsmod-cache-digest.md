@@ -1,0 +1,17 @@
+---
+id: dsmod-cache-digest
+description: "A cached dsmod carries no integrity over its own bytes: one flipped body byte serves a warm run with a wrong answer"
+status: done
+priority: 2
+type: task
+tags: [ds-mod, cache, format]
+assignee: lane-dsmod-digest
+created_at: 2026-12-05T23:26:48.393306334Z
+updated_at: 2026-12-05T23:37:27.592182273Z
+done_at: 2026-12-05T23:37:27.592182273Z
+---
+The confirmed poisoning gap (the cache audit's flip probe): flipping one byte inside a cached dsmod's constants-pool i64 left the artifact structurally valid — the reader's checks police framing and canonicity, never the body's content — so the warm run served the corrupted constant, printed the wrong answer, and exited 0; the cache never repaired the entry, and every later run answered wrong until the key moved. The source hash pins the source, not the artifact bytes, so it verifies clean across such a flip; the verdict sidecar has the same exposure beside it.
+
+Machine ruling (made by the manager, machine-made, 2026-12-06): embed a blake3 body digest in the dsmod artifact itself — the .dsi tier's own precedent — stamped at write, verified at load. A mismatch answers the corrupt-artifact refusal class the cache miss-and-repair flow already handles (the flip probe then misses, recompiles, and repairs). No sidecar (sync problems), no checksum-slot variant (the digest covers the whole body, not a header field). This is a layout change: format v7 -> v8 in the same step; the reader accepts only its own exact version byte, and the bump follows the mod-consts commit's recipe (FORMAT_VERSION, the corpus/fixture regenerations, the identity folds that key on the version).
+
+Landed (2026-12-06, lane dsmod-digest): dsmod format v8 (`FORMAT_VERSION = 8`) adds the body digest — the `.dsi` tier's discipline, `ds_mod::Hash128` (blake3-128) over every byte the fixed header prefix does not carry, from offset `BODY_AT` = 48 to end of file: the variable header fields, the section directory, and every section payload. The writer stamps it last over the finished bytes; the reader verifies it before parsing anything behind the slot, refusing as the new `ReadError::BodyDigestMismatch` that names the stored and computed digests (coded DS4004, the corruption class — no registry code added), so the cache miss-and-repair flow answers it unchanged. The flip probe's twin, `crates/ds-cli/tests/run_cache.rs::a_flipped_artifact_byte_misses_and_is_repaired`, flips one cached body byte and the warm run misses, recompiles, and repairs the artifact in place with the right answer. A stale v7-or-earlier artifact refuses at the version byte (the sweep pins 1 through 7), a stale-layout directory cannot pass by bumping its version byte (the retired constants row still refuses as an unknown kind on a validly digested artifact), and a flipped fixed-prefix byte answers its own check (magic, version, class, flags). Regenerated through the established generators: the fuzz seed corpus, the section-row-swap reproducer (now derived by `fuzz/tools/gen_dsmod_seeds.rs` itself, digest restamped over the transposed rows), and the checked-in `ambient.dsmod`/`std.dsmod` pair through the gen examples (the artifact identity folds the format version, so the pair re-keyed). Suites green: ds-mod (83), ds-stdlib (41), ds-cli cache and artifact gates (run_cache, prefix_cache, bare_ambient_artifact, build_identity_watch, dsi_surface, std_surface, the ambient/std serve miss matrices), ds-vm loader (30).

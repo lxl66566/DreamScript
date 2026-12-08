@@ -134,9 +134,6 @@ fn random_module(u: &mut Unstructured) -> Module {
         module = module.with_dep(random_string(u, 8), random_hash(u));
         dep_count += 1;
     }
-    for _ in 0..u8::arbitrary(u).unwrap_or(0) % 9 {
-        module = module.with_constant(random_constant(u, dep_count));
-    }
     // Random-but-valid function bodies: full-validity random uops over the
     // whole set is a later fuzz target.
     for _ in 0..u8::arbitrary(u).unwrap_or(0) % 3 {

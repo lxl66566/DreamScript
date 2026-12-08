@@ -130,18 +130,18 @@ pub struct Dep {
     pub content_hash: Hash128,
 }
 
-/// The six section kinds of the section directory.
+/// The five section kinds of the section directory.
 ///
 /// Blocks carries the function records, the evidence-chain table, and the
 /// tag table; type metadata and effect rows are versioned placeholder
-/// payloads completed inside the locked framing; constants and templates
-/// are locked; debug spans are the only strippable section.
+/// payloads completed inside the locked framing; templates are locked;
+/// debug spans are the only strippable section. Wire tag 1 is retired with
+/// format version 7 (the module-level constants section it named is gone);
+/// a directory row carrying it refuses as an unknown kind.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum SectionKind {
     /// Typed register bytecode blocks (function records, chains, and tags).
     Blocks,
-    /// Typed constant pool entries (locked payload).
-    Constants,
     /// Type metadata tables (placeholder payload).
     TypeMetadata,
     /// Effect row table (placeholder payload).
@@ -154,9 +154,8 @@ pub enum SectionKind {
 
 impl SectionKind {
     /// Every kind, in wire (canonical writer) order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 5] = [
         Self::Blocks,
-        Self::Constants,
         Self::TypeMetadata,
         Self::EffectRows,
         Self::Templates,
@@ -168,7 +167,6 @@ impl SectionKind {
     pub const fn tag(self) -> u8 {
         match self {
             Self::Blocks => 0,
-            Self::Constants => 1,
             Self::TypeMetadata => 2,
             Self::EffectRows => 3,
             Self::Templates => 4,
@@ -176,12 +174,14 @@ impl SectionKind {
         }
     }
 
-    /// Parses a wire tag; `None` for unknown tags.
+    /// Parses a wire tag; `None` for unknown tags. Tag 1 is retired: the
+    /// constants section it named left the layout in format version 7, so a
+    /// row carrying it refuses as an unknown kind instead of reserving a
+    /// byte nothing means.
     #[must_use]
     pub const fn from_tag(tag: u8) -> Option<Self> {
         match tag {
             0 => Some(Self::Blocks),
-            1 => Some(Self::Constants),
             2 => Some(Self::TypeMetadata),
             3 => Some(Self::EffectRows),
             4 => Some(Self::Templates),
@@ -195,11 +195,10 @@ impl SectionKind {
     pub(crate) const fn index(self) -> usize {
         match self {
             Self::Blocks => 0,
-            Self::Constants => 1,
-            Self::TypeMetadata => 2,
-            Self::EffectRows => 3,
-            Self::Templates => 4,
-            Self::DebugSpans => 5,
+            Self::TypeMetadata => 1,
+            Self::EffectRows => 2,
+            Self::Templates => 3,
+            Self::DebugSpans => 4,
         }
     }
 }
@@ -208,7 +207,6 @@ impl fmt::Display for SectionKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Blocks => "blocks",
-            Self::Constants => "constants",
             Self::TypeMetadata => "type-metadata",
             Self::EffectRows => "effect-rows",
             Self::Templates => "templates",
@@ -322,9 +320,11 @@ mod tests {
             assert_eq!(SectionKind::from_tag(kind.tag()), Some(kind));
         }
         assert_eq!(SectionKind::from_tag(6), None);
+        // Tag 1 is retired with format version 7: no kind answers it.
+        assert_eq!(SectionKind::from_tag(1), None);
         assert_eq!(
-            SectionKind::ALL[SectionKind::Constants.index()],
-            SectionKind::Constants
+            SectionKind::ALL[SectionKind::TypeMetadata.index()],
+            SectionKind::TypeMetadata
         );
     }
 

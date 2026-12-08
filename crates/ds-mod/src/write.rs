@@ -2,7 +2,8 @@
 //! same bytes.
 
 use crate::{
-    FORMAT_VERSION, MAGIC,
+    BODY_AT, BODY_DIGEST_LEN, FORMAT_VERSION, MAGIC,
+    hash::Hash128,
     header::{SectionKind, TargetClass},
     module::{
         Constant, EvidenceChain, FuncRefKey, Function, MemberTag, Module, SpanTable, Template,
@@ -32,7 +33,8 @@ pub(crate) const SPANS_PAYLOAD_VERSION: u8 = 1;
 
 /// Serializes `module` deterministically: equal modules produce equal
 /// bytes, and reading the output back yields a module that serializes to
-/// the identical bytes again.
+/// the identical bytes again. The body digest is stamped last, over the
+/// finished bytes behind its slot.
 #[must_use]
 pub fn write(module: &Module) -> Vec<u8> {
     // Section payload lengths in canonical (directory) order. Measuring runs
@@ -40,16 +42,12 @@ pub fn write(module: &Module) -> Vec<u8> {
     // allocated once at its exact length and every payload lands in it
     // directly.
     let placeholder_len = measure(placeholder_into);
-    let mut entries: Vec<(SectionKind, usize)> = Vec::with_capacity(6);
+    let mut entries: Vec<(SectionKind, usize)> = Vec::with_capacity(5);
     entries.push((
         SectionKind::Blocks,
         measure(|out| {
             blocks_into(out, module.functions(), module.chains(), module.tags());
         }),
-    ));
-    entries.push((
-        SectionKind::Constants,
-        measure(|out| constants_into(out, module.constants())),
     ));
     entries.push((SectionKind::TypeMetadata, placeholder_len));
     entries.push((SectionKind::EffectRows, placeholder_len));
@@ -117,7 +115,6 @@ pub fn write(module: &Module) -> Vec<u8> {
             SectionKind::Blocks => {
                 blocks_into(&mut out, module.functions(), module.chains(), module.tags());
             },
-            SectionKind::Constants => constants_into(&mut out, module.constants()),
             SectionKind::TypeMetadata | SectionKind::EffectRows => placeholder_into(&mut out),
             SectionKind::Templates => templates_into(&mut out, module.templates()),
             SectionKind::DebugSpans => {
@@ -133,6 +130,12 @@ pub fn write(module: &Module) -> Vec<u8> {
             "{kind} payload must fill its directory range"
         );
     }
+    // The body digest, stamped over everything the fixed header prefix
+    // does not carry: the variable header fields, the section directory,
+    // and every payload — the whole artifact behind its own slot.
+    let digest = Hash128::compute(&out[BODY_AT..]);
+    let at = BODY_AT - BODY_DIGEST_LEN;
+    out[at..BODY_AT].copy_from_slice(digest.as_bytes());
     out
 }
 
@@ -195,7 +198,8 @@ fn uleb64(value: usize) -> u64 {
 }
 
 /// Encodes the fixed header prefix and the variable header fields
-/// (target triple, name, dependency list, source hash).
+/// (target triple, name, dependency list, source hash). The digest slot
+/// is written zero here and stamped over the finished bytes by [`write`].
 fn header_into<S: Sink>(out: &mut S, module: &Module) {
     out.put(&MAGIC);
     out.push(FORMAT_VERSION);
@@ -207,6 +211,7 @@ fn header_into<S: Sink>(out: &mut S, module: &Module) {
     out.put(&slot1.to_le_bytes());
     out.put(&module.max_call_depth().to_le_bytes());
     out.put(&module.ir_checksum().to_le_bytes());
+    out.put(&[0u8; BODY_DIGEST_LEN]);
     if let TargetClass::Triple(triple) = module.target() {
         put_str(out, triple);
     }
@@ -236,9 +241,10 @@ fn placeholder_into<S: Sink>(out: &mut S) {
     out.uleb(0);
 }
 
-/// The blocks payload, version 6: per-function records over the uop
-/// set and frame layouts, then the module-level evidence-chain
-/// table and the tag table. See the crate docs for the byte layout.
+/// The blocks payload, version 6: per-function records (each with its own
+/// constants pool, the locked encoding's only home) over the uop set and
+/// frame layouts, then the module-level evidence-chain table and the tag
+/// table. See the crate docs for the byte layout.
 fn blocks_into<S: Sink>(
     out: &mut S,
     functions: &[Function],
@@ -300,13 +306,6 @@ fn templates_into<S: Sink>(out: &mut S, templates: &[Template]) {
         put_str(out, &template.file);
         put_bytes(out, &template.tree);
         put_bytes(out, &template.records);
-    }
-}
-
-fn constants_into<S: Sink>(out: &mut S, constants: &[Constant]) {
-    out.uleb(uleb64(constants.len()));
-    for constant in constants {
-        put_constant(out, constant);
     }
 }
 

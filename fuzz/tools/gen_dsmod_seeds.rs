@@ -3,7 +3,8 @@
 // accepted-module path (the write(read(x)) == x assert). The module
 // builder mirrors crates/ds-mod/tests/fuzz_read.rs with a plain xorshift
 // RNG instead of arbitrary, so the fuzz package needs no extra deps.
-// Usage: cargo run --manifest-path fuzz/Cargo.toml --bin gen_dsmod_seeds
+// The section-row-swap corpus reproducer is derived from the first seed
+// here too. Usage: cargo run --manifest-path fuzz/Cargo.toml --bin gen_dsmod_seeds
 
 use ds_abi::{
     FrameLayout, SlotType,
@@ -151,9 +152,6 @@ fn random_module(rng: &mut Rng) -> Module {
         module = module.with_dep(random_string(rng, 8), random_hash(rng));
         dep_count += 1;
     }
-    for _ in 0..rng.byte() % 9 {
-        module = module.with_constant(random_constant(rng, dep_count));
-    }
     let mut code_lens = Vec::new();
     for _ in 0..rng.byte() % 3 {
         let (function, code_len) = random_function(rng, dep_count);
@@ -205,11 +203,60 @@ fn random_module(rng: &mut Rng) -> Module {
 fn main() {
     let out_dir = std::path::Path::new("corpus/fuzz_read_dsmod");
     std::fs::create_dir_all(out_dir).expect("create corpus dir");
+    let mut first = None;
     for seed in 1..=48u64 {
         let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let bytes = write(&random_module(&mut rng));
+        if seed == 1 {
+            first = Some(bytes.clone());
+        }
         let path = out_dir.join(format!("seed-{seed:02}.dsmod"));
         std::fs::write(&path, bytes).expect("write seed");
         println!("wrote {}", path.display());
     }
+    write_row_swap_reproducer(out_dir, &first.expect("the loop writes seed 1"));
+}
+
+/// The campaign-found reproducer, derived from the first seed: the
+/// type-metadata and effect-rows directory rows' kind bytes transposed
+/// over their identical payloads, the body digest restamped over the
+/// swapped bytes — a validly digested artifact whose directory is not
+/// the writer's, which the reader must refuse as a non-canonical order,
+/// never accept and re-serialize differently.
+fn write_row_swap_reproducer(out_dir: &std::path::Path, seed_one: &[u8]) {
+    let mut bytes = seed_one.to_vec();
+    let dir = directory_at(&bytes);
+    // the generated first seed carries exactly the four required rows,
+    // every offset and length under 128, so each row is three bytes
+    assert_eq!(bytes[dir], ds_mod::SectionKind::Blocks.tag());
+    assert_eq!(bytes[dir + 3], ds_mod::SectionKind::TypeMetadata.tag());
+    assert_eq!(bytes[dir + 6], ds_mod::SectionKind::EffectRows.tag());
+    assert_eq!(bytes[dir + 9], ds_mod::SectionKind::Templates.tag());
+    let (head, tail) = bytes.split_at_mut(dir + 6);
+    std::mem::swap(&mut head[dir + 3], &mut tail[0]);
+    restamp_digest(&mut bytes);
+    let path = out_dir.join("section-row-swap.dsmod");
+    std::fs::write(&path, &bytes).expect("write reproducer");
+    println!("wrote {}", path.display());
+}
+
+/// The first directory row's kind byte: the fixed header prefix, then the
+/// variable header fields walked by their own lengths (name, dependency
+/// entries, source hash, row count).
+fn directory_at(bytes: &[u8]) -> usize {
+    let mut at = ds_mod::BODY_AT;
+    at += 1 + usize::from(bytes[at]);
+    let dep_count = usize::from(bytes[at]);
+    at += 1;
+    for _ in 0..dep_count {
+        at += 1 + usize::from(bytes[at]) + 16;
+    }
+    at + 16 + 1
+}
+
+/// Stamps the body digest over the bytes behind its slot.
+fn restamp_digest(bytes: &mut [u8]) {
+    let digest = ds_mod::Hash128::compute(&bytes[ds_mod::BODY_AT..]);
+    let at = ds_mod::BODY_AT - ds_mod::BODY_DIGEST_LEN;
+    bytes[at..ds_mod::BODY_AT].copy_from_slice(digest.as_bytes());
 }
