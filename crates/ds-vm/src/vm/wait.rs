@@ -568,6 +568,12 @@ impl Vm {
             {
                 self.queue_sender_fire(removed);
             }
+            // the loss lifts its own lease: the row stands exactly as
+            // long as the queue entry did — the win doors drop theirs
+            // when they take the entry, the death sweep takes a cut
+            // fiber's — so a loser that re-parks on the channel never
+            // stacks duplicate rows
+            self.drop_chan_lease(*chan, fiber);
             self.finish_wait_with(token, Wake::Answer(timeout_failure_span()));
             return;
         }

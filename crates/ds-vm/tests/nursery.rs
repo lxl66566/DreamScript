@@ -33,7 +33,10 @@ use ds_vm::{
         uop::Uop,
     },
     assemble,
-    native::{BUILTIN_FIBER_RESUME, BUILTIN_NURSERY_JOIN, PLATFORM_CANCELLED, PLATFORM_NONE},
+    native::{
+        BUILTIN_CHAN_NEW, BUILTIN_CHAN_RECV, BUILTIN_FIBER_RESUME, BUILTIN_NURSERY_JOIN,
+        PLATFORM_CANCELLED, PLATFORM_NONE,
+    },
 };
 
 fn k(idx: u16) -> ConstIdx {
@@ -232,6 +235,36 @@ fn joiner_def() -> FunctionDef {
     )
 }
 
+/// `deadlock_recv() -> int`: builds its own channel and parks on its
+/// empty recv — no live sender ever comes, the drive's stall guard's
+/// honest degenerate inside a join.
+fn deadlock_recv_def() -> FunctionDef {
+    def(
+        "deadlock_recv",
+        &[Raw, Raw],
+        0,
+        1,
+        vec![
+            builtin(BUILTIN_CHAN_NEW),  // k0
+            builtin(BUILTIN_CHAN_RECV), // k1
+            Const::I64(0),              // k2
+        ],
+        &[
+            Uop::Funcf { frame_slots: 2 },
+            Uop::Kimm { dst: 1, kidx: k(2) }, // the rendezvous bound
+            Uop::Call {
+                callee: k(0),
+                nargs: 1,
+            },
+            Uop::Call {
+                callee: k(1),
+                nargs: 1,
+            },
+            Uop::Ret { src: 0 },
+        ],
+    )
+}
+
 /// `(v: int) -> int`: echo.
 fn plain_def() -> FunctionDef {
     def("plain", &[I64], 1, 0, vec![], &[
@@ -264,7 +297,7 @@ fn resume_like_def() -> FunctionDef {
 
 /// The fixture module. Function indices are pool-FuncRef contract:
 /// 0 trap_child, 1 loop_forever, 2 straight, 3 spin, 4 half, 5 joiner,
-/// 6 plain, 7 resume_like.
+/// 6 plain, 7 resume_like, 8 deadlock_recv.
 fn nb_registry() -> ModuleRegistry {
     let mut reg = ModuleRegistry::new();
     reg.install(
@@ -277,6 +310,7 @@ fn nb_registry() -> ModuleRegistry {
             joiner_def(),
             plain_def(),
             resume_like_def(),
+            deadlock_recv_def(),
         ])
         .expect("valid fixture module"),
     );
@@ -489,6 +523,33 @@ fn the_debug_join_native_answers_zero_when_all_join() {
         Some(NurseryState::Dead),
         "the native join consumes the nursery like the host face"
     );
+}
+
+#[test]
+fn the_debug_join_answers_the_cut_sentinel_over_an_interrupted_drive() {
+    let mut vm = Vm::new(nb_registry());
+    // the joiner spawns before the root opens: bare, so it joins n rather
+    // than being canceled as a child of it
+    let joiner = vm
+        .spawn_fiber("nb", "joiner", &[Value::I64(root_id(NurseryId(0)))])
+        .expect("spawn joiner");
+    let n = vm.open_root_nursery();
+    assert_eq!(n, NurseryId(0));
+    vm.spawn_fiber_in(n, "nb", "deadlock_recv", &[])
+        .expect("spawn the deadlocked child");
+    // the child parks on the empty channel and no live sender ever
+    // comes: the drive's stall guard raises the flag and cuts the
+    // parked child (the interrupted drive, a Cancelled outcome with no
+    // trapped one), and the count join answers the cut sentinel over
+    // the same shape the boundary join narrows — never the clean 0
+    // count
+    assert_eq!(
+        vm.resume_fiber(joiner, Value::I64(0)),
+        Err(Trap::NurseryCancelled {
+            payload: vec![Value::Tag(PLATFORM_CANCELLED)]
+        })
+    );
+    assert_eq!(vm.nursery_state(n), Some(NurseryState::Dead));
 }
 
 #[test]

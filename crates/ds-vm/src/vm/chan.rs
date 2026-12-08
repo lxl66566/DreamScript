@@ -516,7 +516,7 @@ impl Vm {
     /// Drops the fact lease one fiber's entry held on `chan`: a delivery
     /// took the entry, and the fact dies with it — the receiver's own
     /// registration owns the hook from here.
-    fn drop_chan_lease(&mut self, chan: RefId, fiber: FiberId) {
+    pub(super) fn drop_chan_lease(&mut self, chan: RefId, fiber: FiberId) {
         self.chan_leases
             .retain(|&(lease, owner)| !(lease == chan && owner == fiber));
     }

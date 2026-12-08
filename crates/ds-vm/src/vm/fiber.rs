@@ -712,6 +712,15 @@ impl Vm {
         self.pool.get(fiber.index()).map(|f| f.state)
     }
 
+    /// How many chan lease rows stand: the lease discipline's read for
+    /// debug and test assertions — every parked channel entry stands
+    /// under exactly one (chan, fiber) row, so a deadline loser that
+    /// re-parks never stacks duplicate rows.
+    #[must_use]
+    pub fn chan_lease_rows(&self) -> usize {
+        self.chan_leases.len()
+    }
+
     /// High-water mark of a fiber's segment: the per-fiber TCO criterion —
     /// a tail-looping fiber's mark never rises past its frame size.
     #[must_use]

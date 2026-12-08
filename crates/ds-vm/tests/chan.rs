@@ -32,8 +32,8 @@
 //!   child's trap stays contained to the boundary while the later sibling's send still lands.
 
 use ds_vm::{
-    ChildOutcome, Const, ConstFuncRef, FIBER_ROOT, FrameAnswer, FunctionDef, JoinOutcome,
-    ModuleRegistry, ModuleVersion, Trap, Value, Vm,
+    ChildOutcome, Const, ConstFuncRef, FIBER_ROOT, FiberState, FrameAnswer, FunctionDef, IoDrive,
+    JoinOutcome, ModuleRegistry, ModuleVersion, Trap, Value, Vm,
     abi::{
         ConstIdx, FrameLayout, SlotType,
         SlotType::{Bool, I64, Raw, Ref},
@@ -1958,5 +1958,142 @@ fn a_refused_rendezvous_deposit_fires_its_staged_fact() {
         vm.captured_output(),
         b"fired\n",
         "the refused parked payload's hook fired exactly once"
+    );
+}
+
+/// The lease fixtures' pool: the channel seams, the hook's scalar answer,
+/// the payload word, the hook's table index, the two short deadlines, and
+/// the channel bound.
+fn lease_pool() -> Vec<Const> {
+    vec![
+        builtin(BUILTIN_CHAN_NEW),           // k0
+        builtin(BUILTIN_CHAN_SEND_DEADLINE), // k1
+        Const::Bool(false),                  // k2: the hook's scalar answer
+        Const::I64(41),                      // k3: the payload word
+        Const::I64(0),                       // k4: the hook's table index
+        Const::I64(40_000_000),              // k5: the first loss's deadline
+        Const::I64(200_000_000),             // k6: the re-park's deadline
+        Const::I64(0),                       // k7: the rendezvous bound
+    ]
+}
+
+fn lease_def(
+    name: &str,
+    slots: &[SlotType],
+    params: usize,
+    args: usize,
+    body: &[Uop],
+) -> FunctionDef {
+    FunctionDef {
+        name: name.into(),
+        layout: FrameLayout::new(slots.to_vec(), params, args).expect("valid fixture layout"),
+        pool: lease_pool(),
+        code: assemble(body).expect("fixture body encodes"),
+    }
+}
+
+/// The fixture's `$deinit`: its staged span arrives as the one `I64`
+/// parameter it never reads, its answer the scalar the fire door hands
+/// back.
+fn lease_hook_def() -> FunctionDef {
+    lease_def("lease$deinit", &[I64, Bool, Raw], 1, 1, &[
+        Uop::Funcf { frame_slots: 3 },
+        Uop::Kconst { dst: 1, kidx: k(2) },
+        Uop::Ret { src: 1 },
+    ])
+}
+
+/// `loser() -> int`: builds a rendezvous channel, then two deadline sends
+/// of a deinit-carrying payload — with no buffer room and no receiver each
+/// send parks, each loss must lift its own row, and the second loss's
+/// span answers.
+fn loser_def() -> FunctionDef {
+    lease_def("loser", &[I64, Ref, Raw, Raw, Raw, Raw, Raw], 0, 5, &[
+        Uop::Funcf { frame_slots: 7 },
+        // the rendezvous channel: the ref overlays the first staged word,
+        // body slot 1 keeps it — no buffer room, no live receiver, so
+        // every send parks
+        Uop::Kimm { dst: 2, kidx: k(7) },
+        Uop::Call {
+            callee: k(0),
+            nargs: 1,
+        },
+        Uop::Mov { dst: 1, src: 2 },
+        // the first deadline park: the loss door's lease
+        Uop::Mov { dst: 2, src: 1 },
+        Uop::Kimm { dst: 3, kidx: k(5) },
+        Uop::Kimm { dst: 4, kidx: k(3) },
+        Uop::Kimm { dst: 5, kidx: k(4) },
+        Uop::TagNew {
+            dst: 6,
+            tag: HOOK_STAMP,
+        },
+        Uop::Call {
+            callee: k(1),
+            nargs: 5,
+        },
+        // the re-park: exactly one row stands again
+        Uop::Mov { dst: 2, src: 1 },
+        Uop::Kimm { dst: 3, kidx: k(6) },
+        Uop::Kimm { dst: 4, kidx: k(3) },
+        Uop::Kimm { dst: 5, kidx: k(4) },
+        Uop::TagNew {
+            dst: 6,
+            tag: HOOK_STAMP,
+        },
+        Uop::Call {
+            callee: k(1),
+            nargs: 5,
+        },
+        Uop::Ret { src: 2 },
+    ])
+}
+
+/// A VM over the lease fixtures: the hook body at the module's first table
+/// index (the staged fact names it there).
+fn lease_vm(defs: Vec<FunctionDef>) -> Vm {
+    let mut reg = ModuleRegistry::new();
+    reg.install_platform(Platform::new(STD_NAME, &[Capability::Time]));
+    let mut all = vec![lease_hook_def()];
+    all.extend(defs);
+    reg.install(ModuleVersion::new("cl", all).expect("valid fixture module"));
+    Vm::new(reg)
+}
+
+/// The loss door lifts its own lease: a deadline loser that re-parks on
+/// the same channel holds exactly one live row at the re-park — the first
+/// park's row went with its loss, not with the fiber's death — and the
+/// second loss completes the loser with no row left standing.
+#[test]
+fn a_deadline_loser_reparking_leaves_exactly_one_live_lease_row() {
+    let mut vm = lease_vm(vec![loser_def()]);
+    let fiber = vm.spawn_fiber("cl", "loser", &[]).expect("spawn the loser");
+    // the first park loses inside the budget, the re-park stands past it
+    match vm.resume_fiber_io(
+        fiber,
+        Value::I64(0),
+        Some(std::time::Duration::from_millis(80)),
+    ) {
+        Ok(IoDrive::Parked) => {},
+        other => panic!("the budget expires mid-repark: {other:?}"),
+    }
+    assert_eq!(
+        vm.fiber_state(fiber),
+        Some(FiberState::WorldParked),
+        "the loser re-parked on its second deadline"
+    );
+    assert_eq!(
+        vm.chan_lease_rows(),
+        1,
+        "the re-park's lease is the only row standing: the first loss lifted its own"
+    );
+    match vm.pump_io(fiber, Some(std::time::Duration::from_secs(5))) {
+        Ok(IoDrive::Answer(_)) => {},
+        other => panic!("the second loss completes the loser: {other:?}"),
+    }
+    assert_eq!(
+        vm.chan_lease_rows(),
+        0,
+        "the completed loser left no row standing"
     );
 }

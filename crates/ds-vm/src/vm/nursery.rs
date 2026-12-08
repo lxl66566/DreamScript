@@ -928,16 +928,39 @@ impl Vm {
             DriveSeam::Fork(_) => unreachable!("the fork seam ends through fork_frame_end"),
             DriveSeam::Face => None,
             DriveSeam::Count => {
-                let failed = outcomes
+                // an interrupted drive (a cut child with no trapped one)
+                // answers the cut sentinel over the same shape the fork
+                // and boundary seams narrow — the signal rides the
+                // failure channel the delivery carries, never the count
+                // word. Under an expired race over the joiner the count
+                // stands: the joiner's own resume is the unwind that
+                // resolves the race.
+                let trapped = outcomes
                     .iter()
-                    .filter(|o| matches!(o, ChildOutcome::Trapped(_)))
-                    .count();
-                let count = Value::I64(i64::try_from(failed).expect("child count fits i64"));
-                Some(Delivery::Answer {
-                    call: count,
-                    span: None,
-                    gone: count,
-                })
+                    .find(|o| matches!(o, ChildOutcome::Trapped(_)));
+                if trapped.is_none()
+                    && outcomes
+                        .iter()
+                        .any(|o| matches!(o, ChildOutcome::Cancelled))
+                    && !frame
+                        .joiner
+                        .is_some_and(|(joiner, _)| self.expired_race_over(joiner))
+                {
+                    Some(Delivery::Raise(Trap::NurseryCancelled {
+                        payload: vec![Value::Tag(PLATFORM_CANCELLED)],
+                    }))
+                } else {
+                    let failed = outcomes
+                        .iter()
+                        .filter(|o| matches!(o, ChildOutcome::Trapped(_)))
+                        .count();
+                    let count = Value::I64(i64::try_from(failed).expect("child count fits i64"));
+                    Some(Delivery::Answer {
+                        call: count,
+                        span: None,
+                        gone: count,
+                    })
+                }
             },
             DriveSeam::Boundary { mask } => {
                 match outcomes
