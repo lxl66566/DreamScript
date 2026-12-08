@@ -152,6 +152,14 @@ pub(super) fn reserve_item(
     };
     match &item.kind {
         ItemKind::Tag(t) => {
+            // The ownership gate the enum arm reads: a refused duplicate
+            // keeps the first def, and this item's mint would overwrite
+            // the first declaration's atom rows — every member reading
+            // of the first declaration flips with it, the flood pointing
+            // into files that never spelled the duplicate.
+            if package.def(def).span != t.name.span {
+                return;
+            }
             // The atom mints even for a served def — the merged walk owns
             // the atom space — while the plain-table rows the serve
             // installs as its shared base stay skipped (see `is_served`).
@@ -191,6 +199,13 @@ pub(super) fn reserve_item(
             }
         },
         ItemKind::Struct(s) => {
+            // The ownership gate the enum arm reads: a refused duplicate
+            // keeps the first def, and this item's mint and shape row
+            // would overwrite the first declaration's — the first
+            // declaration's own sites then read the duplicate's shape.
+            if package.def(def).span != s.name.span {
+                return;
+            }
             // the per-declaration mint: a struct of a label a case atom
             // (or any other declaration) holds shares the name index's
             // first entry instead of refusing
@@ -321,6 +336,12 @@ pub(super) fn reserve_item(
             }
         },
         ItemKind::TypeAlias(a) => {
+            // The ownership gate: a refused duplicate keeps the first
+            // def, and the alias row under it would re-alias the first
+            // declaration's own applications.
+            if package.def(def).span != a.name.span {
+                return;
+            }
             decls.aliases.insert(
                 def,
                 (
@@ -409,6 +430,12 @@ pub(super) fn reserve_item(
             }
         },
         ItemKind::Fn(f) | ItemKind::ExternFn(f) => {
+            // The ownership gate: a refused duplicate keeps the first
+            // def, and the signature rows under it would retype every
+            // call the first declaration's own text spells.
+            if package.def(def).span != f.name.span {
+                return;
+            }
             if f.body.is_some() {
                 decls.bodied_fns.insert(def);
             }

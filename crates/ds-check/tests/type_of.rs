@@ -2861,3 +2861,48 @@ fn a_handler_over_a_receiver_without_a_tag_word_refuses_at_the_call() {
     ));
     clean("extern fn load () -> config | io_err\nconst cfg = load().err((e) => 0)\n");
 }
+||||||| parent of 49d6e64c (fix(ds-check): a duplicate claim against the ambient refuses at the declaration gate)
+/// The duplicate-claim flood's regression pin: a later file declaring a
+/// name the first file already declared — a struct over the generic
+/// `list`, an alias or struct over the reserved `str` conversion —
+/// refuses once at the claim's own line, and the first file's own sites
+/// keep reading the first declaration's rows. The claim used to mint its
+/// atom and shape under the first def, so the first file's every
+/// `list[int]` application refused against the duplicate's shape and
+/// every `str(v)` call form turned ambiguous — dozens of diagnostics
+/// pointing into the file that never spelled the claim. The pin holds
+/// the DS2005 at the second file's lines and nothing beside it.
+#[test]
+fn a_duplicate_claim_refuses_at_the_claim_alone() {
+    let first = concat!(
+        "pub tag int\n",
+        "pub tag string\n",
+        "pub struct list[t]\n",
+        "pub fn pick(xs: list[int]) -> int { 0 }\n",
+        "pub extern fn str[t] (v: t) -> string\n",
+        "pub fn show_it(x: int) -> string { str(x) }\n",
+    );
+    let mut files = Files::new();
+    let one = files.add_source("first.ds", first);
+    let two = files.add_source("second.ds", "struct list { x: int }\ntype str = int\n");
+    let ast_one = parse(&files, one).unwrap_or_else(|diags| panic!("should parse: {diags:?}"));
+    let ast_two = parse(&files, two).unwrap_or_else(|diags| panic!("should parse: {diags:?}"));
+    let diags = type_check(&files, &[ast_one, ast_two]).diags;
+    assert_eq!(
+        diags.len(),
+        2,
+        "each claim refuses once, the first file stays clean: {diags:?}"
+    );
+    for diag in &diags {
+        assert_eq!(diag.code.as_str(), "DS2005", "{diag:?}");
+        let primary = diag
+            .labels
+            .iter()
+            .find(|label| label.style == ds_diag::LabelStyle::Primary)
+            .expect("the refusal names its claim");
+        assert_eq!(
+            primary.span.file, two,
+            "the refusal stands at the claim's own line: {diag:?}"
+        );
+    }
+}

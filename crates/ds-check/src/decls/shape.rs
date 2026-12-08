@@ -26,7 +26,13 @@ pub(super) fn shape_item(
 ) {
     match &item.kind {
         ItemKind::Struct(s) => {
-            let Some(def) = package.lookup_type(&s.name.name) else {
+            // The ownership filter the enum and tag arms read: a refused
+            // duplicate keeps the first def, and the supers and fields
+            // would register onto the first declaration's own atom.
+            let Some(def) = package
+                .lookup_type(&s.name.name)
+                .filter(|&d| package.def(d).span == s.name.span)
+            else {
                 return
             };
             if is_served(decls, def) {

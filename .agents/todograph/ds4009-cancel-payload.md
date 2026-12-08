@@ -1,12 +1,13 @@
 ---
 id: ds4009-cancel-payload
 description: cancel over a non-union enclosing return checks clean and traps DS4009 at run; gate the payload at the call
-status: open
+status: in_progress
 priority: 2
 type: task
 tags: [check, diag]
+assignee: lane-cancelpay
 created_at: 2026-12-07T21:03:39.388401923Z
-updated_at: 2026-12-07T21:03:39.388401923Z
+updated_at: 2026-12-07T21:11:32.410872324Z
 ---
 Machine ruling (machine-made, lane-ds4009, 2026-12-08): `cancel(payload)` lowers only when the enclosing function's return is a union the nursery boundary can carry the payload out through (the lower's own refusal spells the demand: the enclosing return is not a union, so the boundary has no tag word to union the payload out through; spell the return with a success member). The checker-side gate belongs at the cancel call's own span: the payload must be a member of the enclosing fn's return union, mirroring spawn's placement gate. Valid cancel over a union return runs today — the pinned shape is a nursery spawn whose body cancels `my_err::timeout` inside a fn returning `my_err | none`.
 

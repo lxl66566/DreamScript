@@ -1,13 +1,13 @@
 ---
 id: probe-q-on-plain-noop
 description: The ? spelling over a plain non-union value checks clean and runs as a silent identity no-op instead of refusing
-status: open
+status: in_progress
 priority: 3
 type: task
 tags: [check, diag]
-assignee: lane-probe
+assignee: lane-cancelpay
 created_at: 2026-12-07T20:39:34.048856397Z
-updated_at: 2026-12-07T20:39:34.048856397Z
+updated_at: 2026-12-07T21:11:32.41115395Z
 ---
 Fresh-eyes probe lane-probe, 2026-12-08, prebuilt ds (main, pre-fix binary).
 

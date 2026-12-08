@@ -1,13 +1,13 @@
 ---
 id: probe-import-as-std-silent
 description: import @std/io as x parses and checks clean but binds nothing; the alias's first use refuses DS2004 far from the silent row
-status: open
+status: in_progress
 priority: 3
 type: task
 tags: [check, diag]
-assignee: lane-probe
+assignee: lane-cancelpay
 created_at: 2026-12-07T20:39:34.011550839Z
-updated_at: 2026-12-07T20:39:34.011550839Z
+updated_at: 2026-12-07T21:11:32.411316981Z
 ---
 Fresh-eyes probe lane-probe, 2026-12-08, prebuilt ds (main, pre-fix binary).
 

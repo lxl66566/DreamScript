@@ -1,23 +1,28 @@
 ---
 id: probe-dup-claim-ambient-flood
 description: A user tag/struct/alias claiming an ambient declared type's name is diagnosed inside ambient.ds before the DS2005 duplicate gate fires
-status: in_progress
+status: done
 priority: 2
 type: task
 tags: [check, diag]
 assignee: lane-dupclaim
 created_at: 2026-12-07T20:39:16.675678429Z
-updated_at: 2026-12-07T20:54:08.119334031Z
+updated_at: 2026-12-07T21:11:21.330159085Z
+done_at: 2026-12-07T21:11:21.330159085Z
 ---
-Fresh-eyes probe lane-probe, 2026-12-08, prebuilt ds (main, pre-fix binary).
+Fresh-eyes probe lane-probe, 2026-12-08, prebuilt ds (main, pre-fix binary). Landed by lane-dupclaim, 2026-12-08, commit 49d6e64c on lane/r1-dupclaim.
 
-A user type declaration claiming an ambient DECLARED type's name (enum/struct family) passes through the ambient re-check before the DS2005 duplicate gate fires, so the report is dominated by diagnostics pointing into std/ambient.ds. The enum spelling refuses immediately with no ambient noise; every other spelling floods.
+Ruling (machine-made, 2026-12-08): a user-file declaration whose name collides with an ambient-declared type refuses at the user's own span with the existing duplicate-class refusal DS2005, and the refused claim never reaches the checker's declaration passes — the reserve pass's atom/shape mints and the shape pass's supers/fields install only under the def the item itself owns (span identity, the gate the enum and trait arms already read). The str family is a cross-namespace claim (the ambient declares the conversion as a value, so no type-namespace duplicate fires): a struct, enum, alias, or trait claiming the reserved conversion's spelling (the STR_CONVERSION row) while the value namespace carries it refuses DS2005 at the head in the same collection pass, beside refuse_reserved_none; tag keeps its yield to the value; a compile registering no ambient stays silent. The link pass's @std ambient-shared record (DS4021's shared-identity exemption) is a different seam and untouched.
 
-Repros (ds check, one small script each):
+Root cause: collection's DS2005 kept the ambient's def in the namespace, but reserve_item's Tag/Struct/TypeAlias/Fn arms and shape_item's Struct arm resolved the refused claim to the FIRST def and overwrote its atom and shape rows with the duplicate's — every ambient site then refused against the duplicate's shape (DS2001/DS2040/DS2045/DS2014 with primary spans inside ambient.ds).
 
-- `tag io_err` alone: 3 errors, 2 primary spans inside ambient.ds (DS2045 `io_err::timed_out` names no member, at send_deadline/recv_deadline signatures) before the user's own DS2005. `struct io_err { x: int }`: same 2 ambient DS2045 + DS2005.
-- `struct list { x: int }`: 130 errors, 1 primary user span; the ambient's `list[t]` type applications all refuse DS2001 "`list` constructs per its declaration, not by type application"; the buried DS2005 is one of 130.
-- `struct json { x: int }`: 42 errors (34 DS2001, 6 DS2045, 1 DS2003, 1 DS2005), 1 primary user span, all through the json family.
-- `struct str { x: int }` and `type str = int`: 13 errors each, 0 primary user spans; every ambient show impl's `str(self)` refuses DS2014 call-form ambiguous, the user's declaration gets no primary diagnostic at all.
+Before/after (ds check, one probe each, error count):
+- tag io_err: 3 -> 1 (DS2005 at the user line)
+- struct io_err: 3 -> 1
+- struct list { x: int }: 130 -> 1
+- struct json { x: int }: 42 -> 1
+- struct str { x: int } / type str = int: 13 -> 1 each
+- Sibling families the same gates fixed: struct int 130 -> 1, struct string 64 -> 1, tag json 42 -> 1, enum str 13 -> 1, trait str 13 -> 1
+- Contrast faces unchanged: enum io_err 1, type int/type json 1, fn println 1, trait show 2, tag str 0, struct println 0, struct fields 0; --no-ambient faces unchanged (str gate silent without the conversion's declaration)
 
-Expected: the duplicate gate fires at collection before any ambient re-check (the enum spelling's behavior), so the report carries only the DS2005 at the user's span. Contrast probes that behave correctly: `enum io_err`, `enum list`, `type int`, `type json`, `trait show/ord`, `fn panic/println/fields` — all DS2005 immediately at the user's span.
+Tests: nextest ds-diag + ds-check + ds-cli 1645 passed; clippy -D warnings clean on ds-check/ds-cli; fmt clean. The two-file unit pin fails with the reserve/shape ownership checks reverted (verified by stash) and passes with them.

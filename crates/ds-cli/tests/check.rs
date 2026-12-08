@@ -1114,3 +1114,47 @@ fn a_bare_none_case_keeps_the_ambient_clean() {
         "the ambient checks clean beside the claim: {stderr}"
     );
 }
+||||||| parent of 49d6e64c (fix(ds-check): a duplicate claim against the ambient refuses at the declaration gate)
+
+/// The duplicate-claim flood's regression pin: a user declaration
+/// claiming a name the ambient already declared — a tag or struct over
+/// the `io_err` enum, a struct over the generic `list`, a struct over
+/// the `json` enum, a struct or alias over the reserved `str`
+/// conversion — refuses once, at the claim's own line, with the
+/// existing duplicate-class refusal. The claim used to reach the
+/// checker's declaration passes and mint its atom and shape under the
+/// ambient's own def, so the ambient's own sites refused against the
+/// duplicate's shape — 130 diagnostics for `struct list`, 42 for
+/// `struct json`, 13 for the `str` family, 3 for the `io_err` family —
+/// with the real offense buried among them. Each face now pins the
+/// single DS2005; the ambient's declaration appears only as the
+/// refusal's first-defined evidence, never as a diagnostic of its own.
+#[test]
+fn a_duplicate_claim_against_the_ambient_refuses_at_the_user_line_only() {
+    for (label, source) in [
+        ("tag over the io enum", "tag io_err\n"),
+        ("struct over the io enum", "struct io_err { x: int }\n"),
+        ("struct over the generic list", "struct list { x: int }\n"),
+        ("struct over the json enum", "struct json { x: int }\n"),
+        ("struct over the str conversion", "struct str { x: int }\n"),
+        ("alias over the str conversion", "type str = int\n"),
+    ] {
+        let (code, stderr) = ambient_check("ds-cli-check-dup-claim-", source);
+        assert_eq!(code, 1, "{label}: {stderr}");
+        assert_eq!(
+            stderr.matches("error[").count(),
+            1,
+            "{label}: the refusal stands alone: {stderr}"
+        );
+        assert!(stderr.contains("DS2005"), "{label}: {stderr}");
+        assert!(
+            stderr.contains("probe.ds"),
+            "{label}: the excerpt points at the user's line: {stderr}"
+        );
+        assert_eq!(
+            stderr.matches("ambient.ds").count(),
+            1,
+            "{label}: the ambient rides only the first-defined evidence: {stderr}"
+        );
+    }
+}

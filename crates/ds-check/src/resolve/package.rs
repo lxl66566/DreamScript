@@ -584,10 +584,16 @@ impl Package {
                 if Self::refuse_reserved_none(&s.name, "a struct", diags) {
                     return;
                 }
+                if self.refuse_reserved_conversion(&s.name, diags) {
+                    return;
+                }
                 self.declare(&s.name, DefKind::Struct, vis, diags);
             },
             ItemKind::Enum(e) => {
                 if Self::refuse_reserved_none(&e.name, "an enum", diags) {
+                    return;
+                }
+                if self.refuse_reserved_conversion(&e.name, diags) {
                     return;
                 }
                 self.declare(&e.name, DefKind::Enum, vis, diags);
@@ -642,10 +648,16 @@ impl Package {
                 if Self::refuse_reserved_none(&a.name, "a type alias", diags) {
                     return;
                 }
+                if self.refuse_reserved_conversion(&a.name, diags) {
+                    return;
+                }
                 self.declare(&a.name, DefKind::TypeAlias, vis, diags);
             },
             ItemKind::Trait(t) => {
                 if Self::refuse_reserved_none(&t.name, "a trait", diags) {
+                    return;
+                }
+                if self.refuse_reserved_conversion(&t.name, diags) {
                     return;
                 }
                 let id = self.declare(&t.name, DefKind::Trait, vis, diags);
@@ -696,6 +708,39 @@ impl Package {
                 format!("`none` is the predeclared unit atom; {what} cannot claim the name"),
             )
             .with_primary(name.span, "the reserved unit atom"),
+        );
+        true
+    }
+
+    /// The reserved-conversion gate every type-namespace head reads:
+    /// `str` is the ambient conversion's call form — the recognition row
+    /// routes every `str(v)` spelling to the value declaration by name
+    /// and shape — so a struct, enum, alias, or trait claiming the
+    /// spelling turns every already-written call form ambiguous, the
+    /// refusals landing at the readers' sites (the ambient's own show
+    /// impls included) while the only offense is the claim. The gate
+    /// refuses here, ahead of the namespace claim, while the value
+    /// namespace carries the conversion: exactly one diagnostic, at the
+    /// head's own line, the conversion's declaration the first
+    /// definition. A tag head keeps its yield — tag names left the value
+    /// namespace, so the call form always means the fn. Without the
+    /// conversion's declaration (a compile that registers no ambient)
+    /// the spelling claims nothing and the gate stays silent.
+    fn refuse_reserved_conversion(&self, name: &Ident, diags: &mut Vec<Diagnostic>) -> bool {
+        if name.name != crate::STR_CONVERSION.0 {
+            return false;
+        }
+        let Some(value) = self.lookup_value(&name.name) else {
+            return false;
+        };
+        let first_span = self.def(value).span;
+        diags.push(
+            Diagnostic::error(
+                ErrorCode::DuplicateDefinition,
+                format!("`{}` is already defined", name.name),
+            )
+            .with_secondary(first_span, "first defined here")
+            .with_primary(name.span, "redefined here"),
         );
         true
     }
