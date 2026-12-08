@@ -162,6 +162,9 @@ pub enum ResolveError {
         found: Hash128,
         /// The manifest that recorded the pin.
         dependent: String,
+        /// The manifest that declared the disagreement (`None`: the
+        /// disagreement is the fetched content, which has no declarer).
+        declarer: Option<String>,
     },
     /// The resolved dependency graph carries a cross-package cycle.
     Cycle {
@@ -299,10 +302,21 @@ impl core::fmt::Display for ResolveError {
                 pinned,
                 found,
                 dependent,
-            } => write!(
-                f,
-                "`{name}` at {version}: `{dependent}` pinned content {pinned}, but {found} arrived"
-            ),
+                declarer,
+            } => {
+                write!(
+                    f,
+                    "`{name}` at {version}: `{dependent}` pinned content {pinned}, "
+                )?;
+                match declarer {
+                    // two declarers pinned one (name, ver): each names
+                    // the hash it pinned, so the disagreeing manifest
+                    // is openable
+                    Some(declarer) => write!(f, "`{declarer}` declared content {found}"),
+                    // a fetched package's content disagrees alone
+                    None => write!(f, "but {found} arrived"),
+                }
+            },
             Self::Cycle { cycle } => {
                 write!(f, "cross-package dependency cycle: {}", cycle.join(" -> "))
             },
@@ -736,6 +750,7 @@ fn fetch_row(
                         pinned: *pin,
                         found: provided.content_hash,
                         dependent: dependent.clone(),
+                        declarer: None,
                     });
                 }
                 Ok(ResolvedPackage {
@@ -1082,6 +1097,7 @@ impl Settled {
                             pinned: *pinned,
                             found: *hash,
                             dependent: first.clone(),
+                            declarer: Some(dependent.to_owned()),
                         });
                     },
                     Some(_) => {},

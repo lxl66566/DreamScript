@@ -270,6 +270,7 @@ fn the_taxonomy_refuses() {
 
     // a drifted pin: the root pins content that is not the package's
     let real = package_of(&manifest_of("real", "1.0.0", &[]));
+    let real_hash = real.content_hash().expect("the fixture hashes");
     let drifted = Manifest::parse(
         &format!(
             "name = \"app\"\nversion = \"1.0.0\"\n\n[deps]\nreal = {{ ver = \"1.0.0\", hash = \
@@ -286,19 +287,33 @@ fn the_taxonomy_refuses() {
         registry_only(|name, ver| registry.fetch(name, ver)),
     )
     .expect_err("a wrong pin refuses");
-    let ResolveError::HashMismatch { pinned, found, .. } = &error else {
+    let ResolveError::HashMismatch {
+        pinned,
+        found,
+        dependent,
+        declarer,
+        ..
+    } = &error
+    else {
         panic!("expected HashMismatch, got {error:?}")
     };
     assert_eq!(*pinned, Hash128::new([0xaa; 16]));
     assert_ne!(*found, *pinned);
+    assert_eq!(dependent, "app");
+    // a fetched package's content disagrees alone: no declarer names it
+    assert_eq!(declarer.as_deref(), None);
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "`real` at 1.0.0: `app` pinned content {}, but {real_hash} arrived",
+            Hash128::new([0xaa; 16])
+        )
+    );
 
     // two declarers pinning one (name, ver) at two hashes
     let shared = package_of(&manifest_of("shared", "1.0.0", &[]));
-    let first = manifest_of("x1", "1.0.0", &[(
-        "shared",
-        "1.0.0",
-        shared.content_hash().expect("the fixture hashes"),
-    )]);
+    let shared_hash = shared.content_hash().expect("the fixture hashes");
+    let first = manifest_of("x1", "1.0.0", &[("shared", "1.0.0", shared_hash)]);
     let second = manifest_of("x2", "1.0.0", &[(
         "shared",
         "1.0.0",
@@ -325,10 +340,32 @@ fn the_taxonomy_refuses() {
         registry_only(|name, ver| registry.fetch(name, ver)),
     )
     .expect_err("conflicting pins refuse");
-    let ResolveError::HashMismatch { version, .. } = &error else {
+    let ResolveError::HashMismatch {
+        name,
+        version,
+        pinned,
+        found,
+        dependent,
+        declarer,
+    } = &error
+    else {
         panic!("expected HashMismatch, got {error:?}")
     };
+    assert_eq!(name, "shared");
     assert_eq!(*version, Version::new(1, 0, 0));
+    // both declarers name their side: the first pinner with its hash,
+    // the disagreeing manifest with its own
+    assert_eq!(*pinned, shared_hash);
+    assert_eq!(*found, Hash128::new([0xbb; 16]));
+    assert_eq!(dependent, "x1");
+    assert_eq!(declarer.as_deref(), Some("x2"));
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "`shared` at 1.0.0: `x1` pinned content {shared_hash}, `x2` declared content {}",
+            Hash128::new([0xbb; 16])
+        )
+    );
 
     // a cross-package cycle through fetched manifests: cyclic content is
     // unconstructible in real packages (the hash cascade has no fixed
