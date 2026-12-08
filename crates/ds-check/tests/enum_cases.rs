@@ -646,6 +646,59 @@ fn a_bare_none_case_stays_transparent() {
     ));
 }
 
+/// The bare case's transparency is per-file vocabulary: a foreign
+/// file's private `none` claim never flips this file's universe
+/// spelling. The reserved atom's sentinel reads answer per file — a
+/// claim serves its defining file alone — so both files' `t | none`
+/// unions, `is none` tests, arm labels, and bare `none` values keep
+/// their readings and neither file hears the other's claim (the same
+/// defect family a foreign private head used to flood through the
+/// package-wide "declares `none`" bit).
+#[test]
+fn a_bare_none_case_claims_its_own_file_alone() {
+    // the claimant file uses its own case; the reader file spells the
+    // universe's `none` everywhere
+    let found = diags_across(
+        concat!(
+            "pub tag int\n",
+            "enum opt {\n",
+            "  some(int)\n",
+            "  none\n",
+            "}\n",
+            "fn mk(o: opt) -> int {\n",
+            "  match o {\n",
+            "    some(n) => n,\n",
+            "    none => 0,\n",
+            "  }\n",
+            "}\n",
+        ),
+        concat!(
+            "fn g(x: int?) -> int | none {\n",
+            "  if x is none { 0 } else { 1 }\n",
+            "}\n",
+            "fn k(v: int | none) -> int {\n",
+            "  match v {\n",
+            "    none => 0,\n",
+            "    other => other,\n",
+            "  }\n",
+            "}\n",
+            "const r = none\n",
+        ),
+    );
+    assert!(found.is_empty(), "both files stay clean: {found:?}");
+    // two claims: each file's own `none` spellings keep reading through
+    // its own case, the shared namespace carrying the first alone
+    let found = diags_across(
+        "pub tag int\nenum e2 { none }\n",
+        concat!(
+            "enum e3 { none }\n",
+            "fn g(x: int?) -> int | none { if x is none { 0 } else { 1 } }\n",
+            "const r = none\n",
+        ),
+    );
+    assert!(found.is_empty(), "coexisting claims stay clean: {found:?}");
+}
+
 /// A tag spelling `none` refuses at its own declaration on every face.
 /// Unlike a bare enum case — which restates an existing unit atom of its
 /// own enum and stays transparent — a tag mints a fresh nominal atom and

@@ -1377,7 +1377,7 @@ impl Bodies<'_> {
         let [only] = path.segments.as_slice() else {
             return DirectedAnswer::Undirected;
         };
-        if only.name == "none" && !self.package.declares("none") {
+        if only.name == "none" && !self.package.declares_serving(Some(only.span.file), "none") {
             return DirectedAnswer::Undirected;
         }
         let labeled: Vec<TypeId> = self
@@ -1428,7 +1428,7 @@ impl Bodies<'_> {
         let [only] = path.segments.as_slice() else {
             return None;
         };
-        if only.name == "none" && !self.package.declares("none") {
+        if only.name == "none" && !self.package.declares_serving(Some(only.span.file), "none") {
             return None;
         }
         if self.type_def_of(&only.name).is_some() {

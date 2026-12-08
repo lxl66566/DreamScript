@@ -258,6 +258,24 @@ impl Package {
             || self.lookup_case(name).is_some()
     }
 
+    /// Whether the name is declared for ONE FILE's readings: some
+    /// namespace's holding serves the file ([`Self::vis_serves`]). The
+    /// reserved-atom sentinel reads (`none`) answer through this
+    /// instead of [`Self::declares`], so a private claim stays its
+    /// defining file's vocabulary — a foreign file's private `none`
+    /// never flips the reading file's universe spelling.
+    #[must_use]
+    pub fn declares_serving(&self, file: Option<ds_diag::FileId>, name: &str) -> bool {
+        [
+            self.lookup_type(name),
+            self.lookup_value(name),
+            self.lookup_case(name),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|def| self.vis_serves(def, file))
+    }
+
     /// The namespace-agnostic lookup: the type declaration when the name
     /// has one, else the value declaration. For consumers that cannot say
     /// which namespace they mean (a name's atom, a legacy plan); call

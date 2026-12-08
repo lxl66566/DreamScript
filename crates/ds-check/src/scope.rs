@@ -175,13 +175,13 @@ fn arm_bindings(
 /// the package's constructor types, plus the predeclared `none` while no
 /// package declaration claims it — the resolver's arm-tag rule, so the
 /// walk binds what resolution binds.
-fn arm_member_tests(package: &Package) -> FxHashSet<&str> {
+fn arm_member_tests(package: &Package, file: FileId) -> FxHashSet<&str> {
     let mut tests: FxHashSet<&str> = package
         .defs()
         .filter(|def| def.kind.is_constructor())
         .map(|def| def.name.as_str())
         .collect();
-    if !package.declares("none") {
+    if !package.declares_serving(Some(file), "none") {
         tests.insert("none");
     }
     tests
@@ -210,7 +210,7 @@ pub fn scope_frames(ast: &Ast, package: &Package) -> Vec<ScopeFrame> {
     let mut walker = Walker {
         frames: Vec::new(),
         stack: Vec::new(),
-        arm_tests: arm_member_tests(package),
+        arm_tests: arm_member_tests(package, ast.file),
     };
     for block in &ast.blocks {
         for item in &block.items {

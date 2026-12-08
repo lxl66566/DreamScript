@@ -1077,7 +1077,12 @@ impl FnLower<'_, '_, '_> {
     /// install filled); `None` means the identifier is a binding (a
     /// catchall).
     fn binding_atom(&self, name: &str) -> Option<TypeId> {
-        if name == "none" && !self.analyzed.package.declares("none") {
+        if name == "none"
+            && !self
+                .analyzed
+                .package
+                .declares_serving(Some(self.file), "none")
+        {
             return Some(TypeId::NONE);
         }
         let def = self

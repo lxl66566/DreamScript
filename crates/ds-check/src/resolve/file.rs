@@ -667,6 +667,11 @@ impl FileResolver<'_> {
             .lookup_value(&name.name)
             .or_else(|| self.package.lookup_type_in(self.file, &name.name))
             .or_else(|| self.package.lookup_case_in(self.file, &name.name))
+            // `none` keeps its predeclared-atom reading in every file
+            // the claim does not serve: a foreign file's private bare
+            // case records no use here, so the reading file's own
+            // `none` spellings hear no privacy refusal
+            .filter(|&def| name.name != "none" || self.package.vis_serves(def, Some(self.file)))
         {
             self.def_use(name.span, def);
         } else if let Some(def) = self.import_binding(&name.name) {
@@ -743,7 +748,10 @@ impl FileResolver<'_> {
         let type_def = self
             .package
             .lookup_type_in(self.file, &name.name)
-            .or_else(|| self.package.lookup_case_in(self.file, &name.name));
+            .or_else(|| self.package.lookup_case_in(self.file, &name.name))
+            // the same serving rule the value read follows: a foreign
+            // private bare case leaves `none` the predeclared atom
+            .filter(|&def| name.name != "none" || self.package.vis_serves(def, Some(self.file)));
         match (self.package.lookup_value(&name.name), type_def) {
             (Some(value), Some(ty)) => {
                 // A tag family declaration yields to the value:
@@ -1610,7 +1618,7 @@ impl FileResolver<'_> {
     /// predeclared `none`, a constructor type's def, or nothing (a
     /// binding). Traits and aliases are sets, not constructors.
     fn arm_tag(&self, name: &Ident, arm: bool) -> ArmTag {
-        if arm && name.name == "none" && !self.package.declares("none") {
+        if arm && name.name == "none" && !self.package.declares_serving(Some(self.file), "none") {
             return ArmTag::BuiltinNone;
         }
         if !arm {

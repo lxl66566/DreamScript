@@ -122,7 +122,9 @@ impl Bodies<'_> {
                     let var = self.mint_var(&only.name);
                     return self.decls.universe.atom_ty(var).ok();
                 }
-                if only.name == "none" && !self.package.declares("none") {
+                if only.name == "none"
+                    && !self.package.declares_serving(Some(only.span.file), "none")
+                {
                     return Some(self.none_ty());
                 }
                 if only.name == "self" && !self.package.declares("self") {

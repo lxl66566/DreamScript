@@ -84,7 +84,9 @@ pub(super) fn conv_expr(
                     // unit atom takes none, the same refusal a local
                     // tag's application hears, instead of the field
                     // silently missing its atom.
-                    if only.name == "none" && !package.declares("none") {
+                    if only.name == "none"
+                        && !package.declares_serving(Some(only.span.file), "none")
+                    {
                         diags.push(
                             Diagnostic::error(
                                 ErrorCode::TypeApplicationMismatch,
@@ -212,7 +214,7 @@ pub(super) fn path_expr(
     // so both namespace lookups miss the name; the optional arm unions
     // this same atom for `t?`, and a package declaration claiming the
     // name keeps its own resolution below.
-    if name.name == "none" && !package.declares("none") {
+    if name.name == "none" && !package.declares_serving(Some(name.span.file), "none") {
         return Some(TypeExpr::Atom(TypeId::NONE));
     }
     // An import-bound type the shape pass names ahead of the linked

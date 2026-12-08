@@ -1069,3 +1069,48 @@ fn a_none_declaration_head_refuses_at_the_user_line_only() {
         );
     }
 }
+
+/// The case-side reserved-label flood's regression pin: a bare `none`
+/// enum case is transparent in its own file and claims no other file's
+/// universe spelling. The case's def used to hand every other file's
+/// `none` readings a private-use refusal — under the ambient the report
+/// carried DS4017 into std/ambient.ds on every `t | none` row, `none`
+/// value, and `is none` test, each naming the user's case def as the
+/// private definition. The reserved atom's sentinel reads now answer
+/// per file, so the ambient keeps its universe reading beside the
+/// claim and the declaring file keeps its own case.
+#[test]
+fn a_bare_none_case_keeps_the_ambient_clean() {
+    // the declaring file's own face: the case stays transparent under
+    // the ambient too
+    let (code, stderr) = ambient_check(
+        "ds-cli-check-none-case-",
+        concat!(
+            "enum opt {\n",
+            "  some(int)\n",
+            "  none\n",
+            "}\n",
+            "fn f(x: int?) -> int | none { x }\n",
+            "fn mk(o: opt) -> int {\n",
+            "  match o {\n",
+            "    some(n) => n,\n",
+            "    none => 0,\n",
+            "  }\n",
+            "}\n",
+        ),
+    );
+    assert_eq!(
+        code, 0,
+        "the bare case stays transparent per file: {stderr}"
+    );
+    assert!(
+        !stderr.contains("ambient.ds"),
+        "the ambient stays out of the report: {stderr}"
+    );
+    // the flood's exact face: the claim alone, no use of its own
+    let (code, stderr) = ambient_check("ds-cli-check-none-case-", "enum e2 { none }\n");
+    assert_eq!(
+        code, 0,
+        "the ambient checks clean beside the claim: {stderr}"
+    );
+}

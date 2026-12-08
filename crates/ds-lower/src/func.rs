@@ -575,6 +575,10 @@ enum Callee {
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct FnLower<'a, 'p, 's> {
     analyzed: &'a Analyzed,
+    /// The lowered body's own file: the reserved-atom sentinel reads
+    /// (`none` patterns) key their per-file serving on it, so a foreign
+    /// file's private claim never flips this body's universe spelling.
+    file: FileId,
     /// This body's name resolutions, cloned by refcount from the
     /// analyzed walk's own table or the replayed body's decoded one
     /// (a replayed entry's spans name no own-file walk).
@@ -882,6 +886,9 @@ impl<'a, 'p, 's> FnLower<'a, 'p, 's> {
         }
         let mut this = Self {
             analyzed,
+            // `lambda` carries the body block on every entry shape, so
+            // its span names the lowering's file
+            file: planned.lambda.span().file,
             res: res.clone(),
             replay: planned.replay.clone(),
             plan,

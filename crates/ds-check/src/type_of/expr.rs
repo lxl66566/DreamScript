@@ -648,7 +648,9 @@ impl Bodies<'_> {
                     poisoned: false,
                 },
             }
-        } else if name.name == "none" && !self.package.declares("none") {
+        } else if name.name == "none"
+            && !self.package.declares_serving(Some(name.span.file), "none")
+        {
             Val {
                 ty: self.none_ty(),
                 diverges: false,

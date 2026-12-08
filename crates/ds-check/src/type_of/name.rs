@@ -98,7 +98,9 @@ impl Bodies<'_> {
                         }
                     },
                 }
-            } else if only.name == "none" && !self.package.declares("none") {
+            } else if only.name == "none"
+                && !self.package.declares_serving(Some(only.span.file), "none")
+            {
                 Val {
                     ty: self.none_ty(),
                     diverges: false,

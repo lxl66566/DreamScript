@@ -1116,7 +1116,7 @@ impl Bodies<'_> {
     }
 
     fn unit_pattern_atom(&self, name: &str) -> Option<TypeId> {
-        if name == "none" && !self.package.declares("none") {
+        if name == "none" && !self.package.declares_serving(self.file, "none") {
             return Some(TypeId::NONE);
         }
         let def = self

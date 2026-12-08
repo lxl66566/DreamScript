@@ -729,7 +729,7 @@ impl WordSolver<'_> {
                 if args.is_empty()
                     && let [only] = path.segments.as_slice()
                     && only.name == "none"
-                    && !self.package.declares("none") =>
+                    && !self.package.declares_serving(Some(self.file), "none") =>
             {
                 members.push(None);
                 Some(())
