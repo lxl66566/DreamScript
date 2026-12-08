@@ -22,8 +22,9 @@
 
 use std::hint::black_box;
 
+use ds_pins::open_vm;
 use ds_vm::{
-    Const, FunctionDef, ModuleRegistry, ModuleVersion, Value, Vm,
+    Const, FunctionDef, Value,
     abi::{ConstIdx, FrameLayout, Inst, RcOp, SlotType, uop::Uop},
     assemble,
 };
@@ -49,7 +50,7 @@ fn def(name: &str, slots: &[SlotType], params: usize, args: usize, body: &[Inst]
 /// 5M iterations. `borrowing` emits KSTR_BORROW with no RC ops;
 /// `claiming` emits the pre-slice KSTR acquires with the terminal decs
 /// the placement pass placed at the comparison's read.
-fn registry(borrowing: bool) -> ModuleRegistry {
+pub(crate) fn fixture(borrowing: bool) -> FunctionDef {
     let mut body = vec![Uop::Funcf { frame_slots: 6 }.into()];
     body.push(Uop::Kimm { dst: 0, kidx: k(0) }.into()); // i = 0
     body.push(Uop::Kimm { dst: 1, kidx: k(1) }.into()); // one = 1
@@ -120,15 +121,13 @@ fn registry(borrowing: bool) -> ModuleRegistry {
         Const::Str("a".into()),
         Const::Str("b".into()),
     ];
-    let mut reg = ModuleRegistry::new();
-    reg.install(ModuleVersion::new("string_temp", vec![main]).expect("valid fixture module"));
-    reg
+    main
 }
 
 pub(crate) fn drive(borrowing: bool) -> Value {
     // the collector's allocation-side gate reads one word per alloc; the
     // pin kernels opt out so the committed Ir tables stay deterministic
-    let mut vm = Vm::new(registry(borrowing));
+    let mut vm = open_vm("string_temp", vec![fixture(borrowing)]);
     vm.set_cycle_collection(false);
     let answer = vm.run("string_temp", "main", &[]).expect("the kernel runs");
     let [got] = answer.as_slice() else {

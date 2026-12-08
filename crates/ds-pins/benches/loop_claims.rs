@@ -27,7 +27,7 @@
 //!
 //! Fixture builders are duplicated from tests/fixtures.rs on purpose
 //! (the wall-clock bench's note): benches link ds-vm as an external
-//! crate, and the builders are small and stable. The registry build and
+//! crate, and the builders are small and stable. The fixture build and
 //! the VM setup inside the bench fn are deterministic and a few orders
 //! below the loop's instruction mass (5M iterations), so the counts are
 //! stable run to run — Callgrind is immune to machine noise.
@@ -38,8 +38,9 @@
 
 use std::hint::black_box;
 
+use ds_pins::open_vm;
 use ds_vm::{
-    Const, ConstFuncRef, FunctionDef, ModuleRegistry, ModuleVersion, Value, Vm,
+    Const, ConstFuncRef, FunctionDef, Value,
     abi::{ConstIdx, FrameLayout, Inst, RcOp, SlotType, uop::Uop},
     assemble, native,
 };
@@ -173,7 +174,7 @@ fn rebuild_body(release_at_use: bool) -> Vec<Inst> {
     body
 }
 
-fn registry(rebuild: bool, release_at_use: bool) -> ModuleRegistry {
+pub(crate) fn fixture(rebuild: bool, release_at_use: bool) -> FunctionDef {
     let (slots_reset, slots_rebuild) = (
         vec![
             SlotType::Ref,
@@ -214,7 +215,7 @@ fn registry(rebuild: bool, release_at_use: bool) -> ModuleRegistry {
             }),
         ],
     );
-    let main = if rebuild {
+    if rebuild {
         def(
             "main",
             &slots_rebuild,
@@ -230,18 +231,15 @@ fn registry(rebuild: bool, release_at_use: bool) -> ModuleRegistry {
             &reset_body(release_at_use),
             pool_reset,
         )
-    };
-    let mut reg = ModuleRegistry::new();
-    reg.install(ModuleVersion::new("loop_claims", vec![main]).expect("valid fixture module"));
-    reg
+    }
 }
 
 pub(crate) fn drive(rebuild: bool, release_at_use: bool) -> Value {
-    // Vm::new installs the builtin core (concat's native table), so the
-    // rebuild kernel's pool FuncRef resolves
+    // the VM's construction installs the builtin core (concat's native
+    // table), so the rebuild kernel's pool FuncRef resolves
     // the collector's allocation-side gate reads one word per alloc; the
     // pin kernels opt out so the committed Ir tables stay deterministic
-    let mut vm = Vm::new(registry(rebuild, release_at_use));
+    let mut vm = open_vm("loop_claims", vec![fixture(rebuild, release_at_use)]);
     vm.set_cycle_collection(false);
     let answer = vm.run("loop_claims", "main", &[]).expect("the kernel runs");
     let [got] = answer.as_slice() else {

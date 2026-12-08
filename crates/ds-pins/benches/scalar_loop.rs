@@ -6,7 +6,7 @@
 //! ~35.4G instructions process-wide; the placement of this pin measures
 //! the dispatch loop alone, so arm additions that re-lower neighbors or
 //! leak calls back into the per-op path move it immediately). The
-//! registry build and the VM setup are deterministic and sit far below
+//! fixture build and the VM setup are deterministic and sit far below
 //! the loop's instruction mass, so the count is stable run to run —
 //! Callgrind is immune to machine noise.
 
@@ -16,8 +16,9 @@
 
 use std::hint::black_box;
 
+use ds_pins::open_vm;
 use ds_vm::{
-    Const, FunctionDef, ModuleRegistry, ModuleVersion, Value, Vm,
+    Const, FunctionDef, Value,
     abi::{ConstIdx, FrameLayout, Inst, SlotType, uop::Uop},
     assemble,
 };
@@ -41,7 +42,7 @@ fn def(name: &str, slots: &[SlotType], body: &[Inst]) -> FunctionDef {
 /// The kernel: `x = 1; acc = 0; i = 0; while i < N { x = (x * 48271) %
 /// 2147483647; if x % 2 == 0 { acc += x % 97 } else { acc += x % 89 }; i
 /// += 1 }` — the scalar-arm hot path with one branch per iteration.
-fn registry() -> ModuleRegistry {
+pub(crate) fn fixture() -> FunctionDef {
     let mut body: Vec<Inst> = vec![Uop::Funcf { frame_slots: 10 }.into()];
     body.push(Uop::Kimm { dst: 0, kidx: k(0) }.into()); // x = 1
     body.push(Uop::Kimm { dst: 1, kidx: k(1) }.into()); // acc = 0
@@ -185,15 +186,13 @@ fn registry() -> ModuleRegistry {
         Const::I64(97),
         Const::I64(89),
     ];
-    let mut reg = ModuleRegistry::new();
-    reg.install(ModuleVersion::new("scalar_loop", vec![main]).expect("valid fixture module"));
-    reg
+    main
 }
 
 pub(crate) fn drive() -> Value {
     // the collector's allocation-side gate reads one word per alloc; the
     // pin kernels opt out so the committed Ir tables stay deterministic
-    let mut vm = Vm::new(registry());
+    let mut vm = open_vm("scalar_loop", vec![fixture()]);
     vm.set_cycle_collection(false);
     let answer = vm.run("scalar_loop", "main", &[]).expect("the kernel runs");
     let [got] = answer.as_slice() else {

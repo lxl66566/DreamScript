@@ -13,12 +13,19 @@
 //! counts the whole process (libtest startup, the registry build, and
 //! the VM setup sit deterministically far below the 5M-iteration
 //! kernel mass), so the count is a pure function of the binary and
-//! Callgrind's simulation holds it exact run to run. Cross-build
-//! jitter of identical source measured in single-digit Ir, while the
-//! drifts the pins exist to catch (an enum widening flipping an
-//! inlining decision, a dispatch arm re-lowering its neighbors) move
-//! whole percents — the 0.1% band sits an order below the smallest
-//! real signal and orders above the noise floor. The children run one
+//! Callgrind's simulation holds it exact run to run. The jitter floor
+//! is per target: rebuilds on one host agree to single-digit Ir and
+//! Linux builds of one source agree across hosts inside the band, a
+//! toolchain flip can re-inline a hot arm and move whole percents on
+//! a given source (so a toolchain roll re-baselines on its own
+//! commit), and a table recorded off a foreign target — another OS,
+//! or a build mixing stale artifacts — answers percents away from
+//! every Linux tree the gate runs. Re-baselines record from a Linux
+//! build under the gate job's pinned toolchain. The drifts the pins
+//! exist to catch (an enum widening flipping an inlining decision, a
+//! dispatch arm re-lowering its neighbors) move whole percents — the
+//! 0.1% band sits an order below the smallest real signal and orders
+//! above the noise floor. The children run one
 //! per core at most ([`JOBS_ENV`] overrides), so a two-core runner
 //! pays the kernels in waves instead of nine simulated processes
 //! contending for its cores.
@@ -77,7 +84,8 @@ use std::{
     thread,
 };
 
-use ds_vm::Value;
+use ds_pins::{ForcedTier, open_vm_forced};
+use ds_vm::{Value, abi::Tier};
 
 /// The child-mode selector: the harness parent sets this to a kernel
 /// name from [`KERNELS`], and the child runs that kernel alone.
@@ -102,6 +110,28 @@ const JOBS_ENV: &str = "PIN_BAKE_JOBS";
 
 /// The pin tolerance as a fraction of the recorded count.
 const TOLERANCE: f64 = 0.001;
+
+/// Wider per-kernel bands over [`TOLERANCE`], keyed by pin name; a
+/// kernel without a row answers against the shared band. The two
+/// strcat ids swing run to run with an unchanged binary because their
+/// per-iteration EqStr compare lands in one of glibc's
+/// `__memcmp_avx2_movbe` arms keyed on the two operands' low 12-bit
+/// page offsets: `(a | b) & 0xfff > 0xfe0` serves the 4-byte compare
+/// with the 26-Ir near-page-end scalar arm instead of the 18-Ir
+/// single-vector arm — 8 Ir per call over the 5M-iteration loop, a
+/// measured exactly-40.0M Ir bimodal split (claiming_cats
+/// 14,756,129,848 and 14,756,127,978 against 14,796,130,820 and
+/// 14,796,131,052 across four direct child runs, with every other
+/// function's Ir bit-identical between the two regimes), 0.27% of
+/// claiming_cats and 0.53% of serving_cats. Which arm serves is
+/// decided by where the fresh temp block and the constant land in the
+/// heap, set by the child's startup allocation sequence under process
+/// entropy nothing in the harness controls, so the bands carry the
+/// swing instead of the gate answering on it.
+const WIDE_BANDS: &[(&str, f64)] = &[
+    ("strcat_temp::strcat_temp::claiming_cats", 0.004),
+    ("strcat_temp::strcat_temp::serving_cats", 0.008),
+];
 
 /// One kernel: its pin-table name (the gungraun bench path it mirrors)
 /// and the drive function the child executes.
@@ -155,26 +185,26 @@ const KERNELS: &[Kernel] = &[
 /// [`KERNELS`] entry must appear here exactly once — a kernel without
 /// a pin or a pin without a kernel fails the gate.
 const PINS: &[(&str, u64)] = &[
-    ("scalar_loop::scalar_loop::scalar_dispatch", 4_993_568_629),
-    ("strcat_temp::strcat_temp::serving_cats", 7_581_058_581),
-    ("strcat_temp::strcat_temp::claiming_cats", 14_286_059_175),
-    ("string_temp::string_temp::borrowing_loads", 3_901_054_187),
-    ("string_temp::string_temp::claiming_loads", 17_446_051_959),
+    ("scalar_loop::scalar_loop::scalar_dispatch", 4_971_277_130),
+    ("strcat_temp::strcat_temp::serving_cats", 7_566_251_007),
+    ("strcat_temp::strcat_temp::claiming_cats", 14_931_278_907),
+    ("string_temp::string_temp::borrowing_loads", 3_921_188_689),
+    ("string_temp::string_temp::claiming_loads", 18_011_270_659),
     (
         "loop_claims::loop_claims::reset_held_to_overwrite",
-        4_116_052_406,
+        4_326_264_248,
     ),
     (
         "loop_claims::loop_claims::reset_released_at_use",
-        9_111_052_390,
+        9_416_269_511,
     ),
     (
         "loop_claims::loop_claims::rebuild_held_to_overwrite",
-        10_446_059_644,
+        10_776_275_144,
     ),
     (
         "loop_claims::loop_claims::rebuild_released_at_use",
-        10_446_058_599,
+        10_776_277_715,
     ),
 ];
 
@@ -207,6 +237,15 @@ fn jobs_bound(knob: Option<&str>, cores: usize) -> usize {
         None => cores,
     };
     requested.clamp(1, KERNELS.len())
+}
+
+/// The band a kernel's drift answers against: a [`WIDE_BANDS`] row when
+/// the kernel carries one, [`TOLERANCE`] otherwise.
+fn band_of(name: &str) -> f64 {
+    WIDE_BANDS
+        .iter()
+        .find(|(pin, _)| *pin == name)
+        .map_or(TOLERANCE, |&(_, band)| band)
 }
 
 /// The number of Callgrind children in flight: [`JOBS_ENV`] when set,
@@ -307,6 +346,99 @@ fn the_job_bound_refuses_a_knob_that_is_not_a_count() {
     jobs_bound(Some("two"), 4);
 }
 
+/// The forced-tier pin: tier 2 arms the load path, so the fixture's
+/// lowering builds and the word-1 writer flips what it covers —
+/// scalar_loop is the i64-only shape the writer compiles today — while
+/// the same fixture under tier 1 builds no lowering and stays
+/// interpreted, the committed table's tier. Both drives answer the
+/// pinned Lehmer sum, so a compiled kernel that mis-answers cannot hide
+/// behind the selector.
+#[test]
+fn the_forced_tier_promotes_the_compilable_kernel_and_tier_1_keeps_it_interpreted() {
+    // a Callgrind child measures its kernel's whole process, so this
+    // pin answers without building any VM there
+    if std::env::var_os(CHILD_ENV).is_some() {
+        return;
+    }
+    let mut off = open_vm_forced(
+        "scalar_loop",
+        vec![scalar_loop_bench::fixture()],
+        ForcedTier::One,
+    );
+    off.set_cycle_collection(false);
+    let off_version = off
+        .registry()
+        .current_version("scalar_loop")
+        .expect("the tier-1 fixture installs");
+    assert!(
+        off_version.lowering().is_none(),
+        "tier 1 builds no lowering"
+    );
+    assert_eq!(
+        off_version
+            .function("main")
+            .expect("the kernel's main")
+            .entry
+            .tier(),
+        Tier::Interpreted,
+        "tier 1 compiles nothing"
+    );
+    let off_answer = off
+        .run("scalar_loop", "main", &[])
+        .expect("the tier-1 drive answers");
+
+    let mut on = open_vm_forced(
+        "scalar_loop",
+        vec![scalar_loop_bench::fixture()],
+        ForcedTier::Two,
+    );
+    on.set_cycle_collection(false);
+    let on_version = on
+        .registry()
+        .current_version("scalar_loop")
+        .expect("the fixture installs behind the selector");
+    assert!(
+        on_version.lowering().is_some(),
+        "the tier-2 load builds the lowering"
+    );
+    let compiled = ds_jit::word1::available();
+    assert_eq!(
+        on_version
+            .function("main")
+            .expect("the kernel's main")
+            .entry
+            .tier(),
+        if compiled { Tier::Compiled } else { Tier::Interpreted },
+        "the writer's coverage alone decides the flip"
+    );
+    let on_answer = on
+        .run("scalar_loop", "main", &[])
+        .expect("the tier-2 drive answers");
+
+    let pinned = [Value::I64(230_047_953)];
+    assert_eq!(
+        off_answer.as_slice(),
+        pinned,
+        "the tier-1 drive answers the pinned sum"
+    );
+    assert_eq!(
+        on_answer.as_slice(),
+        pinned,
+        "the tier-2 drive answers the pinned sum"
+    );
+}
+/// The wide band answers exactly its listed rows and leaves every other
+/// kernel on the shared band.
+#[test]
+fn the_wide_band_covers_only_its_listed_rows() {
+    assert_eq!(band_of("strcat_temp::strcat_temp::claiming_cats"), 0.004);
+    assert_eq!(band_of("strcat_temp::strcat_temp::serving_cats"), 0.008);
+    assert_eq!(
+        band_of("scalar_loop::scalar_loop::scalar_dispatch"),
+        TOLERANCE
+    );
+}
+
 #[test]
 fn bakes_the_gungraun_pins_against_the_committed_table() {
     if let Some(name) = std::env::var_os(CHILD_ENV) {
@@ -401,7 +533,7 @@ fn bakes_the_gungraun_pins_against_the_committed_table() {
             .unwrap_or_else(|| panic!("the pin table lost {name}"))
             .1;
         let drift = (*count as f64 - recorded as f64) / recorded as f64;
-        if drift.abs() > TOLERANCE {
+        if drift.abs() > band_of(name) {
             failures.push(format!(
                 "{name}: measured {count} Ir, pinned {recorded} Ir, drift {:+.2}% past the band",
                 drift * 100.0
@@ -410,8 +542,8 @@ fn bakes_the_gungraun_pins_against_the_committed_table() {
     }
     assert!(
         failures.is_empty(),
-        "pin-bake divergences: {}\nre-baseline with PIN_BAKE_RECORD=1 and update PINS in the same \
-         commit that changed the codegen",
+        "pin-bake divergences: {}\nre-baseline with PIN_BAKE_RECORD=1 under the gate's Linux \
+         toolchain and update PINS in the same commit that changed the codegen",
         failures.join("; ")
     );
 }

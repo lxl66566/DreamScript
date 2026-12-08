@@ -43,9 +43,19 @@ name    = "mutation_kernel"
 harness = false
 name    = "reentry_kernel"
 
+[dependencies]
+# the tiered kernel-VM seam every bench and the pin_bake binary share;
+# this edge carries no features — the measured profile below rides the
+# dev-dependency's relaxed-slots feature, which unifies into every bench
+# and test unit that links the lib
+ds-vm               = { path = "../ds-vm" }
+ds-mod.workspace    = true
+
 [dev-dependencies]
 # the examples/opcode_census tool lowers the benchmark kernels through the compiler chain
 ds-abi              = { path = "../ds-abi" }
+# the word-1 availability gate the forced-tier unit pin reads
+ds-jit              = { path = "../ds-jit" }
 ds-check            = { path = "../ds-check" }
 # the comptime evaluator the kernel sources run through before lowering
 ds-comptime         = { workspace = true }
@@ -62,7 +72,7 @@ gungraun.workspace  = true
 [lints]
 workspace = true
 
-# The crate's payload is `benches/` (the gungraun kernels) and
-# `tests/pin_bake.rs` (their committed-count bake); the lib target is empty.
-# Keeping both outside ds-vm keeps the harness's dependency graph out of
-# ds-vm's test binaries.
+# The crate's payload is `benches/` (the gungraun kernels),
+# `tests/pin_bake.rs` (their committed-count bake), and the lib's tiered
+# kernel-VM seam both share. Keeping them outside ds-vm keeps the
+# harness's dependency graph out of ds-vm's test binaries.

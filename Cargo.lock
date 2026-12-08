@@ -635,6 +635,7 @@ dependencies = [
  "ds-check",
  "ds-comptime",
  "ds-diag",
+ "ds-jit",
  "ds-lower",
  "ds-mod",
  "ds-parse",

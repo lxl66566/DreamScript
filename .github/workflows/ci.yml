@@ -154,7 +154,12 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      # Pinned: a stable bump re-breaks the committed Ir table with
+      # unchanged source, so moving this pin is a deliberate change that
+      # lands with the re-baseline it causes.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
