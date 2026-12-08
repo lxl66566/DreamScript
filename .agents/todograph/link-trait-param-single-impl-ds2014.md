@@ -1,13 +1,13 @@
 ---
 id: link-trait-param-single-impl-ds2014
 description: With one string impl, s.show() in a trait-typed body refuses DS2014 truly ambiguous between show and shows - bogus ambiguity
-status: open
+status: in_progress
 priority: 3
 type: task
 tags: [link, diag]
-assignee: lane-linkprobe
+assignee: lane-traitparam
 created_at: 2026-12-07T22:02:31.254428907Z
-updated_at: 2026-12-07T22:02:31.254428907Z
+updated_at: 2026-12-07T22:16:02.327661157Z
 ---
 Minimal repro: probes/lane-linkprobe/c3g-str-only (producer declares trait shows { fn show }, impl shows for string, `pub fn use_shows(s: shows) -> int { s.show() }`).
 

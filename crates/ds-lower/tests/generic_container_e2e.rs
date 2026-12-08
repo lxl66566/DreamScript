@@ -136,17 +136,31 @@ fn every_container_native_site_is_one_callg_with_container_evidence() {
                     }
                 },
                 ds_abi::Uop::Callg { callee, nargs } => {
-                    let ds_mod::Constant::FuncRef {
-                        key: FuncRefKey::Native(module),
-                        func,
-                    } = &f.constants()[usize::from(callee.0)]
-                    else {
-                        panic!("the Callg callee must be a pool FuncRef");
+                    // a checked read's site carries its solved span beside
+                    // the row reference (`NativeCall`); both spellings
+                    // name the same generic body
+                    let (module, func) = match &f.constants()[usize::from(callee.0)] {
+                        // a checked read's site carries its solved span
+                        // beside the row reference (`NativeCall`); both
+                        // spellings name the same generic body
+                        ds_mod::Constant::FuncRef {
+                            key: FuncRefKey::Native(module),
+                            func,
+                            ..
+                        }
+                        | ds_mod::Constant::NativeCall {
+                            key: FuncRefKey::Native(module),
+                            func,
+                            ..
+                        } => (module, *func),
+                        other => {
+                            panic!("the Callg callee must be a native pool record, got {other:?}")
+                        },
                     };
                     assert_eq!(module, "builtin", "the generic bodies live in the core");
                     let slot = ROUTED
                         .iter()
-                        .position(|r| r.0 == *func)
+                        .position(|r| r.0 == func)
                         .expect("the Callg addresses a routed native's slot");
                     let (_, real_args, evidence, instances) = ROUTED[slot];
                     assert_eq!(*nargs, real_args, "nargs names the site's real arguments");

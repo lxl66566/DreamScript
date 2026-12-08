@@ -1,13 +1,13 @@
 ---
 id: link-trait-param-dispatch-ds4009
 description: A fn over a trait-typed param refuses DS4009 member-keyed union dispatch at lower with 2+ instances; checker accepts; uncalled body still kills the package
-status: open
+status: in_progress
 priority: 2
 type: task
 tags: [link, diag]
-assignee: lane-linkprobe
+assignee: lane-traitparam
 created_at: 2026-12-07T22:02:31.108040687Z
-updated_at: 2026-12-07T22:02:31.108040687Z
+updated_at: 2026-12-07T22:16:02.327401021Z
 ---
 Minimal repro: probes/lane-linkprobe/c3f-two-local (package producer @alone declaring trait shows, two impls over local heads widget+gadget, and `pub fn use_shows(s: shows) -> int { s.show() }`; app dispatching). Also solo: /tmp/two-solo.ds shape in the card body below.
 

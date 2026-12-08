@@ -1305,7 +1305,6 @@ fn generic_site(name: &str, answer: Option<&'static [SlotType]>) -> (Vec<FnFix>,
 fn a_builtin_answer_width_split_is_pinned() {
     for (name, shape) in [
         ("list_new", "Call->Ret"),
-        ("str_substring", "CallSpan->Ret"),
         ("str_parse_int", "CallSpan->Ret"),
         ("box_get", "Call->Ret"),
     ] {
@@ -1316,9 +1315,14 @@ fn a_builtin_answer_width_split_is_pinned() {
         }
         .check(name);
     }
-    // the three shapes whose width the call site sizes: the tag-less total,
-    // the borrowed total, and the keyed fallible span
+    // the four shapes whose width the call site sizes: the tag-less total,
+    // the borrowed total, the keyed fallible span, and the checked read
     for (name, answer, shape) in [
+        (
+            "str_substring",
+            &[SlotType::Tag, SlotType::Ref][..],
+            "CallSpan->Ret",
+        ),
         (
             "arena_ref",
             &[SlotType::I64, SlotType::I64][..],
@@ -1355,6 +1359,7 @@ fn a_builtin_answer_width_split_is_pinned() {
         "box_read",
         "timeout",
         "chan_recv_deadline",
+        "str_substring",
     ] {
         let (defs, at) = native_site(name, None);
         Case {
@@ -1373,6 +1378,24 @@ fn a_builtin_answer_width_split_is_pinned() {
         want: Want::Accepts(vec!["LoadI64 CallGeneric->Ret"]),
     }
     .check("coll_len");
+    // the checked read's span answers from the pool record; a record
+    // spelling none refuses instead of guessing the element span
+    let (defs, _) = generic_site("list_get", Some(&[SlotType::Tag, SlotType::I64]));
+    Case {
+        defs,
+        want: Want::Accepts(vec!["LoadI64 CallGeneric->Ret"]),
+    }
+    .check("list_get");
+    let (defs, at) = generic_site("list_get", None);
+    Case {
+        defs,
+        want: Want::Refuses {
+            kind: "IndeterminateAnswerWidth",
+            at: Some(at),
+            detail: None,
+        },
+    }
+    .check("list_get");
     let (defs, at) = generic_site("list_partition", None);
     Case {
         defs,

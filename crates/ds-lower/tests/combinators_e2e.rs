@@ -167,20 +167,34 @@ fn every_combinator_site_is_one_callg_with_list_evidence() {
                     }
                 },
                 ds_abi::Uop::Callg { callee, nargs } => {
-                    let ds_mod::Constant::FuncRef {
-                        key: FuncRefKey::Native(module),
-                        func,
-                    } = &f.constants()[usize::from(callee.0)]
-                    else {
-                        panic!("the Callg callee must be a pool FuncRef");
+                    // a checked read's site carries its solved span beside
+                    // the row reference (`NativeCall`); both spellings
+                    // name the same generic body
+                    let (module, func) = match &f.constants()[usize::from(callee.0)] {
+                        // a checked read's site carries its solved span
+                        // beside the row reference (`NativeCall`); both
+                        // spellings name the same generic body
+                        ds_mod::Constant::FuncRef {
+                            key: FuncRefKey::Native(module),
+                            func,
+                            ..
+                        }
+                        | ds_mod::Constant::NativeCall {
+                            key: FuncRefKey::Native(module),
+                            func,
+                            ..
+                        } => (module, *func),
+                        other => {
+                            panic!("the Callg callee must be a native pool record, got {other:?}")
+                        },
                     };
                     assert_eq!(module, "builtin", "the generic bodies live in the core");
                     // the fixture's reads (`len`, `list_get`) route
                     // through their own generic slots, pinned by the
                     // container probes — only the combinators count here
-                    let Some(slot) = ROUTED.iter().position(|r| r.0 == *func) else {
+                    let Some(slot) = ROUTED.iter().position(|r| r.0 == func) else {
                         assert!(
-                            native::resolve_generic("builtin", *func).is_some(),
+                            native::resolve_generic("builtin", func).is_some(),
                             "the Callg addresses a known generic body (slot {func})"
                         );
                         continue;

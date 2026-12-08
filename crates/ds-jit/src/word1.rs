@@ -82,8 +82,7 @@
 //! transfer, a CALLTG-shaped generic site (its boundary-return answer
 //! lands on the original caller's overlay), an uncovered generic row (the
 //! callable combinators reenter the dispatcher, the fork pair parks the
-//! site, the checked reads answer past the site's overlay floor),
-//! callable words, claiming loads, and the error mark refuse: the
+//! site), callable words, claiming loads, and the error mark refuse: the
 //! function stays interpreted, its entry descriptor never flips, and the
 //! refusal is invisible except as speed. Frame slots hold i64, f64, bool,
 //! tag, or `Ref` words — any other slot kind refuses the whole function,
@@ -650,10 +649,9 @@ fn call_sites(f: &SsaFunction, links: &[Option<Link>], func: u32) -> Result<Call
                 // CALLG arm drives. A CALLTG site answers through a
                 // boundary return, a callable row reenters the dispatcher
                 // through the hosted seam a page cannot carry, a fork row
-                // parks the site, the checked reads answer past the site's
-                // overlay floor or carry structured miss payloads, and a
-                // staged run wider than the kinds word carries — all stay
-                // the interpreter's
+                // parks the site, a staged run wider than the kinds word
+                // carries or stages a kind the word does not name — all
+                // stay the interpreter's
                 Callee::GenericNative(index) => {
                     if tail || ds_abi::word1::generic_call::slot(index).is_none() {
                         return Err(Refused::Instruction);

@@ -214,24 +214,26 @@ pub mod native_call {
 /// `UnknownObject` (a corrupted reference), `ClaimCopy` (a claimed
 /// container refusing the copy its producer body makes), and
 /// `UnknownInstance` (a corrupted evidence word) — each payload one word,
-/// riding the record the seam maps exhaustively. The rows all answer one
-/// word over honest input (the dispatch's own answer-width floor), and
-/// the writers' staged words stay inside the kinds word's twelve nibbles.
-/// The rows whose honest answers can exceed the site's overlay floor
-/// (`list_first`'s whole-element hit, `map_get`'s wider value) or carry
-/// structured miss payloads (`list_get`'s index) stay off until the
-/// record's payload spelling grows. `num_abs` is covered under the
-/// answer-kind ruling: its `TotalByInstance` answer word's kind follows
-/// the instance, so the shim marshals it by the word's own spelling and
-/// the page carries it in the `Raw` wildcard register exactly as tier 1
-/// does — no kind agreement exists to check at the boundary — while a
-/// function whose answer register is that wildcard refuses at the writer
-/// (the boundary answers raw bits and no static kind spells them), and
-/// its honest trap surface adds the zero-payload `IntegerOverflow` beside
-/// the audit's three. The callable rows (`max`, `min`, every combinator
-/// and sort) stay off until a hosted-drive face exists, and the fork-join
-/// pair parks its site — those classes refuse before their call shape
-/// matters.
+/// riding the record the seam maps exhaustively. The writers' staged words
+/// stay inside the kinds word's twelve nibbles. The checked reads
+/// (`list_get`, `list_first`, `map_get`) are covered under the answer-span
+/// ruling: their misses are honest answer words (the `none` discriminant
+/// beside the index, key, or inert word — the record never grows), and the
+/// hit's width is a site fact the pool's `NativeCall` record carries, so
+/// the site's overlay and the writer's packed width solve it and the
+/// `Span` arm flattens as the discriminant plus the payload words, the
+/// same spelling the interpreted arm's overlay write answers. `num_abs` is
+/// covered under the answer-kind ruling: its `TotalByInstance` answer
+/// word's kind follows the instance, so the shim marshals it by the word's
+/// own spelling and the page carries it in the `Raw` wildcard register
+/// exactly as tier 1 does — no kind agreement exists to check at the
+/// boundary — while a function whose answer register is that wildcard
+/// refuses at the writer (the boundary answers raw bits and no static kind
+/// spells them), and its honest trap surface adds the zero-payload
+/// `IntegerOverflow` beside the audit's three. The callable rows (`max`,
+/// `min`, every combinator and sort) stay off until a hosted-drive face
+/// exists, and the fork-join pair parks its site — those classes refuse
+/// before their call shape matters.
 pub mod generic_call {
     use crate::native;
 
@@ -249,6 +251,9 @@ pub mod generic_call {
         native::BUILTIN_MAP_KEYS,
         native::BUILTIN_CONS,
         native::BUILTIN_ABS,
+        native::BUILTIN_LIST_GET,
+        native::BUILTIN_FIRST,
+        native::BUILTIN_MAP_GET,
     ];
 
     /// The covered rows' builtin-table indices, the list the VM's shim
@@ -512,10 +517,11 @@ mod tests {
             None,
             "a callable combinator is not page-covered"
         );
+        let last = generic_call::ROWS[generic_call::ROWS.len() - 1];
         assert_eq!(
-            generic_call::slot(native::BUILTIN_LIST_GET),
-            None,
-            "the checked reads stay uncovered until the payload spelling grows"
+            generic_call::slot(last),
+            Some(ctx::GENERIC_BASE + generic_call::ROWS.len() - 1),
+            "the checked reads close the rows' run"
         );
     }
 

@@ -1372,7 +1372,10 @@ impl FnLower<'_, '_, '_> {
         result_words.extend_from_slice(&elem_words);
         self.guard_staged_count(staged.len().max(result_words.len()))?;
         self.overlay_site(staged, &result_words);
-        let kidx = self.pool(self.funcref_const(target));
+        // the pool record carries the solved span: the checked width is a
+        // site fact (the element's own span), and a record spelling none
+        // refuses the tier-2 lowering instead of guessing
+        let kidx = self.pool(self.call_const(target, &result_words));
         match target {
             // the staged span of a generic call ends in its evidence
             // words; nargs names the real arguments, the constraint list

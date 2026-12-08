@@ -45,11 +45,11 @@
 use ds_abi::{
     native::{
         BUILTIN_ABS, BUILTIN_ATAN2, BUILTIN_BOX_EQ, BUILTIN_BOX_READ, BUILTIN_CELL_EQ,
-        BUILTIN_COLLECT, BUILTIN_CONCAT, BUILTIN_CONS, BUILTIN_FLOOR, BUILTIN_LEN,
-        BUILTIN_LIST_CONCAT, BUILTIN_LIST_EQ, BUILTIN_LIST_LEN, BUILTIN_LIST_NEW,
-        BUILTIN_LIST_PUSH, BUILTIN_LIST_PUSH_UNIQUE, BUILTIN_MAP_KEYS, BUILTIN_MAP_LEN,
-        BUILTIN_SQRT, BUILTIN_STR_BYTE_LEN, BUILTIN_STR_ENDS_WITH, BUILTIN_STR_STARTS_WITH,
-        BUILTIN_TAIL, BUILTIN_TO_FLOAT,
+        BUILTIN_COLLECT, BUILTIN_CONCAT, BUILTIN_CONS, BUILTIN_FIRST, BUILTIN_FLOOR, BUILTIN_LEN,
+        BUILTIN_LIST_CONCAT, BUILTIN_LIST_EQ, BUILTIN_LIST_GET, BUILTIN_LIST_LEN, BUILTIN_LIST_NEW,
+        BUILTIN_LIST_PUSH, BUILTIN_LIST_PUSH_UNIQUE, BUILTIN_MAP_GET, BUILTIN_MAP_KEYS,
+        BUILTIN_MAP_LEN, BUILTIN_SQRT, BUILTIN_STR_BYTE_LEN, BUILTIN_STR_ENDS_WITH,
+        BUILTIN_STR_STARTS_WITH, BUILTIN_TAIL, BUILTIN_TO_FLOAT,
     },
     word1::{self, Ctx},
 };
@@ -980,7 +980,10 @@ pub(super) fn word1_ctx(
         BUILTIN_COLLECT,
         BUILTIN_MAP_KEYS,
         BUILTIN_CONS,
-        BUILTIN_ABS
+        BUILTIN_ABS,
+        BUILTIN_LIST_GET,
+        BUILTIN_FIRST,
+        BUILTIN_MAP_GET
     );
     ctx
 }
@@ -1412,15 +1415,24 @@ unsafe fn generic_trap(trap: &Trap, out: *mut u64) -> u64 {
 
 /// The generic body's answer words, flattened for the overlay marshal:
 /// the word total rides alone, the tag span carries its discriminant, the
-/// tag-less total its words. A span channel, a fork request, or a world
-/// park is the corrupted-row class the covered list's audit excludes —
-/// the tripwire names it, never a silent answer.
+/// tag-less total its words, and the span channel — the checked read's
+/// wider hit — flattens as the discriminant plus the payload words, the
+/// same spelling `overlay_native` answers interpreted-side (the miss side
+/// rides the plain tag arm, the site's solved width bounding both). A
+/// fork request or a world park is the corrupted-row class the covered
+/// list's audit excludes — the tripwire names it, never a silent answer.
 fn generic_answer_words(result: NativeResult) -> Option<Vec<Value>> {
     match result {
         NativeResult::Word(word) => Some(vec![word]),
         NativeResult::Tag { tag, payload } => Some(vec![Value::Tag(tag), payload]),
         NativeResult::Total { words } => Some(words),
-        NativeResult::Span { .. } | NativeResult::Fork { .. } | NativeResult::Park(_) => None,
+        NativeResult::Span { tag, payload } => {
+            let mut words = Vec::with_capacity(payload.len() + 1);
+            words.push(Value::Tag(tag));
+            words.extend(payload);
+            Some(words)
+        },
+        NativeResult::Fork { .. } | NativeResult::Park(_) => None,
     }
 }
 

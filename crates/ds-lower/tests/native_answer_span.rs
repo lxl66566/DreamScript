@@ -1,8 +1,8 @@
 //! The native call answer spans: a row whose answer width only the call site
-//! sizes (the tag-less total, the borrowed total, the keyed fallible span)
-//! carries that span beside its pool entry, so a record consumer reads the
-//! width the row table can only floor. A row whose table states the width has
-//! no span to carry.
+//! sizes (the tag-less total, the borrowed total, the keyed fallible span,
+//! the checked read) carries that span beside its pool entry, so a record
+//! consumer reads the width the row table can only floor. A row whose table
+//! states the width has no span to carry.
 
 use ds_abi::SlotType;
 use ds_check::analyze;
@@ -25,6 +25,7 @@ const ATOMS: &str = concat!(
     "extern fn arena_ref[t] (a: arena[t], h: int) -> ref[t]\n",
     "extern fn ref_deref[t] (r: ref[t]) -> t\n",
     "extern fn list_new[t] () -> list[t]\n",
+    "extern fn list_get[t] (xs: list[t], i: int) -> t | none\n",
     "extern fn list_partition[t] (xs: list[t], f: fn(t) -> bool) -> (list[t], list[t])\n",
     "extern fn timeout[t] (nanos: int, thunk: fn() -> t) -> t | timed_out\n",
 );
@@ -130,6 +131,23 @@ fn the_generic_tagless_total_carries_its_solved_answer_span() {
             SlotType::Ref
         ])),
         "the partition's answer span rides its pool entry: {spans:?}"
+    );
+}
+
+/// The checked read: `list_get` over an int list answers the ok/none
+/// span, the ok payload the element's own word — the site solves the
+/// whole width, so the span rides the pool entry.
+#[test]
+fn the_checked_read_carries_its_solved_answer_span() {
+    let spans = carried_spans(
+        "fn main () -> int {\n  var xs = list[int]()\n  const v = list_get(xs, 0)\n  0\n}\n",
+    );
+    assert!(
+        spans.contains(&(ds_abi::native::BUILTIN_LIST_GET, vec![
+            SlotType::Tag,
+            SlotType::I64
+        ])),
+        "the checked read's solved span rides its pool entry: {spans:?}"
     );
 }
 

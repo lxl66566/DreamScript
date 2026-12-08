@@ -52,6 +52,8 @@ mod rows {
     pub const MAP_CONTAINS: u32 = ds_abi::native::BUILTIN_MAP_CONTAINS;
     /// `coll_len`, the one body per instance the evidence word selects.
     pub const COLL_LEN: u32 = ds_abi::native::BUILTIN_LEN;
+    /// The checked reads: the answer-span ruling's rows.
+    pub const LIST_FIRST: u32 = ds_abi::native::BUILTIN_FIRST;
     /// The numeric magnitude row: the one body per int/float instance.
     pub const NUM_ABS: u32 = ds_abi::native::BUILTIN_ABS;
     /// The generic re-entry legs' rows: the producers, the map face, and
@@ -1617,17 +1619,20 @@ fn list_module_defs() -> Vec<FnFix> {
     let pool = vec![
         Pool::Builtin(rows::LIST_NEW),  // 0
         Pool::Builtin(rows::LIST_PUSH), // 1
-        Pool::Builtin(rows::LIST_GET),  // 2
-        Pool::Builtin(rows::COLL_LEN),  // 3
-        Pool::Int(5),                   // 4
-        Pool::Int(1),                   // 5
-        Pool::Int(LIST_INSTANCE),       // 6
-        Pool::Int(1000),                // 7
-        Pool::Int(0),                   // 8
-        Pool::Int(7),                   // 9
-        Pool::Int(99),                  // 10
-        Pool::Int(-1),                  // 11
-        Pool::Int(1),                   // 12: the increment's one
+        // the checked get's solved span rides its pool entry: the ok
+        // payload is the int element's own word, the miss side answers
+        // inside the same span
+        Pool::NativeCallBuiltin(rows::LIST_GET, &[SlotType::Tag, SlotType::I64]), // 2
+        Pool::Builtin(rows::COLL_LEN),                                            // 3
+        Pool::Int(5),                                                             // 4
+        Pool::Int(1),                                                             // 5
+        Pool::Int(LIST_INSTANCE),                                                 // 6
+        Pool::Int(1000),                                                          // 7
+        Pool::Int(0),                                                             // 8
+        Pool::Int(7),                                                             // 9
+        Pool::Int(99),                                                            // 10
+        Pool::Int(-1),                                                            // 11
+        Pool::Int(1), // 12: the increment's one
     ];
     let build = fix_insts("list_cycle", &slots, 0, 3, pool.clone(), vec![
         Uop::Funcf { frame_slots: 9 }.into(), // 0
@@ -1824,23 +1829,25 @@ fn map_basics_agree() {
         SlotType::Raw,  // 8: the second evidence slot
     ];
     let pool = vec![
-        Pool::Builtin(rows::MAP_NEW),      // 0
-        Pool::Builtin(rows::MAP_SET),      // 1
-        Pool::Builtin(rows::MAP_GET),      // 2
-        Pool::Builtin(rows::MAP_CONTAINS), // 3
-        Pool::Builtin(rows::MAP_LEN),      // 4
-        Pool::Int(1),                      // 5
-        Pool::Int(10),                     // 6
-        Pool::Int(2),                      // 7
-        Pool::Int(20),                     // 8
-        Pool::Int(99),                     // 9
-        Pool::Int(5),                      // 10
-        Pool::Int(9),                      // 11
-        Pool::Int(MAP_INSTANCE),           // 12
-        Pool::Int(100),                    // 13
-        Pool::Int(200),                    // 14
-        Pool::Int(10000),                  // 15
-        Pool::Int(0),                      // 16
+        Pool::Builtin(rows::MAP_NEW), // 0
+        Pool::Builtin(rows::MAP_SET), // 1
+        // the checked get's solved span: the int value's own word beside
+        // the discriminant
+        Pool::NativeCallBuiltin(rows::MAP_GET, &[SlotType::Tag, SlotType::I64]), // 2
+        Pool::Builtin(rows::MAP_CONTAINS),                                       // 3
+        Pool::Builtin(rows::MAP_LEN),                                            // 4
+        Pool::Int(1),                                                            // 5
+        Pool::Int(10),                                                           // 6
+        Pool::Int(2),                                                            // 7
+        Pool::Int(20),                                                           // 8
+        Pool::Int(99),                                                           // 9
+        Pool::Int(5),                                                            // 10
+        Pool::Int(9),                                                            // 11
+        Pool::Int(MAP_INSTANCE),                                                 // 12
+        Pool::Int(100),                                                          // 13
+        Pool::Int(200),                                                          // 14
+        Pool::Int(10000),                                                        // 15
+        Pool::Int(0),                                                            // 16
     ];
     let defs = vec![fix_insts("map_cycle", &slots, 0, 4, pool, vec![
         Uop::Funcf { frame_slots: 9 }.into(), // 0
@@ -5874,6 +5881,609 @@ fn tier_pair_generic_reentries_answer_identically() {
         Some(&[NWord::I(22412)]),
         &["counter"],
     );
+}
+
+// ---- the checked reads: the answer-span ruling's rows ----
+//
+// `list_get`, `list_first`, and `map_get` answer union spans: the miss is
+// an honest answer word (the `none` discriminant beside the index, key,
+// or inert word — the record never grows), and the hit's width is a site
+// fact the pool's `NativeCall` record carries. The page stages the reads
+// like every covered generic row; the shim marshals the hit's whole span
+// (the `Span` arm flattening as the discriminant plus the payload words)
+// and the miss's two words under the same site width.
+
+/// The builder the checked-read pins share: a two-element int list, an
+/// empty list, and a one-entry map, handed to the covered page as `Ref`
+/// parameters (the seam stages the owner-stamped words like scalars).
+fn checked_read_driver(callee: &'static str) -> FnFix {
+    fix(
+        "drive",
+        &[
+            SlotType::Ref, // 0: xs
+            SlotType::Ref, // 1: ys
+            SlotType::Ref, // 2: m
+            SlotType::I64, // 3: r
+            SlotType::Raw, // 4: overlay head
+            SlotType::Raw, // 5
+            SlotType::Raw, // 6
+        ],
+        0,
+        3,
+        vec![
+            Pool::Builtin(rows::LIST_NEW),  // 0
+            Pool::Builtin(rows::LIST_PUSH), // 1
+            Pool::Builtin(rows::MAP_NEW),   // 2
+            Pool::Builtin(rows::MAP_SET),   // 3
+            Pool::Int(5),                   // 4
+            Pool::Int(9),                   // 5
+            Pool::Int(100),                 // 6
+            Pool::Int(41),                  // 7
+            Pool::Callee(callee),           // 8
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 7 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1: []
+            mov(0, 4),                     // 2: xs
+            mov(4, 0),                     // 3
+            kimm(5, 4),                    // 4: 5
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 5: [5]
+            mov(0, 4),                     // 6
+            mov(4, 0),                     // 7
+            kimm(5, 5),                    // 8: 9
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 9: [5, 9]
+            mov(0, 4),                     // 10: xs = the answer
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 0,
+            }, // 11: {}
+            mov(2, 4),                     // 12: m
+            mov(4, 2),                     // 13
+            kimm(5, 6),                    // 14: key 100
+            kimm(6, 7),                    // 15: value 41
+            Uop::Call {
+                callee: ConstIdx(3),
+                nargs: 3,
+            }, // 16: {100: 41}
+            mov(2, 4),                     // 17: m = the answer
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 18: [] (the empty ys)
+            mov(1, 4),                     // 19: ys
+            mov(4, 0),                     // 20
+            mov(5, 1),                     // 21
+            mov(6, 2),                     // 22: stage xs, ys, m
+            Uop::Call {
+                callee: ConstIdx(8),
+                nargs: 3,
+            }, // 23: the covered page answers
+            mov(3, 4),                     // 24: r
+            ret(3),                        // 25
+        ],
+    )
+}
+
+/// The three reads in one page: the hit and the miss per row, every
+/// payload word folding into the scalar (5 + 99 + 5 + 0 + 41 + 55). The
+/// miss payloads ride the answer — the none span carries the index, the
+/// key, and the inert word — so a lost payload word moves the total.
+#[test]
+fn tier_pair_the_checked_reads_answer_their_spans() {
+    let reads = fix(
+        "reads",
+        &[
+            SlotType::Ref,  // 0: xs
+            SlotType::Ref,  // 1: ys
+            SlotType::Ref,  // 2: m
+            SlotType::I64,  // 3: r
+            SlotType::Bool, // 4: (unused scratch bool)
+            SlotType::Raw,  // 5: overlay head
+            SlotType::Raw,  // 6
+            SlotType::Raw,  // 7
+            SlotType::Raw,  // 8: the second evidence slot
+        ],
+        3,
+        4,
+        vec![
+            Pool::NativeCallBuiltin(rows::LIST_GET, &[SlotType::Tag, SlotType::I64]), // 0
+            Pool::NativeCallBuiltin(rows::LIST_FIRST, &[SlotType::Tag, SlotType::I64]), // 1
+            Pool::NativeCallBuiltin(rows::MAP_GET, &[SlotType::Tag, SlotType::I64]),  // 2
+            Pool::Int(0),                                                             // 3
+            Pool::Int(LIST_INSTANCE),                                                 // 4
+            Pool::Int(99),                                                            // 5
+            Pool::Int(MAP_INSTANCE),                                                  // 6
+            Pool::Int(100),                                                           // 7
+            Pool::Int(55),                                                            // 8
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 9 }, // 0
+            mov(5, 0),                     // 1
+            kimm(6, 3),                    // 2: index 0
+            kimm(7, 4),                    // 3: evidence = list
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 4: hit 5
+            mov(3, 6),                     // 5: r = 5
+            mov(5, 0),                     // 6
+            kimm(6, 5),                    // 7: index 99
+            kimm(7, 4),                    // 8
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 9: miss (99)
+            Uop::AddI64 {
+                dst: 3,
+                lhs: 3,
+                rhs: 6,
+            }, // 10: r = 104
+            mov(5, 0),                     // 11
+            kimm(6, 4),                    // 12
+            Uop::Callg {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }, // 13: first hit 5
+            Uop::AddI64 {
+                dst: 3,
+                lhs: 3,
+                rhs: 6,
+            }, // 14: r = 109
+            mov(5, 1),                     // 15
+            kimm(6, 4),                    // 16
+            Uop::Callg {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }, // 17: first miss (the inert 0)
+            Uop::AddI64 {
+                dst: 3,
+                lhs: 3,
+                rhs: 6,
+            }, // 18: r = 109
+            mov(5, 2),                     // 19
+            kimm(6, 7),                    // 20: key 100
+            kimm(7, 6),                    // 21
+            kimm(8, 6),                    // 22
+            Uop::Callg {
+                callee: ConstIdx(2),
+                nargs: 2,
+            }, // 23: hit 41
+            Uop::AddI64 {
+                dst: 3,
+                lhs: 3,
+                rhs: 6,
+            }, // 24: r = 150
+            mov(5, 2),                     // 25
+            kimm(6, 8),                    // 26: key 55
+            kimm(7, 6),                    // 27
+            kimm(8, 6),                    // 28
+            Uop::Callg {
+                callee: ConstIdx(2),
+                nargs: 2,
+            }, // 29: miss (55)
+            Uop::AddI64 {
+                dst: 3,
+                lhs: 3,
+                rhs: 6,
+            }, // 30: r = 205
+            ret(3),                        // 31
+        ],
+    );
+    let drive = checked_read_driver("reads");
+    assert_tier_pair(
+        MODULE,
+        &[drive, reads],
+        "drive",
+        &[],
+        Some(&[NWord::I(205)]),
+        &["reads"],
+    );
+}
+
+/// The wider hit: a two-word element answers through the `Span` arm —
+/// the solved span `[Tag, I64, I64]` sizes the site, the shim marshals
+/// the three words, and the miss under the same site carries its two.
+#[test]
+fn tier_pair_a_wider_hit_answers_its_solved_span() {
+    let wides = fix(
+        "wides",
+        &[
+            SlotType::Ref, // 0: xs
+            SlotType::I64, // 1: r
+            SlotType::Raw, // 2: overlay head
+            SlotType::Raw, // 3
+            SlotType::Raw, // 4
+        ],
+        1,
+        3,
+        vec![
+            Pool::NativeCallBuiltin(rows::LIST_GET, &[
+                SlotType::Tag,
+                SlotType::I64,
+                SlotType::I64,
+            ]), // 0
+            Pool::Int(0),             // 1
+            Pool::Int(LIST_INSTANCE), // 2
+            Pool::Int(5),             // 3
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            mov(2, 0),                     // 1
+            kimm(3, 1),                    // 2: index 0
+            kimm(4, 2),                    // 3
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 4: the span hit (7, 8)
+            Uop::AddI64 {
+                dst: 1,
+                lhs: 3,
+                rhs: 4,
+            }, // 5: r = 15
+            mov(2, 0),                     // 6
+            kimm(3, 3),                    // 7: index 5
+            kimm(4, 2),                    // 8
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 9: the miss (5), two words under the width-3 site
+            Uop::AddI64 {
+                dst: 1,
+                lhs: 1,
+                rhs: 3,
+            }, // 10: r = 20
+            ret(1),                        // 11
+        ],
+    );
+    let drive = fix(
+        "widedrive",
+        &[
+            SlotType::Ref, // 0: xs
+            SlotType::I64, // 1: r
+            SlotType::Raw, // 2: overlay head
+            SlotType::Raw, // 3
+            SlotType::Raw, // 4
+        ],
+        0,
+        3,
+        vec![
+            Pool::Builtin(rows::LIST_NEW),  // 0
+            Pool::Builtin(rows::LIST_PUSH), // 1
+            Pool::Callee("wides"),          // 2
+            Pool::Int(7),                   // 3
+            Pool::Int(8),                   // 4
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1: []
+            mov(0, 2),                     // 2: xs
+            mov(2, 0),                     // 3
+            kimm(3, 3),                    // 4: 7
+            kimm(4, 4),                    // 5: 8 (the element's second word)
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 3,
+            }, // 6: the stride-2 push
+            mov(0, 2),                     // 7: xs
+            mov(2, 0),                     // 8
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 1,
+            }, // 9: the covered page answers 20
+            mov(1, 2),                     // 10
+            ret(1),                        // 11
+        ],
+    );
+    assert_tier_pair(
+        MODULE,
+        &[drive, wides],
+        "widedrive",
+        &[],
+        Some(&[NWord::I(20)]),
+        &["wides"],
+    );
+}
+
+/// A `Ref` hit word: the count move lives inside the body (`heaps.inc`
+/// per hit word), the marshal spells the reference raw, and the covered
+/// byte-length row reads it — both tiers folding the same scalar.
+#[test]
+fn tier_pair_a_ref_hit_moves_its_count_inside_the_page() {
+    let strs = fix(
+        "strs",
+        &[
+            SlotType::Ref, // 0: xs
+            SlotType::I64, // 1: r
+            SlotType::Raw, // 2: overlay head
+            SlotType::Raw, // 3
+            SlotType::Raw, // 4
+        ],
+        1,
+        3,
+        vec![
+            Pool::NativeCallBuiltin(rows::LIST_GET, &[SlotType::Tag, SlotType::Ref]), // 0
+            Pool::Builtin(rows::STR_BYTE_LEN),                                        // 1
+            Pool::Int(0),                                                             // 2
+            Pool::Int(LIST_INSTANCE),                                                 // 3
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            mov(2, 0),                     // 1
+            kimm(3, 2),                    // 2: index 0
+            kimm(4, 3),                    // 3
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 4: the hit (the str word under one count)
+            mov(2, 3),                     // 5: stage the str word
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }, // 6: byte_len = 2
+            mov(1, 2),                     // 7: r
+            ret(1),                        // 8
+        ],
+    );
+    let drive = fix(
+        "strdrive",
+        &[
+            SlotType::Ref, // 0: xs
+            SlotType::I64, // 1: r
+            SlotType::Raw, // 2: overlay head
+            SlotType::Raw, // 3
+        ],
+        0,
+        2,
+        vec![
+            Pool::Builtin(rows::LIST_NEW),  // 0
+            Pool::Builtin(rows::LIST_PUSH), // 1
+            Pool::Str("ab"),                // 2
+            Pool::Callee("strs"),           // 3
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1: []
+            mov(0, 2),                     // 2: xs
+            mov(2, 0),                     // 3
+            Uop::Kstr {
+                dst: 3,
+                kidx: ConstIdx(2),
+            }, // 4: "ab"
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 5: ["ab"]
+            mov(0, 2),                     // 6
+            mov(2, 0),                     // 7
+            Uop::Call {
+                callee: ConstIdx(3),
+                nargs: 1,
+            }, // 8: the covered page answers 2
+            mov(1, 2),                     // 9
+            ret(1),                        // 10
+        ],
+    );
+    assert_tier_pair(
+        MODULE,
+        &[drive, strs],
+        "strdrive",
+        &[],
+        Some(&[NWord::I(2)]),
+        &["strs"],
+    );
+}
+
+/// The corrupted receiver rides the record like every shim trap: the
+/// whole report — the kind, the call site, the frame — matches tier 1's.
+#[test]
+fn tier_pair_a_checked_read_trap_rides_the_record() {
+    let trapper = fix(
+        "trapper",
+        &[
+            SlotType::Ref, // 0: xs (the bogus word)
+            SlotType::I64, // 1: r
+            SlotType::Raw, // 2: overlay head
+            SlotType::Raw, // 3
+            SlotType::Raw, // 4
+        ],
+        1,
+        3,
+        vec![
+            Pool::NativeCallBuiltin(rows::LIST_GET, &[SlotType::Tag, SlotType::I64]), // 0
+            Pool::Int(0),                                                             // 1
+            Pool::Int(LIST_INSTANCE),                                                 // 2
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            mov(2, 0),                     // 1
+            kimm(3, 1),                    // 2: index 0
+            kimm(4, 2),                    // 3
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 4: the corrupted word
+            mov(1, 3),                     // 5
+            ret(1),                        // 6 (dead: the frame traps)
+        ],
+    );
+    // an owner the fiber pool never held routes the same refusal face
+    // both tiers run
+    let bogus = Value::Ref(RefId::new(FiberId(u32::MAX - 1), 999));
+    assert_tier_trap_pair(MODULE, &[trapper], "trapper", &[bogus], &["trapper"]);
+}
+
+/// The refusal composition: a map key riding the `num_abs` answer stages
+/// a `Raw` word the kinds nibbles cannot name — the writer refuses the
+/// page (`SlotKind`) while the sibling with a literal key compiles, and
+/// both drives answer the same.
+#[test]
+fn tier_pair_the_raw_keyed_map_get_stays_interpreted() {
+    let rawkey = fix(
+        "rawkey",
+        &[
+            SlotType::Ref, // 0: m
+            SlotType::I64, // 1: r
+            SlotType::Raw, // 2: overlay head
+            SlotType::Raw, // 3
+            SlotType::Raw, // 4
+            SlotType::Raw, // 5
+        ],
+        1,
+        4,
+        vec![
+            Pool::Builtin(rows::NUM_ABS), // 0
+            Pool::NativeCallBuiltin(rows::MAP_GET, &[SlotType::Tag, SlotType::I64]), // 1
+            Pool::Int(-3),                // 2
+            Pool::Int(INT_INSTANCE),      // 3
+            Pool::Int(MAP_INSTANCE),      // 4
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 6 }, // 0
+            kimm(2, 2),                    // 1: the abs argument
+            kimm(3, 3),                    // 2: the int evidence
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 3: the raw answer at o0
+            mov(3, 2),                     // 4: the key stages from it
+            mov(2, 0),                     // 5: stage m
+            kimm(4, 4),                    // 6
+            kimm(5, 4),                    // 7
+            Uop::Callg {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 8: map_get(m, abs(-3)) — the raw key refuses the page
+            mov(1, 3),                     // 9: r = 50
+            ret(1),                        // 10
+        ],
+    );
+    let ikey = fix(
+        "ikey",
+        &[
+            SlotType::Ref, // 0: m
+            SlotType::I64, // 1: r
+            SlotType::Raw, // 2: overlay head
+            SlotType::Raw, // 3
+            SlotType::Raw, // 4
+            SlotType::Raw, // 5
+        ],
+        1,
+        4,
+        vec![
+            Pool::NativeCallBuiltin(rows::MAP_GET, &[SlotType::Tag, SlotType::I64]), // 0
+            Pool::Int(3),                                                            // 1
+            Pool::Int(MAP_INSTANCE),                                                 // 2
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 6 }, // 0
+            mov(2, 0),                     // 1
+            kimm(3, 1),                    // 2: key 3
+            kimm(4, 2),                    // 3
+            kimm(5, 2),                    // 4
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 5: hit 50
+            mov(1, 3),                     // 6
+            ret(1),                        // 7
+        ],
+    );
+    let drive = fix(
+        "keydrive",
+        &[
+            SlotType::Ref, // 0: m
+            SlotType::I64, // 1: r
+            SlotType::Raw, // 2: overlay head
+            SlotType::Raw, // 3
+            SlotType::Raw, // 4
+        ],
+        0,
+        3,
+        vec![
+            Pool::Builtin(rows::MAP_NEW), // 0
+            Pool::Builtin(rows::MAP_SET), // 1
+            Pool::Callee("rawkey"),       // 2
+            Pool::Callee("ikey"),         // 3
+            Pool::Int(3),                 // 4
+            Pool::Int(50),                // 5
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1: {}
+            mov(0, 2),                     // 2: m
+            mov(2, 0),                     // 3
+            kimm(3, 4),                    // 4: key 3
+            kimm(4, 5),                    // 5: value 50
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 3,
+            }, // 6: {3: 50}
+            mov(0, 2),                     // 7: m = the answer
+            mov(2, 0),                     // 8
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 1,
+            }, // 9: the refused twin answers interpreted: 50
+            mov(1, 2),                     // 10
+            mov(2, 0),                     // 11
+            Uop::Call {
+                callee: ConstIdx(3),
+                nargs: 1,
+            }, // 12: the sibling's compiled page answers 50
+            Uop::AddI64 {
+                dst: 1,
+                lhs: 1,
+                rhs: 2,
+            }, // 13: r = 100
+            ret(1),                        // 14
+        ],
+    );
+    assert_tier_pair(
+        MODULE,
+        &[drive, rawkey, ikey],
+        "keydrive",
+        &[],
+        Some(&[NWord::I(100)]),
+        &["ikey"],
+    );
+}
+
+/// The list module's own bodies compile once the checked get is covered:
+/// the build loop (the span-row push inside it) and the miss leg answer
+/// through their pages exactly as the interpreted drives do.
+#[test]
+fn tier_pair_the_checked_list_cycle_compiles_and_answers() {
+    let defs = list_module_defs();
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "list_cycle",
+        &[],
+        Some(&[NWord::I(5015)]),
+        &["list_cycle", "list_miss"],
+    );
+    assert_tier_pair(MODULE, &defs, "list_miss", &[], Some(&[NWord::I(99)]), &[
+        "list_cycle",
+        "list_miss",
+    ]);
 }
 
 /// The corrupted-reference trap: the covered row's body refusing over a

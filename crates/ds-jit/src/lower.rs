@@ -1299,8 +1299,9 @@ fn uop_name(uop: Uop) -> &'static str {
 }
 
 /// The answer word kinds a builtin row's call site answers. The table floors a
-/// tag-less, a borrowed, and a keyed fallible answer's width, so those read the
-/// span their pool entry carries; an entry without one refuses instead of
+/// tag-less, a borrowed, a keyed fallible, and a checked read's width, so those
+/// read the span their pool entry carries (the checked read's ok payload is the
+/// element's own span, a site fact); an entry without one refuses instead of
 /// describing a span the call's own result type sizes.
 fn answer_width(
     pc: u32,
@@ -1311,12 +1312,12 @@ fn answer_width(
     match shape {
         NativeShape::Total(kind) => Ok(vec![kind]),
         NativeShape::Fallible { payload, .. } => Ok(vec![SlotType::Tag, payload]),
-        NativeShape::Checked => Ok(vec![SlotType::Tag, SlotType::Raw]),
         // one word, its kind the receiver's instance or the call's result type
         NativeShape::TotalByInstance | NativeShape::TotalByResultType => Ok(vec![SlotType::Raw]),
         NativeShape::TaglessTotal
         | NativeShape::Borrowed
-        | NativeShape::FallibleByResultType { .. } => answer
+        | NativeShape::FallibleByResultType { .. }
+        | NativeShape::Checked => answer
             .map(<[SlotType]>::to_vec)
             .ok_or(LowerError::IndeterminateAnswerWidth { pc, index }),
     }

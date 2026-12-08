@@ -37,7 +37,8 @@ pub enum Constant {
     /// A native call site: the row reference a `FuncRef` carries beside
     /// the answer's solved word span. Only a shape whose width the call
     /// site's result type sizes needs the span — the tag-less total, the
-    /// borrowed total, and the keyed fallible span — and the producer
+    /// borrowed total, the keyed fallible span, and the checked read
+    /// (the ok payload's span is the element's own) — and the producer
     /// emits the tag for those alone.
     NativeCall {
         /// The row's module key.

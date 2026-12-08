@@ -546,7 +546,11 @@ impl FnLower<'_, '_, '_> {
 
     /// The pool constant of one call site: a native row whose answer width
     /// only the call site knows carries that span beside its row reference,
-    /// and every other callee keeps the plain `FuncRef`.
+    /// and every other callee keeps the plain `FuncRef`. The checked read's
+    /// ok/none span joins the site-sized widths: the ok payload's span is
+    /// the element's own, and the none side answers inside the same span
+    /// (the discriminant plus the payload word), so the site solves the
+    /// whole width.
     pub(super) fn call_const(&self, target: Callee, answer: &[SlotType]) -> Constant {
         let indeterminate = match target {
             Callee::Builtin(native) => matches!(
@@ -554,8 +558,14 @@ impl FnLower<'_, '_, '_> {
                 NativeShape::TaglessTotal
                     | NativeShape::Borrowed
                     | NativeShape::FallibleByResultType { .. }
+                    | NativeShape::Checked
             ),
-            Callee::Generic(generic) => matches!(generic.shape, NativeShape::TaglessTotal),
+            Callee::Generic(generic) => {
+                matches!(
+                    generic.shape,
+                    NativeShape::TaglessTotal | NativeShape::Checked
+                )
+            },
             _ => false,
         };
         if !indeterminate {
