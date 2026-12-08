@@ -17,8 +17,9 @@ use ds_dsi::{
     AtomEntry, AtomRef, AtomShapeData, CaseData, CaseDeclData, DeclsData, DefData, DefRowData,
     DotResData, EnumCaseData, EnumShapeData, FieldData, FileRecord, FnSigData, GenericParamData,
     InherentBoundData, InstanceRowData, MethodDeclData, MethodOwnerData, MethodRowData, MintData,
-    MintEntry, PAYLOAD_VERSION, PackageData, ParamSigData, PrefixDsi, ResData, StructShapeData,
-    TraitRef, TypeExprData, UniverseLog, UseData, artifact_bytes, decode_prefix,
+    MintEntry, PAYLOAD_VERSION, PackageData, ParamSigData, PrefixDsi, PrefixDsiError, ResData,
+    StructShapeData, TraitRef, TypeExprData, UniverseLog, UseData, artifact_bytes, decode_prefix,
+    serve_prefix,
 };
 use ds_mod::Hash128;
 use ds_parse::{EnumPayload, ParamMode};
@@ -311,5 +312,25 @@ fn the_payload_round_trips_through_its_own_bytes() {
         artifact_bytes(hash, &decoded),
         bytes,
         "encode/decode/encode answers the same artifact"
+    );
+}
+
+/// A decl row keyed past the artifact's own id space refuses at the
+/// boundary: the dense conversion grows a table to its row's raw id, so a
+/// row the package records never minted would answer arbitrary bytes with
+/// a growth their payload never paid for. The fuzz serve leg found the
+/// class; the boundary refuses it instead.
+#[test]
+fn a_row_keyed_past_the_id_space_refuses() {
+    let hash = Hash128::compute(SOURCE);
+    let mut fixture = fixture();
+    fixture.decls.structs[0].0 = 1 << 30;
+    let bytes = artifact_bytes(hash, &fixture);
+    let decoded = decode_prefix(&bytes, hash).expect("the framing and the payload decode");
+    let files: Vec<FileId> = decoded.package.files.iter().map(|file| file.id).collect();
+    let served = serve_prefix(&decoded, &files);
+    assert!(
+        matches!(&served, Err(PrefixDsiError::Decode(_))),
+        "the out-of-space row refuses instead of growing the table"
     );
 }

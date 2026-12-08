@@ -52,7 +52,7 @@ One structural `==` over all data, total by construction, never user-overloadabl
 
 ### C1 — affine core, opt-in `~Copyable` linear layer
 
-Assigning an affine value moves it; a moved binding is dead. `~Copyable` subtracts the default copyability constraint, carries `deinit` and admits phantom-state unions; affine checking is an intraprocedural last-use/DI pass. The `rc==1` uniqueness checks plus a borrow counter ship as the diagnostic layer. Ruled 2026-11-17: this is the ownership endgame; no lifetime-annotation or GC escape hatch is reserved.
+Assigning an affine value moves it; a moved binding is dead. `~Copyable` subtracts the default copyability constraint, carries `deinit` and admits phantom-state unions; affine checking is an intraprocedural last-use/DI pass. The diagnostic layer ships behind the `diag` feature: the rc underflow/overflow tripwires over the counted headers, the uniqueness witnessing at the destructive doors (the split-dec dispose guard; the store's copy-before-write uniqueness read stays always-on as behavior), and a frame-grain borrow witness riding the native-call borrow windows, checked at the dec-death funnel. A block-grain borrow counter over the store's read funnels re-opens on the first measured borrow-class incident (a fuzzer-found aliasing or a poisoned-cache golden traced to a payload read across a death). Ruled 2026-11-17: this is the ownership endgame; no lifetime-annotation or GC escape hatch is reserved. Amended 2026-12-06 (rt-diag-layer-promise, machine ruling, option c): the sentence names the delivered layer; the counter's return answers to the measured trigger.
 
 ### C2 — second-class parameter-passing modes
 
@@ -319,7 +319,7 @@ Sequencing ruling (2026-11-27): the language surface expands to real usability f
 1. Lock the two load-bearing contracts: the slot-overlay call ABI (H2) and the fixed-width mmap-able dsmod format (BL-7, G3.5).
 2. Checker core: the B1 set algebra, B2 bidirectional checking plus refinement, B3 products/sums, B4, B7, B8, B9, and the affine checker plus DI (C1, C5).
 3. Tier-1 interpreter: uop loop, unboxed slots, tag+payload ADTs, frame-reuse TCO.
-4. Memory: Perceus dup/drop placement, reuse threading, per-frame arenas; `rc==1` checks and the borrow counter as the diagnostic layer.
+4. Memory: Perceus dup/drop placement, reuse threading, per-frame arenas; `rc==1` checks and the diag tripwires as the diagnostic layer, the borrow witness at frame grain.
 5. Concurrency: fibers, nursery, `cancel`/`discontinue` evidence dispatch, fork-join combinators.
 6. Derives; then the comptime evaluator and reflection API.
 7. Tooling commitments from day one, sequenced with the query compiler they consume.

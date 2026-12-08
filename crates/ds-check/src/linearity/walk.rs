@@ -15,8 +15,11 @@
 //! the claim at exactly that door. The door members' free spellings
 //! (`list_push(xs, r)`, the dot-call reading the free fn keeps) walk
 //! the same doors their member spellings do. Unresolvable callees (an indirect
-//! call through a fn-typed value) default to borrowing; the runtime
-//! `rc==1` uniqueness checks close that gap.
+//! call through a fn-typed value) default to borrowing; the store's
+//! always-on copy-before-write uniqueness read closes that gap (a shared
+//! receiver copies before the callee's mutation lands), and under `diag`
+//! the frame-grain borrow witness watches the window's staged words at
+//! the dec-death funnel.
 //!
 //! # Walk order
 //!

@@ -60,7 +60,7 @@ The milestone order is the schedule; each statement is its scope and acceptance 
 
 **M3 — Lowering and tier-1 VM.** Scope: lower the checked subset to static frame layouts and uops on tier 1 [H3], with `ds run`/`ds build` end to end. Acceptance: every `examples/` file runs green, and the lowered subset in status matches the corpus.
 
-**M4 — Memory.** Scope: the Perceus/arena runtime with deterministic death and the shippable `rc==1`/borrow-counter layer [C4, C5, H4]; a root frame's native tail abandon leak is accepted. Acceptance: linearity_modes_rc.ds runs with deinit observed on success, early-return, and panic paths; free order is deterministic; arena residency reports 100% of non-escaping temporaries as register/arena-resident.
+**M4 — Memory.** Scope: the Perceus/arena runtime with deterministic death and the shippable `diag` layer — the rc tripwires, the split-dec dispose guard, the frame-grain borrow witness [C4, C5, H4]; a root frame's native tail abandon leak is accepted. Acceptance: linearity_modes_rc.ds runs with deinit observed on success, early-return, and panic paths; free order is deterministic; arena residency reports 100% of non-escaping temporaries as register/arena-resident.
 
 **M5 — Concurrency.** Scope: fibers, nurseries, the panic path, and fork-join over the sendability substrate [E1-E5]. Acceptance: effects_nursery.ds conformance; a many-spawn nursery's cancellation takes effect only at safe points; par combinators replay identically; a deep tail-looping fiber runs unbounded without segment growth.
 
@@ -92,7 +92,7 @@ The milestone order is the schedule; each statement is its scope and acceptance 
 | Per-arch stencil toolchain unacceptable [H1] | windows-msvc stencil build unstable in M8 | H1b single method-JIT tier |
 | Affine friction worse than expected [C1] | corpus code drowning in move errors by M5 | C4b generational references |
 | Sub-10ms startup missed [G3.5] | cold-run bench above target in M7 | profile the cache-hit path, strip debug spans, lazy section loading |
-| RC/arena soundness bugs [C4] | any use-after-free or double-free in fuzzing | the diagnostic layer stays shippable behind a flag |
+| RC/arena soundness bugs [C4] | any use-after-free or double-free in fuzzing | the diagnostic layer stays shippable behind a flag (the tripwires, the dispose guard, the frame-grain borrow witness); a block-grain counter re-opens on the first measured borrow-class incident |
 
 ## 8. Scope guards
 Permanently out or deferred: no import-time execution; no runtime type metadata tables or type objects; no macros at any level; no user-defined operators, Deref coercions, or convention-based privacy; no hidden classes, field inline caches, speculation, deopt frames, or side traces in any tier; no GC beyond reference counting and the bounded cycle collector (the weak-ref hook stays the growth path); no HKT or GATs; no `?.`, elvis, `!!`, smart casts, receiver-lambda DSLs, primary constructors, reified type parameters, or backtick identifiers [F7]; no public generator syntax [D3, the lazy-iterator tier owning the reopen]; no `|>`, anonymous record literals, `@` binders, labeled break/continue, or `it` shorthand unless the backlog triage admits them; no `or` extraction operator, truthiness coercion in boolean contexts, chained comparisons, comprehension syntax, subscript slicing sugar, vararg/spread packing, or word-form operators beyond `in`/`is` — permanently [E4, F8].

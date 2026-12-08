@@ -280,6 +280,12 @@ pub fn convert_tables(artifact: &PrefixDsi) -> Result<ServedTables, PrefixDsiErr
 /// order, which its lookups binary-search). A payload carrying another
 /// shape is bit rot past the digest or crafted bytes, so the decode
 /// refuses it rather than answering a row's neighbour.
+///
+/// The tables' rows also stay inside the artifact's own id spaces: the
+/// serve pins those spaces from the package records, and the dense
+/// conversion grows a table to its row's raw id, so a row keyed past its
+/// space is corrupt bytes whose cost the payload never paid for — the
+/// decode refuses it before any table grows.
 fn checked_tables(artifact: &PrefixDsi) -> Result<(), PrefixDsiError> {
     if artifact.uses.len() != artifact.package.files.len() {
         return Err(PrefixDsiError::Decode(
@@ -301,6 +307,63 @@ fn checked_tables(artifact: &PrefixDsi) -> Result<(), PrefixDsiError> {
         return Err(PrefixDsiError::Decode(
             "the rendered lines are not in def order",
         ));
+    }
+    let def_space = u32::try_from(artifact.package.defs.len()).expect("def count fits u32");
+    let method_space =
+        u32::try_from(artifact.package.methods.len()).expect("method count fits u32");
+    let instance_space = u32::try_from(artifact.instances.len()).expect("instance count fits u32");
+    let def_rows = artifact
+        .decls
+        .structs
+        .iter()
+        .map(|(def, _)| *def)
+        .chain(artifact.decls.enums.iter().map(|(def, _)| *def))
+        .chain(artifact.decls.cases.iter().map(|(def, _)| *def))
+        .chain(artifact.decls.fns.iter().map(|(def, _)| *def))
+        .chain(artifact.decls.trait_members.iter().map(|(def, _)| *def))
+        .chain(
+            artifact
+                .decls
+                .trait_member_defaults
+                .iter()
+                .map(|(def, _)| *def),
+        )
+        .chain(artifact.decls.trait_generics.iter().map(|(def, _)| *def));
+    keyed_in_space(def_rows, def_space)?;
+    let method_rows = artifact
+        .decls
+        .members
+        .iter()
+        .map(|(method, _)| *method)
+        .chain(artifact.decls.inherent.iter().map(|(method, _)| *method))
+        .chain(
+            artifact
+                .decls
+                .inherent_impls
+                .iter()
+                .map(|(method, _)| *method),
+        );
+    keyed_in_space(method_rows, method_space)?;
+    keyed_in_space(
+        artifact
+            .decls
+            .instance_impls
+            .iter()
+            .map(|(instance, _)| *instance),
+        instance_space,
+    )?;
+    Ok(())
+}
+
+/// Whether every row key lands inside the table's own id space: the dense
+/// conversion's growth stays bounded by the artifact's own rows.
+fn keyed_in_space(keys: impl Iterator<Item = u32>, space: u32) -> Result<(), PrefixDsiError> {
+    for key in keys {
+        if key >= space {
+            return Err(PrefixDsiError::Decode(
+                "a table row is keyed past the artifact's own id space",
+            ));
+        }
     }
     Ok(())
 }
