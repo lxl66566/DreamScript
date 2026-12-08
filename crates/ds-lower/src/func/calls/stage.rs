@@ -448,7 +448,7 @@ impl FnLower<'_, '_, '_> {
         // generic-safe native.
         if let Some(def) = def {
             if let Some(kind) = self.extraction_def(def) {
-                return self.extraction_value(kind, &arg_exprs, ty, callee_span);
+                return self.extraction_value(kind, &arg_exprs, ty, callee_span, call_span);
             }
             if let Some(place) = self.ambient_str_place(def, &arg_exprs, call_span)? {
                 return Ok(place);

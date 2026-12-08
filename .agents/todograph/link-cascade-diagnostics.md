@@ -1,13 +1,13 @@
 ---
 id: link-cascade-diagnostics
 description: After a DS4019/DS4021 import refusal, selection and per-use DS2004+DS2002 cascades flood; diagnostics scale with use sites not root causes
-status: open
+status: in_progress
 priority: 3
 type: task
 tags: [link, diag]
-assignee: lane-linkprobe
+assignee: lane-cascade
 created_at: 2026-12-07T22:03:00.697029904Z
-updated_at: 2026-12-07T22:03:00.697029904Z
+updated_at: 2026-12-07T23:01:53.837164897Z
 ---
 Minimal repro: probes/lane-linkprobe/e4-stdmod-adv (`import @std/nope (thing)` — the module segment is missing) and e3b-alias-whole (one unbindable alias selection).
 

@@ -53,7 +53,9 @@ fn build_vm() -> Vm {
 
 /// The eager and lazy fallbacks over int, string, and one-field-struct
 /// payloads, the `?`-composed ok_or paths with unit-tag and struct error
-/// values, and map_err's handled-member mapping: every leg returns the
+/// values, map_err's handled-member mapping, and the unannotated
+/// map_err handler mapping the taxonomy face alone (the value member
+/// flows on success, the face maps on failure): every leg returns the
 /// expected value and the laziness line prints exactly once.
 #[test]
 fn the_extraction_family_runs_both_arms() {
@@ -74,6 +76,7 @@ fn the_extraction_family_runs_both_arms() {
             "mapped bad kept\n",
             "deg x ? x narrow x none\n",
             "matched x none\n",
+            "remap 80 0\n",
         )
         .as_bytes()
     );

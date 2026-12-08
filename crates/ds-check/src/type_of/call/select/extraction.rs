@@ -298,6 +298,13 @@ impl Bodies<'_> {
                     }
                     mapped
                 };
+                // The derived handled set reaches lowering as the per-site
+                // record, the same channel the `.err`/`.ok` handlers use:
+                // without it the dispatch falls back to the site-local
+                // kept rule, which routes the whole receiver to a fresh
+                // mapped answer and drops the value members the checked
+                // answer keeps.
+                self.record_handler_handled(span, handled_set);
                 let overlap = self.decls.universe.inter(total, handled_set);
                 if self.decls.universe.is_empty(overlap) && !self.decls.universe.is_empty(total) {
                     self.error(

@@ -5,8 +5,10 @@
 // two-field-struct error values, ok_or's degenerate union (the err
 // value's own type is the extracted side, so the result collapses to a
 // plain value, bound and read directly), the bound ok_or union narrowed
-// through `is` and matched per member, and map_err mirroring the `.ok`
-// handler over a named spelling; every Ref payload and error value
+// through `is` and matched per member, map_err mirroring the `.ok`
+// handler over a named spelling, and the unannotated map_err handler
+// mapping the failure-taxonomy face alone (the value member flows on
+// success, the face maps on failure); every Ref payload and error value
 // exercises the reference-count bookkeeping on both arms.
 
 tag int
@@ -28,6 +30,7 @@ extern fn map_err[t, e, e2] (x: t | e, f: fn(e) -> e2) -> t | e2
 
 tag missing
 tag bad_port
+tag parse_err { pos: int }
 
 // unwrap_or: the eager fallback picks the payload word or the fallback
 fn port_of(present: bool) -> int {
@@ -143,6 +146,26 @@ fn reword(present: bool) -> string | bad_port {
   x.map_err((e: missing) => bad_port)
 }
 
+// the unannotated handler maps the receiver's failure-taxonomy face
+// alone: the int member flows untouched on success, parse_err maps
+// onto bad_port on failure — the checker's derived handled set routes
+// the runtime dispatch
+fn remap(present: bool) -> int | bad_port {
+  const x = if present {
+    80
+  } else {
+    parse_err(pos: 1)
+  }
+  x.map_err((e) => bad_port)
+}
+
+fn remap_report() -> bool {
+  const hit = remap(true).err((_: bad_port) => 0)
+  const mapped = remap(false).err((_: bad_port) => 0)
+  println("remap ${hit} ${mapped}")
+  hit == 80 && mapped == 0
+}
+
 // a tail-position family call: the final expression produces its value
 // through the value walk's ordinary return
 fn tail_port(present: bool) -> int {
@@ -173,5 +196,5 @@ fn main() -> bool {
   println("word ${word_hit} ${word_miss} lazy ${lazy_hit} ${lazy_back}")
   println("kept ${kept} ${dropped} messy ${messy_hit} ${messy_miss}")
   println("mapped ${mapped} ${flowed}")
-  hit == 9 && fell_back == 8080 && point_hit == 9 && point_back == 70 && word_hit == "b" && word_miss == "?" && lazy_hit == 3 && lazy_back == 7 && kept == "x" && dropped == "?" && messy_hit == "a" && messy_miss == "e" && mapped == "bad" && flowed == "kept" && deg_report()
+  hit == 9 && fell_back == 8080 && point_hit == 9 && point_back == 70 && word_hit == "b" && word_miss == "?" && lazy_hit == 3 && lazy_back == 7 && kept == "x" && dropped == "?" && messy_hit == "a" && messy_miss == "e" && mapped == "bad" && flowed == "kept" && deg_report() && remap_report()
 }

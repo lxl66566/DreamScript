@@ -78,6 +78,7 @@ impl FnLower<'_, '_, '_> {
         args: &[&Expr],
         ty: Ty,
         span: Span,
+        call_span: Span,
     ) -> Result<Place, LowerError> {
         let [recv, arg] = args else {
             return Err(mismatch("an extraction-family call's arguments"));
@@ -88,8 +89,11 @@ impl FnLower<'_, '_, '_> {
             Extraction::OkOr => self.ok_or_value(recv, arg, ty, span),
             // `map_err` is the `.ok` handler over a named spelling: the
             // handled members jump to the inlined lambda, the remainder
-            // re-spans, the handler's result unions in.
-            Extraction::MapErr => self.ok_value(recv, arg, ty, span),
+            // re-spans, the handler's result unions in. The handler site
+            // is the call span — the span the checker records the derived
+            // handled set at — the same key the `.err`/`.ok` handlers
+            // read.
+            Extraction::MapErr => self.ok_value(recv, arg, ty, call_span),
         }
     }
 

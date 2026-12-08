@@ -1,13 +1,13 @@
 ---
 id: link-ds2052-span-producer-file
 description: DS2052/DS2047 shadow warnings put their primary span in the producer's file; the consumer's actionable impl is only a secondary label
-status: open
+status: in_progress
 priority: 3
 type: task
 tags: [link, diag]
-assignee: lane-linkprobe
+assignee: lane-diagpair
 created_at: 2026-12-07T22:02:39.697905289Z
-updated_at: 2026-12-07T22:02:39.697905289Z
+updated_at: 2026-12-07T23:01:53.631635Z
 ---
 Minimal repro: probes/lane-linkprobe/c2-shadow-adv (producer @gauges impls gauge.read; root app impls gauge.read shadowing it, prints g.read()).
 

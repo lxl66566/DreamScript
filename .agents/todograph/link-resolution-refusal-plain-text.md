@@ -1,13 +1,13 @@
 ---
 id: link-resolution-refusal-plain-text
 description: Missing-dep and cross-package-cycle refusals render as plain text without DS codes (DS4005 documented but unrendered on ds run)
-status: open
+status: in_progress
 priority: 3
 type: task
 tags: [link, diag]
-assignee: lane-linkprobe
+assignee: lane-cascade
 created_at: 2026-12-07T22:02:55.177876703Z
-updated_at: 2026-12-07T22:02:55.177876703Z
+updated_at: 2026-12-07T23:01:53.837352515Z
 ---
 Minimal repro: probes/lane-linkprobe/g1-ghost-adv (dep row [deps.@ghost] path="../ghost" with no directory) and g3-cycle-adv (pkg_x deps pkg_y deps pkg_x).
 
