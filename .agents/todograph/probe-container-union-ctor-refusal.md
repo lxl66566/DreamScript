@@ -1,13 +1,13 @@
 ---
 id: probe-container-union-ctor-refusal
 description: Union/optional type arguments refuse in constructor brackets (list[int?](), map[string, int?]()) while the same spellings check clean in type positions
-status: open
+status: in_progress
 priority: 2
 type: task
 tags: [check, diag]
-assignee: lane-probe
+assignee: lane-ctor
 created_at: 2026-12-07T20:39:30.458752231Z
-updated_at: 2026-12-07T20:39:30.458752231Z
+updated_at: 2026-12-07T20:42:29.628171775Z
 ---
 Fresh-eyes probe lane-probe, 2026-12-08, prebuilt ds (main, pre-fix binary).
 

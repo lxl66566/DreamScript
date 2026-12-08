@@ -680,6 +680,45 @@ fn a_tag_named_none_refuses_at_its_declaration() {
     assert_eq!(found[0].0, "DS2022", "{found:?}");
 }
 
+/// A declaration head spelling `none` refuses at its own declaration on
+/// every family. Unlike a bare enum case — which restates an existing
+/// unit atom of its own enum and stays transparent — a head mints a def
+/// in the type or the value namespace, and the claim alone flips the
+/// package's `none` sentinels and `t | none` unions. A bodied top-level
+/// `fn` reaches collection as a const-of-lambda binding, so the fn face
+/// gates on the binding shape; the extern fn stays a fn declaration and
+/// gates on the fn arm.
+#[test]
+fn a_declaration_head_named_none_refuses_at_its_declaration() {
+    for (label, source) in [
+        ("struct", "tag int\nstruct none { x: int }\n"),
+        ("enum", "enum none { a }\n"),
+        ("type alias", "tag int\ntype none = int\n"),
+        ("fn", "tag int\nfn none() -> int { 7 }\n"),
+        ("extern fn", "tag int\nextern fn none() -> int\n"),
+        ("trait", "trait none { }\n"),
+    ] {
+        let found = codes(source);
+        assert_eq!(
+            found.len(),
+            1,
+            "{label}: the declaration's refusal stands alone: {found:?}"
+        );
+        let (code, message) = &found[0];
+        assert_eq!(*code, "DS2022", "{label}: the refusal code pins");
+        assert!(
+            message.contains("`none` is the predeclared unit atom"),
+            "{label}: the refusal names the unit-atom seam: {message}"
+        );
+    }
+    // The refused head claims no namespace entry: the `none` sentinel
+    // keeps resolving to the predeclared atom, so a use beside the
+    // refusal hears the declaration's refusal alone.
+    let found = codes("tag int\nfn none() -> int { 7 }\nfn f(x: int?) -> int | none { x }\n");
+    assert_eq!(found.len(), 1, "the refusal stands alone: {found:?}");
+    assert_eq!(found[0].0, "DS2022", "{found:?}");
+}
+
 /// A payloaded case with a minted atom types the binding with the case's
 /// own atom — the union member carrying its payload span — so the match
 /// arm binds the payload and the construction stays clean.

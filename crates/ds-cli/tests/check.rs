@@ -1031,3 +1031,41 @@ fn a_none_tag_refuses_at_the_user_line_only() {
         );
     }
 }
+
+/// The head-side reserved-label flood's regression pin: a declaration
+/// head spelling `none` — struct, enum, type alias, fn, extern fn, or
+/// trait — refuses once, at the head's own line, and the ambient stays
+/// clean. A head claims its label in the type or the value namespace,
+/// and the claim alone flips the package-wide "declares `none`" bit the
+/// checker's every sentinel reading guards on, so each face used to
+/// flood the report with dozens of diagnostics pointing into the
+/// ambient's files (105 struct, 105 enum, 107 alias, 124 fn, 182
+/// trait). All six faces pin the same isolation.
+#[test]
+fn a_none_declaration_head_refuses_at_the_user_line_only() {
+    for (label, source) in [
+        ("struct", "struct none { x: int }\n"),
+        ("enum", "enum none { a }\n"),
+        ("type alias", "type none = int\n"),
+        ("fn", "fn none() -> int { 7 }\n"),
+        ("extern fn", "extern fn none() -> int\n"),
+        ("trait", "trait none { }\n"),
+    ] {
+        let (code, stderr) = ambient_check("ds-cli-check-none-head-", source);
+        assert_eq!(code, 1, "{label}: {stderr}");
+        assert_eq!(
+            stderr.matches("error[").count(),
+            1,
+            "{label}: the refusal stands alone: {stderr}"
+        );
+        assert!(stderr.contains("DS2022"), "{label}: {stderr}");
+        assert!(
+            stderr.contains("probe.ds"),
+            "{label}: the excerpt points at the user's line: {stderr}"
+        );
+        assert!(
+            !stderr.contains("ambient.ds"),
+            "{label}: the ambient stays out of the report: {stderr}"
+        );
+    }
+}

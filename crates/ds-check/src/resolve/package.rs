@@ -550,16 +550,46 @@ impl Package {
         match &item.kind {
             ItemKind::Import(_) | ItemKind::Platform(_) => {},
             ItemKind::Local(local) => {
+                // A bodied top-level `fn` converts onto a
+                // const-of-lambda declaration: the converter records the
+                // head as a plain binding pattern, so the head bypasses
+                // the fn arm above. A written binder never spells `none`
+                // (the atom pattern occupies the spelling and binds
+                // nothing), so a top-level binding named `none` here is
+                // exactly that conversion — refuse it like any other
+                // head, at the head's own span.
+                if let Pattern::Binding { name, .. } = &local.pat
+                    && Self::refuse_reserved_none(name, "a fn", diags)
+                {
+                    return;
+                }
                 let kind = if local.mutable { DefKind::Var } else { DefKind::Const };
                 self.collect_pattern_defs(&local.pat, kind, vis, diags);
             },
             ItemKind::Fn(f) | ItemKind::ExternFn(f) => {
+                // A fn head claims the value namespace: the claim alone
+                // flips the package-wide "declares `none`" bit, so the
+                // sentinel readings flip with it.
+                let what = if matches!(item.kind, ItemKind::ExternFn(_)) {
+                    "an extern fn"
+                } else {
+                    "a fn"
+                };
+                if Self::refuse_reserved_none(&f.name, what, diags) {
+                    return;
+                }
                 self.declare(&f.name, DefKind::Fn, vis, diags);
             },
             ItemKind::Struct(s) => {
+                if Self::refuse_reserved_none(&s.name, "a struct", diags) {
+                    return;
+                }
                 self.declare(&s.name, DefKind::Struct, vis, diags);
             },
             ItemKind::Enum(e) => {
+                if Self::refuse_reserved_none(&e.name, "an enum", diags) {
+                    return;
+                }
                 self.declare(&e.name, DefKind::Enum, vis, diags);
                 // A case carries its enum's tier: the case is the enum's
                 // own surface. A generic enum's unit cases collect beside
@@ -601,31 +631,23 @@ impl Package {
                 // in the type namespace whatever its payload — unlike a
                 // bare enum case, which restates an existing unit atom
                 // of its own enum and maps onto the predeclared `none`
-                // transparently. A tag spelling `none` therefore claims
-                // the predeclared atom's label on every face: every
-                // `none` sentinel in the package flips on the claim and
-                // all the ambient's `t | none` unions stop solving, the
-                // flood pointing into files that never spelled the tag.
-                // The declaration refuses here, ahead of the namespace
-                // claim, so the poisoned universe never forms and the
-                // refusal stands at the tag's own line.
-                if t.name.name == "none" {
-                    diags.push(
-                        Diagnostic::error(
-                            ErrorCode::ReservedNoneName,
-                            "`none` is the predeclared unit atom; a tag cannot claim the name"
-                                .to_owned(),
-                        )
-                        .with_primary(t.name.span, "the reserved unit atom"),
-                    );
+                // transparently — so the head gate refuses it on every
+                // face, ahead of the namespace claim.
+                if Self::refuse_reserved_none(&t.name, "a tag", diags) {
                     return;
                 }
                 self.declare(&t.name, DefKind::Tag, vis, diags);
             },
             ItemKind::TypeAlias(a) => {
+                if Self::refuse_reserved_none(&a.name, "a type alias", diags) {
+                    return;
+                }
                 self.declare(&a.name, DefKind::TypeAlias, vis, diags);
             },
             ItemKind::Trait(t) => {
+                if Self::refuse_reserved_none(&t.name, "a trait", diags) {
+                    return;
+                }
                 let id = self.declare(&t.name, DefKind::Trait, vis, diags);
                 for member in &t.members {
                     if let TraitMember::Fn(f) = member {
@@ -649,6 +671,33 @@ impl Package {
                 }
             },
         }
+    }
+
+    /// The reserved-`none` gate every declaration head reads:
+    /// `none` is the universe's predeclared unit atom, and the
+    /// checker's sentinel readings guard on "the package declares
+    /// `none`" — a bit any namespace claim flips. A head spells a def
+    /// into the type or the value namespace, so the claim alone turns
+    /// every `none` sentinel in the package over to the claimant and
+    /// all the predeclared `t | none` unions stop solving, the flood
+    /// pointing into files that never spelled the declaration. A head
+    /// never restates the atom the way a bare enum case does (the case
+    /// maps onto its own enum's unit atom and stays transparent), so
+    /// every family refuses here, ahead of the namespace claim, the
+    /// refusal standing at the head's own line. `what` carries the
+    /// family's article and noun for the message.
+    fn refuse_reserved_none(name: &Ident, what: &str, diags: &mut Vec<Diagnostic>) -> bool {
+        if name.name != "none" {
+            return false;
+        }
+        diags.push(
+            Diagnostic::error(
+                ErrorCode::ReservedNoneName,
+                format!("`none` is the predeclared unit atom; {what} cannot claim the name"),
+            )
+            .with_primary(name.span, "the reserved unit atom"),
+        );
+        true
     }
 
     /// Declares one name into its kind's namespace; a duplicate

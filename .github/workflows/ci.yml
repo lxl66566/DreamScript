@@ -75,10 +75,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos answers no readiness driver (`platform_default()` is
-        # Linux's epoll alone), so that leg runs the suites over the
-        # blocking-natives floor and the bridge door, the driverless
-        # pins the suites carry.
+        # macos's kqueue driver answers `platform_default()` beside
+        # Linux's epoll, so a live leg installs the scheduler over
+        # kqueue: the driver's unit pins and the staged machines'
+        # unix-generic shapes run against it, while the pins naming
+        # Linux's own ABI (the RST/hup spellings) stay linux-gated
+        # until a first live run answers their socket-timing risk.
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
