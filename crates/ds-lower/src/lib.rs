@@ -368,6 +368,13 @@ impl ComptimeValues {
     }
 }
 
+/// Whether a function's name is a run entry binder: the written or
+/// script-folded `main`, or the test fold's synthesized `$test_main` —
+/// the `$` prefix spells no identifier, so only the synthesis mints it.
+pub(crate) fn is_entry_binder(name: &str) -> bool {
+    name == "main" || ds_parse::is_test_entry_main(name)
+}
+
 /// The shared lowering core behind the entries: `main_required` waives
 /// the run contract's entry check for the ambient's declaration-only
 /// generation and the comptime slice, `served` splices pre-lowered

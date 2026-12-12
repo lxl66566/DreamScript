@@ -124,7 +124,10 @@ impl<'a> Index<'a> {
                         continue;
                     };
                     self.bodies.insert(def, body);
-                    if name == "main"
+                    // the run entry roots the walk: the written or folded
+                    // `main`, and the test fold's synthesized `$test_main`
+                    // (a composed test's entry walks its own refusals)
+                    if (name == "main" || ds_parse::is_test_entry_main(name))
                         && let Some(lambda) = body
                     {
                         self.roots.push(Root {

@@ -16,7 +16,7 @@ use std::{
 
 use ds_diag::{Diagnostic, ErrorCode, FileId};
 
-use crate::Ast;
+use crate::{Ast, EntryKind};
 
 /// Stack size for the grammar thread. The scanner's nesting limits bound
 /// every recursion class that reaches the grammar, and the conversion
@@ -33,7 +33,7 @@ const PARSE_STACK: usize = 32 << 20;
 struct Job {
     file: FileId,
     src: String,
-    script: bool,
+    kind: EntryKind,
     /// Forces the grammar run for this job to panic, copied from the
     /// caller thread's flag when the job is minted.
     #[cfg(test)]
@@ -88,12 +88,12 @@ fn internal_error(detail: &str) -> Diagnostic {
 
 /// Runs the grammar and the conversion for one source on this caller thread's
 /// worker, answering on the caller's stack.
-pub(super) fn run(file: FileId, src: &str, script: bool) -> Result<Ast, Vec<Diagnostic>> {
+pub(super) fn run(file: FileId, src: &str, kind: EntryKind) -> Result<Ast, Vec<Diagnostic>> {
     let (reply, answer) = mpsc::channel();
     let mut job = Job {
         file,
         src: src.to_owned(),
-        script,
+        kind,
         #[cfg(test)]
         force_grammar_panic: FORCE_GRAMMAR_PANIC.get(),
         reply,
@@ -159,7 +159,7 @@ fn serve(jobs: mpsc::Receiver<Job>) {
         let out = catch_unwind(AssertUnwindSafe(|| {
             #[cfg(test)]
             assert!(!job.force_grammar_panic, "forced grammar panic");
-            crate::run_grammar(job.file, &job.src, job.script)
+            crate::run_grammar(job.file, &job.src, job.kind)
         }))
         .unwrap_or_else(|payload| Err(vec![internal_error(&panic_detail(&*payload))]));
         let _ = job.reply.send(out);
@@ -198,9 +198,9 @@ mod tests {
     fn a_caller_thread_reuses_one_worker() {
         let mut files = Files::new();
         let f = files.add_source("t.ds", "fn f() -> () {}\n");
-        run(f, files.source(f), false).expect("parses");
+        run(f, files.source(f), EntryKind::Package).expect("parses");
         let spawned = SPAWNS.with(std::cell::Cell::get);
-        run(f, files.source(f), false).expect("parses");
+        run(f, files.source(f), EntryKind::Package).expect("parses");
         assert_eq!(
             SPAWNS.with(std::cell::Cell::get),
             spawned,
@@ -216,7 +216,7 @@ mod tests {
         FORCE_GRAMMAR_PANIC.set(true);
         let mut files = Files::new();
         let f = files.add_source("t.ds", "fn f() -> () {}\n");
-        let out = run(f, files.source(f), false);
+        let out = run(f, files.source(f), EntryKind::Package);
         FORCE_GRAMMAR_PANIC.set(false);
         assert!(
             matches!(&out, Err(diags)
@@ -239,7 +239,7 @@ mod tests {
                 let f = files.add_source("t.ds", "fn f() -> () {}\n");
                 barrier.wait();
                 for _ in 0..ROUNDS {
-                    run(f, files.source(f), false).expect("the neighbour job parses");
+                    run(f, files.source(f), EntryKind::Package).expect("the neighbour job parses");
                 }
             });
             let mut files = Files::new();
@@ -247,7 +247,7 @@ mod tests {
             barrier.wait();
             for _ in 0..ROUNDS {
                 FORCE_GRAMMAR_PANIC.set(true);
-                let out = run(f, files.source(f), false);
+                let out = run(f, files.source(f), EntryKind::Package);
                 FORCE_GRAMMAR_PANIC.set(false);
                 assert!(
                     matches!(&out, Err(diags)
@@ -268,7 +268,7 @@ mod tests {
         REFUSE_SPAWNS.with(|refuse| refuse.set(true));
         let mut files = Files::new();
         let f = files.add_source("t.ds", "fn f() -> () {}\n");
-        let out = run(f, files.source(f), false);
+        let out = run(f, files.source(f), EntryKind::Package);
         assert!(
             matches!(&out, Err(diags)
                 if diags.len() == 1

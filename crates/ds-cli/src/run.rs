@@ -137,7 +137,9 @@ pub fn run(args: &RunArgs) -> Result<ExitCode> {
 /// as a package run over the caller's cache handle (the walk's
 /// dep-member artifacts serve warm and store what compiles), then the
 /// run tail as ever: empty argv, the re-entry's scheduler asks through
-/// the shared install, the shutdown door, the `main` entry.
+/// the shared install, the shutdown door, the test entry — the fold's
+/// synthesized `$test_main` binder, outside the composed namespace, or
+/// the test file's own written `main` when it folded nothing.
 ///
 /// # Errors
 ///
@@ -164,7 +166,22 @@ pub(crate) fn run_test_entry(
     // host, the blocking natives the floor)
     scheduler.install(&mut prepared.vm);
     signals.arm(&mut prepared.vm)?;
-    resolve_and_run(&mut prepared, "main", &signals, false)
+    // The test entry is the fold's synthesized `$test_main` when the
+    // test folded statements; a test file that only declares its own
+    // `fn main` folds nothing, so the written entry is the run's root
+    // (the composed package's own `main` would have collided at check
+    // time, so no stale module can answer here).
+    let entry = if prepared
+        .vm
+        .registry()
+        .resolve(&prepared.name, ds_parse::TEST_ENTRY_MAIN)
+        .is_some()
+    {
+        ds_parse::TEST_ENTRY_MAIN
+    } else {
+        "main"
+    };
+    resolve_and_run(&mut prepared, entry, &signals, false)
 }
 
 /// The extension as UTF-8, when it is.

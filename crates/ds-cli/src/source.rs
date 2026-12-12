@@ -31,7 +31,7 @@ use ds_diag::{Diagnostic, ErrorCode, Files};
 use ds_dsi::ServedPrefix;
 use ds_lower::{ComptimeValues, LowerError, Lowered, lower_with_comptime, lower_with_served};
 use ds_mod::Hash128;
-use ds_parse::{ItemKind, parse, parse_script};
+use ds_parse::{EntryKind, ItemKind, parse, parse_script, parse_test_script};
 
 use crate::report::{self, ErrorFormat};
 
@@ -603,7 +603,7 @@ pub fn compile(
         dep_content: &NO_DEPS,
     };
     let options = CompileOptions {
-        script: true,
+        entry: EntryKind::Script,
         no_ambient,
         allow_serve: true,
         prefix_cache,
@@ -625,11 +625,11 @@ pub fn compile(
 /// `allow_serve` switches the ambient dsmod splice off — the fresh
 /// lowering baseline the artifact gates compare against.
 struct CompileOptions<'a> {
-    /// The entry member parses as a script — its top-level statements
-    /// fold into the synthesized `main` (the manifest-free run path's
-    /// rule); `false` keeps the member grammar a package root or linked
-    /// member parses under.
-    script: bool,
+    /// The entry member's grammar: a script kind folds its top-level
+    /// statements into the synthesized entry binder (`main` for the run
+    /// path's script, `$test_main` for the test composition); the
+    /// package grammar keeps the member pure-declaration.
+    entry: EntryKind,
     /// The ambient member registers nothing: the key folds the
     /// no-ambient registration and the declared rows stay empty (the
     /// reserved `@std` compile excepted).
@@ -677,10 +677,11 @@ struct Inputs<'a> {
 /// `identity` (a single member's source hash, a composed fold over
 /// every member otherwise), and its own recorded imports validate
 /// against the same graph through the caller's `dep_content` and bind
-/// through `graph`. `script` parses the first member as a script — its
-/// top-level statements fold into the synthesized `main`, the manifest-
-/// free run path's rule over the implicit `@std` graph — while `false`
-/// keeps the member grammar a package root or linked member parses
+/// through `graph`. A script kind parses the first member as the entry —
+/// its top-level statements fold into the synthesized binder (`main`,
+/// the manifest-free run path's rule; `$test_main`, the test
+/// composition's name outside the written namespace) — while the package
+/// kind keeps the member grammar a package root or linked member parses
 /// under. The run contract's `main` entry check is waived
 /// when `main_required` is false — an installed member serves its
 /// members and never runs as an entry. `dep_dsi` is the linked-member
@@ -696,7 +697,7 @@ pub fn compile_linked(
     name: &str,
     members: &[(String, String)],
     identity: Hash128,
-    script: bool,
+    entry: EntryKind,
     main_required: bool,
     no_ambient: bool,
     dep_content: &BTreeMap<String, Hash128>,
@@ -725,7 +726,7 @@ pub fn compile_linked(
         dep_content,
     };
     let options = CompileOptions {
-        script,
+        entry,
         no_ambient,
         allow_serve: true,
         prefix_cache,
@@ -770,7 +771,7 @@ fn compile_text(
         .is_some_and(crate::package::Graph::declares_std);
     // The one shape pick: every registration and every ambient tier below
     // reads this value, so a tier cannot key on a text it was not handed.
-    let shape = if std_declared && !options.script {
+    let shape = if std_declared && options.entry == EntryKind::Package {
         ds_stdlib::AmbientShape::Core
     } else {
         ds_stdlib::AmbientShape::Merged
@@ -823,34 +824,40 @@ fn compile_text(
             preexpanded.push(true);
             continue;
         }
-        // The first source is the entry: script mode folds its top-level
-        // statements into a synthesized `main` (the ambient stays
-        // pure-declaration, like every member file).
-        asts.push(std::sync::Arc::new(if options.script && at == 0 {
-            match parse_script(&files, id) {
-                Ok(ast) => ast,
-                Err(diags) => {
-                    return Err(reject(
-                        &files,
-                        &diags,
-                        "the source has syntax errors",
-                        options.error_format,
-                    ))
-                },
-            }
-        } else {
-            match parse(&files, id) {
-                Ok(ast) => ast,
-                Err(diags) => {
-                    return Err(reject(
-                        &files,
-                        &diags,
-                        "the source has syntax errors",
-                        options.error_format,
-                    ))
-                },
-            }
-        }));
+        // The first source is the entry: a script kind folds its
+        // top-level statements into the synthesized binder (the ambient
+        // stays pure-declaration, like every member file).
+        asts.push(std::sync::Arc::new(
+            if options.entry.folds_statements() && at == 0 {
+                match if options.entry == EntryKind::TestScript {
+                    parse_test_script(&files, id)
+                } else {
+                    parse_script(&files, id)
+                } {
+                    Ok(ast) => ast,
+                    Err(diags) => {
+                        return Err(reject(
+                            &files,
+                            &diags,
+                            "the source has syntax errors",
+                            options.error_format,
+                        ))
+                    },
+                }
+            } else {
+                match parse(&files, id) {
+                    Ok(ast) => ast,
+                    Err(diags) => {
+                        return Err(reject(
+                            &files,
+                            &diags,
+                            "the source has syntax errors",
+                            options.error_format,
+                        ))
+                    },
+                }
+            },
+        ));
         preexpanded.push(false);
     }
     // The import surfaces: a resolved graph's linked packages
@@ -1228,7 +1235,7 @@ fn analyze_via_serve(
     let std_declared = options
         .graph
         .is_some_and(crate::package::Graph::declares_std);
-    let shape = if std_declared && !options.script {
+    let shape = if std_declared && options.entry == EntryKind::Package {
         ds_stdlib::AmbientShape::Core
     } else {
         ds_stdlib::AmbientShape::Merged
@@ -1591,6 +1598,7 @@ where
 mod tests {
     use std::collections::BTreeMap;
 
+    use ds_parse::EntryKind;
     use ds_vm::abi::{ConstIdx, FrameLayout, SlotType, SlotType::I64, uop::Uop};
 
     use super::{
@@ -1607,7 +1615,7 @@ mod tests {
         allow_serve: bool,
     ) -> anyhow::Result<CompiledSource> {
         let options = CompileOptions {
-            script: true,
+            entry: EntryKind::Script,
             no_ambient,
             allow_serve,
             prefix_cache: None,
@@ -1707,6 +1715,7 @@ mod tests {
         let graph = crate::package::implicit_std_graph(ErrorFormat::Human);
         let identities = crate::package::implicit_std_identities();
         let compile = |script: bool| {
+            let entry = if script { EntryKind::Script } else { EntryKind::Package };
             compile_linked(
                 "session_gate",
                 &[(
@@ -1714,7 +1723,7 @@ mod tests {
                     "fn main() -> () {\n  println(\"session\")\n}\n".to_owned(),
                 )],
                 ds_mod::Hash128::compute(b"session_gate"),
-                script,
+                entry,
                 true,
                 false,
                 &identities,
@@ -1766,7 +1775,7 @@ mod tests {
             dep_content: &identities,
         };
         let options = CompileOptions {
-            script: false,
+            entry: EntryKind::Package,
             no_ambient: false,
             allow_serve: true,
             prefix_cache: None,
@@ -1791,7 +1800,7 @@ mod tests {
             "the splice serves the artifact's whole record set, not a fallback"
         );
         let fresh_options = CompileOptions {
-            script: false,
+            entry: EntryKind::Package,
             no_ambient: false,
             allow_serve: false,
             prefix_cache: None,
@@ -2162,7 +2171,7 @@ mod tests {
             "@app",
             &[("@app/main.ds".to_owned(), APP.to_owned())],
             ds_mod::Hash128::compute(APP.as_bytes()),
-            false,
+            EntryKind::Package,
             true,
             false,
             &dep_content,

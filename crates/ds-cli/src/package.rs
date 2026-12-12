@@ -35,7 +35,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use ds_check::{ForeignEntry, ForeignKind, ImportGraph, ImportSurface, MemberSurface};
 use ds_diag::{Diagnostic, ErrorCode, FileId, Files};
 use ds_mod::{Hash128, Module};
-use ds_parse::ItemKind;
+use ds_parse::{EntryKind, ItemKind};
 use ds_pkg::{
     Demand, Fetched, Manifest, Package, ProvidedPackage, ResolveError, Store, StoreProvider,
     Version, fetch_path, resolve,
@@ -704,7 +704,7 @@ pub(crate) fn compile_for_save(
         name,
         sources,
         identity,
-        false,
+        EntryKind::Package,
         false,
         false,
         graph.identities(),
@@ -1331,7 +1331,7 @@ impl Graph {
             name,
             &sources,
             identity,
-            false,
+            EntryKind::Package,
             false,
             self.no_ambient,
             &self.identities,
@@ -1986,7 +1986,8 @@ impl Graph {
 /// graph. `script` parses the root's first member as a script —
 /// top-level statements folding into the synthesized `main`, the
 /// manifest-free run path's rule over the implicit `@std` graph —
-/// while a manifest-declared root keeps the member grammar.
+/// while a manifest-declared root keeps the member grammar (the test
+/// composition folds under its own kind through [`compile_test`]).
 /// `prefix_cache` is the caller's prefix tier, keyed on the same dep
 /// identities; `None` runs uncached.
 ///
@@ -2009,7 +2010,7 @@ pub(crate) fn compile_root(
         &name,
         &sources,
         identity,
-        script,
+        if script { EntryKind::Script } else { EntryKind::Package },
         true,
         graph.no_ambient,
         graph.identities(),
@@ -2041,7 +2042,11 @@ fn entry_sources(file: &Path, members: &[Member]) -> Vec<(String, String)> {
 
 /// The compile one `ds test` entry rides: the composed members (the
 /// package's own beside the test entry) through the same package
-/// compile a run takes, and the same link validation. The caller
+/// compile a run takes, and the same link validation. The entry parses
+/// under the test kind — its fold names the synthesized binder
+/// `$test_main`, outside the written namespace, so the package's own
+/// `fn main` composes beside it without a collision and the re-entry
+/// resolves that binder. The caller
 /// serves and stores the compiled module around this call; the
 /// compile itself persists no prefix or dep `.dsi` tier, whose
 /// readers key the package shape a session-shaped test compile never
@@ -2061,7 +2066,7 @@ pub(crate) fn compile_test(
         &name,
         &entry_sources(file, members),
         identity,
-        true,
+        EntryKind::TestScript,
         true,
         graph.no_ambient,
         graph.identities(),

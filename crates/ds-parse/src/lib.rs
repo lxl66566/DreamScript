@@ -21,7 +21,10 @@
 //! `main` binding ([`parse_script`]). Library mode ([`parse`]) accepts the
 //! same grammar and rejects top-level statements with a structured
 //! diagnostic, so every non-entry path through the pipeline stays
-//! pure-declaration.
+//! pure-declaration. The `ds test` entry ([`parse_test_script`]) folds
+//! under the same grammar into the `$`-prefixed [`TEST_ENTRY_MAIN`]
+//! binding, a name no written namespace can spell, so composing the
+//! package's own members beside the test never collides on the entry.
 //!
 //! # Newline sensitivity
 //!
@@ -123,7 +126,62 @@ pub fn doc_body<'a>(src: &'a str, trivia: &Trivia) -> &'a str {
 /// Never panics on invalid source; panics only if `file` was never registered
 /// in `files` (an upstream contract violation, delegated to [`Files`]).
 pub fn parse(files: &Files, file: FileId) -> Result<Ast, Vec<Diagnostic>> {
-    parse_mode(files, file, false)
+    parse_mode(files, file, EntryKind::Package)
+}
+
+/// The binder the test entry's fold synthesizes. `$` spells no
+/// identifier (names are alphanumerics and underscores), so the name
+/// lives outside every written namespace: a composed test's entry can
+/// never collide with a package binding, the package's own `main`
+/// included.
+pub const TEST_ENTRY_MAIN: &str = "$test_main";
+
+/// Whether a top-level binder names the synthesized test entry.
+#[must_use]
+pub fn is_test_entry_main(name: &str) -> bool {
+    name == TEST_ENTRY_MAIN
+}
+
+/// The entry grammar one parse applies: a package member's
+/// pure-declaration grammar, the script entry whose top-level statements
+/// fold into the synthesized `main`, or the test entry whose statements
+/// fold into the synthesized [`TEST_ENTRY_MAIN`] binder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryKind {
+    /// The member grammar: top-level statements are refusals.
+    Package,
+    /// The script entry: statements fold into the synthesized `main`.
+    Script,
+    /// The test entry: statements fold into [`TEST_ENTRY_MAIN`], outside
+    /// the composed namespace's written names.
+    TestScript,
+}
+
+impl EntryKind {
+    /// Whether top-level statements collect for the synthesized entry
+    /// instead of refusing.
+    #[must_use]
+    pub fn folds_statements(self) -> bool {
+        matches!(self, Self::Script | Self::TestScript)
+    }
+
+    /// The binder the fold synthesizes under this mode; [`Self::Package`]
+    /// folds nothing, so its answer is never read.
+    #[must_use]
+    pub fn entry_binder(self) -> &'static str {
+        match self {
+            Self::Package | Self::Script => "main",
+            Self::TestScript => TEST_ENTRY_MAIN,
+        }
+    }
+}
+
+/// Parses one registered source file as a `ds test` entry: the script
+/// grammar with the fold naming its synthesized binding
+/// [`TEST_ENTRY_MAIN`] instead of `main`, so composing the package's own
+/// members beside the test cannot collide on the entry.
+pub fn parse_test_script(files: &Files, file: FileId) -> Result<Ast, Vec<Diagnostic>> {
+    parse_mode(files, file, EntryKind::TestScript)
 }
 
 /// Parses one registered source file as the script entry: same grammar as
@@ -141,15 +199,15 @@ pub fn parse(files: &Files, file: FileId) -> Result<Ast, Vec<Diagnostic>> {
 ///
 /// Same contract as [`parse`].
 pub fn parse_script(files: &Files, file: FileId) -> Result<Ast, Vec<Diagnostic>> {
-    parse_mode(files, file, true)
+    parse_mode(files, file, EntryKind::Script)
 }
 
-/// Shared body of the two parse modes; `script` threads the entry-file
-/// flag through to the conversion fold.
-fn parse_mode(files: &Files, file: FileId, script: bool) -> Result<Ast, Vec<Diagnostic>> {
+/// Shared body of the parse modes; the kind threads the entry grammar
+/// and the fold's binder through to the conversion.
+fn parse_mode(files: &Files, file: FileId, kind: EntryKind) -> Result<Ast, Vec<Diagnostic>> {
     let src = files.source(file);
     match lexscan::scan(file, src) {
-        Scanned::Clean => worker::run(file, src, script).map_err(position_ordered),
+        Scanned::Clean => worker::run(file, src, kind).map_err(position_ordered),
         Scanned::Fatal(diags) => Err(position_ordered(diags)),
         // Stray closers never end the pipeline: the grammar still reads the
         // file (the depth guard already vetted it, so the worker's stack
@@ -157,7 +215,7 @@ fn parse_mode(files: &Files, file: FileId, script: bool) -> Result<Ast, Vec<Diag
         // a missing return type or body is named at its arrow instead of
         // hiding behind the stray closer. The position sort composes the
         // two passes' findings.
-        Scanned::Strays(strays) => match worker::run(file, src, script) {
+        Scanned::Strays(strays) => match worker::run(file, src, kind) {
             Ok(_) => Err(position_ordered(strays)),
             Err(mut grammar) => {
                 grammar.extend(strays);
@@ -189,9 +247,9 @@ fn position_ordered(mut diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
     diags
 }
 
-fn run_grammar(file: FileId, src: &str, script: bool) -> Result<Ast, Vec<Diagnostic>> {
+fn run_grammar(file: FileId, src: &str, kind: EntryKind) -> Result<Ast, Vec<Diagnostic>> {
     match DsParser::parse(Rule::file, src) {
-        Ok(pairs) => convert::convert(file, src, pairs, script),
+        Ok(pairs) => convert::convert(file, src, pairs, kind),
         Err(err) => Err({
             let fail_at = match err.location {
                 InputLocation::Pos(p) => p,

@@ -118,7 +118,7 @@ error_codes! {
     NamedConstLambda => "DS1013", Parse,
     /// A top-level statement outside the entry file's script mode.
     TopLevelStatement => "DS1014", Parse,
-    /// Script statements synthesize `main`; the entry file already declares `main`.
+    /// Script statements synthesize the entry (`main`, the test entry's `$test_main`); the file already declares `main`.
     ScriptMainConflict => "DS1015", Parse,
     /// A match guard's bare identifier directly before `=>` is read as a bare-parameter lambda; parenthesize the guard expression.
     GuardTailLambda => "DS1016", Parse,

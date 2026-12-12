@@ -902,8 +902,8 @@ impl<'a, 'p, 's> FnLower<'a, 'p, 's> {
             name: planned.name.clone(),
             platform: run.platform,
             synth: planned.def.is_none() && planned.decl.is_none(),
-            root: planned.name == "main",
-            script_entry: planned.name == "main"
+            root: crate::is_entry_binder(&planned.name),
+            script_entry: crate::is_entry_binder(&planned.name)
                 && planned.decl.is_none()
                 && planned.lambda.span().start == planned.lambda.span().end,
             comptime: run.comptime,
@@ -926,7 +926,9 @@ impl<'a, 'p, 's> FnLower<'a, 'p, 's> {
             scalar_dst: None,
             rc: {
                 let mut rc = Placement::new(Rc::clone(facts));
-                if run.mode == crate::LowerMode::ResumedFrame && planned.name == "main" {
+                if run.mode == crate::LowerMode::ResumedFrame
+                    && crate::is_entry_binder(&planned.name)
+                {
                     rc.pinning_binders();
                 }
                 rc

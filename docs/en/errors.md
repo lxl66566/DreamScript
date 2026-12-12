@@ -21,7 +21,7 @@ The tutorial's [Values and bindings](tutorial.md#values-and-bindings) section in
 | `DS1012` | A default argument value is not a literal. |
 | `DS1013` | A top-level named const-arrow lambda; `fn` is the only named-function declaration. |
 | `DS1014` | A top-level statement outside the entry file's script mode. |
-| `DS1015` | Script statements synthesize `main`; the entry file already declares `main`. |
+| `DS1015` | Script statements synthesize the entry (`main`, the test entry's `$test_main`); the file already declares `main`. |
 | `DS1016` | A match guard's bare identifier directly before `=>` is read as a bare-parameter lambda; parenthesize the guard expression. |
 | `DS1017` | A lambda arrow chain deeper than the parser's unbracketed recursion budget. |
 | `DS1018` | An `else if` chain deeper than the parser's unbracketed recursion budget. |

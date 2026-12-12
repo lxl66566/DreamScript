@@ -21,7 +21,7 @@
 use ds_diag::{Diagnostic, ErrorCode, FileId, Span};
 use pest::iterators::{Pair, Pairs};
 
-use crate::{Rule, ast::*};
+use crate::{EntryKind, Rule, ast::*};
 
 /// Cap on the terms one unbracketed operator chain may fold. Each folded
 /// term adds one nested `Expr` level, and dropping a `Box` chain recurses at
@@ -34,14 +34,14 @@ pub(crate) const MAX_CHAIN_TERMS: usize = 128;
 
 /// Conversion state: the file every span belongs to, plus diagnostics found
 /// while converting (value-level errors the pair tree alone cannot express).
-/// Under script mode (`script`), top-level statements collect into
-/// `script_stmts` for the synthesized `main` body.
+/// Under a script entry kind, top-level statements collect into
+/// `script_stmts` for the synthesized entry body.
 pub(crate) struct Ctx {
     file: FileId,
     /// Byte offset at which each 1-based line starts; entry 0 is always 0.
     line_starts: Vec<u32>,
     diags: Vec<Diagnostic>,
-    script: bool,
+    entry: EntryKind,
     script_stmts: Vec<Stmt>,
     /// Comments the conversion walk collected for the node it is converting:
     /// [`Ctx::conv_item`] and every statement [`Ctx::block`] converts take it
@@ -49,20 +49,21 @@ pub(crate) struct Ctx {
     deep: Vec<Trivia>,
 }
 
-/// Converts the `file` pair into an [`Ast`]; `script` folds the entry file's
-/// top-level statements into one synthesized `main` binding (the script
-/// entry), while library mode rejects them as diagnostics.
+/// Converts the `file` pair into an [`Ast`]; a script kind folds the entry
+/// file's top-level statements into one synthesized entry binding (`main`
+/// for the script entry, `$test_main` for the test entry), while
+/// the package grammar rejects them as diagnostics.
 pub(crate) fn convert(
     file: FileId,
     src: &str,
     pairs: Pairs<Rule>,
-    script: bool,
+    entry: EntryKind,
 ) -> Result<Ast, Vec<Diagnostic>> {
     let mut ctx = Ctx {
         file,
         line_starts: ds_diag::line_starts_of(src),
         diags: Vec::new(),
-        script,
+        entry,
         script_stmts: Vec::new(),
         deep: Vec::new(),
     };
@@ -224,14 +225,14 @@ fn script_stmt_of(item: Item) -> Result<Stmt, Box<Item>> {
 /// holds everywhere but the entry file).
 fn script_stmt_expr(ctx: &mut Ctx, c: Pair<'_, Rule>, pending: &mut Vec<Trivia>) -> Option<Stmt> {
     let span = ctx.span(&c);
-    if !ctx.script {
+    if !ctx.entry.folds_statements() {
         ctx.err(
             span,
             ErrorCode::TopLevelStatement,
             "top-level statement",
-            "top-level statements are legal only in a script entry file — no `ds.pkg` beside \
-             it; wrap them in a function body (a package entry declares `fn main`), or drop \
-             the `ds.pkg` to run the file as a script",
+            "top-level statements are legal only in a script entry file — no `ds.pkg` beside it; \
+             wrap them in a function body (a package entry declares `fn main`), or drop the \
+             `ds.pkg` to run the file as a script",
         );
         return None;
     }
@@ -424,7 +425,7 @@ impl Ctx {
         if let Some(last) = blocks.last_mut() {
             last.trailing_trivia.extend(trailing);
         }
-        if self.script {
+        if self.entry.folds_statements() {
             self.fold_script_main(&mut blocks);
         }
         Ast {
@@ -456,12 +457,18 @@ impl Ctx {
         };
         let last = self.script_stmts.last().expect("nonempty").span;
         if blocks.iter().any(|b| b.items.iter().any(is_main_decl)) {
+            // The written `main` refuses the fold in both script kinds: a
+            // file mixing folded statements with a written entry is
+            // ambiguous authorship, whichever binder the fold mints.
             self.err(
                 first,
                 ErrorCode::ScriptMainConflict,
                 "script entry statement",
-                "script statements compile into the synthesized `main` entry function, but the \
-                 file already declares `main`",
+                format!(
+                    "script statements compile into the synthesized `{}` entry function, but the \
+                     file already declares `main`",
+                    self.entry.entry_binder()
+                ),
             );
             return;
         }
@@ -487,7 +494,7 @@ impl Ctx {
                     span: head,
                     name: Ident {
                         span: head,
-                        name: "main".to_owned(),
+                        name: self.entry.entry_binder().to_owned(),
                     },
                 },
                 ty: None,
@@ -554,7 +561,7 @@ impl Ctx {
                     let mut item = self.conv_item(c.clone());
                     item.leading_trivia = std::mem::take(pending);
                     let end_line = self.line(item.span.end);
-                    let entry = if self.script {
+                    let entry = if self.entry.folds_statements() {
                         match script_stmt_of(item) {
                             Ok(stmt) => Entry::Stmt(stmt),
                             Err(item) => Entry::Item(*item),

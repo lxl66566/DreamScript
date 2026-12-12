@@ -556,6 +556,8 @@ impl Plan {
     }
 
     pub(crate) fn has_main(&self) -> bool {
-        self.functions.iter().any(|f| f.name == "main")
+        self.functions
+            .iter()
+            .any(|f| crate::is_entry_binder(&f.name))
     }
 }
