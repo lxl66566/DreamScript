@@ -7,18 +7,25 @@
 // until the request's `connection: close` header ends it, each head
 // read carries a 5-second idle deadline, and a zero-length read (the
 // peer's end of file) always ends the loop — a terminal answer the
-// read loop never recurses or retries on. The face frames the head
-// over text reads and the body over raw byte reads: a request whose
-// body arrives inside the head's read must carry valid UTF-8 (the
-// text receive answers the utf8_err class over a binary chunk), and a
-// chunked upload body is a later face — a request with no
-// Content-Length answers with no body.
+// read loop never recurses or retries on. The whole request frames
+// over raw byte reads: the head buffers bytes and searches the blank
+// line over byte offsets, and the body rides the cursor's carried
+// bytes — the segment shape every small POST rides (head and body in
+// one TCP write) carried binary payloads the text receive's UTF-8
+// decode answers the utf8_err class over. The body frames by the
+// request's own declared count (the drain) or its chunked coding (the
+// upload's decode, the response encoder's inverse: each piece's size
+// line ahead of it, the zero chunk closing, trailer lines dropped).
+// An `expect: 100-continue` head answers the interim before the body
+// reads. A head past 64 KiB, a decoded body past the 4 MiB cap (the
+// same cap the declared count refuses with 413), a framing failure,
+// and a declared count that never arrives all end the connection.
 
 // The parsed request: the request line's method and target, the
 // header map (names lowercased, a repeated name keeping its last
-// value), and the Content-Length body drained as bytes.
+// value), and the body as bytes.
 /// The parsed request: method, target, the lowercased header
-/// map, and the Content-Length body as bytes.
+/// map, and the body as bytes.
 pub struct http_req {
   /// The request method as sent (`GET`, `POST`, ...).
   method: string
@@ -27,22 +34,36 @@ pub struct http_req {
   /// The request headers, names lowercased; a repeated name keeps
   /// its last value.
   headers: map[string, string]
-  /// The Content-Length body as bytes; the empty payload over a
-  /// request that carried none.
+  /// The body as bytes: the Content-Length count drained, the
+  /// chunked coding decoded, the empty payload over a request that
+  /// carried neither.
   body: bytes
   /// The segment params the router captured, percent-decoded; the
   /// empty map over the face's own parse.
   params: map[string, string]
 }
 
-// The head's parse: the request line and the header map, plus the
-// head's own length in the buffered text so the body's framing knows
-// where the head ended.
+// The head's parse: the request line and the header map, split off
+// the byte buffer's decoded head text.
 struct http_req_head {
   method: string
   target: string
   headers: map[string, string]
-  head_len: int
+}
+
+// The byte cursor's one split: the bytes taken off the front and the
+// buffer past them — the read line's and the piece read's shared
+// answer shape.
+struct http_span {
+  taken: bytes
+  rest: bytes
+}
+
+// The head read's split: the parsed head and the body's first bytes,
+// the buffer past the head's blank line.
+struct http_head_and_rest {
+  head: http_req_head
+  rest: bytes
 }
 
 /// The status line's reason phrase for a code (`200` answers `OK`);
@@ -149,37 +170,26 @@ fn http_header_line (headers: map[string, string], line: string) -> map[string, 
   }
 }
 
-// The buffered head's parse: request line, lowercased header map, and
-// the head's length in the buffered text. none over a head the face
-// cannot parse.
+// The head text's parse: the request line and the header lines. none
+// over a request line the face cannot split.
 fn http_head_of (buf: string) -> http_req_head | none {
-  const pos = buf.index_of("\r\n\r\n")
-  if pos is int {
-    const head_text = buf.substring(0, pos)
-    if head_text is string {
-      const lines = head_text.split("\r\n")
-      const first = lines.get(0)
-      if first is string {
-        const parts = first.split(" ")
-        const method = parts.get(0)
-        const target = parts.get(1)
-        if method is string && target is string {
-          var headers = map[string, string]()
-          var j = 1
-          while j < lines.len() {
-            const line = lines.get(j)
-            if line is string {
-              headers = http_header_line(headers, line)
-            }
-            j += 1
-          }
-          http_req_head { method: method, target: target, headers: headers, head_len: pos + 4 }
-        } else {
-          none
+  const lines = buf.split("\r\n")
+  const first = lines.get(0)
+  if first is string {
+    const parts = first.split(" ")
+    const method = parts.get(0)
+    const target = parts.get(1)
+    if method is string && target is string {
+      var headers = map[string, string]()
+      var j = 1
+      while j < lines.len() {
+        const line = lines.get(j)
+        if line is string {
+          headers = http_header_line(headers, line)
         }
-      } else {
-        none
+        j += 1
       }
+      http_req_head { method: method, target: target, headers: headers }
     } else {
       none
     }
@@ -188,41 +198,64 @@ fn http_head_of (buf: string) -> http_req_head | none {
   }
 }
 
-// One head read's receive: the buffered text grown by the next chunk.
-// none answers every failure — and the peer's end of file, the
-// zero-length read a terminal answer the caller never recurses on.
-fn http_recv_text (h: net_handle, buf: string) -> string | none {
-  const chunk = recv_deadline(h, 5_000_000_000, 8192)
+// One read's receive over the raw byte face: the buffered bytes grown
+// by the next chunk. none answers every failure — and the peer's end
+// of file, the zero-length read a terminal answer the caller never
+// recurses on.
+fn http_recv_bytes (h: net_handle, buf: bytes) -> bytes | none {
+  const chunk = recv_bytes_deadline(h, 5_000_000_000, 8192)
   match chunk {
     timeout => none
     reset => none
     refused => none
     addr_in_use => none
     net_other { msg } => none
-    utf8_err => none
-    more => if more.byte_len() == 0 { none } else { buf + more }
+    got => if got.len() == 0 { none } else { buf.concat(got) }
   }
 }
 
-// The buffered head, reading until the blank line ends it; none over
-// the peer's end of file, the deadline, or a head past 64 KiB. The
-// recursion binds its answer before returning: the handle's read
-// refuses in tail position.
-fn http_read_head (h: net_handle, buf: string) -> string | none {
-  if buf.index_of("\r\n\r\n") is int {
+// The buffered head, read over the byte face until the blank line
+// ends it — the byte-exact buffer the binary body's framing needs.
+// none over the peer's end of file, the deadline, or a head past
+// 64 KiB. The recursion binds its answer before returning: the
+// handle's read refuses in tail position.
+fn http_read_head_bytes (h: net_handle, buf: bytes) -> bytes | none {
+  if buf.index_of(utf8_encode("\r\n\r\n")) is int {
     buf
+  } else if buf.len() > 65536 {
+    none
   } else {
-    const more = http_recv_text(h, buf)
-    if more is string {
-      if more.byte_len() > 65536 {
-        none
+    const more = http_recv_bytes(h, buf)
+    if more is bytes {
+      const deeper = http_read_head_bytes(h, more)
+      deeper
+    } else {
+      none
+    }
+  }
+}
+
+// The buffered head's split: the head text decoded over the byte
+// boundary (a head whose bytes are no valid UTF-8 answers none), the
+// body's first bytes the buffer past the blank line. A helper so the
+// conn loop's narrowing runs in a fresh frame.
+fn http_split_head (buf: bytes) -> http_head_and_rest | none {
+  const at = buf.index_of(utf8_encode("\r\n\r\n"))
+  if at is int {
+    const head_text = utf8_decode(bytes_of(byte_list(buf).take(at)))
+    if head_text is string {
+      const head = http_head_of(head_text)
+      if head is http_req_head {
+        const rest = bytes_of(byte_list(buf).drop(at + 4))
+        http_head_and_rest { head: head, rest: rest }
       } else {
-        const deeper = http_read_head(h, more)
-        deeper
+        none
       }
     } else {
       none
     }
+  } else {
+    none
   }
 }
 
@@ -238,11 +271,14 @@ fn http_body_total (head: http_req_head) -> int | none {
   }
 }
 
-// The request body: the bytes the head's read already carried past the
-// head, then raw reads until the declared count. none over the peer's
-// end of file or the deadline, the zero-length read terminal.
-fn http_drain_body (h: net_handle, head: http_req_head, buf: string, total: int) -> bytes | none {
-  var body = utf8_encode(buf.substring(head.head_len, buf.len()).unwrap_or(""))
+// The request body: the bytes the head's read already carried past
+// the head, then raw reads until the declared count. none over the
+// peer's end of file or the deadline, the zero-length read terminal.
+// A body overshooting its count into pipelined bytes rides whole —
+// the carry past the count is a later face (the byte cursor holds it;
+// the face frames by the declared count alone today).
+fn http_drain_body (h: net_handle, rest: bytes, total: int) -> bytes | none {
+  var body = rest
   var have = body.len()
   var live = true
   while have < total && live {
@@ -260,6 +296,187 @@ fn http_drain_body (h: net_handle, head: http_req_head, buf: string, total: int)
           body = body.concat(got)
           have = have + got.len()
         }
+      }
+    }
+  }
+  if live { body } else { none }
+}
+
+// The buffer's first line split at its CRLF, none while the delimiter
+// rides in no read yet. A helper so the cursor loop's narrowing runs
+// in a fresh frame.
+fn http_span_of (buf: bytes) -> http_span | none {
+  const at = buf.index_of(utf8_encode("\r\n"))
+  if at is int {
+    const taken = bytes_of(byte_list(buf).take(at))
+    const rest = bytes_of(byte_list(buf).drop(at + 2))
+    http_span { taken: taken, rest: rest }
+  } else {
+    none
+  }
+}
+
+// One CRLF-terminated line off the byte cursor: the line's bytes and
+// the buffer past the delimiter, reads under the deadline growing the
+// buffer while the delimiter is not in it yet. none over the peer's
+// end of file, the deadline, or a line past 64 KiB. The recursion
+// binds its answer before returning: the handle's read refuses in
+// tail position.
+fn http_read_line (h: net_handle, buf: bytes) -> http_span | none {
+  const found = http_span_of(buf)
+  if found is http_span {
+    found
+  } else if buf.len() > 65536 {
+    none
+  } else {
+    const more = http_recv_bytes(h, buf)
+    if more is bytes {
+      const deeper = http_read_line(h, more)
+      deeper
+    } else {
+      none
+    }
+  }
+}
+
+// n bytes off the byte cursor: the taken bytes and the buffer past
+// them, reads under the deadline growing the buffer while it holds
+// fewer (the length check O(1) per level, the one split at the
+// satisfying level — never a per-level split). none over the peer's
+// end of file or the deadline. The recursion binds its answer before
+// returning: the handle's read refuses in tail position.
+fn http_take_bytes (h: net_handle, buf: bytes, n: int) -> http_span | none {
+  if buf.len() >= n {
+    const taken = bytes_of(byte_list(buf).take(n))
+    const rest = bytes_of(byte_list(buf).drop(n))
+    http_span { taken: taken, rest: rest }
+  } else {
+    const more = http_recv_bytes(h, buf)
+    if more is bytes {
+      const deeper = http_take_bytes(h, more, n)
+      deeper
+    } else {
+      none
+    }
+  }
+}
+
+// Whether the pair is the CRLF the chunk framing closes pieces with.
+fn http_is_crlf (pair: bytes) -> bool {
+  const b0 = byte_at(pair, 0)
+  const b1 = byte_at(pair, 1)
+  if b0 is byte {
+    if b1 is byte {
+      int_of_byte(b0) == 13 && int_of_byte(b1) == 10
+    } else {
+      false
+    }
+  } else {
+    false
+  }
+}
+
+// The chunk size line's count: the hex digits before a `;` extension
+// (the extension dropped, the decode reading hex either case), none
+// over a line no digit leads. The walk stops growing past the 4 MiB
+// cap — no digit run ever walks the int off its range, and an
+// oversized count lands at the caller's cap refusal.
+fn http_chunk_size (line: bytes) -> int | none {
+  const semi = line.find(utf8_encode(";"), 0)
+  var digits = line
+  if semi is int {
+    const clipped = bytes_of(byte_list(line).take(semi))
+    digits = clipped
+  }
+  var n = 0
+  var i = 0
+  var seen = false
+  var live = true
+  while i < digits.len() && live {
+    const b = byte_at(digits, i)
+    if b is byte {
+      const d = http_hex_val(b)
+      if d is int {
+        if n <= 4_194_304 {
+          n = n * 16 + d
+        }
+        seen = true
+        i += 1
+      } else {
+        live = false
+      }
+    } else {
+      live = false
+    }
+  }
+  if seen && live { n } else { none }
+}
+
+// The chunked upload's decode, the response encoder's inverse over
+// the byte cursor: each piece's size line ahead of the piece's bytes,
+// the CRLF pair behind each piece, the zero chunk closing; the
+// trailer lines ride past the zero chunk to the blank line and drop
+// (the client face's own decode conventions). The decoded body caps
+// at 4 MiB — the breach answers the same 413 the declared count
+// refuses (keep-alive off) — and the peer's end of file, the
+// deadline, and every framing failure answer none unwritten, the
+// caller ending the connection.
+fn http_read_chunked (h: net_handle, buf: bytes) -> bytes | none {
+  var pending = buf
+  var body = bytes.default()
+  var pieces = true
+  var live = true
+  while pieces && live {
+    const line = http_read_line(h, pending)
+    if line is http_span {
+      pending = line.rest
+      const size = http_chunk_size(line.taken)
+      if size is int {
+        const want = size
+        if want == 0 {
+          pieces = false
+        } else if body.len() + want > 4_194_304 {
+          const too_big = http_resp { status: 413, headers: map[string, string](), body: "payload too large" }
+          const gate = http_write_resp(h, too_big, false)
+          live = gate
+        } else {
+          const piece = http_take_bytes(h, pending, want)
+          if piece is http_span {
+            pending = piece.rest
+            const sep = http_take_bytes(h, pending, 2)
+            if sep is http_span {
+              const clean = http_is_crlf(sep.taken)
+              if clean {
+                body = body.concat(piece.taken)
+                pending = sep.rest
+              } else {
+                live = false
+              }
+            } else {
+              live = false
+            }
+          } else {
+            live = false
+          }
+        }
+      } else {
+        live = false
+      }
+    } else {
+      live = false
+    }
+  }
+  if live {
+    var trailers = true
+    while trailers && live {
+      const line = http_read_line(h, pending)
+      if line is http_span {
+        pending = line.rest
+        if line.taken.len() == 0 {
+          trailers = false
+        }
+      } else {
+        live = false
       }
     }
   }
@@ -332,50 +549,87 @@ fn http_write_resp (h: net_handle, resp: http_resp, keep: bool) -> bool {
   ok && keep
 }
 
-// One request's round: drain the declared body, run the handler,
-// write its answer. false ends the connection — the request's close
-// ask, the peer's end of file, or a failed write. The writes bind
-// their answers before returning: the handle refuses in tail
-// position.
-fn http_answer (h: net_handle, head: http_req_head, buf: string, handler: fn(http_req) -> http_resp) -> bool {
+// The interim continue the request's expect header asks (the value
+// read case-insensitive); true over a request that asks none. A
+// failed send answers false and the caller ends the connection
+// before any body read.
+fn http_continue (h: net_handle, head: http_req_head) -> bool {
+  const want = head.headers.get("expect").unwrap_or("").to_lower() == "100-continue"
+  if want {
+    const sent = http_send(h, "HTTP/1.1 100 Continue\r\n\r\n")
+    sent
+  } else {
+    true
+  }
+}
+
+// One request's round: answer the interim continue when the head
+// asks, frame the body by its declared count (the identity drain) or
+// its chunked coding (the upload's decode, the coding ruling over a
+// declared count), run the handler, write its answer. false ends the
+// connection — the request's close ask, the peer's end of file, a
+// framing failure, or a failed write. The writes bind their answers
+// before returning: the handle refuses in tail position.
+fn http_answer (h: net_handle, head: http_req_head, rest: bytes, handler: fn(http_req) -> http_resp) -> bool {
   const want_keep = head.headers.get("connection").unwrap_or("").to_lower() != "close"
-  const declared = http_body_total(head)
-  if declared is int {
-    const total = declared
-    if total > 4_194_304 {
-      const too_big = http_resp { status: 413, headers: map[string, string](), body: "payload too large" }
-      const refused = http_write_resp(h, too_big, false)
-      refused
-    } else {
-      const drained = http_drain_body(h, head, buf, total)
+  const enc = head.headers.get("transfer-encoding").unwrap_or("").to_lower()
+  var round = false
+  if enc == "chunked" {
+    const interim = http_continue(h, head)
+    if interim {
+      const drained = http_read_chunked(h, rest)
       if drained is bytes {
         const req = http_req { method: head.method, target: head.target, headers: head.headers, body: drained, params: map[string, string]() }
         const resp = handler(req)
         const written = http_write_resp(h, resp, want_keep)
-        written
-      } else {
-        false
+        round = written
       }
     }
   } else {
-    const req = http_req { method: head.method, target: head.target, headers: head.headers, body: bytes.default(), params: map[string, string]() }
-    const resp = handler(req)
-    const written = http_write_resp(h, resp, want_keep)
-    written
+    const declared = http_body_total(head)
+    if declared is int {
+      const total = declared
+      if total > 4_194_304 {
+        const too_big = http_resp { status: 413, headers: map[string, string](), body: "payload too large" }
+        const refused = http_write_resp(h, too_big, false)
+        round = refused
+      } else {
+        const interim = http_continue(h, head)
+        if interim {
+          const drained = http_drain_body(h, rest, total)
+          if drained is bytes {
+            const req = http_req { method: head.method, target: head.target, headers: head.headers, body: drained, params: map[string, string]() }
+            const resp = handler(req)
+            const written = http_write_resp(h, resp, want_keep)
+            round = written
+          }
+        }
+      }
+    } else {
+      const interim = http_continue(h, head)
+      if interim {
+        const req = http_req { method: head.method, target: head.target, headers: head.headers, body: bytes.default(), params: map[string, string]() }
+        const resp = handler(req)
+        const written = http_write_resp(h, resp, want_keep)
+        round = written
+      }
+    }
   }
+  round
 }
 
-// One connection's request loop: read the head, answer the request,
-// keep the connection while the answers keep it. The zero-length
-// read, the deadline, and every failed write end the loop.
+// One connection's request loop: read the head over the byte cursor,
+// answer the request, keep the connection while the answers keep it.
+// The zero-length read, the deadline, and every failed write end the
+// loop.
 fn http_serve_conn (h: net_handle, handler: fn(http_req) -> http_resp) -> () {
   var keep = true
   while keep {
-    const buf = http_read_head(h, "")
-    if buf is string {
-      const head = http_head_of(buf)
-      if head is http_req_head {
-        const round = http_answer(h, head, buf, handler)
+    const buf = http_read_head_bytes(h, bytes.default())
+    if buf is bytes {
+      const split = http_split_head(buf)
+      if split is http_head_and_rest {
+        const round = http_answer(h, split.head, split.rest, handler)
         keep = round
       } else {
         keep = false
@@ -532,11 +786,14 @@ pub fn router (routes: list[http_route]) -> fn(http_req) -> http_resp {
 /// listener's life; an accepted connection keeps its HTTP/1.1
 /// keep-alive across requests until the request asks to close or its
 /// 5-second idle deadline cuts it, and a zero-length read (the peer's
-/// end of file) always ends the connection's loop. The shutdown is
-/// honest: closing the listener ends the accept loop (the closed
-/// listener's wake answers the net error), the serve loop then closes
-/// the rendezvous channel, the workers drain the connections still in
-/// flight and stop at the `none` miss, and the nursery joins.
+/// end of file) always ends the connection's loop. The body frames
+/// over raw byte reads — binary bodies ride whole, a chunked upload
+/// decodes — and an `expect: 100-continue` head answers the interim
+/// before the body reads. The shutdown is honest: closing the
+/// listener ends the accept loop (the closed listener's wake answers
+/// the net error), the serve loop then closes the rendezvous channel,
+/// the workers drain the connections still in flight and stop at the
+/// `none` miss, and the nursery joins.
 pub fn serve (l: net_listener, handler: fn(http_req) -> http_resp) -> () {
   const conns = chan[net_handle](0)
   const _ = nursery {

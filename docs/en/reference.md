@@ -2299,7 +2299,7 @@ pub struct datetime {
 #### `http_req`
 
 The parsed request: method, target, the lowercased header
-map, and the Content-Length body as bytes.
+map, and the body as bytes.
 
 ```ds
 pub struct http_req {
@@ -2317,7 +2317,7 @@ pub struct http_req {
 
 - `headers`: The request headers, names lowercased; a repeated name keeps its last value.
 
-- `body`: The Content-Length body as bytes; the empty payload over a request that carried none.
+- `body`: The body as bytes: the Content-Length count drained, the chunked coding decoded, the empty payload over a request that carried neither.
 
 - `params`: The segment params the router captured, percent-decoded; the empty map over the face's own parse.
 
@@ -2708,11 +2708,14 @@ parsed into `http_req` and answered with the handler's `http_resp`
 listener's life; an accepted connection keeps its HTTP/1.1
 keep-alive across requests until the request asks to close or its
 5-second idle deadline cuts it, and a zero-length read (the peer's
-end of file) always ends the connection's loop. The shutdown is
-honest: closing the listener ends the accept loop (the closed
-listener's wake answers the net error), the serve loop then closes
-the rendezvous channel, the workers drain the connections still in
-flight and stop at the `none` miss, and the nursery joins.
+end of file) always ends the connection's loop. The body frames
+over raw byte reads — binary bodies ride whole, a chunked upload
+decodes — and an `expect: 100-continue` head answers the interim
+before the body reads. The shutdown is honest: closing the
+listener ends the accept loop (the closed listener's wake answers
+the net error), the serve loop then closes the rendezvous channel,
+the workers drain the connections still in flight and stop at the
+`none` miss, and the nursery joins.
 
 ```ds
 pub fn serve(l: net_listener, handler: fn(http_req) -> http_resp) -> ()

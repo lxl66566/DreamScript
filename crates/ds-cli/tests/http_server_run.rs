@@ -7,8 +7,16 @@
 //! connection, the percent-decoded echo, the Content-Length body
 //! count, the 404, and eight parallel connections; the zero-length read
 //! (the peer's end of file) pins the terminal answer the read loop
-//! must never recurse on. Each pin kills its server child by exact pid
-//! and waits on it.
+//! must never recurse on. The body-upload face rides its own pins: a
+//! binary Content-Length body reaching the handler byte-exact (head
+//! and body in one wire write, the segment shape the text read's
+//! UTF-8 decode answered the utf8_err class over), binary bodies
+//! keeping the connection alive, a truncated declared count ending
+//! the connection at the peer's half close, the oversized declared
+//! count's 413 without a drain, the chunked upload's decode (binary
+//! pieces, the 100-continue interim, trailer lines dropped, the
+//! oversized decode's 413), and curl riding both upload framings.
+//! Each pin kills its server child by exact pid and waits on it.
 
 use std::{
     env,
@@ -79,8 +87,8 @@ fn spawn_server() -> Server {
         .expect("the ds binary spawns the fixture server");
     let stdout = child.stdout.take().expect("the server's stdout pipes");
     let mut lines = BufReader::new(stdout).lines();
-    let bound = lines.next().expect("the server prints its bound address");
-    let bound = bound.expect("the bound-address line reads");
+    let bound = lines.next().expect("the bound-address line reads");
+    let bound = bound.expect("the bound address spells the host:port report");
     let port = bound
         .strip_prefix("listening on 127.0.0.1:")
         .and_then(|port| port.parse::<u16>().ok())
@@ -101,11 +109,27 @@ fn dial(port: u16) -> std::net::TcpStream {
 }
 
 /// Writes the request and reads one response: the status line, the
-/// headers up to the blank line, then exactly the content-length body.
+/// headers up to the blank line, then exactly the framed body.
 fn round_trip(stream: &mut std::net::TcpStream, request: &str) -> Reply {
     stream
         .write_all(request.as_bytes())
         .expect("the request writes");
+    read_reply(stream)
+}
+
+/// One binary request's wire: the head's bytes and the body's in one
+/// buffer, one write — the segment shape whose binary payload the
+/// text read's UTF-8 decode answered the utf8_err class over.
+fn round_trip_wire(stream: &mut std::net::TcpStream, head: &str, body: &[u8]) -> Reply {
+    let mut wire = head.as_bytes().to_vec();
+    wire.extend_from_slice(body);
+    stream.write_all(&wire).expect("the request writes");
+    read_reply(stream)
+}
+
+/// Reads one response off the socket: the status line, the headers up
+/// to the blank line, then exactly the framed body.
+fn read_reply(stream: &mut std::net::TcpStream) -> Reply {
     let mut raw = Vec::new();
     let mut byte = [0; 1];
     while !raw.ends_with(b"\r\n\r\n") {
@@ -236,6 +260,11 @@ fn curl(base: &str, extra: &[&str], paths: &[&str]) -> std::process::Output {
         String::from_utf8_lossy(&out.stderr)
     );
     out
+}
+
+/// The chunk size's lowercase hex spelling over a count.
+fn hex(count: usize) -> String {
+    format!("{count:x}")
 }
 
 /// One GET request's wire text, keep-alive by default.
@@ -383,6 +412,198 @@ fn http_post_counts_the_content_length_body() {
     );
     assert_eq!(reply.status, 200);
     assert_eq!(reply.body, "10");
+    assert!(server.alive());
+}
+
+/// A binary Content-Length body reaches the handler byte-exact: head
+/// and body in one wire write, the segment shape whose binary payload
+/// the face's old text read answered the utf8_err class over. The
+/// byte face answers the count, the first byte, and the last byte.
+#[test]
+fn http_a_binary_content_length_body_reaches_the_handler_byte_exact() {
+    let mut server = spawn_server();
+    let mut stream = dial(server.port);
+    let body: Vec<u8> = (0..=255u8).cycle().take(700).collect();
+    let head = format!(
+        "POST /bytes HTTP/1.1\r\nHost: ds\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    let reply = round_trip_wire(&mut stream, &head, &body);
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.body, "700,0,187", "the byte face reads the payload");
+    assert!(server.alive());
+}
+
+/// Binary bodies keep the connection alive: two binary POSTs on one
+/// stream both answer, the drain having consumed the first body
+/// exactly — no byte bleeds into the second request's head.
+#[test]
+fn http_binary_bodies_keep_the_connection_alive() {
+    let mut server = spawn_server();
+    let mut stream = dial(server.port);
+    let first: Vec<u8> = (0..=255u8).cycle().take(700).collect();
+    let head = format!(
+        "POST /bytes HTTP/1.1\r\nHost: ds\r\nContent-Length: {}\r\n\r\n",
+        first.len()
+    );
+    let reply = round_trip_wire(&mut stream, &head, &first);
+    assert_eq!(reply.body, "700,0,187");
+    assert_eq!(reply.header("connection"), Some("keep-alive"));
+    let second: Vec<u8> = vec![0x80; 99];
+    let head = format!(
+        "POST /len HTTP/1.1\r\nHost: ds\r\nContent-Length: {}\r\n\r\n",
+        second.len()
+    );
+    let reply = round_trip_wire(&mut stream, &head, &second);
+    assert_eq!(reply.body, "99", "the second binary body rides whole");
+    assert!(server.alive());
+}
+
+/// A declared count the body never reaches: the client half closes
+/// after ten of a hundred bytes, the drain's zero-length read answers
+/// terminal, and the connection ends with no answer written — the
+/// server itself keeps answering the next dial.
+#[test]
+fn http_a_truncated_content_length_body_ends_the_connection() {
+    let mut server = spawn_server();
+    let mut stream = dial(server.port);
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("the read timeout sets");
+    stream
+        .write_all(b"POST /len HTTP/1.1\r\nHost: ds\r\nContent-Length: 100\r\n\r\nonly-ten!")
+        .expect("the partial body writes");
+    stream
+        .shutdown(std::net::Shutdown::Write)
+        .expect("the half close lands");
+    let mut tail = Vec::new();
+    let mut byte = [0; 1];
+    let deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "the short body never ended the connection: {tail:?}"
+        );
+        match stream.read(&mut byte) {
+            Ok(0) => break,
+            Ok(_) => tail.push(byte[0]),
+            Err(err) => {
+                if err.kind() == std::io::ErrorKind::WouldBlock
+                    || err.kind() == std::io::ErrorKind::TimedOut
+                {
+                    continue;
+                }
+                break;
+            },
+        }
+    }
+    assert!(
+        tail.is_empty(),
+        "no answer rides a body short of its count: {tail:?}"
+    );
+    assert!(server.alive(), "the short read ended only the connection");
+    let mut next = dial(server.port);
+    let reply = round_trip(&mut next, &get("/hello"));
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.body, "hello");
+}
+
+/// A declared count past the 4 MiB cap answers 413 without draining —
+/// the connection header ends the stream behind the refusal.
+#[test]
+fn http_an_oversized_declared_body_answers_413_without_draining() {
+    let mut server = spawn_server();
+    let mut stream = dial(server.port);
+    let reply = round_trip(
+        &mut stream,
+        "POST /len HTTP/1.1\r\nHost: ds\r\nContent-Length: 4194305\r\n\r\n",
+    );
+    assert_eq!(reply.status, 413);
+    assert_eq!(reply.body, "payload too large");
+    assert_eq!(reply.header("connection"), Some("close"));
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("the read timeout sets");
+    let mut tail = [0; 8];
+    let read = stream.read(&mut tail).unwrap_or_default();
+    assert_eq!(read, 0, "the refusal ends the stream");
+    assert!(server.alive());
+}
+
+/// The chunked upload's decode: binary pieces ride the size-line
+/// framing whole, the 100-continue interim answers the expect header
+/// before the body reads, and the connection keeps answering after
+/// the zero chunk's blank line.
+#[test]
+fn http_a_chunked_upload_counts_the_decoded_binary_body() {
+    let mut server = spawn_server();
+    let mut stream = dial(server.port);
+    let first: Vec<u8> = (0u8..).step_by(7).take(37).collect();
+    let second: Vec<u8> = (245u8..=255).rev().collect();
+    stream
+        .write_all(
+            b"POST /bytes HTTP/1.1\r\nHost: ds\r\nTransfer-Encoding: chunked\r\nExpect: 100-continue\r\n\r\n",
+        )
+        .expect("the upload head writes");
+    let interim = read_reply(&mut stream);
+    assert_eq!(interim.status, 100, "the interim continue answers first");
+    let mut upload: Vec<u8> = format!("{}\r\n", hex(first.len())).into_bytes();
+    upload.extend_from_slice(&first);
+    upload.extend_from_slice(format!("\r\n{}\r\n", hex(second.len())).as_bytes());
+    upload.extend_from_slice(&second);
+    upload.extend_from_slice(b"\r\n0\r\n\r\n");
+    stream.write_all(&upload).expect("the chunks write");
+    let reply = read_reply(&mut stream);
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.body, "48,0,245", "both pieces decode in order");
+    let again = round_trip(&mut stream, &get("/hello"));
+    assert_eq!(again.body, "hello", "the upload ends at the blank line");
+    assert!(server.alive());
+}
+
+/// Trailer lines ride past the zero chunk to the blank line and drop:
+/// the handler sees the decoded body, and the connection answers the
+/// next request on the same stream.
+#[test]
+fn http_a_chunked_upload_skips_trailers_and_keeps_the_connection() {
+    let mut server = spawn_server();
+    let mut stream = dial(server.port);
+    stream
+        .write_all(b"POST /bytes HTTP/1.1\r\nHost: ds\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nabcde\r\n0\r\nX-Sum: abc\r\n\r\n")
+        .expect("the upload writes");
+    let reply = read_reply(&mut stream);
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply.body, "5,97,101",
+        "the pieces decode past the zero chunk"
+    );
+    let again = round_trip(&mut stream, &get("/hello"));
+    assert_eq!(again.body, "hello", "the trailers dropped whole");
+    assert!(server.alive());
+}
+
+/// A chunk size past the 4 MiB cap answers the same 413 the declared
+/// count refuses, written before the piece reads — the refusal ends
+/// the stream.
+#[test]
+fn http_an_oversized_chunked_upload_answers_413_before_the_piece_reads() {
+    let mut server = spawn_server();
+    let mut stream = dial(server.port);
+    stream
+        .write_all(
+            b"POST /len HTTP/1.1\r\nHost: ds\r\nTransfer-Encoding: chunked\r\n\r\n400001\r\n",
+        )
+        .expect("the size line writes");
+    let reply = read_reply(&mut stream);
+    assert_eq!(reply.status, 413);
+    assert_eq!(reply.body, "payload too large");
+    assert_eq!(reply.header("connection"), Some("close"));
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("the read timeout sets");
+    let mut tail = [0; 8];
+    let read = stream.read(&mut tail).unwrap_or_default();
+    assert_eq!(read, 0, "the refusal ends the stream");
     assert!(server.alive());
 }
 
@@ -543,6 +764,50 @@ fn http_the_explicit_content_length_keeps_the_identity_framing() {
     let second = round_trip(&mut stream, &get("/hello"));
     assert_eq!(second.body, "hello");
     assert!(second.chunked, "keep-alive survives the identity round");
+    assert!(server.alive());
+}
+
+/// Binary uploads through a real client, both framings: the raw
+/// payload rides --data-binary under its declared count, and under an
+/// explicit chunked transfer encoding the face decodes the pieces —
+/// the byte face answering the count and the boundary bytes both
+/// times. The body crosses 1 KiB, so curl asks the 100-continue
+/// interim the face answers.
+#[test]
+fn http_curl_uploads_binary_bodies_through_both_framings() {
+    if !curl_available() {
+        eprintln!("curl missing: the pin skips");
+        return;
+    }
+    let mut server = spawn_server();
+    let body: Vec<u8> = (0..=250u8).cycle().take(1200).collect();
+    let file = env::temp_dir().join("ds-http-binary-upload.bin");
+    std::fs::write(&file, &body).expect("the upload body writes");
+    let upload = format!("@{}", file.to_string_lossy());
+    let base = format!("http://127.0.0.1:{}", server.port);
+    let out = curl(
+        &base,
+        &["-s", "--max-time", "10", "--data-binary", &upload],
+        &["/bytes"],
+    );
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(text, "1200,0,195", "the declared-count upload rides whole");
+    let out = curl(
+        &base,
+        &[
+            "-s",
+            "--max-time",
+            "10",
+            "-H",
+            "Transfer-Encoding: chunked",
+            "--data-binary",
+            &upload,
+        ],
+        &["/bytes"],
+    );
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(text, "1200,0,195", "the chunked upload decodes whole");
+    let _ = std::fs::remove_file(&file);
     assert!(server.alive());
 }
 

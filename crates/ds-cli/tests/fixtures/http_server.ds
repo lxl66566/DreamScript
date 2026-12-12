@@ -4,7 +4,8 @@
 // 10000-char body riding three chunked pieces, /fixed the explicit
 // content-length identity shape, /echo/<text> the percent-decoded
 // segment param (the query dropped from the path), /len the POST
-// Content-Length body's byte count, a known path under the wrong
+// body's byte count, /bytes the body's byte face (count, first byte,
+// last byte — the binary round trip), a known path under the wrong
 // method the router's 405, anything else its 404.
 
 fn hello (req: http_req) -> http_resp {
@@ -31,6 +32,24 @@ fn len (req: http_req) -> http_resp {
   http_resp { status: 200, headers: map[string, string](), body: "${req.body.len()}" }
 }
 
+fn bytes_echo (req: http_req) -> http_resp {
+  const n = req.body.len()
+  const first = byte_at(req.body, 0)
+  const last = byte_at(req.body, n - 1)
+  var out = "${n}"
+  if first is byte {
+    out = "${out},${int_of_byte(first)}"
+  } else {
+    out = "${out},-"
+  }
+  if last is byte {
+    out = "${out},${int_of_byte(last)}"
+  } else {
+    out = "${out},-"
+  }
+  http_resp { status: 200, headers: map[string, string](), body: out }
+}
+
 fn main () -> int {
   const l = net_listen("127.0.0.1", 0)
   if l is net_err {
@@ -44,6 +63,7 @@ fn main () -> int {
       http_route { method: "GET", pattern: "/fixed", handler: fixed },
       http_route { method: "GET", pattern: "/echo/:text", handler: echo },
       http_route { method: "POST", pattern: "/len", handler: len },
+      http_route { method: "POST", pattern: "/bytes", handler: bytes_echo },
     ]))
     0
   }
