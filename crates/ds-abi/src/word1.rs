@@ -124,11 +124,17 @@ pub mod ctx {
     /// the fresh row's claim entered on its ledger. The same parked-window
     /// calling shape as [`STRCAT_ARENA`].
     pub const STRCAT_DOMAIN: usize = ARENA + 4;
+    /// The guarded self-call's trip shim (`rec_gate`'s op): past the
+    /// depth bound it runs the callee interpreted through the hosted
+    /// call seam and answers the raw answer word, a hosted-trap kind
+    /// code naming the kept reentry rows on refusal.
+    pub const REC_TRIP: usize = ARENA + 5;
     /// The context's word count: the faces, the two call-out faces, the
     /// covered rows' shim slots, the mint faces, the generic rows'
-    /// slots, and the arena face with its bracket pair and the domain
-    /// concat shims appended past them.
-    pub const WORDS: usize = ARENA + 5;
+    /// slots, the arena face with its bracket pair and the domain
+    /// concat shims, and the guarded self-call's trip shim appended
+    /// past them.
+    pub const WORDS: usize = ARENA + 6;
 }
 
 /// The builtin rows a compiled page calls out to, and the context slots
@@ -444,6 +450,54 @@ pub mod span {
 /// the interpreted cadence's own quanta window.
 pub const STOP_DOOR_QUANTA: u64 = 4_096;
 
+/// The guarded self-call's depth bound, in plain self-call hops per
+/// compiled entry chain. The chain's frames live below the host stack
+/// pointer (~0.6 KB per hop), so the bound keeps the hosted reentry
+/// seam's own nesting limit (40 drives) times the bound inside the
+/// 8 MiB host stack; past the bound the `rec_gate` stencil trips to the
+/// interpreted drive, and a run deep enough to nest the bound's drives
+/// answers the seam's reentry trap where the interpreted drive answers
+/// the value-stack overflow — the compiled-chain ruling's divergence.
+/// The bound rides the `rec_gate` stencil's `BOUND` hole, baked by the
+/// writer.
+pub const REC_DEPTH_BOUND: u64 = 128;
+
+/// The guarded self-call's staged-word packing: the `rec_gate` paste
+/// passes the window base and one packed word through the trip shim's
+/// operand pair, the low byte the staged argument count, the rest the
+/// callee's function-table index.
+pub mod rec_call {
+    /// The staged argument count's bit width in the packed word.
+    pub const COUNT_BITS: u64 = 8;
+    /// The widest argument list a guarded self-call site stages: the
+    /// trip shim builds the interpreted arguments into one fixed row,
+    /// so a wider site keeps the function interpreted.
+    pub const MAX_ARGS: usize = 16;
+
+    /// Packs the site's count and callee for the trip shim.
+    #[must_use]
+    pub fn pack(count: usize, func: u32) -> u64 {
+        debug_assert!(count <= MAX_ARGS);
+        (count as u64) | (u64::from(func) << COUNT_BITS)
+    }
+
+    /// The packed word's staged argument count.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn count(packed: u64) -> usize {
+        (packed & ((1 << COUNT_BITS) - 1)) as usize
+    }
+
+    /// The packed word's callee function-table index.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn func(packed: u64) -> u32 {
+        // the writer packs the table index above the count byte, the
+        // table itself u32, so the masked word fits
+        (packed >> COUNT_BITS) as u32
+    }
+}
+
 /// One heap shim: the context pointer, the answer word's address, two
 /// operand words, and the returned kind code. Zero answers a clean op with
 /// the result word in the answer word; a nonzero return names a trap
@@ -641,7 +695,8 @@ mod tests {
         assert_eq!(ctx::ARENA_RESTORE, ctx::ARENA + 2);
         assert_eq!(ctx::STRCAT_ARENA, ctx::ARENA + 3);
         assert_eq!(ctx::STRCAT_DOMAIN, ctx::ARENA + 4);
-        assert_eq!(ctx::WORDS, ctx::STRCAT_DOMAIN + 1);
+        assert_eq!(ctx::REC_TRIP, ctx::STRCAT_DOMAIN + 1);
+        assert_eq!(ctx::WORDS, ctx::REC_TRIP + 1);
     }
 
     /// The window rows' classification: the hooked stores and the str

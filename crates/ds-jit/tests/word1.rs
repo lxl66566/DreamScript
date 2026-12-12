@@ -909,6 +909,55 @@ fn a_mutual_tail_cycle_compiles_nothing() {
     );
 }
 
+/// The plain self cycle compiles guarded: the depth gate and hop take
+/// the recursion, each level's scratch a fresh frame below the host
+/// stack pointer, so the writer admits what it once refused wholesale.
+/// The single-function entry links no callees, so the same body refuses
+/// there — the guarded shape is `compile_module`'s cycle walk alone.
+#[test]
+fn a_plain_self_cycle_compiles_guarded() {
+    if !stencils() {
+        return;
+    }
+    let record = || {
+        let solo = Function::new(
+            "solo",
+            FrameLayout::new(vec![SlotType::I64, SlotType::I64], 1, 1).expect("fixture layout"),
+            vec![Constant::FuncRef {
+                key: FuncRefKey::Dep(0),
+                func: 0,
+            }],
+            vec![
+                Uop::Funcf { frame_slots: 2 },
+                Uop::Mov { dst: 1, src: 0 },
+                Uop::Call {
+                    callee: ConstIdx(0),
+                    nargs: 1,
+                },
+                Uop::Ret { src: 1 },
+            ],
+        )
+        .expect("fixture function");
+        Module::new("w1selfplain", TargetClass::Bytecode, Hash128::ZERO).with_function(solo)
+    };
+    let lowered = lower(&record()).expect("the self cycle lowers");
+    let compiled = word1::compile_module(&lowered, TEST_MODULE_ID);
+    assert!(
+        compiled[0].is_some(),
+        "the plain self cycle compiles under the guard"
+    );
+    assert_eq!(
+        word1::compile(
+            lowered.function(0).expect("the function lowered"),
+            0,
+            TEST_MODULE_ID
+        )
+        .err(),
+        Some(word1::Refused::Callee),
+        "the single-function entry links no callees, the self call included"
+    );
+}
+
 /// A call cycle compiles nothing: a compiled cycle would ride the host
 /// stack without the interpreter's limit, so both directions stay
 /// interpreted and the limit still traps.

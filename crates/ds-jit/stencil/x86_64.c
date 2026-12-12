@@ -871,3 +871,167 @@ void s_strcat_domain(void) {
     }
     goto *(void *)M(strcat_domain, ALT);
 }
+
+// ---------------------------------------------------------------------------
+// The guarded self-call's pair. The recursion card's slice compiles a plain
+// self-call cycle with a depth guard: `rec_gate` reads the frame's hop
+// counter (the elision register, the entry's fifth argument — the entry
+// clears it once per entry chain, the hop grows it by one per level and
+// restores it after) against the baked bound; under the bound the hop paste
+// that follows takes the call onto a fresh frame below the host stack
+// pointer, over the bound the trip shim runs the callee interpreted through
+// the hosted call seam and the answer lands in the destination slot
+// directly. The whole compiled cycle is two pages deep at most in the
+// caller's own scratch: every recursive level's scratch lives in the hop's
+// fresh frame, so the caller's window stays one level wide whatever the
+// depth. The pair appends at the file's end so the stencils it shares the
+// contract with keep their extraction order.
+// ---------------------------------------------------------------------------
+
+// The depth gate. The gate reads the frame's hop counter against the
+// baked bound; under it the hop paste that follows takes the call (the
+// ALT jump falls into it), over it the trip shim answers the site and
+// the OVER jump skips the hop — the answer already in the destination
+// slot. A trap kind code (the hosted seam's honest surfaces: its
+// reentry bound, or a trap the interpreted subtree raised, the kept
+// reentry rows riding the VM's stash) writes the record and exits, the
+// propagation a shim trap rides. The calling class: one indirect call,
+// the persistent registers preserved by the wrapper.
+void s_rec_gate(void) {
+    // the bound rides an opaque local: the compiler canonicalizes a
+    // compare against a known constant into one against the constant
+    // minus one, an immediate no hole names (the stop door's volatile
+    // reload pins its threshold the same way)
+    uint64_t bound = M(rec_gate, BOUND);
+    __asm__ volatile("" : "+r"(bound));
+    if (*elisions >= bound) {
+        const void *ctx = (const void *)slots[TRAP_CTX_SLOT];
+        shim_t shim = SHIM_OF(ctx, rec_gate);
+        // the magics move through opaque locals: the paste's algebra
+        // must not fold one into another (the extraction names each hole
+        // by its exact magic, and a derived constant names no role)
+        uint64_t *site = &slots[M(rec_gate, DST)];
+        __asm__ volatile("" : "+r"(site));
+        uint64_t *window = slots + M(rec_gate, SPAN_BASE);
+        __asm__ volatile("" : "+r"(window));
+        uint64_t packed = M(rec_gate, COUNT);
+        __asm__ volatile("" : "+r"(packed));
+        uint64_t code;
+        SHIM_CALL(code, shim, ctx, site, (uint64_t)window, packed);
+        if (code != 0) {
+            *ans = slots[M(rec_gate, PAYLOAD)];
+            slots[TRAP_KIND_SLOT] = code;
+            slots[TRAP_PC_SLOT] = M(rec_gate, PC);
+            slots[TRAP_FN_SLOT] = M(rec_gate, FN);
+            goto *(void *)M(rec_gate, EXIT);
+        }
+        goto *(void *)M(rec_gate, OVER);
+    }
+    goto *(void *)M(rec_gate, ALT);
+}
+
+// The hop. One fresh scratch frame per level (the writer's budget widths
+// it, the DS_WORD1_SCRATCH define), the entry's work done by hand into
+// the child's record (the trap words cleared — a skipped entry leaves no
+// stale kind or link behind — the context forwarded, the caller row
+// stamped with this site's pc), the staged arguments copied into the
+// child's parameter slots, and the callee's body entered past its entry
+// with the hop counted into the frame's counter and restored after. The
+// child returns with the answer word in its frame; a kind word left
+// standing is the child's trap, this frame joining the chain through the
+// link to the child's base (the word offset the report's walk reads).
+// The gate hands this paste the under-bound arm alone, so the flow is
+// straight-line: the compiler cannot clone the arms' jumps past the
+// work. The calling class: one indirect call, the frame below the host
+// stack pointer in a spelled pair (the terminal computed gotos drop an
+// epilogue a C array's restore would ride), the persistent registers
+// live across the call, the caller's base register saved around it.
+void s_rec_hop(void) {
+    // the caller's answer and base registers save around the call, and
+    // the pair's sixteen bytes with the frame's own width keep the SysV
+    // entry invariant at the body call: the paste's stack stays
+    // 16-aligned at every stencil boundary. The frame's restore precedes
+    // every exit: the ret the paste cuts falls through restored, and the
+    // trap jump leaves with the entry's stack pointer.
+    __asm__ volatile("push %%r10; push %%r11" : : : "memory");
+    // the frame starts eight bytes above the stack pointer: the
+    // compiler's own spill slots sit below it (it tracks the stack
+    // pointer through the bracketing asms as unchanged, so a spill
+    // would land at [rsp] — the child's kind word — and the call's
+    // return address would sit beside it)
+    __asm__ volatile("sub %0, %%rsp" : : "i"(DS_WORD1_SCRATCH * 8 + 8) : "memory");
+    uint64_t *child;
+    __asm__ volatile("lea 8(%%rsp), %0" : "=r"(child) : : "memory");
+    child[TRAP_KIND_SLOT] = 0;
+    child[TRAP_LINK_SLOT] = 0;
+    child[TRAP_EDGES_SLOT] = 0;
+    child[TRAP_CTX_SLOT] = slots[TRAP_CTX_SLOT];
+    child[TRAP_CALLER_FN_SLOT] = M(rec_hop, FN);
+    child[TRAP_CALLER_PC_SLOT] = M(rec_hop, PC);
+    // the magics move through opaque locals: the paste's algebra must
+    // not fold one into another or scale one into an addressing the
+    // patch does not name (the extraction matches each hole by its exact
+    // magic, unscaled for the raw words)
+    uint64_t count = M(rec_hop, COUNT);
+    __asm__ volatile("" : "+r"(count));
+    uint64_t *window = slots + M(rec_hop, SPAN_BASE);
+    __asm__ volatile("" : "+r"(window));
+    for (uint64_t i = 0; i < count; i++) {
+        child[TRAP_WORDS + i] = window[i];
+    }
+    *elisions += 1;
+    // the body call is one asm block, the magics immediates in its
+    // template: a call compiled as a statement makes the compiler
+    // realign for a function entry it assumes — an adjustment whose
+    // restore never survives the trap jump — and no value lives across
+    // the block in a register the prologue would save. The child rides
+    // one fixed call-clobbered register: an unconstrained input can land
+    // its move in the elision register, a register variable the compiler
+    // then spills around the whole block — a frame slot its sub tracks
+    // and the pops do not unwind, the ledger the extraction balances.
+    // The child's frame and its answer word's position land in the
+    // persistent pair, the entry contract the callee's own pastes read;
+    // the callee preserves them past its return by the same contract, so
+    // the answer word reads through the answer pointer after the return.
+    __asm__ volatile(
+        "movq %[child], %%r11\n\t"
+        "movabs %[answer_at], %%rax\n\t"
+        "lea (%%rsp,%%rax,8), %%r10\n\t"
+        "movabs %[entry], %%rax\n\t"
+        "call *%%rax"
+        : [child] "+d"(child)
+        : [answer_at] "i"(M(rec_hop, ANSWER_AT)),
+          [entry] "i"(M(rec_hop, ENTRY))
+        : "rax", "rcx", "rsi", "rdi", "r9", "cc", "memory");
+    *elisions -= 1;
+    uint64_t *me;
+    __asm__ volatile("lea 8(%%rsp), %0" : "=r"(me) : : "memory");
+    // the child's answer reads through the answer pointer BEFORE the
+    // pair's pops: the pops restore the caller's own answer address, and
+    // the caller's word is not the child's. The slot stores wait until
+    // after the pops — the compiler cannot see the asm's write to the
+    // base register, and a store it hoisted above them would land in the
+    // child's frame
+    uint64_t word = *ans;
+    uint64_t kind = me[TRAP_KIND_SLOT];
+    uint64_t cpc = me[TRAP_PC_SLOT];
+    uint64_t cfn = me[TRAP_FN_SLOT];
+    uint64_t link = (uint64_t)(me - slots);
+    __asm__ volatile("add %0, %%rsp" : : "i"(DS_WORD1_SCRATCH * 8 + 8) : "memory");
+    // no further adjustment: the frame restore lands the stack pointer
+    // on the saved pair (the compiler's own frame slot sits below the
+    // bracket, outside it), and the pops return every exit to the entry
+    // stack pointer
+    __asm__ volatile("pop %%r11; pop %%r10" : : : "memory");
+    if (kind != 0) {
+        // the child's trap: this frame joins the chain through the link
+        // to the child's base, the word offset the report's walk reads
+        slots[TRAP_KIND_SLOT] = kind;
+        slots[TRAP_PC_SLOT] = cpc;
+        slots[TRAP_FN_SLOT] = cfn;
+        slots[TRAP_LINK_SLOT] = link;
+        goto *(void *)M(rec_hop, EXIT);
+    }
+    slots[M(rec_hop, DST)] = word;
+    goto *(void *)M(rec_hop, ALT);
+}

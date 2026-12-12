@@ -103,6 +103,16 @@ const OPS: &[(&str, RoleKind)] = &[
     // staged span from, patched like every slot hole (the addressing's
     // scale is the compiler's own choice, the extraction records it).
     ("SPAN_BASE", RoleKind::Slot),
+    // The guarded self-call's pair: the depth bound the gate reads the
+    // frame's hop counter against, the hop's two counts (the staged
+    // argument copy and the child frame's answer word position, both raw
+    // words the patch writes), and the gate's past-the-hop target (the
+    // trip arm's answer lands in the destination slot, so it skips the
+    // hop paste that the under-bound arm falls into).
+    ("OVER", RoleKind::Tgt),
+    ("BOUND", RoleKind::Imm),
+    ("COUNT", RoleKind::Imm),
+    ("ANSWER_AT", RoleKind::Imm),
 ];
 
 /// The Rust spelling of one operand role: the manifest's spelling with
@@ -891,6 +901,66 @@ const STENCILS: &[StencilSpec] = &[
         checked: true,
         calls: true,
     },
+    // The guarded self-call's depth gate: the plain self-call a compiled
+    // cycle would otherwise ride the host stack unbounded through. The
+    // gate reads the frame's hop counter (the elision register, the
+    // entry ABI's fifth argument: the entry clears it once, the hop
+    // grows it) against the baked bound; under it the hop paste that
+    // follows takes the call, over it the trip shim runs the callee
+    // interpreted through the hosted call seam and the answer lands in
+    // the destination slot directly, the OVER jump skipping the hop
+    // paste that the under-bound arm falls into. A trap kind code writes
+    // the record and exits, the propagation a shim trap rides. The
+    // calling class: one
+    // indirect call, the persistent registers preserved by the wrapper.
+    StencilSpec {
+        name: "rec_gate",
+        end: End::Goto,
+        ops: &[
+            "BOUND",
+            "SHIM",
+            "DST",
+            "SPAN_BASE",
+            "COUNT",
+            "PAYLOAD",
+            "PC",
+            "FN",
+            "EXIT",
+            "OVER",
+            "ALT",
+        ],
+        checked: true,
+        calls: true,
+    },
+    // The guarded self-call's hop: one fresh scratch frame below the
+    // host stack pointer per level — the recursion never grows the
+    // caller's own scratch window — the child's record words stamped
+    // (the entry's work: the trap words cleared, the context forwarded,
+    // the caller row), the staged arguments copied into the child's
+    // parameter slots, and the callee's body entered past its entry with
+    // the hop counted into the frame's counter and restored after. A
+    // child kind word left standing is the child's trap: this frame
+    // joins the chain with the link to the child's base and exits. The
+    // calling class: one indirect call, the persistent registers live
+    // across it (the compiler preserves the register variables it reads
+    // past the call), the stack moves balanced.
+    StencilSpec {
+        name: "rec_hop",
+        end: End::Goto,
+        ops: &[
+            "COUNT",
+            "SPAN_BASE",
+            "ENTRY",
+            "ANSWER_AT",
+            "DST",
+            "PC",
+            "FN",
+            "EXIT",
+            "ALT",
+        ],
+        checked: true,
+        calls: true,
+    },
 ];
 
 fn main() {
@@ -1135,6 +1205,20 @@ fn extract() -> Result<Vec<ExtractedStencil>, String> {
         // adjacency-based vectorization reads word pairs past the array
         .flag("-fno-tree-slp-vectorize")
         .flag("-fno-stack-protector")
+        // the paste's contract holds no callee-saved register: a calling
+        // stencil's terminal computed gotos drop an epilogue a prologue
+        // save would ride (the trap jump would leave the host's
+        // registers clobbered), so the allocator never sees them
+        .flag("-ffixed-rbx")
+        .flag("-ffixed-r12")
+        .flag("-ffixed-r13")
+        .flag("-ffixed-r14")
+        .flag("-ffixed-r15")
+        .flag("-ffixed-rbp")
+        // the bracketing asm moves the stack pointer, so the compiler's
+        // red-zone spills (below its own assumed pointer) would land in
+        // the call's pushed words
+        .flag("-mno-red-zone")
         .flag("-fno-asynchronous-unwind-tables")
         .flag("-fcf-protection=none")
         .flag("-ffunction-sections")
@@ -1168,6 +1252,10 @@ fn write_ids_header(path: &Path) -> Result<(), String> {
         // positions
         let _ = writeln!(text, "#define TRAP_{name} {value}");
     }
+    // the guarded self-call's fresh frame width, the writer's own budget:
+    // the hop's frame must hold any child the writer admits, and the
+    // writer refuses past this same formula
+    let _ = writeln!(text, "#define DS_WORD1_SCRATCH (TRAP_WORDS + 64)");
     for (name, value) in TRAP_KINDS {
         // the C define derives from the generated variant name
         let _ = writeln!(text, "#define TRAP_K_{} {value}", screaming_snake(name));
@@ -1438,9 +1526,16 @@ fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<Extracted
                     spec.name
                 ));
             }
-            // the gate and the take hold two arms' jumps like the
-            // conditional transfer; the plain transfer holds one
-            (bytes.len(), if spec.ops.contains(&"ALT") { 2 } else { 1 })
+            // the arms' jumps: one per target-family role the manifest
+            // names (the gate and the take hold two like the conditional
+            // transfer, the plain transfer one, the guarded gate three)
+            (
+                bytes.len(),
+                spec.ops
+                    .iter()
+                    .filter(|op| matches!(&***op, "EXIT" | "ALT" | "OVER" | "TGT"))
+                    .count(),
+            )
         },
     };
     if indirect != want_indirect {

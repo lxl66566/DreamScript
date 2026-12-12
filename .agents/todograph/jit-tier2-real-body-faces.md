@@ -5,9 +5,9 @@ status: in_progress
 priority: 2
 type: task
 tags: [perf, jit, tier2]
-assignee: lane-t2rows
+assignee: lane-t2closure
 created_at: 2026-12-08T21:00:15.553233231Z
-updated_at: 2026-12-09T20:45:56.942190094Z
+updated_at: 2026-12-09T21:12:00.535056972Z
 ---
 ## Measured evidence (lane/perf-survey, 2026-12-09, harness over the `ds run` chain in /tmp/tier-ab; wall ratios from benchmarks/README.md 2026-12-09)
 

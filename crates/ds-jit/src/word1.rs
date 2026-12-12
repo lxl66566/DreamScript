@@ -78,7 +78,8 @@
 //! interpreted CALLG arm runs whole, the dispatch's own staging and kind
 //! checks included, the answer words marshaling back over the site's
 //! overlay under its width bound. A call whose callee refused, a plain
-//! call cycle, a tail cycle of distinct functions, a native tail
+//! call cycle of distinct functions, a tail cycle of distinct functions,
+//! a native tail
 //! transfer, a CALLTG-shaped generic site (its boundary-return answer
 //! lands on the original caller's overlay), an uncovered generic row (the
 //! callable combinators reenter the dispatcher, the fork pair parks the
@@ -137,9 +138,24 @@
 //! spill, and the callee's scratch region — and the pasted call enters
 //! the callee's page exactly like the seam enters one, then undoes the
 //! entry through the register pair the callee leaves standing. A call
-//! cycle of plain calls refuses the whole cycle: a compiled cycle would
-//! grow the host stack past the interpreter's stack limit, so it stays
-//! interpreted, where the limit still traps.
+//! cycle of plain calls between distinct functions refuses the whole
+//! cycle: it would need each other's page before either exists. The one
+//! cycle that compiles beside the self transfer is the plain self loop:
+//! its recursion rides the guarded hop, each level's scratch a fresh
+//! frame below the host stack pointer, the depth gate tripping to the
+//! interpreted drive past [`ds_abi::word1::REC_DEPTH_BOUND`] hops. The
+//! trip's hosted drives nest, and the seam's reentry bound — not tier
+//! 1's value-stack limit, which the compiled prefix never spends — is
+//! what bounds the chain: a run deep enough to trip the bound answers
+//! the reentry trap where the interpreted drive answers the value-stack
+//! overflow, the divergence the compiled-chain ruling accepts. The hops
+//! a trip nests spend the calling thread's host stack (about the bound's
+//! width of hop frames per nesting), so the honest bound asks a host
+//! stack the nesting fits; a thread too narrow for it meets the guard
+//! page first, the environment's own face. The cycle walk admits the
+//! len-1 plain self loop and refuses every wider one; the trip runs the
+//! callee interpreted through the context's `REC_TRIP` shim, the
+//! hosted-trap face rendering the mixed chain a trap there leaves.
 //!
 //! # The tail transfer
 //!
@@ -284,7 +300,10 @@ pub enum Refused {
     /// An instruction form outside the covered subset.
     Instruction,
     /// A call site names a callee with no compiled entry: the callee
-    /// refused, sits in a call cycle, or no module links the call.
+    /// refused, sits in a cycle of distinct functions, or no module
+    /// links the call. (A plain self call rides the guarded hop under
+    /// `compile_module`; the single-function entry links no callees, so
+    /// it refuses here.)
     Callee,
     /// A frame slot kind outside the covered subset. `Ref` slots compile
     /// for the borrow shape; a `Ref`-kind parameter slot stays out — the
@@ -371,8 +390,9 @@ pub fn available() -> bool {
 /// links no callees: every call site naming another function refuses
 /// with [`Refused::Callee`], and only `compile_module` reaches a
 /// callee's page; a self tail call needs nothing but the page being laid
-/// out. The caller flips the function's entry descriptor from the
-/// answered pointer; a refusal answers no pointer, so the descriptor
+/// out, and a self plain call rides the depth guard only under
+/// `compile_module`, whose cycle walk admits it. The caller flips the function's entry descriptor
+/// from the answered pointer; a refusal answers no pointer, so the descriptor
 /// stays null and the function stays interpreted.
 ///
 /// # Errors
@@ -386,7 +406,7 @@ pub fn compile(
 ) -> Result<(CompiledBody, Facts), Refused> {
     #[cfg(ds_jit_stencil_target)]
     {
-        compile_x64(f, &[], func, module_id)
+        compile_x64(f, &[], func, module_id, false)
     }
     #[cfg(not(ds_jit_stencil_target))]
     {
@@ -400,12 +420,15 @@ pub fn compile(
 /// interpreted. A caller over a compiled callee compiles to a page that
 /// reaches the callee's page directly; a function refuses when its own
 /// body refuses, when a call site names a callee that refused, or when
-/// its calls close a cycle — a cycle of plain calls would ride the host
-/// stack without the interpreter's stack limit, and a tail cycle of
-/// distinct functions would need each other's page before either exists,
-/// so a cycle stays interpreted, where the limit still traps. The one
-/// cycle that compiles is a self tail call: its hop shares the one frame
-/// and names no other page.
+/// its calls close a cycle — a cycle between distinct functions would
+/// ride the host stack without the interpreter's stack limit, and a tail
+/// cycle of distinct functions would need each other's page before
+/// either exists, so such a cycle stays interpreted, where the limit
+/// still traps. The cycles that compile are the self cycles: a self tail
+/// call shares the one frame and names no other page; a plain self call
+/// rides the depth gate and hop, the guard tripping past the bound to
+/// the interpreted drive. Mutual recursion stays refused in this
+/// slice.
 ///
 /// The order is deterministic: callees compile before their callers and
 /// the traversal walks the function table in order, so the same module
@@ -476,6 +499,9 @@ fn compile_module_x64(m: &LoweredModule, module_id: u32) -> Vec<Option<(Compiled
     // self transfer — its hop shares the one frame and names no other
     // page. The black pop order is the compile order, a callee before
     // every caller that names it.
+    // the guarded set: the functions a len-1 plain self cycle admitted,
+    // whose plain self sites ride the depth gate and hop
+    let mut guarded = vec![false; n];
     let mut color = vec![0u8; n];
     let mut path: Vec<usize> = Vec::new();
     let mut path_at: Vec<usize> = vec![usize::MAX; n];
@@ -502,7 +528,11 @@ fn compile_module_x64(m: &LoweredModule, module_id: u32) -> Vec<Option<(Compiled
                 }
                 match color[c] {
                     // the edge closes a cycle: every gray function from
-                    // the target's path position rides it
+                    // the target's path position rides it. The one
+                    // exception is the self loop: a cycle of one member
+                    // compiles, its tail shape reusing the frame as ever,
+                    // its plain shape riding the depth gate and hop — the
+                    // guard bounds the frames the recursion grows
                     1 => {
                         let at = path_at[c];
                         let members = &path[at..];
@@ -511,7 +541,11 @@ fn compile_module_x64(m: &LoweredModule, module_id: u32) -> Vec<Option<(Compiled
                         let one_frame = tail
                             && path_tail[at + 1..].iter().all(|edge| *edge)
                             && members.len() == 1;
-                        if !one_frame {
+                        if members.len() == 1 {
+                            if !tail {
+                                guarded[c] = true;
+                            }
+                        } else if !one_frame {
                             for &member in members {
                                 color[member] = 3;
                             }
@@ -546,7 +580,7 @@ fn compile_module_x64(m: &LoweredModule, module_id: u32) -> Vec<Option<(Compiled
         let Some(func) = m.functions[f].as_ref() else {
             continue;
         };
-        if let Ok((body, facts)) = compile_x64(func, &links, index, module_id) {
+        if let Ok((body, facts)) = compile_x64(func, &links, index, module_id, guarded[f]) {
             links[f] = Some(Link {
                 code: body.code_ptr(),
                 scratch: facts.scratch,
@@ -582,6 +616,9 @@ struct CallSites {
     /// arguments, then the evidence words) plus the kinds word trailing
     /// them, past every vreg word.
     generic_words: usize,
+    /// The widest guarded self-call site's staged arguments, past every
+    /// vreg word. Zero names no guarded site.
+    rec_args: usize,
     /// The generic sites' packed kinds words, in site order; the emitter
     /// consumes one per generic call-out paste.
     generic_kinds: Vec<u64>,
@@ -593,7 +630,12 @@ struct CallSites {
 /// page's own array, so it demands only an entry to jump into, and the
 /// self transfer already stands in this page.
 #[cfg(ds_jit_stencil_target)]
-fn call_sites(f: &SsaFunction, links: &[Option<Link>], func: u32) -> Result<CallSites, Refused> {
+fn call_sites(
+    f: &SsaFunction,
+    links: &[Option<Link>],
+    func: u32,
+    guarded: bool,
+) -> Result<CallSites, Refused> {
     let mut sites = CallSites {
         domain_sites: false,
         region_width: 0,
@@ -603,6 +645,7 @@ fn call_sites(f: &SsaFunction, links: &[Option<Link>], func: u32) -> Result<Call
         span_kinds: Vec::new(),
         generic_words: 0,
         generic_kinds: Vec::new(),
+        rec_args: 0,
     };
     // the callable words this body mints (`LoadFunc`), the staged
     // callable word's one honest spelling: a staged `Fn`-kind word the
@@ -642,6 +685,30 @@ fn call_sites(f: &SsaFunction, links: &[Option<Link>], func: u32) -> Result<Call
                         if at == func {
                             continue;
                         }
+                    }
+                    // the guarded self-call: the cycle walk admitted the
+                    // len-1 plain self loop, so the site needs no link —
+                    // the gate and hop take it, the window staging its
+                    // arguments. A staged callable word keeps the
+                    // body's mint alone (a callable-defaulted
+                    // parameter's runtime shape is a closure the trip
+                    // shim cannot resolve), and an argument list wider
+                    // than the trip shim's fixed row stays interpreted
+                    if !tail && guarded && at == func {
+                        if args.len() > ds_abi::word1::rec_call::MAX_ARGS {
+                            return Err(Refused::Instruction);
+                        }
+                        for &v in args {
+                            if f.ty(v) == ds_abi::SlotType::Fn && !minted[v.0 as usize] {
+                                return Err(Refused::Instruction);
+                            }
+                        }
+                        sites.rec_args = sites.rec_args.max(args.len());
+                        // the hop reads the child's answer through the
+                        // answer word the pair reserves, so the answer
+                        // never overlaps the child's own parameter slots
+                        sites.plain = true;
+                        continue;
                     }
                     let Some(link) = links.get(at as usize).and_then(|l| l.as_ref()) else {
                         return Err(Refused::Callee);
@@ -888,11 +955,37 @@ fn strict_word_gate(f: &SsaFunction) -> Result<(), Refused> {
 }
 
 #[cfg(ds_jit_stencil_target)]
+/// The answer kind: every return path agrees, or the function refuses;
+/// and the seam spells a compiled answer by this one derivation, so a
+/// register whose kind the seam cannot decode refuses here — the page
+/// boundary answers raw bits, the interpreter answers words that carry
+/// their own kind, and a runtime-kind answer (a `TotalByInstance` row's)
+/// lives only inside a page, in the `Raw` wildcard register.
+fn answer_kind(f: &SsaFunction) -> Result<ds_abi::SlotType, Refused> {
+    let mut answer: Option<ds_abi::SlotType> = None;
+    for block in &f.blocks {
+        if let Term::Ret { word } = &block.term {
+            let kind = f.ty(*word);
+            if !kind.is_word1_answer() {
+                return Err(Refused::AnswerKindUnspelled);
+            }
+            match answer {
+                None => answer = Some(kind),
+                Some(same) if same == kind => {},
+                Some(_) => return Err(Refused::AnswerKindConflict),
+            }
+        }
+    }
+    answer.ok_or(Refused::AnswerShape)
+}
+
+#[cfg(ds_jit_stencil_target)]
 fn compile_x64(
     f: &SsaFunction,
     links: &[Option<Link>],
     func: u32,
     module_id: u32,
+    guarded: bool,
 ) -> Result<(CompiledBody, Facts), Refused> {
     use ds_abi::SlotType;
     use stencil::AVAILABLE;
@@ -942,29 +1035,7 @@ fn compile_x64(
     let arena = arena_vregs(f);
     arena_closure_gate(f, &arena)?;
     strict_word_gate(f)?;
-    // the answer kind: every return path agrees, or the function refuses;
-    // and the seam spells a compiled answer by this one derivation, so a
-    // register whose kind the seam cannot decode refuses here — the page
-    // boundary answers raw bits, the interpreter answers words that carry
-    // their own kind, and a runtime-kind answer (a `TotalByInstance`
-    // row's) lives only inside a page, in the `Raw` wildcard register
-    let mut answer: Option<SlotType> = None;
-    for block in &f.blocks {
-        if let Term::Ret { word } = &block.term {
-            let kind = f.ty(*word);
-            if !kind.is_word1_answer() {
-                return Err(Refused::AnswerKindUnspelled);
-            }
-            match answer {
-                None => answer = Some(kind),
-                Some(same) if same == kind => {},
-                Some(_) => return Err(Refused::AnswerKindConflict),
-            }
-        }
-    }
-    let Some(answer) = answer else {
-        return Err(Refused::AnswerShape);
-    };
+    let answer = answer_kind(f)?;
 
     // the call sites: the plain window sizes to the widest callee the
     // sites share, one call completing before the next; a tail call
@@ -972,7 +1043,7 @@ fn compile_x64(
     // jump into, and the self transfer already stands in this page. The
     // domain sites' window rides the budget only where a concat carries
     // an arena operand.
-    let mut sites = call_sites(f, links, func)?;
+    let mut sites = call_sites(f, links, func, guarded)?;
     sites.domain_sites = f.blocks.iter().any(|b| {
         b.insts.iter().any(|ins| match ins {
             Ins::ArenaConcat { .. } => true,
@@ -1054,6 +1125,16 @@ fn compile_x64(
     } else {
         0
     };
+    // the guarded self-call's parked window, past every vreg word: one
+    // window serves every site (one call completes before the next),
+    // its width the widest site's arguments
+    let rec_at = if sites.rec_args > 0 {
+        let at = scratch;
+        scratch += sites.rec_args;
+        at
+    } else {
+        0
+    };
     if TRAP_WORDS + scratch > SCRATCH_SLOTS {
         return Err(Refused::ScratchOverflow);
     }
@@ -1075,6 +1156,8 @@ fn compile_x64(
         generic: generic_at,
         generic_kinds: sites.generic_kinds,
         generic_kinds_at: 0,
+        guarded,
+        rec: rec_at,
         arena: &arena,
         win: win_at,
         out: Vec::new(),
@@ -1083,6 +1166,8 @@ fn compile_x64(
         landings: Vec::new(),
         stub_jumps: Vec::new(),
         tail_jumps: Vec::new(),
+        pending_overs: Vec::new(),
+        overs: Vec::new(),
         exits: Vec::new(),
         nexts: Vec::new(),
         trap_exit_at: 0,
@@ -1263,6 +1348,19 @@ struct Emitter<'a> {
     /// cursor the pastes consume them by.
     generic_kinds: Vec<u64>,
     generic_kinds_at: usize,
+    /// Whether the cycle walk admitted this function's plain self loop:
+    /// the plain self sites ride the depth gate and hop, every other
+    /// plain call still names a compiled callee's link.
+    guarded: bool,
+    /// The guarded sites' parked window base, past every vreg word,
+    /// dead without a guarded site.
+    rec: usize,
+    /// The gate's OVER holes awaiting their hop's width: the trip arm
+    /// skips the hop paste that the under-bound arm falls into.
+    pending_overs: Vec<usize>,
+    /// The resolved skips: `(hole offset, the pasted offset past the
+    /// hop)`.
+    overs: Vec<(usize, usize)>,
     /// The arena words: the registers the arena concat defines, the
     /// operand-domain bits' source. The writer's own pre-pass refused
     /// every use outside the two concats, so the paste reads the set as
@@ -1380,6 +1478,10 @@ impl Emitter<'_> {
             };
             out[*at..*at + 8].copy_from_slice(&(page + entry_len).to_le_bytes());
         }
+        for (at, to) in &self.overs {
+            let value = base + *to as u64;
+            out[*at..*at + 8].copy_from_slice(&value.to_le_bytes());
+        }
         for at in &self.exits {
             let value = base + self.trap_exit_at as u64;
             out[*at..*at + 8].copy_from_slice(&value.to_le_bytes());
@@ -1432,6 +1534,119 @@ impl Emitter<'_> {
             imms.len(),
             "stencil {id}: the paste supplies an unused immediate role"
         );
+    }
+
+    /// A guarded self-call's paste pair: the staged arguments park into
+    /// the window (both arms read them), then the gate tests the frame's
+    /// hop count against the bound and the hop takes the call onto a
+    /// fresh frame. The hop's entry hole names this page's body past its
+    /// entry — the callee skips its own entry, whose clears the hop
+    /// performed into the child's record and whose counter clear would
+    /// erase the depth the gate reads.
+    fn paste_rec_call(&mut self, dst: Vreg, args: &[Vreg], pc: u32) {
+        let dst_slot = self.scratch_of[dst.0 as usize];
+        // the site's arguments park into the window: both arms read them
+        // (the hop copies them into the child's parameter slots, the trip
+        // shim builds the interpreted arguments from them)
+        for (index, &arg) in args.iter().enumerate() {
+            let src = self.scratch_of[arg.0 as usize];
+            self.paste_slots(stencil::MOVE, &[
+                (Role::Dst, self.rec + index),
+                (Role::Lhs, src),
+            ]);
+        }
+        let packed = ds_abi::word1::rec_call::pack(args.len(), self.func);
+        let count = u64::try_from(args.len()).expect("the count fits");
+        let answer_at = u64::try_from(TRAP_WORDS + self.answer).expect("a slot index fits u64");
+        // the gate: under the bound the ALT falls into the hop that
+        // follows; over it the trip shim answers the site interpreted and
+        // the OVER jump skips the hop. The walks are manual: the gate's
+        // OVER names no role the shared fill spell covers.
+        let gate_start = self.paste_simple(stencil::REC_GATE);
+        let gate_len = stencil::TABLE[stencil::REC_GATE].len;
+        for hole in stencil::TABLE[stencil::REC_GATE].holes {
+            let at = gate_start + hole.at as usize;
+            match hole.kind {
+                HoleKind::Slot { scaled } => {
+                    let slot = operand(
+                        // the trap arm's payload rides the destination
+                        // slot again, the shim's payload word the record
+                        // forwards
+                        &[
+                            (Role::Dst, dst_slot),
+                            (Role::SpanBase, self.rec),
+                            (Role::Payload, dst_slot),
+                        ],
+                        hole.role,
+                        stencil::REC_GATE,
+                    );
+                    self.values.push((at, slot_word(slot, scaled)));
+                },
+                HoleKind::Imm => {
+                    let value = operand(
+                        &[
+                            (Role::Bound, ds_abi::word1::REC_DEPTH_BOUND),
+                            (Role::Shim, shim_offset(ds_abi::word1::ctx::REC_TRIP)),
+                            (Role::Count, packed),
+                            (Role::Pc, u64::from(pc)),
+                            (Role::Fn, u64::from(self.func)),
+                        ],
+                        hole.role,
+                        stencil::REC_GATE,
+                    );
+                    self.values.push((at, value));
+                },
+                HoleKind::Tgt => match hole.role {
+                    Role::Exit => self.exits.push(at),
+                    Role::Over => self.pending_overs.push(at),
+                    _ => unreachable!("the gate holds one target hole per role"),
+                },
+                HoleKind::Alt => self.nexts.push((at, gate_start + gate_len)),
+            }
+        }
+        let hop_start = self.paste_simple(stencil::REC_HOP);
+        let hop_len = stencil::TABLE[stencil::REC_HOP].len;
+        for hole in stencil::TABLE[stencil::REC_HOP].holes {
+            let at = hop_start + hole.at as usize;
+            match hole.kind {
+                HoleKind::Slot { scaled } => {
+                    let slot = operand(
+                        &[(Role::Dst, dst_slot), (Role::SpanBase, self.rec)],
+                        hole.role,
+                        stencil::REC_HOP,
+                    );
+                    self.values.push((at, slot_word(slot, scaled)));
+                },
+                HoleKind::Imm if hole.role == Role::Entry => {
+                    // the body past this page's own entry, resolved after
+                    // the layout like the tail transfer's target: the
+                    // callee skips its own entry, whose clears the hop
+                    // performed into the child's record and whose counter
+                    // clear would erase the depth the gate reads
+                    self.tail_jumps.push((at, self.func));
+                },
+                HoleKind::Imm => {
+                    let value = operand(
+                        &[
+                            (Role::Count, count),
+                            (Role::AnswerAt, answer_at),
+                            (Role::Pc, u64::from(pc)),
+                            (Role::Fn, u64::from(self.func)),
+                        ],
+                        hole.role,
+                        stencil::REC_HOP,
+                    );
+                    self.values.push((at, value));
+                },
+                HoleKind::Tgt => self.exits.push(at),
+                HoleKind::Alt => self.nexts.push((at, hop_start + hop_len)),
+            }
+        }
+        let over = self
+            .pending_overs
+            .pop()
+            .expect("the gate holds one OVER hole");
+        self.overs.push((over, gate_start + gate_len + hop_len));
     }
 
     /// A tail site's argument copy-down: the callee reads its parameters
@@ -1808,6 +2023,18 @@ impl Emitter<'_> {
                         _ => unreachable!("the transfer stencil holds one target hole"),
                     }
                 }
+            },
+            Ins::Call {
+                dst,
+                callee: Callee::Uop(at),
+                ref args,
+                pc,
+                tail: false,
+            } if self.guarded && at == self.func => {
+                // the guarded self-call: the gate tests the frame's hop
+                // count against the bound, the hop takes the call onto a
+                // fresh frame below it, the trip arm answers interpreted
+                self.paste_rec_call(dst, args, pc);
             },
             Ins::Call {
                 dst,
@@ -2229,6 +2456,8 @@ mod pins {
             stencil::ARENA_MARK,
             stencil::ARENA_RESTORE,
             stencil::STRCAT_DOMAIN,
+            stencil::REC_GATE,
+            stencil::REC_HOP,
         ] {
             reached[id] = true;
         }

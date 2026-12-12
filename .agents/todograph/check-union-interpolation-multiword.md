@@ -1,11 +1,16 @@
 ---
 id: check-union-interpolation-multiword
 description: The tutorial's interpolation-over-union promise refuses every multi-word union at the check with the keyed-chain staging sentence
-status: open
+status: done
 priority: 3
 type: task
 tags: [audit, ds-check]
+assignee: lane-chkfixb
 created_at: 2026-12-09T20:16:15.502266657Z
-updated_at: 2026-12-09T20:16:15.502266657Z
+updated_at: 2026-12-09T21:18:25.318759615Z
+done_at: 2026-12-09T21:18:25.318759615Z
 ---
 The tutorial promises interpolation holes over "a show carrier staged at its own span (a union receiver through its covering impls; a union or optional operand without one is an error)". Observed on main 5c4ed129: `"${u}"` over `int | string`, `"${o}"` over `int | none`, and `"${b}"` over `int | bool` all refuse at the check — `error[DS2001]: the show dispatch's keyed union chain stages the receiver as a single word; ... spans a tag word beside its payload` (probes/lane-checkprobe2/c9_union_covering_impls.ds, c9b_union_single_word.ds). Every union over non-tag atoms spans a tag word plus payload, so the promised covering-impls surface is unreachable for ordinary unions; the checker and lower agree (no DS4009 seam), so the gap is the documented promise. Expected: the tutorial sentence narrows to the unions the keyed chain can stage, or the uop plan grows the tagged chain; observed: the promise reads unconditional and the check refuses. Sibling gate sharing the same sentence: a trait-typed parameter over 2+ impls refuses at its body dispatch (c2_trait_param_two_impls.ds, c2b_trait_param_same_width.ds — even `int | bool`), which is the landed form of the link round's link-trait-param-dispatch-ds4009 face; its wording is a lower-contract sentence shown to language users. Machine-made, 2026-12-10.
+
+
+Ruled 2026-12-10 (machine-made, lane-chkfixb; the prose lands in docs commit bd74e102 on lane/chkfix-b): tutorial-side. Evidence for the disproportionate cost: the evidence chain's keyed rows carry a member tag and a chain index with no per-member layout facts (ds-mod EvidenceChain and its writer), the VM's member-keyed dispatch reads exactly one receiver word expecting Tag and hands that one word to the picked body (ds-vm value.rs), the lower guards one-word before building the chain (covered_dispatch_target), and payloaded members disagree on the re-span the same way covered_member_params already refuses disagreeing argument rows - so multi-word unions demand per-member re-span rows (new module-format fact rows plus a format version bump) and a VM re-span protocol, not composition of the existing machinery. Verified on the working side: a|b over bare unit enums with covering impls interpolates and dispatches (the one-word union), int|string, int|none, and int|bool all refuse the keyed-chain sentence. The tutorial sentence now names the boundary (a union receiver through its covering impls when the union spans one word, every member payload-free; a union over payloaded members and an operand without a show carrier refuse). Trigger reopening implementation: per-member re-span rows in the evidence chain format.

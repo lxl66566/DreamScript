@@ -1,11 +1,17 @@
 ---
 id: check-clean-lower-refuses-r2
 description: Six checker-clean constructs refuse at run DS4009 'the checker accepted it' (r2 batch over the check/lower trust boundary)
-status: open
+status: done
 priority: 3
 type: task
 tags: [audit, ds-check]
+assignee: lane-chkfixb
 created_at: 2026-12-09T20:16:15.465692935Z
-updated_at: 2026-12-09T20:16:15.465692935Z
+updated_at: 2026-12-09T21:18:25.318449203Z
+done_at: 2026-12-09T21:18:25.318449203Z
 ---
 Six checker-clean constructs refuse at run with DS4009 "the checker accepted it" (r2 batch over the trust boundary; each `ds check` clean, `ds run` refuses at the user span; probes under probes/lane-checkprobe2/): d1_suffixed_literal.ds (`const x = 42u32`); d2_named_args_fn_call.ds (`add(a: 1, b: 2)` — the parser accepts the form); d3_tuple_scrutinee_union.ds (`match (1, maybe)` with `maybe: int | none`); d4_union_list_equality.ds (`xs == ys` over `list[int | none]`); d5b_generic_fn_value_uncalled.ds (`const g = id` — the called shape already refuses at the check's call-site gate, DS2001 on `$t#201`, so only the uncalled binding crosses); d6_var_binding_box_borrow.ds (`var v = b.get()` over `box[freed]` with a deinit-carrying held value). Five of the six are tutorial/status-documented "refuses at lowering" seams; the r1 precedent probe-checkrun-ds4009-parity (landed dfc42683) moved the handler family's equivalents to the check verb on the same charter sentence (compile-time errors belong at the check; a checker-clean file must run). Expected: each gate lifts to the check verb, or the boundary is re-documented as a first-class check refusal with its own code; observed: clean check, DS4009 at run. Machine-made, 2026-12-10.
+- 2026-12-10 lane-paritygap: the parity harness pins all six of this card's repros in crates/ds-cli/tests/fuzz_parity.rs `carded()` (path + code + this card id); a fix landing reds `carded_gaps_stay_carded` until its entry leaves in the fix's own commit.
+
+
+Landed 2026-12-10 (machine-made, lane-chkfixb; fix commit 41639ef2 on lane/chkfix-b): all six gates lift to the check verb. The suffixed literal refuses at the literal's span when the width names a declared atom (undeclared widths keep the missing-type refusal); named arguments refuse at the first named span through the slot-mapped doors and the indirect value callee (case constructors keep their named payload); the tuple element over several members refuses at the tuple's span, variable-mentioning elements keeping the lowerer's voice; content == over a union-element list/box/map refuses at the comparison (nested container channels descend, struct channels stay the lowerer's); the generic fn value binding refuses at the path (the call sites keep their containment refusals, the const alias face keeps the lower pin); the var binding and var store over the box's copied-out borrow refuse DS3005 at their spans (the const alias and unbox stay clean). Adjacent faces joining the lift: the block-local generic fn declaration, the boxed equality's callable held value. The lower arms remain as backstops; the ds-lower e2e pins moved to the check door (the raw-pipeline generic-fn-value and generic-lambda faces keep their lower pins), and the conformance, golden, and corpus pins updated to the new verb. Full workspace suite green, clippy -D warnings and fmt clean.

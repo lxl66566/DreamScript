@@ -8509,3 +8509,278 @@ fn tier_pair_the_map_rows_build_and_store_through_the_page() {
         "map_rows",
     ]);
 }
+// ---------------------------------------------------------------------------
+// The guarded self-recursion pair. The plain self cycle the writer once
+// refused wholesale compiles under the depth gate: `rec_gate` reads the
+// frame's hop counter against the baked bound, `rec_hop` takes the call
+// onto a fresh frame below the host stack pointer, and past the bound the
+// trip shim runs the callee interpreted through the hosted call seam. The
+// section appends at the file's end: another lane owns the earlier legs.
+// ---------------------------------------------------------------------------
+
+/// The guarded recursion's fixture: `fib(n)` answers `n` under two and
+/// otherwise `fib(n-1) + fib(n-2)`, both calls plain self sites the
+/// guard covers.
+fn fib_defs() -> Vec<FnFix> {
+    let fib = fix(
+        "fib",
+        &[
+            SlotType::I64,  // 0: n
+            SlotType::I64,  // 1: one
+            SlotType::I64,  // 2: two
+            SlotType::Bool, // 3: t
+            SlotType::I64,  // 4: a
+            SlotType::I64,  // 5: o0 (the staged argument, then the call's answer)
+        ],
+        1,
+        1,
+        vec![Pool::Int(1), Pool::Int(2), Pool::Callee("fib")],
+        vec![
+            Uop::Funcf { frame_slots: 6 }, // 0
+            kimm(1, 0),                    // 1: one = 1
+            kimm(2, 1),                    // 2: two = 2
+            Uop::LtI64 {
+                dst: 3,
+                lhs: 0,
+                rhs: 2,
+            }, // 3: t = n < 2
+            Uop::Jmpif {
+                cond: 3,
+                target: 14,
+            }, // 4: the base arm
+            mov(5, 0),                     // 5: stage n
+            Uop::SubI64 {
+                dst: 5,
+                lhs: 0,
+                rhs: 1,
+            }, // 6: n - 1
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 1,
+            }, // 7: fib(n-1) -> slot 5
+            mov(4, 5),                     // 8: a = fib(n-1)
+            mov(5, 0),                     // 9: stage n
+            Uop::SubI64 {
+                dst: 5,
+                lhs: 0,
+                rhs: 2,
+            }, // 10: n - 2
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 1,
+            }, // 11: fib(n-2) -> slot 5
+            Uop::AddI64 {
+                dst: 5,
+                lhs: 4,
+                rhs: 5,
+            }, // 12: a + fib(n-2)
+            ret(5),                        // 13
+            ret(0),                        // 14: the base arm: n
+        ],
+    );
+    let main = fix(
+        "main",
+        &[SlotType::I64, SlotType::I64],
+        1,
+        1,
+        vec![Pool::Callee("fib")],
+        vec![
+            Uop::Funcf { frame_slots: 2 }, // 0
+            mov(1, 0),                     // 1: stage n
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 2
+            ret(1),                        // 3
+        ],
+    );
+    vec![fib, main]
+}
+
+/// fib answers identically compiled and interpreted at the measured
+/// C-baseline gap's own size: the compiled chain rides the guarded hop
+/// (each level a fresh frame below the host stack pointer), well under
+/// the depth bound.
+#[test]
+fn tier_pair_guarded_self_recursion_answers_identically() {
+    let defs = fib_defs();
+    for n in [0i64, 1, 2, 10, 20] {
+        assert_tier_pair(
+            MODULE,
+            &defs,
+            "main",
+            &[Value::I64(n)],
+            Some(&[NWord::I(fib_series(n))]),
+            &["fib", "main"],
+        );
+    }
+}
+
+/// The fixture's own series: `fib` answers `n` under two and otherwise
+/// `fib(n-1) + fib(n-2)`, so the goldens walk it directly.
+fn fib_series(n: i64) -> i64 {
+    let (mut a, mut b) = (0i64, 1i64);
+    for _ in 0..n {
+        let next = a + b;
+        a = b;
+        b = next;
+    }
+    a
+}
+
+/// The measured gap's own size: fib(34) answers identically on both
+/// tier states, the compiled chain fully under the depth bound.
+#[test]
+fn tier_pair_fib_thirty_four_answers_identically() {
+    let defs = fib_defs();
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "main",
+        &[Value::I64(34)],
+        Some(&[NWord::I(5_702_887)]),
+        &["fib", "main"],
+    );
+}
+
+/// The near-limit fixture: `spin(n)` answers `n` through `spin(n-1) + 1`,
+/// every call a plain self site past the base — the shape the guard
+/// bounds.
+fn spin_defs() -> Vec<FnFix> {
+    let spin = fix(
+        "spin",
+        &[
+            SlotType::I64,  // 0: n
+            SlotType::I64,  // 1: one
+            SlotType::Bool, // 2: t
+            SlotType::I64,  // 3: zero
+            SlotType::I64,  // 4: o0 (the staged argument, then the call's answer)
+        ],
+        1,
+        1,
+        vec![Pool::Int(1), Pool::Int(0), Pool::Callee("spin")],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            kimm(1, 0),                    // 1: one = 1
+            kimm(3, 1),                    // 2: zero = 0
+            Uop::EqI64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 3,
+            }, // 3: t = n == zero
+            Uop::Jmpif {
+                cond: 2,
+                target: 10,
+            }, // 4: the base arm
+            mov(4, 0),                     // 5: stage n
+            Uop::SubI64 {
+                dst: 4,
+                lhs: 0,
+                rhs: 1,
+            }, // 6: n - 1
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 1,
+            }, // 7: spin(n-1) -> slot 4
+            Uop::AddI64 {
+                dst: 4,
+                lhs: 4,
+                rhs: 1,
+            }, // 8: + 1
+            Uop::Jmp { target: 11 },       // 9
+            ret(3),                        // 10: the base arm: zero
+            ret(4),                        // 11
+        ],
+    );
+    let main = fix(
+        "main",
+        &[SlotType::I64, SlotType::I64],
+        1,
+        1,
+        vec![Pool::Callee("spin")],
+        vec![
+            Uop::Funcf { frame_slots: 2 }, // 0
+            mov(1, 0),                     // 1: stage n
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 2
+            ret(1),                        // 3
+        ],
+    );
+    vec![spin, main]
+}
+
+/// The near-limit leg: the interpreted drive traps StackOverflow where
+/// tier 1's value-stack limit stands; the compiled chain trips past the
+/// depth bound and the hosted seam's own reentry bound names the trap —
+/// the divergence the card's ruling accepts (the compiled prefix pushes
+/// no value-stack frames, so tier 1's limit alone cannot bound the
+/// chain; the trips nest hosted drives, the seam's reentry bound counts
+/// them). Both tiers refuse to answer, honestly, each naming its own
+/// bound.
+/// The spin drive on its own thread: the mixed chain's host-stack mass
+/// rides the calling thread's stack, and the test worker's default is
+/// narrower than the CLI's main thread — the near-limit face needs the
+/// room the bound's honest trip takes.
+fn spin_on_wide_thread(defs: Vec<FnFix>, depth: i64, stack: usize) -> Result<FrameAnswer, Trap> {
+    std::thread::Builder::new()
+        .stack_size(stack)
+        .spawn(move || {
+            let mut on = Vm::new(ModuleRegistry::new());
+            on.enable_tier2();
+            on.install_dsmod(record_module(MODULE, &defs))
+                .expect("the fixture installs behind the switch");
+            on.run(MODULE, "main", &[Value::I64(depth)])
+        })
+        .expect("the drive thread spawns")
+        .join()
+        .expect("the drive thread joins")
+}
+
+/// The mixed chain's mid depth: several trips nest the hosted seam under
+/// the bound and the chain still answers exactly what the interpreted
+/// drive answers — every hop's +1 landing through the gate's answer
+/// word, the trips' answers riding the site slots.
+#[test]
+fn tier_pair_the_mixed_chain_answers_identically() {
+    let defs = spin_defs();
+    let depth = 1_000i64;
+    let mut off = Vm::new(ModuleRegistry::new());
+    off.install_dsmod(record_module(MODULE, &defs))
+        .expect("the fixture installs");
+    let off_answer = off
+        .run(MODULE, "main", &[Value::I64(depth)])
+        .expect("the off drive answers");
+    assert_eq!(vm_words(&off_answer), vec![NWord::I(1_000)]);
+    let on_answer = spin_on_wide_thread(defs, depth, 4 << 20).expect("the on drive answers");
+    assert_eq!(vm_words(&on_answer), vm_words(&off_answer));
+}
+
+/// The near-limit leg: the interpreted drive traps StackOverflow where
+/// tier 1's value-stack limit stands; the compiled chain trips past the
+/// depth bound and the hosted seam's own reentry bound names the trap —
+/// the divergence the card's ruling accepts (the compiled prefix pushes
+/// no value-stack frames, so tier 1's limit alone cannot bound the
+/// chain; the trips nest hosted drives, the seam's reentry bound counts
+/// them). Both tiers refuse to answer, honestly, each naming its own
+/// bound.
+#[test]
+fn tier_pair_the_near_limit_run_traps_honestly_on_both_tiers() {
+    let defs = spin_defs();
+    let depth = 1_000_000i64;
+    let mut off = Vm::new(ModuleRegistry::new());
+    off.install_dsmod(record_module(MODULE, &defs))
+        .expect("the fixture installs");
+    let off_run = off.run(MODULE, "main", &[Value::I64(depth)]);
+    assert!(
+        matches!(&off_run, Err(Trap::StackOverflow { .. })),
+        "the interpreted drive answers the honest stack overflow: {off_run:?}"
+    );
+
+    let on_run = spin_on_wide_thread(defs, depth, 256 << 20);
+    assert!(
+        matches!(&on_run, Err(Trap::ReentryOverflow { .. })),
+        "the compiled chain answers the hosted seam's own reentry bound: {on_run:?}"
+    );
+}

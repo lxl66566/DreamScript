@@ -1439,6 +1439,7 @@ pub(super) fn word1_ctx(
         .with_shim(word1::ctx::ARENA_RESTORE, shim_arena_restore)
         .with_shim(word1::ctx::STRCAT_ARENA, shim_strcat_arena)
         .with_shim(word1::ctx::STRCAT_DOMAIN, shim_strcat_domain)
+        .with_shim(word1::ctx::REC_TRIP, shim_rec_trip)
         .with_word(word1::ctx::POOL, pool.as_ptr() as u64)
         .with_word(word1::ctx::POOL_LEN, pool.len() as u64)
         .with_word(word1::ctx::FIBERS, fibers.as_ptr() as u64)
@@ -1575,6 +1576,149 @@ unsafe extern "C" fn shim_stop_door(ctx: *const Ctx, out: *mut u64, a: u64, b: u
     #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
     unsafe {
         stop_door_body(ctx, out, a, b)
+    }
+}
+
+/// The guarded self-call's trip: the depth gate's one call past the
+/// bound. The window holds the site's staged raw words, the packed word
+/// the argument count in its low byte and the callee's table index above
+/// it; the shim rebuilds the interpreted arguments by the callee's own
+/// declared parameter kinds — the same staging the seam runs — and drives
+/// the callee interpreted through the hosted call seam, so the subtree
+/// below the trip runs tier 1 whole: its frames the value stack's own
+/// limit bounds, its calls resolved per arm (a flipped callee re-enters
+/// the compiled path at the next depth window). The answer marshals back
+/// over the site's destination slot, bounded against the seam buffer's
+/// end like every call-out's. A trapped drive rides the callable body's
+/// hosted-trap face: the kept reentry rows stashed, the record kind
+/// naming them, so the report renders the mixed chain.
+///
+/// # Safety
+///
+/// [`intern_borrow_body`]'s contract: the context is the seam's stamping,
+/// alive, its faces the VM's own. The window is the page's own scratch —
+/// the writer's budget check bounds the staged words inside the seam
+/// buffer — so the reads stay inside by construction.
+#[inline(never)]
+unsafe extern "C" fn rec_trip_body(
+    ctx: *const Ctx,
+    out: *mut u64,
+    window: u64,
+    packed: u64,
+) -> u64 {
+    let faces = unsafe { Faces::of(ctx) };
+    let count = word1::rec_call::count(packed);
+    let func = word1::rec_call::func(packed);
+    if count == 0 || count > word1::rec_call::MAX_ARGS {
+        // SAFETY: the calling stencil owns the destination slot
+        return unsafe { native_tripwire(out) };
+    }
+    // SAFETY: the window is the page's own scratch, bounded by the
+    // writer's budget check
+    let words: &[u64] = unsafe { std::slice::from_raw_parts(window as *const u64, count) };
+    // the seam's own stamps: the version row and the module id, both
+    // u32 the context word carries
+    #[allow(clippy::cast_possible_truncation)]
+    let version = VersionIdx(faces.word(word1::ctx::VERSION) as u32);
+    #[allow(clippy::cast_possible_truncation)]
+    let module = faces.word(word1::ctx::MODULE) as u32;
+    // the callee's declared parameter kinds: the same facts the seam
+    // stages by, read off the entered function's own row
+    // SAFETY: the VM face is the driving machine, the confinement's
+    // spelling the store and observation shims ride; the registry read
+    // below borrows the row the entered page was built from, alive past
+    // the call
+    let vm = unsafe { &mut *(faces.word(word1::ctx::VM) as *mut Vm) };
+    let pinned = vm.registry().pinned(version);
+    let functions = pinned.functions();
+    let Some(target) = functions.get(func as usize) else {
+        // SAFETY: the calling stencil owns the destination slot
+        return unsafe { native_tripwire(out) };
+    };
+    let kinds = target.layout.slots();
+    if kinds.len() < count {
+        // SAFETY: the calling stencil owns the destination slot
+        return unsafe { native_tripwire(out) };
+    }
+    let mut args = [Value::I64(0); word1::rec_call::MAX_ARGS];
+    for (at, &raw) in words.iter().enumerate() {
+        args[at] = value_of(raw, kinds[at]);
+    }
+    let callee = Value::Fn(FuncRef::new(module, func));
+    // the hosted-trap face: the snapshot the kept rows pop against, the
+    // frames' counts staying with the trapped fiber's ledgers
+    let (stack_floor, call_floor) = (vm.stack.len(), vm.callinfo.len());
+    let driven = vm.call_hosted(callee, &args[..count]);
+    let Ok(answer) = driven else {
+        let trap = driven.expect_err("the drive refused");
+        // the kept reentry frames' report rows, outermost first, each
+        // carrying the tail transfers its frame reused; the frames pop so
+        // the report can rebuild the chain below them
+        let rows = vm.callinfo[call_floor..]
+            .iter()
+            .map(|ci| PageHostedRow {
+                version: ci.module,
+                func: ci.func,
+                elided: match vm.stack[ci.fp] {
+                    Word::Meta(meta) => meta.tail.elided,
+                    Word::Slot(_) => 0,
+                },
+            })
+            .collect();
+        vm.stack.truncate(stack_floor);
+        vm.callinfo.truncate(call_floor);
+        vm.page_hosted = Some(PageHostedTrap { trap, rows });
+        return TrapKind::HostedTrap as u64;
+    };
+    // the answer's words: a uop body answers one word, the same shape the
+    // callable rows' marshal serves
+    let marshal = answer.as_slice();
+    if marshal.len() != 1 {
+        // SAFETY: the calling stencil owns the destination slot
+        return unsafe { native_tripwire(out) };
+    }
+    // SAFETY: the span base and end bound the seam's buffer
+    unsafe {
+        native_marshal(
+            out,
+            marshal,
+            faces.word(word1::ctx::SCRATCH_END) as *mut u64,
+        )
+    }
+}
+
+/// The trip shim's pointer: the wrapper preserving the paste's persistent
+/// registers around [`rec_trip_body`], one call at the SysV alignment.
+///
+/// # Safety
+///
+/// [`rec_trip_body`]'s contract.
+unsafe extern "C" fn shim_rec_trip(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    {
+        let code;
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym rec_trip_body,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                out("rax") code,
+            );
+        }
+        code
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    unsafe {
+        rec_trip_body(ctx, out, a, b)
     }
 }
 
