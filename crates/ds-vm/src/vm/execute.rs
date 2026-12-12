@@ -79,6 +79,129 @@ impl Vm {
             // literal load, read directly by every later one. A row that
             // reclaim drops or shifts revalidates against its own key.
             let mut kstr_slot: Option<KstrRowSlot> = None;
+            // The entry seam: a fiber's first dispatch consults the
+            // frame's compiled entry. The guard makes the consult a
+            // first-dispatch fact — a back edge may legally target pc 0 —
+            // and the frame shape (pc 0, the one standing frame at fp 0)
+            // names the entry frame; every other first dispatch falls
+            // through to the interpreted dispatch below.
+            let first_dispatch =
+                std::mem::take(&mut self.pool[self.current.index()].first_dispatch);
+            // the debugger's stop-before guards the interpreted dispatch's
+            // per-word read, so a debugged drive stays interpreted here
+            // exactly as the run door's compiled path disengages
+            if first_dispatch
+                && self.tier2
+                && !stop_armed
+                && pc.0 == 0
+                && self.callinfo.len() == 1
+                && fp == 0
+                && self
+                    .registry
+                    .pinned(active.version)
+                    .word1(active.func)
+                    .is_some()
+            {
+                // the VM face: the same stamping every call arm builds
+                let vm = std::ptr::from_ref(self);
+                let captures = self.pool[self.current.index()].entry_captures;
+                let ctx = word1::word1_ctx(
+                    &self.registry,
+                    &self.objects,
+                    &self.pool,
+                    &self.claims,
+                    self.current,
+                    self.ctx_live,
+                    active.version,
+                    active.func,
+                    vm,
+                    &mut self.out,
+                );
+                match word1::entry(
+                    &self.registry,
+                    &self.stack,
+                    &ctx,
+                    active.version,
+                    active.func,
+                    fp,
+                    captures,
+                ) {
+                    // the page answered the whole body: the entry frame's
+                    // return is the fiber's Root completion, exactly the
+                    // interpreted RET's arm
+                    Ok(Some(value)) => match self.complete_current(value) {
+                        Some((a, at)) => {
+                            active = a;
+                            pc = at;
+                            continue 'transfer;
+                        },
+                        None => return Ok(DriveOutcome::Died(FrameAnswer::one(value))),
+                    },
+                    // the interpreted dispatch answers: a refused page, or
+                    // a staged word the page cannot spell
+                    Ok(None) => {},
+                    Err(e) => match e {
+                        // the ride-end park: the ride ends Preempted at the
+                        // entry and the resume restarts the body whole, so
+                        // the guard re-arms
+                        word1::SeamRefusal::Cargo => {
+                            self.pool[self.current.index()].first_dispatch = true;
+                            return Ok(self.park_preempted(&active, pc));
+                        },
+                        word1::SeamRefusal::Cancel => match self.cancel_current() {
+                            Some((a, at)) => {
+                                active = a;
+                                pc = at;
+                                continue 'transfer;
+                            },
+                            None => {
+                                return Ok(DriveOutcome::Died(FrameAnswer::one(Value::Tag(
+                                    PLATFORM_CANCELLED,
+                                ))))
+                            },
+                        },
+                        word1::SeamRefusal::Trap { trap: e_trap, page } => match page {
+                            // a staging refusal names no page position: the
+                            // entry frame's own first word answers
+                            None => return Err((e_trap, pc)),
+                            Some(page) => {
+                                // the standing entry frame renders the
+                                // entered page's row, so only the hops push
+                                // above it; the trap raises at the page's
+                                // own trapping word
+                                let frames = word1::report_frames(active.version, &page, pc.0);
+                                let mut st = StackState {
+                                    stack: &mut self.stack,
+                                    callinfo: &mut self.callinfo,
+                                    versions: &self.registry,
+                                    limit: self.limit,
+                                    max_len: &mut self.pool[self.current.index()].max_len,
+                                };
+                                let at = match st.push_report_chain(&frames[1..], fp, body_len) {
+                                    Ok(()) => {
+                                        // tail transfers the page made before
+                                        // its first plain call rode the
+                                        // counter: the rename writes the hops
+                                        // the interpreted CALLTs would have
+                                        if let Some(&(_, func, _, elided)) = frames.first()
+                                            && elided > 0
+                                        {
+                                            st.rename_report_root(fp, func, elided);
+                                        }
+                                        CodePc(page.at)
+                                    },
+                                    // the pushes the stack limit refuses
+                                    // drop: the entry frame stands with its
+                                    // own position, the same degradation the
+                                    // call arms' report takes
+                                    Err(_) => pc,
+                                };
+                                return Err((e_trap, at));
+                            },
+                        },
+                    },
+                }
+            }
             loop {
                 // the budgeted drive's step charge: the constant folds
                 // the whole block away on the unbounded instantiation,

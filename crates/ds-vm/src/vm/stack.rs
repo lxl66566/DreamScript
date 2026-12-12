@@ -337,6 +337,23 @@ impl StackState<'_> {
         Ok(())
     }
 
+    /// Renames the standing entry frame's report row the way the
+    /// interpreted tail transfers rewrote it: the frame the entry page's
+    /// tail hops reused renders the tail callee's identity and its path's
+    /// elision count. The report's pushes bound first, so a refused push
+    /// never renames.
+    pub(super) fn rename_report_root(&mut self, fp: usize, func: u32, elided: u32) {
+        let Word::Meta(meta) = &mut self.stack[fp] else {
+            unreachable!("a standing entry frame carries its metadata word");
+        };
+        meta.tail.elided = elided;
+        let frame = self
+            .callinfo
+            .last_mut()
+            .expect("the standing entry frame's row stands");
+        frame.func = func;
+    }
+
     /// Records a frame's reused tail transfers, the count its report row
     /// answers: the frame was just pushed by [`Self::push_frame`].
     fn set_elided(&mut self, fp: usize, elided: u32) {

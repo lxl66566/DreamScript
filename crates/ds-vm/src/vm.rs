@@ -1438,6 +1438,11 @@ impl Vm {
             fiber.segment.push(Word::Slot(arg));
         }
         fiber.segment.grow_to(frame_size);
+        // the entry seam's guard arms here: this frame's first dispatch
+        // consults the compiled entry, and the capture width resets (a
+        // closure callable's spawn sets its own past the frame)
+        fiber.first_dispatch = true;
+        fiber.entry_captures = 0;
         fiber.callinfo.clear();
         fiber.callinfo.push(CallInfo {
             fp: 0,

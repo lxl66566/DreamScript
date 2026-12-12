@@ -154,6 +154,9 @@ impl Vm {
             });
         }
         let child = self.spawn_checked(nursery, version, func_id, args)?;
+        // the capture width rides the child's slot: its first dispatch's
+        // entry seam stages the block past the parameters from the frame
+        self.pool[child.index()].entry_captures = captures.len();
         let handoff_owner = self.current;
         for (index, &value) in captures.iter().enumerate() {
             if let Value::Ref(word) = value {

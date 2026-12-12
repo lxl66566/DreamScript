@@ -144,6 +144,17 @@ pub(crate) struct Fiber {
     /// bounded (the oldest hop drops past the cap). Nothing an error
     /// value carries — the trace is the trap layer's diagnostic alone.
     pub(crate) err_ring: VecDeque<ErrHop>,
+    /// The fiber's first dispatch is still pending: the entry seam's one
+    /// dispatch consult rides it, since a back edge may legally target
+    /// pc 0 of the entry frame. The entry push arms it, the first
+    /// dispatch consumes it, and a compiled entry's ride-end park re-arms
+    /// it (the resume restarts the body whole).
+    pub(crate) first_dispatch: bool,
+    /// The capture width the spawn staged past the entry frame's
+    /// parameters (zero for a plain entry): the entry seam's staged-word
+    /// count past the parameters, the same words the interpreted body
+    /// reads from its leading local slots.
+    pub(crate) entry_captures: usize,
 }
 
 /// One recorded error-leg hop: the frame's module version, function
@@ -179,6 +190,8 @@ impl Fiber {
             nursery: None,
             race: None,
             err_ring: VecDeque::new(),
+            first_dispatch: false,
+            entry_captures: 0,
         }
     }
 

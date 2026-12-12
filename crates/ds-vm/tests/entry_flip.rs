@@ -1,0 +1,360 @@
+//! The entry seam's dispatch-hook pins: a spawned fiber's first dispatch
+//! consults its entry frame's compiled page (the run door's own compiled
+//! path only serves a `run` entry, so every spawned child rides the
+//! dispatch hook), the fall-throughs answer interpreted (a refused page,
+//! a callable-defaulted closure staged into a `Fn` entry parameter), and
+//! a page-resident loop answers the batch pump's stop door the
+//! interpreted back edge does — the ride-end park the sweep resolves,
+//! byte-identical outcomes.
+
+use std::time::{Duration, Instant};
+
+use ds_mod::{Constant, FuncRefKey, Function, Hash128, Module, TargetClass};
+use ds_vm::{
+    ChildOutcome, FiberState, FrameAnswer, JoinOutcome, ModuleRegistry, NurseryId, Trap, Value, Vm,
+    abi::{
+        ConstIdx, FrameLayout, SlotType,
+        SlotType::{Bool, Fn, I64, Raw, Ref},
+        Tier,
+        uop::Uop,
+    },
+};
+
+fn k(idx: u16) -> ConstIdx {
+    ConstIdx(idx)
+}
+
+fn layout(slots: &[SlotType], params: usize, args: usize) -> FrameLayout {
+    FrameLayout::new(slots.to_vec(), params, args).expect("valid fixture layout")
+}
+
+/// `spin(n)`: `r = n; while i > 0 { r += 10; i -= 1 }` over `i = n` — the
+/// loop's back edges are the sampled dispatch face, the answer `11*n`.
+fn spin() -> Function {
+    Function::new(
+        "spin",
+        layout(
+            &[I64, Bool, I64, I64, I64, I64, I64], // n t r k i one zero
+            1,
+            0,
+        ),
+        vec![Constant::I64(10), Constant::I64(1), Constant::I64(0)],
+        vec![
+            Uop::Funcf { frame_slots: 7 },    // 0
+            Uop::Mov { dst: 2, src: 0 },      // 1: r = n
+            Uop::Kimm { dst: 3, kidx: k(0) }, // 2: k = 10
+            Uop::Kimm { dst: 5, kidx: k(1) }, // 3: one = 1
+            Uop::Kimm { dst: 6, kidx: k(2) }, // 4: zero = 0
+            Uop::Mov { dst: 4, src: 0 },      // 5: i = n
+            Uop::Jmp { target: 9 },           // 6
+            Uop::WrapAddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 3,
+            }, // 7: r += k
+            Uop::WrapSubI64 {
+                dst: 4,
+                lhs: 4,
+                rhs: 5,
+            }, // 8: i -= 1
+            Uop::LtI64 {
+                dst: 1,
+                lhs: 6,
+                rhs: 4,
+            }, // 9: t = 0 < i
+            Uop::JmpifNot {
+                cond: 1,
+                target: 12,
+            }, // 10
+            Uop::Jmp { target: 7 },           // 11: the back edge
+            Uop::Ret { src: 2 },              // 12
+        ],
+    )
+    .expect("valid function")
+}
+
+/// The spawn module: the child entry alone.
+fn spawn_module() -> Module {
+    Module::new(
+        "ef",
+        TargetClass::Bytecode,
+        Hash128::compute(b"spawn entry"),
+    )
+    .with_function(spin())
+}
+
+/// `mkk()`: mints the empty-capture closure over the module's lambda.
+/// `lambda(x)`: `x + 1`. `apply(f, x)`: the callable-parameter call site
+/// the word-1 page covers (the spanned CALLS over an unminted word).
+fn ref_into_fn_module() -> Module {
+    let mkk = Function::new(
+        "mkk",
+        layout(&[Fn, Ref], 0, 0),
+        vec![Constant::FuncRef {
+            key: FuncRefKey::Dep(0), // the enclosing module: lambda, table index 1
+            func: 1,
+        }],
+        vec![
+            Uop::Funcf { frame_slots: 2 },      // 0
+            Uop::Kconst { dst: 0, kidx: k(0) }, // 1: the minted callable word
+            Uop::ClosureNew {
+                dst: 1,
+                func: 0,
+                n: 0,
+            }, // 2: the empty wrapper
+            Uop::Ret { src: 1 },                // 3
+        ],
+    )
+    .expect("valid function");
+    let lambda = Function::new(
+        "lambda",
+        layout(&[I64, I64, I64], 1, 1),
+        vec![Constant::I64(1)],
+        vec![
+            Uop::Funcf { frame_slots: 3 },    // 0
+            Uop::Kimm { dst: 1, kidx: k(0) }, // 1: one
+            Uop::WrapAddI64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 2
+            Uop::Ret { src: 2 },              // 3
+        ],
+    )
+    .expect("valid function");
+    let apply = Function::new(
+        "apply",
+        layout(&[Fn, I64, Raw], 2, 1),
+        vec![Constant::CallsSpan {
+            nargs: 1,
+            answer: vec![I64],
+        }],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            Uop::Mov { dst: 2, src: 1 },   // 1: stage x at the overlay
+            Uop::CallsSpan {
+                callee_slot: 0,
+                span: k(0),
+            }, // 2: the answer overlays the staged word
+            Uop::Ret { src: 2 },           // 3
+        ],
+    )
+    .expect("valid function");
+    Module::new(
+        "ef",
+        TargetClass::Bytecode,
+        Hash128::compute(b"ref into fn entry"),
+    )
+    .with_function(mkk)
+    .with_function(lambda)
+    .with_function(apply)
+}
+
+/// The batch module: a child that traps at its first word, a child whose
+/// body is one infinite loop (the ride the stop door ends), and a child
+/// that lands (no back edge, no door).
+fn batch_module() -> Module {
+    let div_zero = Function::new(
+        "div_zero",
+        layout(&[I64, I64, I64], 0, 0),
+        vec![Constant::I64(0)],
+        vec![
+            Uop::Funcf { frame_slots: 3 },    // 0
+            Uop::Kimm { dst: 1, kidx: k(0) }, // 1: zero
+            Uop::DivI64 {
+                dst: 2,
+                lhs: 1,
+                rhs: 1,
+            }, // 2
+            Uop::Ret { src: 2 },              // 3
+        ],
+    )
+    .expect("valid function");
+    let loop_forever = Function::new(
+        "loop_forever",
+        layout(&[I64, Bool, I64, I64], 0, 0), // i t zero one
+        vec![Constant::I64(1), Constant::I64(0)],
+        vec![
+            Uop::Funcf { frame_slots: 4 },    // 0
+            Uop::Kimm { dst: 2, kidx: k(1) }, // 1: zero
+            Uop::Kimm { dst: 3, kidx: k(0) }, // 2: one
+            Uop::WrapAddI64 {
+                dst: 0,
+                lhs: 0,
+                rhs: 3,
+            }, // 3: i += 1 (wraps)
+            Uop::NeqI64 {
+                dst: 1,
+                lhs: 0,
+                rhs: 2,
+            }, // 4: t = i != 0
+            Uop::Jmpif { cond: 1, target: 3 }, // 5: the back edge
+            Uop::Ret { src: 0 },              // 6: reached past the wrap
+        ],
+    )
+    .expect("valid function");
+    let plain = Function::new("plain", layout(&[I64], 1, 0), vec![], vec![
+        Uop::Funcf { frame_slots: 1 },
+        Uop::Ret { src: 0 },
+    ])
+    .expect("valid function");
+    Module::new(
+        "ef",
+        TargetClass::Bytecode,
+        Hash128::compute(b"batch ride end"),
+    )
+    .with_function(div_zero)
+    .with_function(loop_forever)
+    .with_function(plain)
+}
+
+/// A spawned child's first dispatch consults its entry page: the loop's
+/// back edges leave the interpreted dispatch (the sampling histogram
+/// empties) and the answer stays tier 1's.
+#[test]
+fn a_spawned_child_entry_answers_tier1_and_the_loop_leaves_the_dispatch() {
+    let program = |vm: &mut Vm| -> FrameAnswer {
+        let n = vm.open_root_nursery();
+        vm.spawn_fiber_in(n, "ef", "spin", &[Value::I64(200)])
+            .expect("spawn");
+        match vm.join_nursery(n).expect("the join joins") {
+            JoinOutcome::Joined(spans) => spans.into_iter().next().expect("the child answers"),
+            outcome @ JoinOutcome::Failed(_) => panic!("the child completes: {outcome:?}"),
+        }
+    };
+
+    let mut off = Vm::new(ModuleRegistry::new());
+    off.install_dsmod(spawn_module()).expect("module installs");
+    off.arm_sampling(1);
+    let off_answer = program(&mut off);
+    let off_samples = off.sampling_report();
+    assert!(
+        !off_samples.is_empty(),
+        "the interpreted loop takes sampled back edges"
+    );
+
+    let mut on = Vm::new(ModuleRegistry::new());
+    on.enable_tier2();
+    let row = on.install_dsmod(spawn_module()).expect("module installs");
+    let version = on.registry().version(row).expect("the row is live");
+    let flipped = version.functions()[0].entry.tier();
+    assert_eq!(flipped, Tier::Compiled, "the child entry's page flips");
+    assert!(version.word1(0).is_some(), "the facts row stands");
+    on.arm_sampling(1);
+    let on_answer = program(&mut on);
+    assert_eq!(
+        on.sampling_report(),
+        Vec::new(),
+        "the loop's back edges ran in the page: no sampled dispatch"
+    );
+    assert_eq!(on_answer, off_answer);
+    assert_eq!(on_answer, FrameAnswer::one(Value::I64(2200)));
+}
+
+/// A callable-defaulted closure staged into a `Fn` entry parameter: the
+/// entry's raw word cannot carry the shape, so the seam refuses and the
+/// interpreted dispatch answers the call — the same gate the call seam's
+/// parameter loop runs.
+#[test]
+fn a_ref_into_fn_entry_falls_through() {
+    let program = |vm: &mut Vm| -> FrameAnswer {
+        let mkk = vm.run("ef", "mkk", &[]).expect("the factory answers");
+        let word = mkk.as_slice()[0];
+        let Value::Ref(_) = word else {
+            panic!("the factory answers the closure word: {word:?}")
+        };
+        let n = vm.open_root_nursery();
+        vm.spawn_fiber_in(n, "ef", "apply", &[word, Value::I64(5)])
+            .expect("spawn");
+        match vm.join_nursery(n).expect("the join joins") {
+            JoinOutcome::Joined(spans) => spans.into_iter().next().expect("the child answers"),
+            outcome @ JoinOutcome::Failed(_) => panic!("the child completes: {outcome:?}"),
+        }
+    };
+
+    let mut off = Vm::new(ModuleRegistry::new());
+    off.install_dsmod(ref_into_fn_module())
+        .expect("module installs");
+    let off_answer = program(&mut off);
+    assert_eq!(off_answer, FrameAnswer::one(Value::I64(6)));
+
+    let mut on = Vm::new(ModuleRegistry::new());
+    on.enable_tier2();
+    let row = on
+        .install_dsmod(ref_into_fn_module())
+        .expect("module installs");
+    let version = on.registry().version(row).expect("the row is live");
+    let tier_of = |name: &str| {
+        version
+            .functions()
+            .iter()
+            .find(|f| f.name == name)
+            .expect("the fixture function is in the table")
+            .entry
+            .tier()
+    };
+    assert_eq!(
+        tier_of("apply"),
+        Tier::Compiled,
+        "the callable site's page flips"
+    );
+    let on_answer = program(&mut on);
+    assert_eq!(on_answer, off_answer, "the fall-through answers tier 1");
+}
+
+/// A page-resident loop answers the batch pump's stop door: the trapped
+/// sibling raises every cargo's stop bit, the looper's page parks
+/// Preempted at its next stop-door window (the interpreted back edge
+/// never runs — its body is page-resident), and the batch resolves to the
+/// first failure exactly the interpreted ride's shape.
+#[test]
+fn a_spawned_entry_parks_at_the_cargo_ride_end_and_the_batch_resolves() {
+    let program = |vm: &mut Vm| -> (Vec<ChildOutcome>, NurseryId) {
+        let n = vm.open_root_nursery();
+        vm.spawn_fiber_in(n, "ef", "div_zero", &[]).expect("spawn");
+        let looper = vm
+            .spawn_fiber_in(n, "ef", "loop_forever", &[])
+            .expect("spawn");
+        vm.spawn_fiber_in(n, "ef", "plain", &[Value::I64(7)])
+            .expect("spawn");
+        let started = Instant::now();
+        let outcome = match vm.join_nursery(n).expect("the join resolves") {
+            JoinOutcome::Failed(outcomes) => outcomes,
+            outcome @ JoinOutcome::Joined(_) => panic!("the batch fails: {outcome:?}"),
+        };
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the pump bounds the trapped batch: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(vm.fiber_state(looper), Some(FiberState::Dead));
+        assert_eq!(vm.nursery_cancelled(n), Some(true), "the flag stays up");
+        (outcome, n)
+    };
+
+    let mut off = Vm::new(ModuleRegistry::new());
+    off.enable_multithread_executor();
+    off.install_dsmod(batch_module()).expect("module installs");
+    let (off_outcomes, _) = program(&mut off);
+
+    let mut on = Vm::new(ModuleRegistry::new());
+    on.enable_multithread_executor();
+    on.enable_tier2();
+    let row = on.install_dsmod(batch_module()).expect("module installs");
+    let version = on.registry().version(row).expect("the row is live");
+    let flipped = version.functions()[1].entry.tier();
+    assert_eq!(flipped, Tier::Compiled, "the looper's page flips");
+    let (on_outcomes, batch_nursery) = program(&mut on);
+    assert_eq!(
+        on.worker_owned_drives(),
+        3,
+        "the whole frame rode one batch"
+    );
+    assert_eq!(on_outcomes, off_outcomes);
+    assert_eq!(on_outcomes, vec![
+        ChildOutcome::Trapped(Trap::DivideByZero),
+        ChildOutcome::Cancelled,
+        ChildOutcome::Completed(FrameAnswer::one(Value::I64(7))),
+    ]);
+    let _ = batch_nursery;
+}

@@ -264,14 +264,30 @@ pub(super) fn call(
         scratch[TRAP_WORDS + index] =
             raw_of(index, *word, want).map_err(|trap| seam(trap, None))?;
     }
+    let code: unsafe extern "C" fn(*mut u64, *mut u64, u64, u64, *mut u64) =
+        unsafe { std::mem::transmute(target.entry.tier2_code()) };
+    let answer = run_page(registry, version, &mut scratch, &ctx, code)?;
+    Ok(Some(value_of(answer, facts.answer)))
+}
+
+/// The staged page's invocation: enters the code and maps the trap
+/// record — the exhaustive kind table, the chain rows, the hosted
+/// stash — into the seam refusal the calling arm answers, or the raw
+/// answer word for the seam's own decode. Shared by the plain-call
+/// seam and the entry seam.
+fn run_page(
+    registry: &ModuleRegistry,
+    version: VersionIdx,
+    scratch: &mut [u64; ds_jit::word1::SCRATCH_SLOTS],
+    ctx: &Ctx,
+    code: unsafe extern "C" fn(*mut u64, *mut u64, u64, u64, *mut u64),
+) -> Result<u64, SeamRefusal> {
     let mut answer: u64 = 0;
     // the entered frame's elision count: the page clears it at its entry, a
     // tail transfer counts into it, and a plain call's boundary stamps the
     // frame's count into the callee region's row before the callee's entry
     // clears it for the frame that call pushes
     let mut elided: u64 = 0;
-    let code: unsafe extern "C" fn(*mut u64, *mut u64, u64, u64, *mut u64) =
-        unsafe { std::mem::transmute(target.entry.tier2_code()) };
     unsafe {
         code(
             scratch.as_mut_ptr(),
@@ -291,7 +307,7 @@ pub(super) fn call(
             u32::try_from(scratch[TRAP_FN_SLOT]).expect("the writer's own table index fits u32");
         let at =
             u32::try_from(scratch[TRAP_PC_SLOT]).expect("the writer's own word index fits u32");
-        let rows = chain_rows(registry, version, &scratch);
+        let rows = chain_rows(registry, version, scratch);
         // exhaustive over the generated kinds: a manifest row added without
         // its trap here fails this seam's build. A shim kind's payload
         // rides the answer word the trap arm forwarded; the narrowing is
@@ -413,6 +429,95 @@ pub(super) fn call(
             }),
         ));
     }
+    Ok(answer)
+}
+
+/// Enters a fiber's entry function's compiled page at the frame's first
+/// dispatch: the staging reads the entry arguments from the frame's own
+/// parameter slots (slot i at fp+1+i — the words the entry push wrote,
+/// never an outgoing-argument tail, which is the frame's own call sites'
+/// area) and the spawn's capture block past them, `captures` wide. `None`
+/// means the interpreted dispatch runs: the entry holds no compiled page,
+/// a staged word refuses the page's spelling — the callable-defaulted
+/// closure in a `Fn` slot, the same gate [`call`]'s parameter loop runs —
+/// or the staged words exceed the scratch array (a corrupted spawn, the
+/// honest fall-through). The answer is the fiber's completion value: the
+/// entry frame's return is the fiber's Root outcome, so the caller hands
+/// it to the completion door instead of overlaying a caller's answer
+/// slot. The borrows stay field-split (the registry and the stack
+/// read-only) so the dispatch hook can run this beside its own frame
+/// context.
+pub(super) fn entry(
+    registry: &ModuleRegistry,
+    stack: &Segment,
+    ctx: &Ctx,
+    version: VersionIdx,
+    func: u32,
+    fp: usize,
+    captures: usize,
+) -> Result<Option<Value>, SeamRefusal> {
+    let Some(facts) = registry.pinned(version).word1(func) else {
+        return Ok(None);
+    };
+    // the context stamps one pool per seam entry, and a page-to-page hop
+    // forwards it unchanged — a called page's string loads would read the
+    // entered function's pool — so an entry whose page names another
+    // module page keeps the interpreted dispatch, whose every seam entry
+    // stamps its own pool. The run door's compiled path rides the same
+    // leaf-entry face; a hop that restamps the pool per page widens both.
+    let hops_a_page = registry
+        .pinned(version)
+        .lowering()
+        .and_then(|lowered| lowered.function(func as usize))
+        .is_some_and(|lowered| {
+            lowered.blocks.iter().flat_map(|b| &b.insts).any(|ins| {
+                matches!(ins, ds_jit::Ins::Call {
+                    callee: ds_jit::Callee::Uop(_),
+                    ..
+                })
+            })
+        });
+    if hops_a_page {
+        return Ok(None);
+    }
+    let target = &registry.pinned(version).functions()[func as usize];
+    let kinds = target.layout.slots();
+    let body_len = target.layout.body_len();
+    let staged = target.layout.params_len() + captures;
+    // the page's staging area is the scratch array past the trap record;
+    // a spawn whose staged words outrun it names no page this seam can
+    // fill, so the interpreted dispatch answers
+    if TRAP_WORDS + staged > ds_jit::word1::SCRATCH_SLOTS {
+        return Ok(None);
+    }
+    let mut scratch = [0u64; ds_jit::word1::SCRATCH_SLOTS];
+    // the buffer's own end rides the context: the call-out shims bound
+    // their answer writes against it, the leaf-local analogue of the
+    // overlay write's bounds check
+    let ctx = ctx.with_word(
+        word1::ctx::SCRATCH_END,
+        scratch.as_ptr() as u64 + (ds_jit::word1::SCRATCH_SLOTS * 8) as u64,
+    );
+    scratch[TRAP_CTX_SLOT] = std::ptr::from_ref(&ctx) as u64;
+    for index in 0..staged {
+        let slot = u8::try_from(index).expect("the layout bounds the staged slots");
+        let word = read_value(stack, fp, slot, kinds, body_len).map_err(|trap| seam(trap, None))?;
+        let want = kinds
+            .get(index)
+            .copied()
+            .expect("the spawn's range check bounds the capture block");
+        // a callable-defaulted closure staged into a `Fn` slot: the raw
+        // word cannot carry the shape (a page's internal `Fn` words are
+        // scalar mints by the raw_of gate below), so the entry refuses
+        // and the fiber runs the interpreted dispatch
+        if matches!(word, Value::Ref(_)) && want == SlotType::Fn {
+            return Ok(None);
+        }
+        scratch[TRAP_WORDS + index] = raw_of(index, word, want).map_err(|trap| seam(trap, None))?;
+    }
+    let code: unsafe extern "C" fn(*mut u64, *mut u64, u64, u64, *mut u64) =
+        unsafe { std::mem::transmute(target.entry.tier2_code()) };
+    let answer = run_page(registry, version, &mut scratch, &ctx, code)?;
     Ok(Some(value_of(answer, facts.answer)))
 }
 
@@ -3145,5 +3250,170 @@ mod native_call_pins {
                 "{kind:?}: an undecodable kind gates in"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod entry_pins {
+    use super::*;
+    use crate::{
+        fiber::{FIBER_ROOT, FiberState},
+        forkpool::BatchDoors,
+    };
+
+    /// `main()`: `r = 0; while j > 0 { r += 10; j -= 1 }` over `j = 20000` —
+    /// the loop's back edges are the stop-door face, the answer 200000.
+    fn loop_module() -> ds_mod::Module {
+        let main = ds_mod::Function::new(
+            "main",
+            FrameLayout::new(
+                // i t r k j one zero: the condition word's slot is Bool
+                vec![
+                    SlotType::I64,
+                    SlotType::Bool,
+                    SlotType::I64,
+                    SlotType::I64,
+                    SlotType::I64,
+                    SlotType::I64,
+                    SlotType::I64,
+                ],
+                0,
+                0,
+            )
+            .expect("layout"),
+            vec![
+                ds_mod::Constant::I64(10),    // k0
+                ds_mod::Constant::I64(1),     // k1
+                ds_mod::Constant::I64(0),     // k2
+                ds_mod::Constant::I64(20000), // k3
+            ],
+            [
+                ds_abi::uop::Uop::Funcf { frame_slots: 7 }, // 0
+                ds_abi::uop::Uop::Kimm {
+                    dst: 2,
+                    kidx: ConstIdx(2),
+                }, // 1: r = 0
+                ds_abi::uop::Uop::Kimm {
+                    dst: 3,
+                    kidx: ConstIdx(0),
+                }, // 2: k = 10
+                ds_abi::uop::Uop::Kimm {
+                    dst: 5,
+                    kidx: ConstIdx(1),
+                }, // 3: one = 1
+                ds_abi::uop::Uop::Kimm {
+                    dst: 6,
+                    kidx: ConstIdx(2),
+                }, // 4: zero = 0
+                ds_abi::uop::Uop::Kimm {
+                    dst: 4,
+                    kidx: ConstIdx(3),
+                }, // 5: j = 200
+                ds_abi::uop::Uop::Jmp { target: 9 },        // 6
+                ds_abi::uop::Uop::WrapAddI64 {
+                    dst: 2,
+                    lhs: 2,
+                    rhs: 3,
+                }, // 7
+                ds_abi::uop::Uop::WrapSubI64 {
+                    dst: 4,
+                    lhs: 4,
+                    rhs: 5,
+                }, // 8
+                ds_abi::uop::Uop::LtI64 {
+                    dst: 1,
+                    lhs: 6,
+                    rhs: 4,
+                }, // 9
+                ds_abi::uop::Uop::JmpifNot {
+                    cond: 1,
+                    target: 12,
+                }, // 10
+                ds_abi::uop::Uop::Jmp { target: 7 },        // 11: the back edge
+                ds_abi::uop::Uop::Ret { src: 2 },           // 12
+            ],
+        )
+        .expect("the pin module builds");
+        ds_mod::Module::new("m", ds_mod::TargetClass::Bytecode, ds_mod::Hash128::ZERO)
+            .with_function(main)
+    }
+
+    /// The root's entry frame stands and its first dispatch is pending:
+    /// the manual setup the debugger's own run performs before its drive.
+    fn arm_root(vm: &mut Vm, module: &str, func: &str) -> (VersionIdx, u32) {
+        vm.host_release();
+        let (version, func_id) = vm
+            .resolve_entry(module, func, &[])
+            .expect("the entry resolves");
+        let frame_size = vm.registry.pinned(version).functions()[func_id as usize]
+            .layout
+            .frame_size() as usize;
+        let root = &mut vm.pool[FIBER_ROOT.index()];
+        root.segment.clear();
+        root.err_ring.clear();
+        Vm::push_entry_frame(root, version, func_id, &[], frame_size);
+        root.resume = Some(ResumePoint {
+            version,
+            func: func_id,
+            pc: CodePc(0),
+        });
+        root.resumer = None;
+        root.state = FiberState::Running;
+        let root_slot = &mut vm.pool[FIBER_ROOT.index()];
+        std::mem::swap(&mut vm.stack, &mut root_slot.segment);
+        std::mem::swap(&mut vm.callinfo, &mut root_slot.callinfo);
+        std::mem::swap(&mut vm.objects, &mut root_slot.objects);
+        vm.current = FIBER_ROOT;
+        vm.ctx_live = true;
+        vm.refresh_cancel_armed();
+        (version, func_id)
+    }
+
+    /// The entry page's ride-end: the batch pump's raised stop door parks
+    /// the fiber Preempted at the entry (the resume point is the body's
+    /// first word and the first-dispatch guard re-arms), and the disarmed
+    /// resume re-enters the page, running the body whole to its answer —
+    /// the whole-body restart the interpreted ride's park takes for free.
+    #[test]
+    fn a_cargo_ride_end_parks_the_entry_and_the_resume_restarts_the_body_whole() {
+        let mut vm = Vm::new(ModuleRegistry::new());
+        vm.enable_tier2();
+        let row = vm.install_dsmod(loop_module()).expect("module installs");
+        let version_row = vm.registry().version(row).expect("the row is live");
+        assert!(version_row.word1(0).is_some(), "the entry's page flips");
+        let (version, func_id) = arm_root(&mut vm, "m", "main");
+        // the door stands raised before the drive: the page's first
+        // stop-door window answers the ride end
+        let doors = Arc::new(BatchDoors::new(1));
+        doors.raise_cancel_all();
+        vm.cargo_door = Some((Arc::clone(&doors), 0));
+
+        let (active, pc) = vm.switch_in(FIBER_ROOT, Value::Tag(PLATFORM_NONE));
+        let outcome = vm
+            .execute_host_step::<false>(active, pc, usize::MAX)
+            .expect("the ride drives");
+        assert!(
+            matches!(outcome, DriveOutcome::Yielded(_)),
+            "the ride ends at the door"
+        );
+        {
+            let fiber = &vm.pool[FIBER_ROOT.index()];
+            assert_eq!(fiber.state, FiberState::Preempted);
+            let resume = fiber.resume.as_ref().expect("the park carries its point");
+            assert_eq!(resume.pc, CodePc(0), "the whole body restarts");
+            assert_eq!((resume.version, resume.func), (version, func_id));
+            assert!(fiber.first_dispatch, "the guard re-arms for the restart");
+        }
+        // the door disarms: the resumed drive re-enters the page and runs
+        // the body whole to its answer
+        vm.cargo_door = None;
+        let (active, pc) = vm.switch_in(FIBER_ROOT, Value::Tag(PLATFORM_NONE));
+        let outcome = vm
+            .execute_host_step::<false>(active, pc, usize::MAX)
+            .expect("the restart drives");
+        assert!(
+            matches!(outcome, DriveOutcome::Died(ref a) if *a == FrameAnswer::one(Value::I64(200_000))),
+            "the restart completes the body"
+        );
     }
 }
