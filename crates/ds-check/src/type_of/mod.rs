@@ -21,10 +21,14 @@
 //! Refinement is a per-binder overlay `refined: binder span -> Ty` over
 //! declared types, narrowed monotonically by intersection: `is` tests,
 //! none-comparisons, and match-arm patterns (through the scrutinee binder
-//! and the arm's pattern coverage). The overlay resets at assignment
-//! and at loop entry (sound: refined is always contained in declared, so
-//! the declared type is a legal widening). Known limit: no narrowing
-//! through mutable fields of union-typed values.
+//! and the arm's pattern coverage). The overlay resets at assignment and
+//! at loop entry re-widens only the binders the loop's cond+body subtree
+//! assigns or a nested loop, nursery, spawn, lambda, or block-local `fn`
+//! subtree references (sound: refined is always contained in declared,
+//! so the declared type is a legal widening); a nursery body keeps the
+//! entry overlay, and a spawned body carries it for the owned
+//! non-copyable binders a child can capture by move. Known limit: no
+//! narrowing through mutable fields of union-typed values.
 //!
 //! # Union errors
 //!
@@ -631,6 +635,7 @@ mod call;
 mod expect;
 mod flow;
 mod query;
+mod rewiden;
 mod solve;
 
 /// Checks one package: collects and resolves every file, builds the

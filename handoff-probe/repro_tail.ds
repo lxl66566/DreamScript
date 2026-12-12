@@ -1,0 +1,21 @@
+// A borrowed linear handle in tail position: serve(l, 1) as main's
+// last expression must lower as a tail call over the borrowed l.
+fn serve(l: net_listener, n: int) -> int {
+  if n == 0 {
+    return 0
+  }
+  const conn = accept(l)
+  if conn is net_err {
+    return 1
+  }
+  close_conn(conn)
+  serve(l, n - 1)
+}
+
+fn main() -> int {
+  const l = net_listen("127.0.0.1", 0)
+  if l is net_err {
+    return 2
+  }
+  serve(l, 1)
+}

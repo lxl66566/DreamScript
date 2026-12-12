@@ -248,7 +248,7 @@ impl Bodies<'_> {
         if let Expr::Range { start, end, .. } = peel_paren(iter) {
             if let Some(element_ty) = self.range_element(start, end, span) {
                 let saved = self.snapshot();
-                self.refined.clear();
+                self.rewiden_loop_head(&[start, end, body], &[]);
                 self.loop_depth += 1;
                 self.loop_breaks.push(0);
                 self.bind_pattern(pat, element_ty, false);
@@ -313,7 +313,7 @@ impl Bodies<'_> {
             self.for_iters.push(window);
         }
         let saved = self.snapshot();
-        self.refined.clear();
+        self.rewiden_loop_head(&[iter, body], &[]);
         self.loop_depth += 1;
         self.loop_breaks.push(0);
         self.bind_pattern(pat, element_ty, false);
@@ -445,11 +445,14 @@ impl Bodies<'_> {
         let record_ty = self.comptime_record_ty(name.span);
         self.comptime_stack.push(span);
         let diag_start = self.diags.len();
+        let rewiden = self.collect_rewiden(&[body], &[]);
         for index in 0..copies {
             self.comptime_path
                 .push(u32::try_from(index).expect("copy index fits u32"));
             let saved = self.snapshot();
-            self.refined.clear();
+            for bind in &rewiden {
+                self.refined.remove(*bind);
+            }
             self.bind_local(name.span, Binding {
                 ty: record_ty,
                 mutable: false,

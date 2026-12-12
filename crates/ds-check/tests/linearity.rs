@@ -2370,3 +2370,28 @@ fn a_value_position_subscript_read_borrows_the_container() {
     let diag = expect_one(&lin);
     assert_eq!(diag.code.as_str(), "DS3001");
 }
+
+/// A spawned body over a narrowed owned handle reads the pinned face
+/// (the narrow crossing the spawn entry checks clean), and the capture
+/// is still a real move: the use after the nursery keeps the two-span
+/// refusal — the narrowing landing must not weaken the affine rules.
+#[test]
+fn flow_a_spawned_narrowed_capture_still_moves() {
+    let source = format!(
+        "{PRELUDE}pub tag io_err\npub extern fn maybe (p: string) -> handle | io_err\nfn go(p: \
+         string) -> int {{\n  const h = maybe(p)\n  if h is io_err {{ return 0 }}\n  nursery \
+         {{\n    spawn {{ share_handle(h) }}\n  }}\n  take_handle(h)\n}}\n"
+    );
+    let (checked, lin) = check(&source);
+    assert!(
+        checked.diags.is_empty(),
+        "{source} checks clean over the narrowed capture: {:#?}",
+        checked.diags
+    );
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3001");
+    assert_eq!(diag.message, "value `h` is no longer usable");
+    assert_eq!(diag.labels.len(), 2);
+    assert_eq!(diag.labels[0].label, "moved here");
+    assert_eq!(diag.labels[1].label, "used again here after move");
+}

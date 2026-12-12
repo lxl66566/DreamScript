@@ -273,14 +273,17 @@ impl Bodies<'_> {
 
     /// A while loop: the condition types in condition position (an
     /// always-false `is` test refines legitimately there), the body in
-    /// statement position inside its own loop frame.
+    /// statement position inside its own loop frame. The narrows that
+    /// hold before the loop survive into the body except the binders
+    /// the loop can re-widen across its back edge (assignments, and
+    /// the nested constructs that re-derive the overlay themselves).
     pub(super) fn while_expr(&mut self, cond: &Expr, body: &BlockExpr) -> Val {
         self.cond_depth += 1;
         let cond_val = self.expr(cond, None);
         self.cond_depth -= 1;
         self.expect_bool(cond_val, cond.span());
         let saved = self.snapshot();
-        self.refined.clear();
+        self.rewiden_loop_head(&[cond], &[body]);
         self.loop_depth += 1;
         self.loop_breaks.push(0);
         self.value_pos = false;

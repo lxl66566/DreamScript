@@ -1,0 +1,19 @@
+// After `if l is net_err { return }`, a spawned body must see the
+// narrowed listener face when the capture moves the owned value.
+fn main() -> () {
+  const l = net_listen("127.0.0.1", 0)
+  if l is net_err {
+    return
+  }
+  nursery {
+    spawn {
+      const conn = accept(l)
+      if conn is net_err {
+        return
+      }
+      send(conn, "ping")
+      close_conn(conn)
+    }
+  }
+  println("spawned")
+}

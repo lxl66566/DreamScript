@@ -1,0 +1,20 @@
+// A deterministic tail-borrow probe: no net, no park. The tail call
+// `read(h)` borrows a deinit-carrying value, so it must lower in place
+// (no DS4009), the callee's effect prints before the frame-exit DEINIT,
+// and the answer is 7.
+
+struct holder: ~Copyable {
+  id: int
+  deinit { println("DEINIT") }
+}
+
+fn read(h: holder) -> int {
+  println("read ${h.id}")
+  h.id
+}
+
+fn main() -> int {
+  const h = holder { id: 7 }
+  println("have ${h.id}")
+  read(h)
+}

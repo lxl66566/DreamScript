@@ -3346,3 +3346,132 @@ fn check_box_clean(source: &str) {
         diags.join("\n")
     );
 }
+
+/// The narrows established before a loop stay live in its body: the
+/// loop head re-widens only the binders the cond+body subtree assigns
+/// or a nested loop, nursery, spawn, lambda, or block-local `fn`
+/// references, so the narrowed use inside `while`/`for` reads the
+/// pinned face (the loop-entry clear was the documented pitfall), and
+/// a nursery block keeps the entry narrows the same way.
+#[test]
+fn flow_narrow_survives_into_loop_and_nursery_bodies() {
+    clean(concat!(
+        "extern fn make() -> config | io_err\n",
+        "fn main() -> int {\n",
+        "  const x = make()\n",
+        "  if x is io_err { return 0 }\n",
+        "  var n = 0\n",
+        "  while n < 3 {\n",
+        "    n += x.port\n",
+        "    n += 1\n",
+        "  }\n",
+        "  for i in 1..5 {\n",
+        "    n += x.port\n",
+        "  }\n",
+        "  x.port + n\n",
+        "}\n",
+    ));
+    clean(concat!(
+        "extern fn make() -> config | io_err\n",
+        "fn main() -> int {\n",
+        "  const x = make()\n",
+        "  if x is io_err { return 0 }\n",
+        "  var n = 0\n",
+        "  nursery {\n",
+        "    n += x.port\n",
+        "    n += 1\n",
+        "  }\n",
+        "  n\n",
+        "}\n",
+    ));
+}
+
+/// The binders the loop can re-widen still read their declared face at
+/// the loop head: an assignment in the body hands the next iteration
+/// the assigned value's face, and a nested construct that references
+/// the binder re-derives the overlay itself, so the head use keeps the
+/// union refusal (the genuinely re-widened shapes must not start
+/// passing).
+#[test]
+fn flow_assigned_and_nested_referenced_binders_still_rewiden() {
+    let head_use = |diags: Vec<String>| {
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert!(
+            diags[0].starts_with("DS2001 field access needs one struct"),
+            "{diags:?}"
+        );
+        assert!(diags[0].contains("narrow with `is` first"), "{diags:?}");
+    };
+    // The assigned binder: the back edge re-widens it before the head
+    // use.
+    head_use(check(concat!(
+        "extern fn make() -> config | io_err\n",
+        "fn main() -> int {\n",
+        "  var x = make()\n",
+        "  if x is io_err { return 0 }\n",
+        "  while true {\n",
+        "    const p = x.port\n",
+        "    x = make()\n",
+        "    break\n",
+        "  }\n",
+        "  0\n",
+        "}\n",
+    )));
+    // The nested lambda's reference re-widens the binder the same way;
+    // inside the lambda the binder re-narrows through its own `is`
+    // test, so the lambda body stays clean and only the head use
+    // refuses.
+    head_use(check(concat!(
+        "extern fn make() -> config | io_err\n",
+        "fn call(f: fn() -> int) -> int { f() }\n",
+        "fn main() -> int {\n",
+        "  const x = make()\n",
+        "  if x is io_err { return 0 }\n",
+        "  var n = 0\n",
+        "  while n < 3 {\n",
+        "    n += x.port\n",
+        "    call(() => { if x is io_err { 0 } else { 1 } })\n",
+        "    n += 1\n",
+        "  }\n",
+        "  0\n",
+        "}\n",
+    )));
+}
+
+/// A spawned body's frame carries the entry narrows for the binders
+/// its capture can move: an owned non-copyable binder whose face the
+/// narrow pins reads the pinned face inside the child, while a
+/// copyable binder keeps its declared face there (the child's frame
+/// drops that narrow, so the wide union refuses at the field read).
+#[test]
+fn flow_spawned_bodies_carry_the_narrow_for_owned_captures() {
+    clean(concat!(
+        "trait Copyable { }\n",
+        "struct res: ~Copyable { id: int }\n",
+        "extern fn make() -> res | io_err\n",
+        "fn main() -> int {\n",
+        "  const r = make()\n",
+        "  if r is io_err { return 0 }\n",
+        "  nursery {\n",
+        "    spawn { r.id }\n",
+        "  }\n",
+        "  0\n",
+        "}\n",
+    ));
+    let diags = check(concat!(
+        "extern fn make() -> config | io_err\n",
+        "fn main() -> int {\n",
+        "  const c = make()\n",
+        "  if c is io_err { return 0 }\n",
+        "  nursery {\n",
+        "    spawn { c.port }\n",
+        "  }\n",
+        "  0\n",
+        "}\n",
+    ));
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert!(
+        diags[0].starts_with("DS2001 field access needs one struct"),
+        "{diags:?}"
+    );
+}

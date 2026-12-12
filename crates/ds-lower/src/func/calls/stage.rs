@@ -752,6 +752,12 @@ impl FnLower<'_, '_, '_> {
         // position the moves loop spends the claim at
         let mut key_claim: Option<(Hook, u8)> = None;
         let mut key_claim_at: Option<usize> = None;
+        // a borrowed deinit-carrying argument at a local- or
+        // dispatch-callee tail: the call lowers in place (CALL or CALLG
+        // plus post-call flush plus return), the frame-exit claim firing
+        // after the callee has finished reading the borrow, so the flag
+        // set here turns the transfer off below
+        let mut borrowed_tail_arg = false;
         for (index, arg) in arg_exprs.iter().enumerate() {
             let param_ty = param_types
                 .as_ref()
@@ -975,20 +981,25 @@ impl FnLower<'_, '_, '_> {
                          the value's deinit runs only at its binding's death",
                     ));
                 }
+                // a borrowed deinit-carrying argument stages for the in-place
+                // tail below: the frame-exit claim fires at the return's exit
+                // drops, after the callee has read the borrow, so the borrow
+                // never outlives the frame that owns the value's deinit. The
+                // dispatch tail (the runtime-evidence seat) rides the same
+                // route: its transfer stages the borrowed word with no
+                // post-call position, so the claim would fire before the
+                // CALLG runs, and the in-place CALLG keeps the honest order
                 if tail
                     && matches!(
                         target,
-                        Callee::Local(_) | Callee::Foreign { .. } | Callee::Bound { .. }
+                        Callee::Local(_)
+                            | Callee::Evidence(_)
+                            | Callee::Foreign { .. }
+                            | Callee::Bound { .. }
                     )
                     && !consuming[index]
                 {
-                    return Err(LowerError::unsupported(
-                        arg.span(),
-                        "a deinit-carrying argument in tail position",
-                        "the tail call reuses this frame, so the callee's borrow would outlive \
-                         the frame that owns the value's deinit; keep the call out of tail \
-                         position",
-                    ));
+                    borrowed_tail_arg = true;
                 }
                 // a consuming parameter's bind-time claim assumes the
                 // staging spent the source's own: handing a
@@ -1341,7 +1352,11 @@ impl FnLower<'_, '_, '_> {
         // Static site's evidence and
         // instance words and a Runtime site's sentinel FuncRef ride the
         // same frame-reuse slide a local tail's arguments take, staged
-        // after the exit claims. An inherent dispatch stays excluded — it
+        // after the exit claims. The exception is the borrowed
+        // deinit-carrying argument, whose in-place route
+        // (borrowed_tail_arg) the dispatch tail keeps too — the claim
+        // needs the post-call position the transfer has none of. An
+        // inherent dispatch stays excluded — it
         // is a plain local callee taking the CALLT transfer below
         let native_tail_return = tail
             && !self.root
@@ -1360,7 +1375,8 @@ impl FnLower<'_, '_, '_> {
         // after the native's unit word, so it always lowers in place: the
         // transfer would hand the caller the unit word where the member's
         // answer is the collection
-        let in_place_tail = native_tail_return || closure_tail || (tail && window_answer);
+        let in_place_tail =
+            native_tail_return || closure_tail || (tail && window_answer) || borrowed_tail_arg;
         // the frame-ending transfer: the exit drops and every claim hook
         // stage through the overlay as their own argument windows, so the
         // call's argument span stages after them, ahead of the CALLT
@@ -2050,10 +2066,13 @@ impl FnLower<'_, '_, '_> {
         };
         if in_place_tail {
             // the in-place tail call (a non-root native or generic tail,
-            // or a local tail staging a closure into a callable-defaulted
-            // parameter): the tail position returns the call's result,
+            // a local tail staging a closure into a callable-defaulted
+            // parameter, or a tail staging a borrowed deinit-carrying
+            // argument): the tail position returns the call's result,
             // the post-call flush settles the borrow windows, and the
-            // return's exit drops flush every other count the frame owes
+            // return's exit drops flush every other count the frame owes —
+            // the borrowed value's claim firing there, after the callee's
+            // read, is the shape's whole point
             self.emit_return(&place, ty, e.span())?;
             // an unreachable marker place; no code follows the return
             return Ok(Place {

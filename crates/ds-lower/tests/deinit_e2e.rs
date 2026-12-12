@@ -11,7 +11,7 @@
 use ds_abi::uop::{Inst, Uop};
 use ds_check::analyze;
 use ds_diag::{Files, human};
-use ds_lower::{LowerError, lower};
+use ds_lower::{LowerError, PlacedOp, lower};
 use ds_mod::{Hash128, read, write};
 use ds_parse::parse;
 use ds_vm::{FrameAnswer, ModuleRegistry, Platform, Value, Vm, loader, native};
@@ -1546,22 +1546,311 @@ fn a_cancel_cut_over_a_live_guarded_claim_fires_on_the_band_alone() {
     }
 }
 
-/// A deinit value staged into a tail call refuses: the tail call reuses
-/// the frame, so the callee's borrow would outlive the frame that owns
-/// the value's deinit.
+/// A deinit value staged into a tail call lowers in place: the call
+/// runs as an ordinary CALL, the post-call flush settles the borrow
+/// window, and the return's exit drops fire the frame-exit claim after
+/// the callee has read the borrow — the callee's own effect prints
+/// before the hook, the hook fires exactly once, and the call's answer
+/// is the frame's result.
 #[test]
-fn a_deinit_argument_in_tail_position_refuses() {
-    refused(
+fn a_deinit_argument_in_tail_position_lowers_in_place() {
+    acceptance(
+        "deinit_tail_borrow",
         &source(concat!(
-            "fn use(f: res) -> int { f.id }\n",
+            "fn use(f: res) -> int {\n",
+            "  println(\"reading ${f.id}\")\n",
+            "  f.id\n",
+            "}\n",
             "\n",
             "fn main() -> int {\n",
             "  const r = res { id: 3 }\n",
             "  use(r)\n",
             "}\n",
         )),
-        "the tail call reuses this frame",
+        Value::I64(3),
+        concat!("reading 3\n", "dying 3\n").as_bytes(),
     );
+}
+
+/// The recursive tail chain over a borrowed deinit value: every frame
+/// of the chain lowers in place, so the innermost answer rides the
+/// returns back and the owning frame's hook fires once, after the
+/// whole chain has read the borrow. A borrowed parameter stages no
+/// claim of its own, so exactly one hook runs at the chain's owner.
+#[test]
+fn a_recursive_tail_chain_borrows_the_deinit_value_and_fires_once() {
+    acceptance(
+        "deinit_tail_borrow_chain",
+        &source(concat!(
+            "fn down(f: res, n: int) -> int {\n",
+            "  println(\"down ${n}\")\n",
+            "  if n == 0 {\n",
+            "    return f.id\n",
+            "  }\n",
+            "  down(f, n - 1)\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const r = res { id: 7 }\n",
+            "  down(r, 2)\n",
+            "}\n",
+        )),
+        Value::I64(7),
+        concat!("down 2\n", "down 1\n", "down 0\n", "dying 7\n").as_bytes(),
+    );
+}
+
+/// The dispatch-tier tail face: the runtime-evidence seat (the
+/// bound-variable dispatch inside a generic impl body's ONE shape) in
+/// tail position over a deinit-carrying argument lowers the dispatch
+/// in place — CALLG, post-call flush, return — so any claim the frame
+/// anchors fires at the return's exit drops, after the serving body
+/// has read the borrow. The transfer form stages the borrowed word
+/// with no post-call position and fires the claim before the CALLG
+/// runs. The borrowed parameter anchors no claim of its own (the
+/// caller's binding keeps the hook), so the parameter-borrow body
+/// stages no fire; the body-owned construction below carries the
+/// frame's own claim.
+#[test]
+fn a_runtime_dispatch_tail_over_a_borrowed_deinit_value_lowers_in_place() {
+    let placed = placed_of("deinit_dispatch_tail", &dispatch_probe_source(), "#feed");
+    assert!(
+        !placed
+            .iter()
+            .any(|op| matches!(op, PlacedOp::Uop(Uop::Calltg { .. }))),
+        "the borrowed dispatch tail takes no frame-reuse transfer: {placed:?}"
+    );
+    let callg = positions(&placed, |op| matches!(op, PlacedOp::Uop(Uop::Callg { .. })));
+    assert_eq!(callg.len(), 1, "one dispatch word: {placed:?}");
+    assert!(
+        !placed
+            .iter()
+            .any(|op| matches!(op, PlacedOp::Uop(Uop::Call { .. }))),
+        "the borrowed parameter anchors no claim of its own, so the ONE body stages no fire: \
+         {placed:?}"
+    );
+    assert!(
+        placed
+            .iter()
+            .enumerate()
+            .any(|(at, op)| at > callg[0] && matches!(op, PlacedOp::Uop(Uop::Ret { .. }))),
+        "the in-place tail returns through the post-call flush: {placed:?}"
+    );
+}
+
+/// The frame-owned claim at the same seat: the ONE body's own
+/// construction anchors the hook, so the in-place dispatch tail stages
+/// the fire after the CALLG (the serving body reads first) and the
+/// return's exit drops carry it — the transfer form's pre-read fire
+/// never owns the position.
+#[test]
+fn a_body_owned_claim_fires_after_the_runtime_dispatch_tail() {
+    let placed = placed_of(
+        "deinit_dispatch_tail_hold",
+        &dispatch_probe_source(),
+        "#hold",
+    );
+    assert!(
+        !placed
+            .iter()
+            .any(|op| matches!(op, PlacedOp::Uop(Uop::Calltg { .. }))),
+        "the frame-owned dispatch tail takes no frame-reuse transfer: {placed:?}"
+    );
+    let callg = positions(&placed, |op| matches!(op, PlacedOp::Uop(Uop::Callg { .. })));
+    let fire = positions(&placed, |op| matches!(op, PlacedOp::Uop(Uop::Call { .. })));
+    assert_eq!(callg.len(), 1, "one dispatch word: {placed:?}");
+    assert_eq!(
+        fire.len(),
+        1,
+        "the hook fire is the body's one plain call: {placed:?}"
+    );
+    assert!(
+        callg[0] < fire[0],
+        "the claim fires after the callee has read the borrow: {placed:?}"
+    );
+    assert!(
+        placed
+            .iter()
+            .enumerate()
+            .any(|(at, op)| at > fire[0] && matches!(op, PlacedOp::Uop(Uop::Ret { .. }))),
+        "the in-place tail returns through the claim's own exit: {placed:?}"
+    );
+}
+
+/// The non-deinit control at the same seat: the claim-free runtime
+/// dispatch tail keeps its mid-block dispatch and return, staging no
+/// fire — the flag's boundary sits exactly on the deinit-carrying
+/// argument, and the control's shape is unchanged by the route.
+#[test]
+fn a_runtime_dispatch_tail_without_a_claim_keeps_the_transfer() {
+    let placed = placed_of(
+        "deinit_dispatch_tail_control",
+        &dispatch_probe_source(),
+        "#look",
+    );
+    assert!(
+        !placed
+            .iter()
+            .any(|op| matches!(op, PlacedOp::Uop(Uop::Calltg { .. }))),
+        "the control's shape is the body's own mid-block dispatch: {placed:?}"
+    );
+    assert!(
+        !placed
+            .iter()
+            .any(|op| matches!(op, PlacedOp::Uop(Uop::Call { .. }))),
+        "the claim-free control stages no fire: {placed:?}"
+    );
+    assert!(
+        placed
+            .iter()
+            .any(|op| matches!(op, PlacedOp::Uop(Uop::Callg { .. }))),
+        "the control keeps its runtime dispatch: {placed:?}"
+    );
+}
+
+/// The dispatch-tail chain end to end: the served instance answers
+/// through the in-place dispatch tails, the callee's read printing
+/// before every hook, each hook firing exactly once, and the heap
+/// draining.
+#[test]
+fn a_dispatch_tail_chain_over_borrowed_deinit_values_fires_in_order() {
+    acceptance(
+        "deinit_dispatch_tail_chain",
+        &dispatch_probe_source(),
+        Value::I64(0),
+        b"take 5\npeek 5\ntake 9\ndying 6\ndying 9\ncode 5 seen 5 held 9\ndying 5\ndying 7\n",
+    );
+}
+
+/// The two-member probe the dispatch-tail pins lower: the ONE body
+/// `feed` carries the borrowed deinit-carrying argument and `look` the
+/// claim-free control. `main` enters the served instance, whose honest
+/// order the run pin reads back. A consuming (`move`) member has no
+/// runtime-seat face at all: the checker refuses the seat's argument
+/// window with DS3005, so the consuming hand-off stays the static
+/// seats' own control.
+fn dispatch_probe_source() -> String {
+    format!("{ATOMS}{RES}trait taker {{\n")
+        + concat!(
+            "  fn take(self, r: res) -> int\n",
+            "  fn peek(self, n: int) -> int\n",
+            "}\n",
+            "\n",
+            "impl taker for string {\n",
+            "  fn take(self, r: res) -> int {\n",
+            "    println(\"str take ${r.id}\")\n",
+            "    r.id\n",
+            "  }\n",
+            "  fn peek(self, n: int) -> int {\n",
+            "    println(\"str peek ${n}\")\n",
+            "    n\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "impl taker for res {\n",
+            "  fn take(self, r: res) -> int {\n",
+            "    println(\"take ${r.id}\")\n",
+            "    r.id\n",
+            "  }\n",
+            "  fn peek(self, n: int) -> int {\n",
+            "    println(\"peek ${n}\")\n",
+            "    n\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "trait feeder[t: taker] {\n",
+            "  fn feed(self, x: t, r: res) -> int\n",
+            "  fn look(self, x: t, n: int) -> int\n",
+            "  fn hold(self, x: t) -> int\n",
+            "}\n",
+            "\n",
+            "impl[t: taker] feeder[t] for list[t] {\n",
+            "  fn feed(self, x: t, r: res) -> int {\n",
+            "    x.take(r)\n",
+            "  }\n",
+            "  fn look(self, x: t, n: int) -> int {\n",
+            "    x.peek(n)\n",
+            "  }\n",
+            "  fn hold(self, x: t) -> int {\n",
+            "    const local = res { id: 9 }\n",
+            "    x.take(local)\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const x = res { id: 6 }\n",
+            "  const r = res { id: 5 }\n",
+            "  const l = list[res]()\n",
+            "  l.list_push(x)\n",
+            "  const e = res { id: 7 }\n",
+            "  const code = l.feed(e, r)\n",
+            "  const seen = l.look(e, 5)\n",
+            "  const held = l.hold(e)\n",
+            "  println(\"code ${code} seen ${seen} held ${held}\")\n",
+            "  0\n",
+            "}\n",
+        )
+}
+
+/// Lowers one source and answers the placed ops of the function whose
+/// table name carries `fragment` (the ONE body's mangled name spells
+/// the impl's generics segment and its content hash beside the member).
+fn placed_of(name: &str, src: &str, fragment: &str) -> Vec<PlacedOp> {
+    let mut files = Files::new();
+    let id = files.add_source(format!("{name}.ds"), src);
+    let asts = [parse(&files, id).expect("the probe parses")];
+    let analyzed = analyze(&files, &asts);
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the probe checks clean: {}",
+        analyzed
+            .checked
+            .diags
+            .iter()
+            .map(|diag| human(diag, &files))
+            .collect::<String>()
+    );
+    let lin = ds_check::linearity_check(
+        &asts,
+        &analyzed.package,
+        &analyzed.resolutions,
+        &analyzed.decls,
+        &analyzed.checked,
+    );
+    assert!(
+        lin.diags.is_empty(),
+        "the probe walks linear: {}",
+        lin.diags
+            .iter()
+            .map(|diag| human(diag, &files))
+            .collect::<String>()
+    );
+    let lowered =
+        lower(name, Hash128::compute(src.as_bytes()), &asts, &analyzed).expect("the probe lowers");
+    let names = lowered.functions();
+    let matched: Vec<&String> = names
+        .iter()
+        .filter(|name| name.contains(fragment))
+        .collect();
+    assert_eq!(
+        matched.len(),
+        1,
+        "exactly one {fragment} body is planned (table: {names:?})"
+    );
+    lowered
+        .placed(matched[0])
+        .expect("the body lowers")
+        .to_vec()
+}
+
+/// Positions of the placed ops one predicate names.
+fn positions(placed: &[PlacedOp], pick: impl Fn(&PlacedOp) -> bool) -> Vec<usize> {
+    placed
+        .iter()
+        .enumerate()
+        .filter(|(_, op)| pick(op))
+        .map(|(at, _)| at)
+        .collect()
 }
 
 /// A deinit element pushed onto a list stages with its hook fact: the

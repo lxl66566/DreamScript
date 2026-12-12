@@ -427,6 +427,48 @@ fn a_moved_handle_parameter_lowers() {
     );
 }
 
+/// A borrowed handle argument in tail position lowers in place: the
+/// root frame ends in the plain CALL, the post-call flush, and the
+/// return, so the frame-exit claim fires after the C side has read the
+/// key — the transfer form's pre-call claim fire no longer owns the
+/// position.
+#[test]
+fn a_borrowed_handle_argument_in_tail_position_lowers_in_place() {
+    let source = format!(
+        "{HANDLE_PRELUDE}extern \"math\" fn ds_clamp () -> handle\nextern \"math\" fn ds_add (h: \
+         handle, right: int) -> int\n\nfn main () -> int {{\nconst h = ds_clamp()\nds_add(h, \
+         1)\n}}\n"
+    );
+    let lowered = lower_probe(&source, &[("math", MATH_SYMBOLS)]).expect("the probe lowers");
+    let main = lowered
+        .module()
+        .functions()
+        .iter()
+        .find(|function| function.name() == "main")
+        .expect("the module carries the entry");
+    let insts: Vec<Inst> = main
+        .code()
+        .iter()
+        .enumerate()
+        .map(|(pc, word)| {
+            Inst::decode(u32::try_from(pc).expect("pc fits u32"), *word)
+                .expect("ds-mod validated every word")
+        })
+        .collect();
+    assert!(
+        insts
+            .iter()
+            .any(|inst| matches!(inst, Inst::Uop(Uop::Call { .. }))),
+        "the borrowed tail stages the ordinary CALL"
+    );
+    assert!(
+        !insts
+            .iter()
+            .any(|inst| matches!(inst, Inst::Uop(Uop::Callt { .. }))),
+        "the borrowed tail takes no frame-reuse transfer"
+    );
+}
+
 /// A nominal struct whose only field is an opaque handle spans that
 /// handle's one key word: returning it rides the same one-word encoding
 /// and the field's claim is the value's, so the receiving binding's death

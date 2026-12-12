@@ -62,7 +62,8 @@ impl Bodies<'_> {
         });
         self.spawn_answers.push(Vec::new());
         let saved = self.snapshot();
-        self.refined.clear();
+        // The nursery body runs in the same frame and sequence, so the
+        // narrows that hold at the block's entry stay live in it.
         self.value_pos = false;
         self.block(body);
         self.restore(saved);
@@ -101,7 +102,19 @@ impl Bodies<'_> {
     /// stays unit: the answers collect at the enclosing nursery's join.
     pub(super) fn spawned_block(&mut self, body: &BlockExpr) -> Val {
         let saved = self.snapshot();
-        self.refined.clear();
+        // The child frame carries the entry overlay for the binders its
+        // body can capture by move: the owned non-copyable ones whose
+        // face the narrow pins. A copyable binder reads its declared
+        // face inside the child, and a borrowed capture stays the affine
+        // pass's refusal.
+        for bind in self.refined.live_keys() {
+            let Some(&ty) = self.refined.get(bind) else {
+                continue;
+            };
+            if crate::linearity::ty_copyable(self.decls, ty, &self.linear_vars) {
+                self.refined.remove(bind);
+            }
+        }
         let frame = self.enter_frame();
         self.spawn_depth += 1;
         self.spawn_frames.push(self.frame_depth);
