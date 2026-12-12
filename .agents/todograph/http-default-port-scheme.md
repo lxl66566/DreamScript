@@ -1,13 +1,14 @@
 ---
 id: http-default-port-scheme
 description: http_get defaults an https URL without a port to port 80 and fails with a corrupt-TLS error; the scheme must own the default port
-status: in_progress
+status: done
 priority: 0
 type: task
 tags: [M5, net, bug]
 assignee: lane-http
 created_at: 2026-12-10T19:51:44.826503249Z
-updated_at: 2026-12-10T19:53:17.014685613Z
+updated_at: 2026-12-10T20:05:57.361746566Z
+done_at: 2026-12-10T20:05:57.361746566Z
 ---
 ## Current state
 Verified P0 finding #3 in docs/reviews/2026-12-11-language-and-dx-review.md.

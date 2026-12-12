@@ -229,8 +229,9 @@ fn script_stmt_expr(ctx: &mut Ctx, c: Pair<'_, Rule>, pending: &mut Vec<Trivia>)
             span,
             ErrorCode::TopLevelStatement,
             "top-level statement",
-            "top-level statements are legal only in the entry file under script mode; wrap them \
-             in a function body, or run the file as the entry with `ds run`",
+            "top-level statements are legal only in a script entry file — no `ds.pkg` beside \
+             it; wrap them in a function body (a package entry declares `fn main`), or drop \
+             the `ds.pkg` to run the file as a script",
         );
         return None;
     }
