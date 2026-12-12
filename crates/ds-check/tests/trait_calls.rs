@@ -1177,8 +1177,7 @@ fn a_wide_member_keyed_cover_refuses_at_the_gate() {
     let diag = &analyzed.checked.diags[0];
     assert_eq!(diag.code.as_str(), "DS2001");
     assert!(
-        diag.message
-            .contains("`render` dispatch's keyed union chain")
+        diag.message.contains("`render` over the union refuses")
             && diag
                 .message
                 .contains("`miss | hit` spans a tag word beside its payload"),
@@ -1225,7 +1224,7 @@ fn a_trait_typed_parameter_over_two_heads_refuses_at_its_dispatch() {
     let diag = &analyzed.checked.diags[0];
     assert_eq!(diag.code.as_str(), "DS2001");
     assert!(
-        diag.message.contains("`draw` dispatch's keyed union chain")
+        diag.message.contains("`draw` over the union refuses")
             && diag
                 .message
                 .contains("`widget | gadget` spans a tag word beside its payload"),
@@ -1566,8 +1565,7 @@ fn a_mixed_head_cover_over_heap_members_refuses_at_the_gate() {
     let diag = &analyzed.checked.diags[0];
     assert_eq!(diag.code.as_str(), "DS2001");
     assert!(
-        diag.message
-            .contains("`render` dispatch's keyed union chain")
+        diag.message.contains("`render` over the union refuses")
             && diag
                 .message
                 .contains("`string | list[string]` spans a tag word beside its payload"),

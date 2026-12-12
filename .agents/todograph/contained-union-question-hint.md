@@ -1,13 +1,14 @@
 ---
 id: contained-union-question-hint
 description: The ? containment refusal and the multiword union interpolation refusal state the rule in compiler vocabulary without naming the user-facing workaround
-status: in_progress
+status: done
 priority: 2
 type: task
 tags: [M6, dx, check-diagnostics]
 assignee: lane-diag
 created_at: 2026-12-10T19:51:56.359540324Z
-updated_at: 2026-12-10T19:53:18.214334693Z
+updated_at: 2026-12-10T20:26:15.535225101Z
+done_at: 2026-12-10T20:26:15.535225101Z
 ---
 ## Current state
 Review findings #11/#12 in docs/reviews/2026-12-11-language-and-dx-review.md, section 6.2.

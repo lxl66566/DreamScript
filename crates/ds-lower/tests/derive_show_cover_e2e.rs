@@ -251,10 +251,8 @@ fn optional_part_of_distinct_heads_refuses_at_the_check_gate() {
         "the gate carries the one refusal: {diags:?}"
     );
     assert!(
-        diags[0].starts_with(
-            "DS2001: error[DS2001]: the `show` dispatch's keyed union chain stages the receiver \
-             as a single word"
-        ) && diags[0].contains("`none | int` spans a tag word beside its payload"),
+        diags[0].starts_with("DS2001: error[DS2001]: `show` over the union refuses")
+            && diags[0].contains("`none | int` spans a tag word beside its payload"),
         "the keyed-union gate names the receiver's span: {diags:?}"
     );
 }

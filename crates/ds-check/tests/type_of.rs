@@ -774,6 +774,59 @@ fn tail_try_over_a_contained_union_is_the_return() {
     );
 }
 
+/// The wrapper shape: a binding over an operand fully contained in the
+/// return union keeps nothing — every member propagates — and the note
+/// names the two spellings that work, the annotated binding keeping the
+/// success side and the tail position.
+#[test]
+fn a_binding_over_a_fully_contained_union_names_the_annotated_fix() {
+    let note_of = |source: &str| -> Vec<String> {
+        let combined = format!("{PRELUDE}{source}");
+        let mut files = Files::new();
+        let file = files.add_source("t.ds", &combined);
+        let ast = parse(&files, file).unwrap_or_else(|diags| panic!("should parse: {diags:?}"));
+        type_check(&files, &[ast])
+            .diags
+            .iter()
+            .flat_map(|d| d.notes.clone())
+            .collect()
+    };
+    assert_eq!(
+        check(concat!(
+            "extern fn read_file (path: string) -> string | io_err\n",
+            "fn wrap(path: string) -> string | io_err {\n",
+            "  const t = read_file(path)?\n",
+            "  t\n",
+            "}\n",
+        )),
+        [
+            "DS2065 `?` leaves nothing: every member of `string | io_err` propagates into the \
+             enclosing return union"
+        ]
+    );
+    assert_eq!(
+        note_of(concat!(
+            "extern fn read_file (path: string) -> string | io_err\n",
+            "fn wrap(path: string) -> string | io_err {\n",
+            "  const t = read_file(path)?\n",
+            "  t\n",
+            "}\n",
+        )),
+        [
+            "keep the success side with an annotated binding (`const t: string = ...?`), or leave \
+             the `?` in tail position"
+        ]
+    );
+    // the annotated binding the note names checks clean
+    clean(concat!(
+        "extern fn read_file (path: string) -> string | io_err\n",
+        "fn wrap(path: string) -> string | io_err {\n",
+        "  const t: string = read_file(path)?\n",
+        "  t\n",
+        "}\n",
+    ));
+}
+
 #[test]
 fn mid_block_return_try_over_a_contained_union_is_the_return() {
     // A statement-position `return e?` types its operand against the
@@ -1096,8 +1149,8 @@ fn interpolation_rejects_unprintable_and_union_holes() {
 /// `show` for a single-member type, extract or impl for a union.
 #[test]
 fn interpolation_refusal_notes_name_the_remedy() {
-    let note_of = |source: &str| -> Vec<String> {
-        let combined = format!("{PRELUDE}{source}");
+    let note_of = |prelude: &str, source: &str| -> Vec<String> {
+        let combined = format!("{prelude}{source}");
         let mut files = Files::new();
         let file = files.add_source("t.ds", &combined);
         let ast = parse(&files, file).unwrap_or_else(|diags| panic!("should parse: {diags:?}"));
@@ -1108,15 +1161,25 @@ fn interpolation_refusal_notes_name_the_remedy() {
             .collect()
     };
     assert_eq!(
-        note_of(concat!(
-            "const c = config { host: \"h\", port: 1 }\n",
-            "const s = \"${c}\"\n",
-        )),
+        note_of(
+            PRELUDE,
+            concat!(
+                "const c = config { host: \"h\", port: 1 }\n",
+                "const s = \"${c}\"\n",
+            )
+        ),
         ["derive `show` (`#[derive(show)]`) or implement `show` for this type"]
     );
-    assert_eq!(note_of("fn f(x: int | io_err) -> string { \"${x}\" }\n"), [
-        "extract a member first, or implement `show` over the whole union"
-    ]);
+    assert_eq!(
+        note_of(PRELUDE, "fn f(x: int | io_err) -> string { \"${x}\" }\n"),
+        ["extract a member first, or implement `show` over the whole union"]
+    );
+    // the keyed-union gate's note names the extraction and the narrowing
+    let shows_note_of = |source: &str| note_of(&format!("{PRELUDE}{SHOW_FAMILY}"), source);
+    assert_eq!(
+        shows_note_of("const x: int | none = 5\nconst s = \"${x}\"\n"),
+        ["extract a member first (`unwrap_or` on an optional), or narrow with `is` or a `match`"]
+    );
 }
 
 /// A hole whose operand carries `show` checks clean: the derived
@@ -3068,9 +3131,8 @@ fn the_show_dispatch_over_a_wide_span_refuses_at_its_own_site() {
     let union_hole = check_shows("const x: int | none = 5\nconst s = \"${x}\"\n");
     assert_eq!(union_hole.len(), 1, "one diagnostic: {union_hole:?}");
     assert!(
-        union_hole[0].starts_with(
-            "DS2001 the `show` dispatch's keyed union chain stages the receiver as a single word"
-        ) && union_hole[0].contains("spans a tag word beside its payload"),
+        union_hole[0].starts_with("DS2001 `show` over the union refuses")
+            && union_hole[0].contains("spans a tag word beside its payload"),
         "{union_hole:?}"
     );
     // the served renders keep checking clean: one-word elements, the

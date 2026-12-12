@@ -43,17 +43,21 @@ impl Bodies<'_> {
                     Resolution::CoveredMembers(_) => {
                         // the keyed chain stages the receiver as its one word
                         if super::width::spans_one_word(self.decls, recv) == Some(false) {
-                            self.error(
+                            let diag = Diagnostic::error(
                                 ErrorCode::TypeMismatch,
                                 format!(
-                                    "the `{member}` dispatch's keyed union chain stages the \
-                                     receiver as a single word; `{}` spans a tag word beside its \
-                                     payload",
+                                    "`{member}` over the union refuses: `{}` spans a tag word \
+                                     beside its payload, more than the one word the dispatch \
+                                     carries",
                                     self.decls.universe.render(recv)
                                 ),
-                                span,
-                                "the union's span exceeds the staged word",
+                            )
+                            .with_primary(span, "the union spans more than one word")
+                            .with_note(
+                                "extract a member first (`unwrap_or` on an optional), or narrow \
+                                 with `is` or a `match`",
                             );
+                            self.diags.push(diag);
                             return true;
                         }
                         false

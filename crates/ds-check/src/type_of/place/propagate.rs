@@ -112,6 +112,42 @@ impl Bodies<'_> {
                         poisoned: true,
                     };
                 }
+                // The operand fully contained in the return union: every
+                // member rides out through it and the unannotated binding
+                // keeps nothing. The checker can name the success side —
+                // the operand minus its failure face — so the note spells
+                // the annotated binding that keeps it, beside the tail
+                // spelling that runs the whole union through as the
+                // return.
+                if self.decls.universe.is_empty(ok)
+                    && !self.decls.universe.is_empty(total)
+                    && !val.poisoned
+                {
+                    let failures = self.failure_face(total);
+                    let success = self.decls.universe.diff(total, failures);
+                    if !self.decls.universe.is_empty(success) {
+                        let diag = Diagnostic::error(
+                            ErrorCode::EmptyRemainder,
+                            format!(
+                                "`?` leaves nothing: every member of `{}` propagates into the \
+                                 enclosing return union",
+                                self.decls.universe.render(total)
+                            ),
+                        )
+                        .with_primary(span, "empty success part")
+                        .with_note(format!(
+                            "keep the success side with an annotated binding (`const t: {} = \
+                             ...?`), or leave the `?` in tail position",
+                            self.decls.universe.render(success)
+                        ));
+                        self.diags.push(diag);
+                        return Val {
+                            ty: ok,
+                            diverges: false,
+                            poisoned: val.poisoned,
+                        };
+                    }
+                }
                 (ok, propagated)
             },
             (None, None) => {

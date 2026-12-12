@@ -1665,8 +1665,11 @@ fn the_wide_element_container_show_refuses_at_the_check_not_the_run() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
             stderr.contains("error[DS2001]")
+                && stderr.contains("`show` over the union refuses")
+                && stderr.contains("spans a tag word beside its payload")
                 && stderr.contains(
-                    "the `show` dispatch's keyed union chain stages the receiver as a single word",
+                    "= note: extract a member first (`unwrap_or` on an optional), or narrow with \
+                     `is` or a `match`"
                 )
                 && stderr.contains("union_hole_show.ds:3:12"),
             "{verb} reports the gate at the hole's own span: {stderr}"
