@@ -1,0 +1,14 @@
+// The generalized join end to end through the `ds` binary: the
+// separator spelling over the element's text face — a scalar its str
+// form, a string its raw bytes, a char its code point — the empty list
+// answering the empty string, one element answering itself.
+
+fn main() -> () {
+  println("nums ${[1, 2, 3].join(", ")}")
+  println("flags ${[true, false].join("/")}")
+  println("words ${["alpha", "beta"].join(", ")}")
+  println("chars ${['a', 'b', 'c'].join("")}")
+  println("empty ${[8, 9].take(0).join(", ")}|")
+  println("one ${[42].join(", ")}")
+  println("floats ${[1.5, 2.25].join(";")}")
+}

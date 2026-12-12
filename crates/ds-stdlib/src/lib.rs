@@ -320,6 +320,19 @@ pub const FS_FILE: &str = "std/fs.ds";
 /// ambient-declared fsys facts.
 pub const FS_SOURCE: &str = include_str!("fs.ds");
 
+/// The @std args face's file name: the flag parser over the process
+/// arguments — the spec-driven split (`--flag`/`--flag=value`, the
+/// short spelling the same key, `--` the terminator, the unknown flag
+/// the `args_err` tag) over `args()`'s words. Rides as the bundle's own
+/// member and composes into the merged ambient (a tail append — the
+/// mint order of existing declarations stays untouched).
+pub const ARGS_FILE: &str = "std/args.ds";
+
+/// The @std args face's text: the face both the linked surface binds
+/// and the merged ambient composes back, a pure composition over the
+/// ambient core's `args()` spelling.
+pub const ARGS_SOURCE: &str = include_str!("args.ds");
+
 /// The @std bundle's core member: the shrunk core with the json face
 /// composed after it, the bundle's own `std/ambient.ds` — the
 /// package's self-contained first member (its own compile registers no
@@ -357,7 +370,9 @@ pub const AMBIENT_SOURCE: &str = concat!(
     "\n",
     include_str!("http.ds"),
     "\n",
-    include_str!("fs.ds")
+    include_str!("fs.ds"),
+    "\n",
+    include_str!("args.ds")
 );
 
 /// The two ambient compositions a registration serves: the one table
@@ -447,6 +462,10 @@ pub const STD_MODULES: &[StdModule] = &[
     StdModule {
         name: "fs",
         file: FS_FILE,
+    },
+    StdModule {
+        name: "args",
+        file: ARGS_FILE,
     },
 ];
 
@@ -543,6 +562,7 @@ pub fn std_package() -> ds_pkg::Package {
         (ERROR_FILE.to_owned(), ERROR_SOURCE.as_bytes().to_vec()),
         (HTTP_FILE.to_owned(), HTTP_SOURCE.as_bytes().to_vec()),
         (FS_FILE.to_owned(), FS_SOURCE.as_bytes().to_vec()),
+        (ARGS_FILE.to_owned(), ARGS_SOURCE.as_bytes().to_vec()),
         (BODIED_FILE.to_owned(), BODIED_SOURCE.as_bytes().to_vec()),
         (
             STD_MEMBERS_FILE.to_owned(),
@@ -1199,9 +1219,10 @@ mod tests {
             .filter(|(path, _)| path.as_str() != ds_pkg::MANIFEST_MEMBER)
             .count();
         assert_eq!(
-            source_members, 8,
+            source_members, 9,
             "the bundle carries the composed core, the codec face, the datetime face, the \
-             error-box face, the http face, the fs face, the members, and the bodied file"
+             error-box face, the http face, the fs face, the args face, the members, and the \
+             bodied file"
         );
         assert!(
             package.members().iter().any(
@@ -1238,6 +1259,13 @@ mod tests {
                 .any(|(path, bytes)| path == ERROR_FILE && bytes == ERROR_SOURCE.as_bytes()),
             "the error-box face rides under its own file name"
         );
+        assert!(
+            package
+                .members()
+                .iter()
+                .any(|(path, bytes)| path == ARGS_FILE && bytes == ARGS_SOURCE.as_bytes()),
+            "the args face rides under its own file name"
+        );
         assert_eq!(
             std_package().to_bytes().expect("the fixture frames"),
             package.to_bytes().expect("the fixture frames"),
@@ -1256,7 +1284,9 @@ mod tests {
                 .iter()
                 .map(|module| module.name)
                 .collect::<Vec<_>>(),
-            ["io", "json", "codec", "datetime", "error", "http", "fs"],
+            [
+                "io", "json", "codec", "datetime", "error", "http", "fs", "args"
+            ],
         );
         for module in STD_MODULES {
             assert!(
@@ -1266,7 +1296,8 @@ mod tests {
                     DATETIME_FILE,
                     ERROR_FILE,
                     HTTP_FILE,
-                    FS_FILE
+                    FS_FILE,
+                    ARGS_FILE
                 ]
                 .contains(&module.file),
                 "`{}` names a bundle member",
@@ -1969,7 +2000,7 @@ mod tests {
         }
         // the composition rule the const pins: the merged text is the
         // core, the json face, the members' file, the bodied file,
-        // then the codec, datetime, error-box, http, and fs faces
+        // then the codec, datetime, error-box, http, fs, and args faces
         let merged_parts = [
             AMBIENT_CORE_SOURCE,
             JSON_SOURCE,
@@ -1980,12 +2011,14 @@ mod tests {
             ERROR_SOURCE,
             HTTP_SOURCE,
             FS_SOURCE,
+            ARGS_SOURCE,
         ];
         assert_eq!(
             AMBIENT_SOURCE,
             merged_parts.join("\n"),
             "the merged source is the core, the json file, the members' file, the bodied file, \
-             then the codec, datetime, error-box, and http faces, one newline between neighbors"
+             then the codec, datetime, error-box, http, fs, and args faces, one newline between \
+             neighbors"
         );
     }
 }

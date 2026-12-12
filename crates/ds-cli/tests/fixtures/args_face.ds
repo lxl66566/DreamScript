@@ -1,0 +1,29 @@
+// The @std args face end to end through the `ds` binary: the
+// spec-driven split over a literal argv — positionals, bare and valued
+// flags, the short and long spellings sharing a key, the `--`
+// terminator, the last-wins repeat, the unknown flag answering
+// args_err — beside the same parse over the process's own staged argv.
+
+fn show_parse (argv: list[string], known: list[string]) -> () {
+  match args_parse(argv, known) {
+    args_err { word } => { println("err ${word}") }
+    parsed => {
+      println("pos ${parsed.positional.join("|")}")
+      println("out ${parsed.flags.get("out").unwrap_or("-")}")
+      println("verbose ${parsed.flags.get("verbose").unwrap_or("-")}")
+    }
+  }
+}
+
+fn main() -> () {
+  const known = ["verbose", "out", "v"]
+
+  show_parse(["--verbose", "--out=x.csv", "in.txt"], known)
+  show_parse(["-v", "a", "b"], known)
+  show_parse(["--out", "--", "--verbose"], known)
+  show_parse(["--out=a", "--out=b"], known)
+  show_parse(["--nope"], known)
+  show_parse([], known)
+
+  show_parse(args(), known)
+}

@@ -1,0 +1,85 @@
+// The @std args face: the flag parser over the process arguments, the
+// split every program once spelled as its own hand-written loop. The
+// parser is spec-driven: the caller names the flags it knows, every
+// dash-prefixed word splits at its first `=` into a key and an optional
+// value (`--out` present with the empty value, `--out=x` valued), `--`
+// ends the flags and stages the rest positionally, and every other word
+// is positional. One dash or two spell the same key (`-v` and `--v`
+// both answer `v`), a repeated flag keeps its last value, and an
+// unknown flag answers the `args_err` tag carrying the word — the
+// failure taxonomy's own shape, never a trap and never a silent ignore.
+// The private helpers carry the `args_` prefix: generic names collide
+// in the merged ambient.
+
+/// The parsed process arguments: the positional words in order beside
+/// the flag map (keys without their dashes, a repeated flag keeping
+/// its last value, a bare flag present with the empty value).
+pub struct parsed_args {
+  /// The words that staged outside every flag, in order.
+  positional: list[string]
+  /// The flag values by key; the empty value over a bare flag.
+  flags: map[string, string]
+}
+
+/// A flag word the caller's spec does not name, carrying the argv
+/// word that refused.
+pub tag args_err { word: string }
+
+/// Splits the argv over the known flag names: `--` ends the flags,
+/// every dash-prefixed word splits at its first `=` (`--out` bare with
+/// the empty value, `--out=x` valued; `-o` spelling the same key as
+/// `--o`), every other word positional, an unknown flag answering
+/// `args_err` with the word.
+pub fn args_parse (argv: list[string], known: list[string]) -> parsed_args | args_err {
+  var positional = list[string]()
+  var flags = map[string, string]()
+  var only_positional = false
+  for word in argv {
+    if only_positional {
+      positional.push(word)
+    } else if word == "--" {
+      only_positional = true
+    } else if args_is_flag(word) {
+      const (key, value) = args_split_flag(word, args_dashes(word))
+      if known.contains(key) {
+        flags.set(key, value)
+      } else {
+        return args_err(word: word)
+      }
+    } else {
+      positional.push(word)
+    }
+  }
+  parsed_args { positional: positional, flags: flags }
+}
+
+// Whether the word stages a flag: a dash-prefixed word longer than its
+// dashes — `--` alone the terminator, `-` alone the stdin convention's
+// positional.
+fn args_is_flag (word: string) -> bool {
+  if word.starts_with("--") {
+    word.len() > 2
+  } else if word.starts_with("-") {
+    word.len() > 1
+  } else {
+    false
+  }
+}
+
+// The dash count the flag word opens with: two for the long spelling,
+// one for the short.
+fn args_dashes (word: string) -> int {
+  if word.starts_with("--") { 2 } else { 1 }
+}
+
+// The flag word's key and value: the dashes stripped, the split at the
+// first `=` — a bare flag the empty value. Positions are char indices,
+// the checked reads' own vocabulary.
+fn args_split_flag (word: string, dashes: int) -> (string, string) {
+  const at = word.index_of("=")
+  if at is int {
+    (word.substring(dashes, at).unwrap_or(""), word.substring(at + 1, word.len()).unwrap_or(""))
+  } else {
+    (word.substring(dashes, word.len()).unwrap_or(""), "")
+  }
+}

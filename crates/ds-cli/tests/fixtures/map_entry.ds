@@ -1,0 +1,28 @@
+// The map entry face end to end through the `ds` binary: the one-call
+// increment, the put-if-absent transform, the fact composing through
+// the read's own union — while two bindings sharing before the write
+// copy at it, the alias never observing the new row.
+
+fn main() -> () {
+  var counts = map[string, int]()
+  counts = counts.update("w", 0, (v: int) => v + 1)
+  counts = counts.update("w", 0, (v: int) => v + 1)
+  counts = counts.update("w", 0, (v: int) => v + 1)
+  println("inc ${counts.get("w").unwrap_or(-1)}")
+
+  counts = counts.update("hits", 1, (v: int) => v)
+  counts = counts.update("hits", 1, (v: int) => v)
+  println("absent ${counts.get("hits").unwrap_or(-1)} ${counts.get("w").unwrap_or(-1)}")
+
+  var cfg = map[string, string]()
+  match cfg.get("name") {
+    none => { cfg = cfg.set("name", "dream") }
+    old => { println("found ${old}") }
+  }
+  println("row ${cfg.get("name").unwrap_or("")} ${cfg.len()}")
+
+  var shared = map[int, int]()
+  var alias = shared
+  shared = shared.update(1, 0, (v: int) => v + 10)
+  println("cow ${alias.len()} ${shared.len()} ${shared.get(1).unwrap_or(-1)}")
+}

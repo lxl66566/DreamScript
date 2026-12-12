@@ -246,3 +246,50 @@ fn the_ds_bodied_member_lands_through_its_instance() {
     assert_eq!(run.status.code(), Some(2), "the shape runs: {run:?}");
     assert_eq!(run.stdout, [] as [u8; 0]);
 }
+
+/// The map entry face end to end: the one-call increment (the row
+/// transform answering the post-call map for the caller's rebind), the
+/// put-if-absent spelling through the identity transform, the found-vs-
+/// absent fact composing through the read's own union — and the value
+/// semantics' witness: two bindings sharing before the write, the
+/// update through one name landing on the copy the other never
+/// observes.
+#[test]
+fn the_map_entry_face_runs_over_the_ambient() {
+    let out = run(ds().arg("run").arg(fixture("map_entry.ds")));
+    assert!(out.status.success(), "the run failed: {out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        concat!(
+            "inc 3\n",
+            "absent 1 3\n",
+            "row dream 1\n",
+            "cow 0 1 10\n",
+            "",
+        )
+    );
+}
+
+/// The generalized join end to end: the separator spelling over the
+/// element's text face — a scalar its str form, a string its raw bytes
+/// (never the quoted construction face), a char its code point — the
+/// empty list answering the empty string, one element answering itself
+/// with no separator.
+#[test]
+fn the_generalized_join_runs_over_the_ambient() {
+    let out = run(ds().arg("run").arg(fixture("join_face.ds")));
+    assert!(out.status.success(), "the run failed: {out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        concat!(
+            "nums 1, 2, 3\n",
+            "flags true/false\n",
+            "words alpha, beta\n",
+            "chars abc\n",
+            "empty |\n",
+            "one 42\n",
+            "floats 1.5;2.25\n",
+            "",
+        )
+    );
+}

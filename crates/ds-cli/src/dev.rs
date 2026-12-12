@@ -122,7 +122,7 @@ pub struct DevArgs {
     poll_ms: u64,
     /// String arguments the dev-served program reads through `args()`
     /// (the CLI process surface), staged verbatim on the session VM
-    #[arg(long, num_args = 0.., value_name = "STRING")]
+    #[arg(long, num_args = 0.., value_name = "STRING", allow_hyphen_values = true)]
     args: Vec<String>,
     #[command(flatten)]
     scheduler: SchedulerArgs,

@@ -553,6 +553,25 @@ impl[k, v] map[k, v] {
   fn get (self, key: k) -> v | none
   /// Sets one key's row, answering the receiver.
   fn set (mut self, key: k, value: v) -> map[k, v]
+
+  // The entry face's transform: the row becomes the callable's answer
+  // over the old value — over `default` when absent — the one-call
+  // increment the get-unwrap-set dance spells three calls long, the
+  // identity transform the put-if-absent spelling. The answer is the
+  // post-call map for the caller's rebind: a ds body's `self` window
+  // dies at the member's exit, so the write reaches the caller through
+  // the value it answers, the collection face's functional shape —
+  // never through a held window (an entry handle aliasing the rows
+  // would name the stale map at the next copy).
+  /// Replaces the row at `key` with the callable's answer over the old
+  /// value — over `default` when absent — answering the post-call map
+  /// for the caller's rebind.
+  fn update (mut self, key: k, default: v, f: fn(v) -> v) -> map[k, v] {
+    match self.get(key) {
+      none => { self.set(key, f(default)) }
+      old => { self.set(key, f(old)) }
+    }
+  }
   // The removal's miss answer: a missing key is a no-op — the row that
   // is not there has nothing to release, and the caller that needs to
   // know composes `contains`/`get` first. The mutation members answer
@@ -885,16 +904,25 @@ impl list[int] {
   }
 }
 
-// The string list's separator spelling: `join` renders the neighbors'
-// texts around the separator, the empty list answering the empty one.
-// The separator is the ordinary tagged `char | string` union (a char
-// the integer slot's code point, a string the text Ref) and the native
-// reads that payload back, so the call stages the union's span.
-/// The string list's separator spelling.
-impl list[string] {
-  /// The list's texts rendered around the separator; the empty list
-  /// answers the empty string.
-  fn join (self, sep: char | string) -> string
+// The separator spelling over the text face: `join` renders the
+// neighbors' texts around the separator, the empty list answering the
+// empty one, one element answering itself with no separator. Every
+// element renders through its own text impl (the raw face: a string
+// its own bytes, a scalar its str form — the joined row reads back the
+// way the interpolation spells it), and the parts list feeds the
+// private `list_join` seam the string-list spelling once routed to, so
+// the list[string] instance's answer stays byte-identical.
+/// The separator spelling over the element's text face: the texts
+/// rendered around the separator; the empty list answers the empty
+/// string.
+impl[t: text] list[t] {
+  fn join (self, sep: char | string) -> string {
+    var parts = list[string]()
+    for x in self {
+      parts.push(x.text())
+    }
+    list_join(parts, sep)
+  }
 }
 
 // The channel face: the net handle's plain receiver discipline (the
@@ -1074,6 +1102,44 @@ impl[a: show, b: show, c: show] show for (a, b, c) {
 /// Renders `none`, the reserved absence sentinel's own face.
 impl show for none {
   fn show(self) -> string { "none" }
+}
+
+// The text face beside the construction face: the raw text the
+// separator spellings join — a scalar its str form, the string its own
+// bytes (never the quoted construction form `show` renders), a char its
+// code point. The face is the member tier's own bound, the shape
+// interpolation spells over the printable primitives; a user type
+// carries its own impl beside the scalars' where its joined row wants
+// the raw form.
+/// The text face: the value's raw text, the interpolation face's
+/// own spelling.
+pub trait text {
+  /// The value's raw text.
+  fn text(self) -> string
+}
+/// The raw text over `str`.
+impl text for int {
+  fn text(self) -> string { str(self) }
+}
+/// The raw text over `str`.
+impl text for float {
+  fn text(self) -> string { str(self) }
+}
+/// The raw text over `str`.
+impl text for bool {
+  fn text(self) -> string { str(self) }
+}
+/// The raw text over `str`.
+impl text for byte {
+  fn text(self) -> string { str(self) }
+}
+/// The code point's own text.
+impl text for char {
+  fn text(self) -> string { "$self" }
+}
+/// The string's raw text: the receiver itself.
+impl text for string {
+  fn text(self) -> string { self }
 }
 
 // The shared mutable cell's member tier: the read copies the held value

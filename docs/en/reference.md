@@ -89,6 +89,17 @@ pub trait show { fn show(self) -> string }
 
 - `show`: The value's rendered text.
 
+#### `text`
+
+The text face: the value's raw text, the interpolation face's
+own spelling.
+
+```ds
+pub trait text { fn text(self) -> string }
+```
+
+- `text`: The value's raw text.
+
 ### Structs
 
 #### `arena`
@@ -1419,11 +1430,10 @@ ahead of the argument's.
 impl bytes { fn concat(self, other: bytes) -> bytes }
 ```
 
-The first occurrence's byte index, none on a miss; the empty
-needle at index 0.
+The bytes type's `default` member: the empty payload.
 
 ```ds
-impl bytes { fn index_of(self, needle: bytes) -> int | none }
+impl bytes { fn default() -> bytes }
 ```
 
 The first occurrence's byte index at or after the given byte, none
@@ -1434,10 +1444,11 @@ needle at the from itself.
 impl bytes { fn find(self, needle: bytes, from: int) -> int | none }
 ```
 
-The bytes type's `default` member: the empty payload.
+The first occurrence's byte index, none on a miss; the empty
+needle at index 0.
 
 ```ds
-impl bytes { fn default() -> bytes }
+impl bytes { fn index_of(self, needle: bytes) -> int | none }
 ```
 
 The bytes' `len` member: its payload byte count.
@@ -1656,14 +1667,6 @@ impl list[int] { fn sum(self) -> int }
 
 - `sum`: The elements' total, folding from zero.
 
-The string list's separator spelling.
-
-```ds
-impl list[string] { fn join(self, sep: char | string) -> string }
-```
-
-- `join`: The list's texts rendered around the separator; the empty list answers the empty string.
-
 Orders bool with false first.
 
 ```ds
@@ -1874,6 +1877,42 @@ impl string_view {
 
 - `text`: The view's text, materialized — the face's one allocating read.
 
+The raw text over `str`.
+
+```ds
+impl text for bool { fn text(self) -> string }
+```
+
+The raw text over `str`.
+
+```ds
+impl text for byte { fn text(self) -> string }
+```
+
+The code point's own text.
+
+```ds
+impl text for char { fn text(self) -> string }
+```
+
+The raw text over `str`.
+
+```ds
+impl text for float { fn text(self) -> string }
+```
+
+The raw text over `str`.
+
+```ds
+impl text for int { fn text(self) -> string }
+```
+
+The string's raw text: the receiver itself.
+
+```ds
+impl text for string { fn text(self) -> string }
+```
+
 The u32 type's static tier.
 
 ```ds
@@ -1901,6 +1940,7 @@ impl[k, v] map[k, v] {
   fn keys(self) -> list[k]
   fn get(self, key: k) -> v | none
   fn set(mut self, key: k, value: v) -> map[k, v]
+  fn update(mut self, key: k, default: v, f: fn(v) -> v) -> map[k, v]
   fn remove(mut self, key: k) -> map[k, v]
   fn contains(self, key: k) -> bool
   fn entries(self) -> list[(k, v)]
@@ -1914,6 +1954,8 @@ impl[k, v] map[k, v] {
 - `get`: The value behind a key, none over a missing one.
 
 - `set`: Sets one key's row, answering the receiver.
+
+- `update`: Replaces the row at `key` with the callable's answer over the old value — over `default` when absent — answering the post-call map for the caller's rebind.
 
 - `remove`: Removes one key's row — a missing key a no-op — answering the receiver.
 
@@ -1960,6 +2002,14 @@ type's show instance.
 
 ```ds
 impl[t: show] show for list[t] { fn show(self) -> string }
+```
+
+The separator spelling over the element's text face: the texts
+rendered around the separator; the empty list answers the empty
+string.
+
+```ds
+impl[t: text] list[t] { fn join(self, sep: char | string) -> string }
 ```
 
 The arena's member tier.
@@ -2274,7 +2324,7 @@ pub struct http_req {
 #### `http_route`
 
 One route row: the method and path pattern a request matches, the
-handler answering it.
+handler answering it with the pattern's captured segment params.
 
 ```ds
 pub struct http_route {
@@ -2290,7 +2340,30 @@ pub struct http_route {
 
 - `handler`: The handler: the face's own request shape, the captured params riding the request's `params` map.
 
+#### `parsed_args`
+
+The parsed process arguments: the positional words in order beside
+the flag map (keys without their dashes, a repeated flag keeping
+its last value, a bare flag present with the empty value).
+
+```ds
+pub struct parsed_args { positional: list[string], flags: map[string, string] }
+```
+
+- `positional`: The words that staged outside every flag, in order.
+
+- `flags`: The flag values by key; the empty value over a bare flag.
+
 ### Tags
+
+#### `args_err`
+
+A flag word the caller's spec does not name, carrying the argv
+word that refused.
+
+```ds
+pub tag args_err { word: string }
+```
 
 #### `box_err`
 
@@ -2312,6 +2385,18 @@ pub type any_err = io_err | net_err | parse_err | utf8_err | race_err
 ```
 
 ### Functions
+
+#### `args_parse`
+
+Splits the argv over the known flag names: `--` ends the flags,
+every dash-prefixed word splits at its first `=` (`--out` bare with
+the empty value, `--out=x` valued; `-o` spelling the same key as
+`--o`), every other word positional, an unknown flag answering
+`args_err` with the word.
+
+```ds
+pub fn args_parse(argv: list[string], known: list[string]) -> parsed_args | args_err
+```
 
 #### `assert`
 
@@ -2619,16 +2704,11 @@ pub fn scan[t, r](xs: list[t], init: r, f: fn(r, t) -> r) -> list[r]
 Serves the listener: every accepted connection crosses a
 rendezvous channel to one of four worker fibers, each request
 parsed into `http_req` and answered with the handler's `http_resp`
-(the client face's own response record). The answer frames by the
-declared count: an explicit `content-length` header keeps the
-identity shape (the handler's count riding verbatim, the body
-unframed), an undecorated non-empty body rides the chunked coding
-(each piece's lowercase-hex size line ahead of it, the zero chunk
-closing), and the empty body answers content-length 0. The call
-parks for the listener's life; an accepted connection keeps its
-HTTP/1.1 keep-alive across requests until the request asks to close
-or its 5-second idle deadline cuts it, and a zero-length read (the
-peer's end of file) always ends the connection's loop. The shutdown is
+(the client face's own response record). The call parks for the
+listener's life; an accepted connection keeps its HTTP/1.1
+keep-alive across requests until the request asks to close or its
+5-second idle deadline cuts it, and a zero-length read (the peer's
+end of file) always ends the connection's loop. The shutdown is
 honest: closing the listener ends the accept loop (the closed
 listener's wake answers the net error), the serve loop then closes
 the rendezvous channel, the workers drain the connections still in
