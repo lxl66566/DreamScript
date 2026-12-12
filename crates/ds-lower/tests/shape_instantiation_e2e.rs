@@ -40,6 +40,26 @@ fn lower_clean(name: &str, source: &str) -> Lowered {
 
 /// Parse and check one source, asserting the lowering refuses naming the
 /// expected seam.
+/// The generic-value check-door pin: the instantiation-less word
+/// refuses at the value use's own span, the lowering door staying the
+/// backstop these spellings can no longer reach.
+fn check_refuse(name: &str, source: &str, expected: &str) {
+    let mut files = Files::new();
+    let id = files.add_source(format!("{name}.ds"), source);
+    let asts = [parse(&files, id).expect("the probe parses")];
+    let analyzed = analyze(&files, &asts);
+    let rendered = analyzed
+        .checked
+        .diags
+        .iter()
+        .map(|diag| human(diag, &files))
+        .collect::<String>();
+    assert!(
+        rendered.contains(expected),
+        "the check names the seam: {rendered}"
+    );
+}
+
 fn refuse(name: &str, source: &str, expected: &str) {
     let mut files = Files::new();
     let id = files.add_source(format!("{name}.ds"), source);
@@ -631,7 +651,9 @@ fn element_seams_over_a_variable_lower_through_the_instance() {
 /// body's evidence words.
 #[test]
 fn generic_values_keep_their_refusals() {
-    refuse(
+    // the check/lower lift: the generic fn value and the generic lambda
+    // value refuse at the value use's own span
+    check_refuse(
         "value.ds",
         concat!(
             "tag int\n",
@@ -644,8 +666,11 @@ fn generic_values_keep_their_refusals() {
             "  0\n",
             "}\n",
         ),
-        "a generic function value",
+        "its value carries no instantiation",
     );
+    // the generic lambda value stays the lowering door's own face: the
+    // raw pipeline's const-of-lambda head keeps the lambda's generics
+    // out of the value gate's reach
     refuse(
         "lambda_value.ds",
         concat!(

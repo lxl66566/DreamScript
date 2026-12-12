@@ -104,12 +104,31 @@ fn lower_inline(source: &str) -> Result<(), LowerError> {
 /// Every multi-word corner names its own seam at the boundary.
 #[test]
 fn multi_word_tuple_corners_reject_at_the_lowering_boundary() {
+    // the union-typed element refuses at the check's distribution gate
+    // (the check/lower lift), the lowering door staying the backstop
+    {
+        // in-process checking has no ambient: the primitives ride along
+        let combined = format!(
+            "{}{}",
+            "tag int\ntag string\ntag bool\ntrait Copyable { }\n",
+            "fn pick() -> int | none { 1 }\nfn main() -> int { const t = (\"x\", pick())\n 0 }"
+        );
+        let mut files = Files::new();
+        let id = files.add_source("tuple_probe.ds", &combined);
+        let asts = [parse(&files, id).expect("the source parses")];
+        let analyzed = analyze(&files, &asts);
+        let rendered = analyzed
+            .checked
+            .diags
+            .iter()
+            .map(|diag| human(diag, &files))
+            .collect::<String>();
+        assert!(
+            rendered.contains("spans several members"),
+            "the check refuses the union-typed element: {rendered}"
+        );
+    }
     let cases = [
-        (
-            // a union-typed element distributed the product
-            "fn pick() -> int | none { 1 }\nfn main() -> int { const t = (\"x\", pick())\n 0 }",
-            "the product distributed into several tuple atoms",
-        ),
         (
             // a var destructuring element binds: literals test at match
             // time and a declaration cannot fail a test

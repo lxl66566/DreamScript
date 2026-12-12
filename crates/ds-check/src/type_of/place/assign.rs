@@ -330,6 +330,22 @@ impl Bodies<'_> {
         }
         if op == ds_parse::AssignOp::Plain {
             let val = self.expr(right, Some(declared));
+            // The same reach extension the `var` binding refuses: the
+            // box's copied-out answer over a claimed held value is a
+            // borrow, and the store re-anchors the claim into the var
+            // slot's own span.
+            if mutable && self.borrowed_box_gets.contains(&peel_paren(right).span()) {
+                self.error(
+                    ErrorCode::BorrowEscapes,
+                    "the box's copied-out answer is a borrow; the held value's deinit claim \
+                     belongs to the container's hook fact, and a `var` store re-anchors it past \
+                     the enclosing statement — read it through a call, or move the held value out \
+                     with `unbox`"
+                        .to_owned(),
+                    right.span(),
+                    "deinit-carrying copy-out of a borrow",
+                );
+            }
             self.expect_contains(val, declared, right.span(), "assignment");
         } else {
             let current = bind_span

@@ -1,5 +1,5 @@
 // source: todo item 141, the B2 inference round (ruled 2026-11-25)
-// purpose: a fn-typed parameter's return type unifies against the written signature by first-order pattern match for a lambda literal or a named fn argument — the body infers its own answer and the written return binds its variables — while a variable no argument fixes names DS2002, a shape mismatch is the containment refusal, and a generic fn value passed bare keeps its own-variable refusal; the retired disjoint empty refusal pins the un-annotated retry spelling as a typecheck fact (the lowering hazard stays the queued todo item's)
+// purpose: a fn-typed parameter's return type unifies against the written signature by first-order pattern match for a lambda literal or a named fn argument — the body infers its own answer and the written return binds its variables — while a variable no argument fixes names DS2002, a shape mismatch is the containment refusal, and a generic fn value passed bare refuses as the instantiation-less value (DS2001); the retired disjoint empty refusal pins the un-annotated retry spelling as a typecheck fact (the lowering hazard stays the queued todo item's)
 // items:
 // lambda: stage: typecheck
 // block-lambda: stage: typecheck
@@ -12,7 +12,7 @@
 // pair-up: stage: typecheck
 // shape-lambda: stage: reject the lambda answering a tuple where the written return nests the variable in a list application fails the first-order match and gives the containment refusal (DS2001)
 // shape-named: stage: reject the identical shape through a named fn gives the same containment refusal (DS2001)
-// bare-generic: stage: reject the generic named fn passed bare carries its own unsolved variable into the containment refusal (DS2001)
+// bare-generic: stage: reject the generic named fn passed bare refuses as the instantiation-less value at its own span (DS2001)
 // unbound-t: stage: reject a variable only the fn-typed parameter mentions names the inference failure (DS2002)
 // union-ret: stage: reject a fn(t) -> r | none parameter whose lambda answers none leaves r unsolved (DS2002)
 
@@ -59,8 +59,8 @@ const shape_lambda = flat_map(["a"], (w) => ((1, 2)))
 
 const shape_named = flat_map(["a"], pair_up)
 
-// The generic named fn passed bare carries its minted variable into
-// the containment refusal.
+// The generic named fn passed bare refuses as the instantiation-less
+// value at its own span.
 const bare_generic = flat_map(["a"], dup)
 
 // Only the fn-typed parameter mentions `t`, so the call's answer binds

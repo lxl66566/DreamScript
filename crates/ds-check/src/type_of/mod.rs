@@ -993,6 +993,7 @@ where
             comptime_nested_loops: &mut nested_loops,
             comptime_sites: &mut comptime_sites,
             member_lambdas: FxHashMap::default(),
+            borrowed_box_gets: FxHashSet::default(),
             instance: None,
             method_selections: &mut method_selections,
             member_call_params: &mut member_call_params,
@@ -1072,6 +1073,7 @@ where
             comptime_nested_loops: &mut nested_loops,
             comptime_sites: &mut comptime_sites,
             member_lambdas: FxHashMap::default(),
+            borrowed_box_gets: FxHashSet::default(),
             instance: None,
             method_selections: &mut method_selections,
             member_call_params: &mut member_call_params,
@@ -1672,6 +1674,7 @@ fn expand_comptime_instances(
             comptime_nested_loops: &mut tables.nested_loops,
             comptime_sites: &mut tables.sites,
             member_lambdas: FxHashMap::default(),
+            borrowed_box_gets: FxHashSet::default(),
             method_selections: &mut scratch_method_selections,
             member_call_params: &mut scratch_member_params,
             member_call_param_rows: &mut scratch_member_param_rows,
@@ -1991,6 +1994,12 @@ struct Bodies<'a> {
     /// declaring item's span and the member name: the values borrow from
     /// `trees`, so the memo answers with the walk's own 'a lifetime.
     member_lambdas: FxHashMap<(Span, String), Option<(&'a Ast, MemberDecl<'a>)>>,
+    /// The `box` `get` calls whose staged answer is a borrow (the held
+    /// value carries a deinit claim, the container's hook fact owning
+    /// it), keyed by the call's own span: a `var` binding or a var
+    /// store of that answer would re-anchor the claim past the
+    /// statement, so those doors refuse at their own spans.
+    borrowed_box_gets: FxHashSet<Span>,
     /// The active per-instance expansion walk, if this walk is one.
     instance: Option<InstanceRun>,
     diags: Vec<Diagnostic>,

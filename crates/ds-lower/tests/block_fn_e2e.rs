@@ -16,7 +16,7 @@
 use ds_abi::Uop;
 use ds_check::analyze;
 use ds_diag::{Files, human};
-use ds_lower::{LowerError, PlacedOp, lower};
+use ds_lower::{PlacedOp, lower};
 use ds_mod::{Hash128, read, write};
 use ds_parse::parse;
 use ds_vm::{FrameAnswer, ModuleRegistry, Platform, Value, Vm, loader, native};
@@ -106,41 +106,6 @@ fn affine_diags(source: &str) -> String {
         .iter()
         .map(|diag| human(diag, &files))
         .collect::<String>()
-}
-
-/// One refusal probe: the source must check clean, and lowering must
-/// report the named seam.
-fn refused(source: &str, needle: &str) {
-    let mut files = Files::new();
-    let id = files.add_source("block_fn_probe.ds", source);
-    let asts = [parse(&files, id).expect("the probe parses")];
-    let analyzed = analyze(&files, &asts);
-    assert!(
-        analyzed.checked.diags.is_empty(),
-        "the probe checks clean: {}",
-        analyzed
-            .checked
-            .diags
-            .iter()
-            .map(|diag| human(diag, &files))
-            .collect::<String>()
-    );
-    let Err(error) = lower(
-        "block_fn_probe",
-        Hash128::compute(source.as_bytes()),
-        &asts,
-        &analyzed,
-    ) else {
-        panic!("the probe refuses at lowering")
-    };
-    let LowerError::Unsupported { what, reason, .. } = &error else {
-        panic!("the refusal is Unsupported, got {error:?}")
-    };
-    let rendered = format!("{what}: {reason}");
-    assert!(
-        rendered.contains(needle),
-        "the refusal names the seam, got {rendered:?}"
-    );
 }
 
 const SIBLING_SOURCE: &str = "tag int\ntag string\n\nextern fn println(s: string) -> ()\n\nfn \
@@ -340,10 +305,16 @@ fn a_block_fn_without_a_return_type_refuses() {
 /// A generic declaration checks like a generic lambda's and refuses at
 /// the statement's lowering: the word carries no instantiation.
 #[test]
-fn a_generic_block_fn_refuses_at_lowering() {
-    refused(
+fn a_generic_block_fn_refuses_at_the_check() {
+    // the check/lower lift: the declaration's callable word only ever
+    // trapped DS4009 at lowering, so the check refuses the declaration
+    // and the lowering door stays a backstop
+    let rendered = check_diags(
         "tag int\nfn main() -> int {\n  fn gen[t](x: t) -> int {\n    1\n  }\n  0\n}\n",
-        "a generic function value",
+    );
+    assert!(
+        rendered.contains("a generic function carries no callable word"),
+        "the check refuses the generic block fn: {rendered}"
     );
 }
 

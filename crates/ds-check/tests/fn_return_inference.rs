@@ -98,20 +98,17 @@ fn an_unfixed_variable_names_the_inference_failure() {
 }
 
 #[test]
-fn a_generic_fn_value_keeps_the_own_variable_refusal() {
-    // a generic named fn passed bare carries its minted variable into
-    // the containment refusal; the number is minted, so the pin reads
-    // the shape, not the digits
+fn a_generic_fn_value_refuses_at_its_own_span() {
+    // a generic named fn passed bare stages no callable word: the value
+    // use refuses at its own span
     let bare = check(concat!(
         "fn dup[t](v: t) -> list[t] { [v] }\n",
         "const ys = flat_map([\"a\"], dup)\n",
     ));
-    assert_eq!(bare.len(), 1);
-    assert!(
-        bare[0].starts_with("DS2001 `argument` has type `fn($t#")
-            && bare[0].ends_with("`, not contained in `fn(t) -> list[r]`"),
-        "{bare:?}"
-    );
+    assert_eq!(bare, ["DS2001 `dup` is a generic function; its value \
+                       carries no instantiation and stages no callable \
+                       word — call it directly, or bind a specialized \
+                       spelling"]);
     // the same value through a const keeps the refusal
     let via_const = check(concat!(
         "fn dup[t](v: t) -> list[t] { [v] }\n",

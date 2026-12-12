@@ -329,6 +329,40 @@ impl Bodies<'_> {
                 .and_then(|elems| elems.get(index).copied());
             elements.push(self.expr(item, item_expected).ty);
         }
+        // A tuple element whose solved type spans several members
+        // distributes the product into several tuple atoms: the
+        // construction only ever trapped DS4009 at lowering, so the
+        // gate refuses at the tuple's own span. An undecided element
+        // (a type variable) keeps the lowerer's own voice.
+        // A type variable's member span is the instantiation's runtime
+        // fact, so a variable-mentioning element keeps its feet off and
+        // the lowerer's own voice stays.
+        if let Some(elem) = elements.iter().copied().find(|ty| {
+            let members = self.decls.universe.members(*ty);
+            members.len() >= 2
+                && members.iter().all(|atom| {
+                    self.decls
+                        .universe
+                        .atom_decl(*atom)
+                        .is_ok_and(|decl| !decl.name.starts_with('$'))
+                })
+        }) {
+            self.error(
+                ErrorCode::TypeMismatch,
+                format!(
+                    "a tuple element `{}` spans several members; the product distributes into \
+                     several tuple atoms — narrow the element through a match before the tuple",
+                    self.decls.universe.render(elem)
+                ),
+                e.span(),
+                "union-typed tuple element",
+            );
+            return Val {
+                ty: self.empty(),
+                diverges: false,
+                poisoned: true,
+            };
+        }
         let ty = match self.decls.universe.product(&elements) {
             Ok(ty) => ty,
             Err(err) => {
@@ -390,6 +424,32 @@ impl Bodies<'_> {
             Literal::Char(_) => ("char", "char literal"),
             Literal::Byte(_) => ("byte", "byte literal"),
         };
+        // A declared width names a runtime atom the uop set does not
+        // cover: the suffixed literal only ever trapped DS4009 at
+        // lowering, so the gate refuses at the literal's own span. An
+        // undeclared suffix keeps the missing-type refusal the atom
+        // vocabulary answers.
+        if matches!(
+            lit,
+            Literal::Int { suffix, .. } | Literal::Float { suffix, .. }
+                if !suffix.is_empty()
+        ) && self.decls.universe.atom_by_name(name).is_some()
+        {
+            self.error(
+                ErrorCode::TypeMismatch,
+                format!(
+                    "a `{name}` width suffix is outside the runtime contract; write the \
+                     unsuffixed literal and convert through the width's checked bridge"
+                ),
+                span,
+                "suffixed literal",
+            );
+            return Val {
+                ty: self.empty(),
+                diverges: false,
+                poisoned: true,
+            };
+        }
         self.named_ty(span, name, what)
     }
 

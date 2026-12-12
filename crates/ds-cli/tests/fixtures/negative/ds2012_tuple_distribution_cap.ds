@@ -1,5 +1,7 @@
-// The tuple distribution cap: both surface routes into the tuple
-// solver render DS2012, not silent inference fallbacks.
+// The tuple distribution cap: the annotation route's product explodes
+// into the 4096-combination cap, never silent inference. The
+// construction route's union element refuses at the check's own
+// distribution gate (DS2001, pinned in the ds-check type_of suite).
 
 tag a
 tag b
@@ -7,6 +9,4 @@ tag c
 tag d
 tag int
 type u = a | b | c | d
-const v: u = a
-const big = (v, v, v, v, v, v, v)
 fn f(t: (u, u, u, u, u, u, u)) -> int { 1 }

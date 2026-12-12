@@ -5,6 +5,20 @@
 use super::*;
 
 impl Bodies<'_> {
+    /// Whether the def is a bodied generic fn's converted const: the
+    /// converter records the head as a const-of-lambda binding whose
+    /// lambda keeps the declared generics, so the name's value use
+    /// stages the instantiation-less word the lowering refuses.
+    fn generic_fn_value(&self, def: DefId) -> bool {
+        self.package.def(def).kind == DefKind::Const
+            && self.decls.consts.get(&def).is_some_and(|local| {
+                matches!(
+                    peel_paren(&local.init),
+                    Expr::Lambda { generics, .. } if !generics.is_empty()
+                )
+            })
+    }
+
     pub(super) fn path_expr(&mut self, path: &Path, expected: Option<Ty>) -> Val {
         if let [only] = path.segments.as_slice() {
             if let Some(res) = self.res.get(only.span) {
@@ -69,6 +83,29 @@ impl Bodies<'_> {
                                 ty: self.empty(),
                                 diverges: false,
                                 poisoned: false,
+                            };
+                        }
+                        // A bodied generic fn's name answers no callable
+                        // word: the value carries no instantiation, and
+                        // the word only ever trapped DS4009 at lowering.
+                        // The direct call spelling answers at its own
+                        // sites, so this gate sits on the value path.
+                        if self.generic_fn_value(*def) {
+                            self.error(
+                                ErrorCode::TypeMismatch,
+                                format!(
+                                    "`{}` is a generic function; its value carries no \
+                                     instantiation and stages no callable word — call it \
+                                     directly, or bind a specialized spelling",
+                                    only.name
+                                ),
+                                only.span,
+                                "generic fn value",
+                            );
+                            return Val {
+                                ty: self.empty(),
+                                diverges: false,
+                                poisoned: true,
                             };
                         }
                         self.def_value(*def, only.span, expected)

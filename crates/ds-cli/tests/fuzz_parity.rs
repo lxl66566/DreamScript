@@ -47,49 +47,7 @@ use parity_leg::{Gap, Verdict};
 /// landing reds `carded_gaps_stay_carded`; its entry leaves in the same
 /// commit the fix lands in.
 fn carded() -> &'static [(&'static str, &'static str, &'static str)] {
-    &[
-        (
-            "probes/lane-checkprobe2/a10b_list_get_linear_run.ds",
-            "DS4009",
-            "check-list-linear-get-ds4009",
-        ),
-        // the r2 batch's six lifts, one card
-        (
-            "probes/lane-checkprobe2/d1_suffixed_literal.ds",
-            "DS4009",
-            "check-clean-lower-refuses-r2",
-        ),
-        (
-            "probes/lane-checkprobe2/d2_named_args_fn_call.ds",
-            "DS4009",
-            "check-clean-lower-refuses-r2",
-        ),
-        (
-            "probes/lane-checkprobe2/d3_tuple_scrutinee_union.ds",
-            "DS4009",
-            "check-clean-lower-refuses-r2",
-        ),
-        (
-            "probes/lane-checkprobe2/d4_union_list_equality.ds",
-            "DS4009",
-            "check-clean-lower-refuses-r2",
-        ),
-        (
-            "probes/lane-checkprobe2/d5b_generic_fn_value_uncalled.ds",
-            "DS4009",
-            "check-clean-lower-refuses-r2",
-        ),
-        (
-            "probes/lane-checkprobe2/d6_var_binding_box_borrow.ds",
-            "DS4009",
-            "check-clean-lower-refuses-r2",
-        ),
-        (
-            "probes/lane-paritygap/a1_bareless_struct_impl.ds",
-            "DS4009",
-            "link-bareless-struct-impl-ds4009",
-        ),
-    ]
+    &[]
 }
 
 /// One corpus's census, for the failure message and the summary line.

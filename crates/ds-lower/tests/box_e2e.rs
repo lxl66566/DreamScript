@@ -557,8 +557,12 @@ fn main() -> int {
 /// share of the borrowed answer, a second claim beside the container's
 /// own — the copy-out-of-a-borrow contract.
 #[test]
-fn a_var_binding_over_a_claimed_read_refuses() {
-    refused(
+fn a_var_binding_over_a_claimed_read_refuses_at_the_check() {
+    // the check/lower lift: the reach extension refuses at the
+    // binding's own span, the lowering door staying the backstop
+    let mut files = Files::new();
+    let id = files.add_source(
+        "box_refusal.ds",
         &source(
             r#"
 fn main() -> int {
@@ -569,7 +573,18 @@ fn main() -> int {
 }
 "#,
         ),
-        "copied out of a borrow",
+    );
+    let asts = [parse(&files, id).expect("the probe parses")];
+    let analyzed = analyze(&files, &asts);
+    let rendered = analyzed
+        .checked
+        .diags
+        .iter()
+        .map(|diag| human(diag, &files))
+        .collect::<String>();
+    assert!(
+        rendered.contains("the box's copied-out answer is a borrow"),
+        "the check refuses the reach extension: {rendered}"
     );
 }
 

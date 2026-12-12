@@ -4,6 +4,37 @@
 use super::*;
 
 impl Bodies<'_> {
+    /// The layout-less construction refusal: the brace-less bodiless
+    /// struct constructs no value, the fields still walking, their own
+    /// diagnostics surfacing beside the gate.
+    fn refuse_layout_less_construction(
+        &mut self,
+        name: &str,
+        span: Span,
+        fields: &[(Ident, Option<Expr>)],
+    ) -> Val {
+        self.error(
+            ErrorCode::TypeMismatch,
+            format!(
+                "`{name}` declares no body, so it carries no value layout; the brace-less form \
+                 seeds the tag tables and constructs no value — declare the shape (`struct {name} \
+                 {{ }}`)"
+            ),
+            span,
+            "layout-less struct",
+        );
+        for (_, value) in fields {
+            if let Some(expr) = value {
+                self.expr(expr, None);
+            }
+        }
+        Val {
+            ty: self.empty(),
+            diverges: false,
+            poisoned: true,
+        }
+    }
+
     pub(super) fn struct_expr(&mut self, e: &Expr, expected: Option<Ty>) -> Val {
         let Expr::Struct { path, fields, span } = e else {
             return Val {
@@ -123,6 +154,14 @@ impl Bodies<'_> {
                 poisoned: false,
             };
         };
+        // A brace-less bodiless struct seeds the tag tables and carries
+        // no value layout: the construction only ever trapped DS4009 at
+        // lowering, so the gate refuses at the construction's own span.
+        // The empty-brace form lays its one reserved word and keeps
+        // constructing.
+        if shape.params.is_empty() && self.layout_less_atom(def) {
+            return self.refuse_layout_less_construction(&only.name, only.span, fields);
+        }
         // Substitute the constructor's parameters: from an expected
         // application of the same constructor, else from in-scope variables
         // named like the parameters (generic construction inside its own

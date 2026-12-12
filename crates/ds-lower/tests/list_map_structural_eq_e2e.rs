@@ -88,6 +88,33 @@ fn run_stdout(body: &str) -> String {
 
 /// Parses, checks, and lowers one inline source, asserting the named
 /// refusal the collection word's element gate answers.
+/// The direct container-over-union equality's check-door pin: the
+/// check's content walk refuses the channel at the comparison's own
+/// span, the lowering chain staying the backstop.
+fn check_refusal(body: &str, refused: &str) {
+    let source = format!("{PRELUDE}{body}");
+    let mut files = Files::new();
+    let id = files.add_source("refuse.ds", &source);
+    let asts = [parse(&files, id).expect("the source parses")];
+    let analyzed = analyze(&files, &asts);
+    let rendered = analyzed
+        .checked
+        .diags
+        .iter()
+        .map(|diag| human(diag, &files))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rendered.len(),
+        1,
+        "the comparison refuses once at the check: {rendered:?}"
+    );
+    assert!(
+        rendered[0].contains(refused),
+        "the check names the seam: {}",
+        rendered[0]
+    );
+}
+
 fn lower_refusal(body: &str, refused: &str) {
     let source = format!("{PRELUDE}{body}");
     let mut files = Files::new();
@@ -330,7 +357,9 @@ fn membership_over_collection_lists_compares_by_content() {
 /// value over the map word.
 #[test]
 fn elements_without_content_equality_refuse_at_lowering() {
-    lower_refusal(
+    // the direct faces refuse at the check's content gate (the
+    // check/lower lift), the lowering chain staying their backstop
+    check_refusal(
         concat!(
             "fn id(x: int) -> int { x }\n",
             "fn main() -> () {\n",
@@ -339,9 +368,9 @@ fn elements_without_content_equality_refuse_at_lowering() {
             "  println(\"${one == two}\")\n",
             "}\n",
         ),
-        "a structural equality over list elements",
+        "carries no content equality",
     );
-    lower_refusal(
+    check_refusal(
         concat!(
             "enum grade { plain, scored(int) }\n",
             "fn main() -> () {\n",
@@ -352,9 +381,9 @@ fn elements_without_content_equality_refuse_at_lowering() {
             "  println(\"${one == two}\")\n",
             "}\n",
         ),
-        "a structural equality over list elements",
+        "carries no content equality",
     );
-    lower_refusal(
+    check_refusal(
         concat!(
             "enum grade { plain, scored(int) }\n",
             "fn main() -> () {\n",
@@ -365,7 +394,25 @@ fn elements_without_content_equality_refuse_at_lowering() {
             "  println(\"${one == two}\")\n",
             "}\n",
         ),
-        "a structural equality over map values",
+        "carries no content equality",
+    );
+    // the struct channel stays the lowerer's own voice: the check's
+    // content walk keeps its feet off struct fields, so a struct element
+    // carrying a union field reaches the lowering chain and refuses
+    // there
+    lower_refusal(
+        concat!(
+            "enum grade { plain, scored(int) }\n",
+            "struct sheet { g: grade }\n",
+            "fn main() -> () {\n",
+            "  var one = list[sheet]()\n",
+            "  list_push(one, sheet { g: plain })\n",
+            "  var two = list[sheet]()\n",
+            "  list_push(two, sheet { g: plain })\n",
+            "  println(\"${one == two}\")\n",
+            "}\n",
+        ),
+        "a structural equality over list elements",
     );
 }
 

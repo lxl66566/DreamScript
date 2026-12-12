@@ -152,6 +152,23 @@ impl Bodies<'_> {
             self.pop_generics();
             return;
         };
+        // An impl over a layout-less brace-less struct has no value
+        // layout to dispatch: the member's receiver frame only ever
+        // trapped DS4009 at lowering, so the gate refuses at the impl
+        // target's own span. The members still walk, their own
+        // diagnostics surfacing beside the gate.
+        if let Some((name, _)) = self.layout_less_struct(target) {
+            self.error(
+                ErrorCode::TypeMismatch,
+                format!(
+                    "`{name}` declares no body, so it carries no value layout; an impl over it \
+                     dispatches no receiver — declare the shape (`struct {name} {{ }}`) or impl \
+                     over a laid-out type"
+                ),
+                imp.target.span(),
+                "layout-less struct",
+            );
+        }
         let trait_def = imp.trait_ref.as_ref().and_then(|tr| {
             let [only] = tr.path.segments.as_slice() else {
                 return None
@@ -623,6 +640,24 @@ impl Bodies<'_> {
     /// every record the body walk makes, the same key the lowering's
     /// mint and the statement's construction read.
     pub(super) fn block_fn(&mut self, f: &FnDecl) {
+        // A block-local fn declaration mints its callable word at the
+        // declaration's own span, and a generic fn carries no callable
+        // word: the declaration only ever trapped DS4009 at lowering, so
+        // the gate refuses here. The body still walks, its own
+        // diagnostics surfacing beside the gate.
+        if !f.generics.is_empty() {
+            self.error(
+                ErrorCode::TypeMismatch,
+                format!(
+                    "`{}` declares a generic fn; a generic function carries no callable word, so \
+                     the block-local declaration stages nothing — spell the body at its call \
+                     sites or declare it without generics",
+                    f.name.name
+                ),
+                f.name.span,
+                "generic fn value",
+            );
+        }
         let Some(synth) = Expr::fn_decl_lambda(f) else {
             return;
         };
@@ -660,6 +695,27 @@ impl Bodies<'_> {
             );
         }
         let mut val = self.expr(&local.init, expected);
+        // The box's copied-out answer over a claimed held value is a
+        // borrow: the claim belongs to the container's hook fact, and a
+        // re-storable `var` span would re-anchor it past the enclosing
+        // statement. The `const` alias keeps the borrow-copy discipline
+        // and `unbox` moves the claim out whole-span, so only the `var`
+        // door refuses.
+        if local.mutable
+            && self
+                .borrowed_box_gets
+                .contains(&peel_paren(&local.init).span())
+        {
+            self.error(
+                ErrorCode::BorrowEscapes,
+                "the box's copied-out answer is a borrow; the held value's deinit claim belongs \
+                 to the container's hook fact, and a `var` binding re-anchors it past the \
+                 enclosing statement — bind with `const`, or move the held value out with `unbox`"
+                    .to_owned(),
+                local.init.span(),
+                "deinit-carrying copy-out of a borrow",
+            );
+        }
         if let Some(ann) = &local.ty {
             if let Some(expected) = expected {
                 // The annotation's own refusal fired above; checking the

@@ -861,8 +861,12 @@ fn main() -> int {{
 /// callable word stages refuses earlier, at checking (the fn type
 /// escapes containment).
 #[test]
-fn a_generic_fn_value_refuses() {
-    refused(
+fn a_generic_fn_value_refuses_at_the_check() {
+    // the check/lower lift: the uncalled value binding refuses at its
+    // own span, the lowering door staying the backstop
+    let mut files = Files::new();
+    let id = files.add_source(
+        "generic_value.ds",
         &format!(
             "{PRELUDE}
 fn id[t] (x: t) -> t {{ x }}
@@ -873,7 +877,18 @@ fn main() -> int {{
 }}
 "
         ),
-        "the word carries no instantiation",
+    );
+    let asts = [parse(&files, id).expect("the probe parses")];
+    let analyzed = analyze(&files, &asts);
+    let rendered = analyzed
+        .checked
+        .diags
+        .iter()
+        .map(|diag| human(diag, &files))
+        .collect::<String>();
+    assert!(
+        rendered.contains("its value carries no instantiation and stages no callable word"),
+        "the value binding refuses at the check: {rendered}"
     );
     let mut files = Files::new();
     let id = files.add_source(

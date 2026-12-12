@@ -17,6 +17,35 @@ impl Bodies<'_> {
         params: &[ParamSig],
         span: Span,
     ) -> Option<Vec<Option<&'x Expr>>> {
+        // The named-argument form constructs an enum case's payload
+        // alone: a function call's named spelling only ever trapped
+        // DS4009 at lowering, so the gate refuses at the argument's own
+        // span. Every argument still walks, its own diagnostics
+        // surfacing beside the gate.
+        if let Some(first) = args.iter().find(|arg| arg.name.is_some()) {
+            let name = first
+                .name
+                .as_ref()
+                .expect("the find matched a named argument");
+            self.error(
+                ErrorCode::TypeMismatch,
+                "named arguments fill an enum case's payload only; a function call takes its \
+                 arguments positionally"
+                    .to_owned(),
+                name.span,
+                "named argument on a function call",
+            );
+            if let Some(fed) = fed {
+                self.expr(fed, None);
+            }
+            for arg in args {
+                self.expr(&arg.value, None);
+            }
+            if let Some(tail) = trailing {
+                self.expr(tail, None);
+            }
+            return None;
+        }
         let mut slots: Vec<Option<&'x Expr>> = vec![None; params.len()];
         let mut next_positional = skip;
         let mut ok = true;

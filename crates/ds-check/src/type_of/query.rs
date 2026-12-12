@@ -515,6 +515,43 @@ impl Bodies<'_> {
     }
 
     /// The empty-typed value of an errored expression.
+    /// The layout-less brace-less struct discriminator: a non-generic
+    /// struct declaration whose atom never resolved a field signature
+    /// (the declaration carries no `{ ... }` body, so the shape pass
+    /// left the atom reserved). The form seeds the tag tables and
+    /// carries no value layout, so the construction and the impl doors
+    /// refuse at their own spans.
+    /// The def's atom never resolved a field signature: the brace-less
+    /// bodiless struct form, whose value layout the shape pass left
+    /// reserved. A generic struct's head stays reserved too, its own
+    /// shape parameters naming it.
+    pub(super) fn layout_less_atom(&self, def: DefId) -> bool {
+        self.package.def(def).kind == DefKind::Struct
+            && self
+                .decls
+                .structs
+                .get(&def)
+                .is_none_or(|shape| shape.params.is_empty())
+            && self.decls.atoms.get(&def).is_some_and(|&atom| {
+                self.decls
+                    .universe
+                    .atom_decl(atom)
+                    .is_ok_and(|decl| matches!(decl.kind, AtomKind::Reserved))
+            })
+    }
+
+    pub(super) fn layout_less_struct(&self, ty: Ty) -> Option<(String, DefId)> {
+        for atom in self.decls.universe.members(ty) {
+            let Some(&def) = self.decls.defs_of_atoms.get(atom) else {
+                continue;
+            };
+            if self.layout_less_atom(def) {
+                return Some((self.package.def(def).name.clone(), def));
+            }
+        }
+        None
+    }
+
     pub(super) fn empty_val(&mut self) -> Val {
         Val {
             ty: self.empty(),

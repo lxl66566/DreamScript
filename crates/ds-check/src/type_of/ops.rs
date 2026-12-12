@@ -502,6 +502,38 @@ impl Bodies<'_> {
                 poisoned: false,
             };
         }
+        // The container's content compare descends into its element
+        // channel, and a channel whose words carry no content equality
+        // (a union over several members, a callable, a nested container
+        // over either) only ever trapped DS4009 at lowering's chain —
+        // the gate refuses at the comparison's own span. A direct union
+        // operand keeps its keyed tag dispatch; a struct channel
+        // carrying a union field stays the lowerer's own voice.
+        for side in [left, right] {
+            if self
+                .content_channels(side)
+                .iter()
+                .any(|ch| self.content_eq_missing(*ch, 8))
+            {
+                self.error(
+                    ErrorCode::TypeMismatch,
+                    format!(
+                        "a structural equality descends into `{}`'s contents, and a channel in it \
+                         carries no content equality — the content compare covers the scalars, \
+                         bytes, structs, tuples, and nested collections; narrow the union element \
+                         through a match before collecting",
+                        self.decls.universe.render(side)
+                    ),
+                    span,
+                    "element without content equality",
+                );
+                return Val {
+                    ty: self.empty(),
+                    diverges: false,
+                    poisoned: true,
+                };
+            }
+        }
         if self.decls.universe.is_disjoint(left, right) {
             self.error(
                 ErrorCode::TypeMismatch,
@@ -545,6 +577,75 @@ impl Bodies<'_> {
             diverges: false,
             poisoned: false,
         }
+    }
+
+    /// The content channels one structural-equality operand descends
+    /// into: a list's elements, a box's held value, a map's keys and
+    /// values. A non-container operand answers none — a direct union
+    /// operand keeps its keyed tag dispatch.
+    fn content_channels(&self, ty: Ty) -> Vec<Ty> {
+        let members = self.decls.universe.members(ty);
+        let [atom] = members else {
+            return Vec::new();
+        };
+        let Ok(decl) = self.decls.universe.atom_decl(*atom) else {
+            return Vec::new();
+        };
+        let AtomKind::Apply(ctor, args) = &decl.kind else {
+            return Vec::new();
+        };
+        let name = self
+            .decls
+            .defs_of_atoms
+            .get(ctor)
+            .map(|def| self.package.def(*def).name.clone());
+        if matches!(name.as_deref(), Some("list" | "box")) && args.len() == 1 {
+            return vec![args[0]];
+        }
+        if name.as_deref() == Some("map") && args.len() == 2 {
+            return vec![args[0], args[1]];
+        }
+        Vec::new()
+    }
+
+    /// Whether the channel's content-equality chain misses: a union over
+    /// several members, a callable, or a container whose own channel
+    /// misses. The walk descends the container applications only — a
+    /// struct channel carrying a union field stays undecided here, the
+    /// lowerer's chain refusing it at its own plan.
+    fn content_eq_missing(&self, ty: Ty, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let members = self.decls.universe.members(ty);
+        if members.len() >= 2 {
+            return true;
+        }
+        let [atom] = members else {
+            return false;
+        };
+        let Ok(decl) = self.decls.universe.atom_decl(*atom) else {
+            return false;
+        };
+        if matches!(decl.kind, AtomKind::FnSig(..)) {
+            return true;
+        }
+        let AtomKind::Apply(ctor, args) = &decl.kind else {
+            return false;
+        };
+        let name = self
+            .decls
+            .defs_of_atoms
+            .get(ctor)
+            .map(|def| self.package.def(*def).name.clone());
+        if matches!(name.as_deref(), Some("list" | "box")) && args.len() == 1 {
+            return self.content_eq_missing(args[0], depth - 1);
+        }
+        if name.as_deref() == Some("map") && args.len() == 2 {
+            return self.content_eq_missing(args[0], depth - 1)
+                || self.content_eq_missing(args[1], depth - 1);
+        }
+        false
     }
 
     /// Types one range's endpoints and returns the element type both

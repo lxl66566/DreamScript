@@ -727,23 +727,39 @@ fn the_borrowed_box_reads_answer_one_word_and_fire_the_hook_once() {
     );
 }
 
-/// The var over a claimed borrowed read: the checker accepts the shape
-/// and the lowering door refuses it — DS4009 naming the
-/// copy-out-of-a-borrow seam (a second claim beside the container's own
-/// would fire the hook twice), exit 1, stdout empty.
+/// The var over a claimed borrowed read: the check verb refuses the
+/// reach extension — DS3005 naming the copy-out-of-a-borrow seam (a
+/// second claim beside the container's own would fire the hook twice),
+/// exit 1, stdout empty.
 #[test]
-fn the_var_over_a_claimed_read_refuses_at_the_lowering_door() {
+fn the_var_over_a_claimed_read_refuses_at_the_check() {
+    // the corpus header stages the refusal item, so the check verb
+    // reports the gate over its staged noise and the run verb exits 1
+    let checked = ds()
+        .arg("check")
+        .arg(corpus("box_borrowed_reads_refusal.ds"))
+        .output()
+        .expect("the binary runs");
+    let stderr = String::from_utf8_lossy(&checked.stderr);
+    assert!(
+        stderr.contains("error[DS3005]") && stderr.contains("copied-out answer is a borrow"),
+        "the check refusal names the seam: {stderr}"
+    );
     let out = ds()
         .arg("run")
         .arg(corpus("box_borrowed_reads_refusal.ds"))
         .output()
         .expect("the binary runs");
-    assert_eq!(out.status.code(), Some(1), "the refusal exits 1");
-    assert_eq!(out.stdout, [] as [u8; 0], "the refusal keeps stdout empty");
+    assert_eq!(out.status.code(), Some(1), "the run refusal exits 1");
+    assert_eq!(
+        out.stdout,
+        [] as [u8; 0],
+        "the run refusal keeps stdout empty"
+    );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("error[DS4009]") && stderr.contains("copied out of a borrow"),
-        "the refusal names the seam: {stderr}"
+        stderr.contains("error[DS3005]") && stderr.contains("copied-out answer is a borrow"),
+        "the run refusal names the seam: {stderr}"
     );
 }
 
@@ -2074,6 +2090,216 @@ fn the_alias_on_an_unserved_merged_row_refuses_at_the_row_not_the_use() {
         .output()
         .expect("the binary runs");
     assert_eq!(String::from_utf8_lossy(&out.stdout), "plain\n");
+}
+/// The r2 check/run parity faces: six checker-clean constructs refused
+/// DS4009 at run ("the checker accepted it"); each gate now refuses at
+/// the check verb, both verbs report the one diagnostic at the
+/// construct's own span, and the DS4009 door is unreachable. The valid
+/// faces keep running — the case constructor's named payload, the
+/// unsuffixed literal, the direct union equality, the const alias over
+/// the box's copied-out answer, and the scalar tuple.
+#[test]
+fn the_checker_clean_ds4009_seams_refuse_at_the_check() {
+    let dir = support::guarded_dir("ds-cli-ds4009-r2-");
+    let faces: [(&str, &str, &str); 6] =
+        [
+            (
+                "suffixed_literal.ds",
+                "fn probe() -> int {\n  const x = 42u32\n  0\n}\nfn main() -> int { probe() }\n",
+                "a `u32` width suffix is outside the runtime contract",
+            ),
+            (
+                "named_args.ds",
+                "fn add(a: int, b: int) -> int {\n  a + b\n}\nfn main() -> int {\n  add(a: 1, b: \
+                 2)\n  0\n}\n",
+                "named arguments fill an enum case's payload only",
+            ),
+            (
+                "tuple_union.ds",
+                "fn probe(maybe: int | none) -> int {\n  match (1, maybe) {\n    (1, n) => \
+                 n.unwrap_or(0),\n    (_, _) => 0,\n  }\n}\nfn main() -> int { probe(5) }\n",
+                "spans several members; the product distributes into several tuple atoms",
+            ),
+            (
+                "union_list_eq.ds",
+                "fn probe(xs: list[int | none], ys: list[int | none]) -> bool {\n  xs == \
+                 ys\n}\nfn main() -> int {\n  if probe([1, none], [1, none]) { 1 } else { 0 }\n}\n",
+                "carries no content equality",
+            ),
+            (
+                "generic_fn_value.ds",
+                "fn id[t](x: t) -> t {\n  x\n}\nfn probe() -> int {\n  const g = id\n  7\n}\nfn \
+                 main() -> int { probe() }\n",
+                "its value carries no instantiation and stages no callable word",
+            ),
+            (
+                "box_borrow_var.ds",
+                concat!(
+                    "struct freed: ~Copyable {\n  id: int\n  deinit { println(\"free \
+                     ${self.id}\") }\n}\n",
+                    "fn main() -> int {\n  const b = box[freed](freed { id: 3 })\n  var v = \
+                     b.get()\n",
+                    "  println(\"read ${v.id}\")\n  0\n}\n",
+                ),
+                "the box's copied-out answer is a borrow",
+            ),
+        ];
+    for (name, source, marker) in faces {
+        let refused = dir.join(name);
+        fs::write(&refused, source).expect("the fixture writes");
+        for verb in ["check", "run"] {
+            let out = ds()
+                .arg(verb)
+                .arg(&refused)
+                .output()
+                .expect("the binary runs");
+            assert_eq!(out.status.code(), Some(1), "{verb} refuses {name}");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stderr.contains("error[DS2001]") || stderr.contains("error[DS3005]"),
+                "{verb} reports the gate for {name}: {stderr}"
+            );
+            assert!(
+                stderr.contains(marker),
+                "{verb} names the seam for {name}: {stderr}"
+            );
+            assert!(
+                !stderr.contains("DS4009"),
+                "{verb} never reaches the lowering door for {name}: {stderr}"
+            );
+        }
+    }
+
+    // The working faces keep running: the case constructor's named
+    // payload, the unsuffixed literal with the explicit bridge, the
+    // direct union equality, the scalar tuple, and the const alias over
+    // the box's copied-out answer.
+    let keepers: [(&str, &str, &str); 5] = [
+        (
+            "case_named.ds",
+            concat!(
+                "enum shape { dot { x: int }, ring { r: int } }\n",
+                "fn main() -> int {\n",
+                "  const s = shape::dot(x: 3)\n",
+                "  if s is shape::dot { println(\"dot\") }\n",
+                "  0\n",
+                "}\n",
+            ),
+            "dot",
+        ),
+        (
+            "unsuffixed.ds",
+            "fn main() -> int {\n  const x = 42\n  println(\"${int_of_u32(u32.of(x))}\")\n  0\n}\n",
+            "42",
+        ),
+        (
+            "direct_union_eq.ds",
+            concat!(
+                "fn probe(a: int | none, b: int | none) -> bool {\n  a == b\n}\n",
+                "fn main() -> int {\n  if probe(1, none) { 1 } else { 0 }\n}\n",
+            ),
+            "",
+        ),
+        (
+            "scalar_tuple.ds",
+            "fn main() -> int {\n  const t = (1, \"a\")\n  println(\"${t}\")\n  0\n}\n",
+            "(1, \"a\")",
+        ),
+        (
+            "box_const_alias.ds",
+            concat!(
+                "struct freed: ~Copyable {\n  id: int\n  deinit { println(\"free ${self.id}\") \
+                 }\n}\n",
+                "fn main() -> int {\n  const b = box[freed](freed { id: 3 })\n  const v = \
+                 b.get()\n",
+                "  println(\"read ${v.id}\")\n  0\n}\n",
+            ),
+            "read 3",
+        ),
+    ];
+    for (name, source, expected) in keepers {
+        let kept = dir.join(name);
+        fs::write(&kept, source).expect("the fixture writes");
+        let out = ds()
+            .arg("run")
+            .arg(&kept)
+            .output()
+            .expect("the binary runs");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{name} runs: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if !expected.is_empty() {
+            assert!(
+                String::from_utf8_lossy(&out.stdout).contains(expected),
+                "{name} answers its line: {}",
+                String::from_utf8_lossy(&out.stdout)
+            );
+        }
+    }
+}
+
+/// The bareless-struct face: the impl over the brace-less bodiless form
+/// and the construction over it refused DS4009 at lowering, the
+/// producer's own run included; the check verb refuses at each door's
+/// own span, and the empty-brace form keeps its impl and its dispatch.
+#[test]
+fn the_bareless_struct_impl_and_construction_refuse_at_the_check() {
+    let dir = support::guarded_dir("ds-cli-bareless-struct-");
+    let impl_face = dir.join("bareless_impl.ds");
+    fs::write(
+        &impl_face,
+        concat!(
+            "pub struct bare_tag\n",
+            "pub trait marked {\n  fn mark(self) -> string\n}\n",
+            "impl marked for bare_tag {\n  fn mark(self) -> string { \"bare\" }\n}\n",
+            "fn main() -> int {\n  const t = bare_tag { }\n  println(t.mark())\n  0\n}\n",
+        ),
+    )
+    .expect("the fixture writes");
+    for verb in ["check", "run"] {
+        let out = ds()
+            .arg(verb)
+            .arg(&impl_face)
+            .output()
+            .expect("the binary runs");
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{verb} refuses the bareless impl"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("error[DS2001]") && stderr.contains("carries no value layout"),
+            "{verb} names the layout-less struct: {stderr}"
+        );
+        assert!(
+            !stderr.contains("DS4009"),
+            "{verb} never reaches the lowering door: {stderr}"
+        );
+    }
+
+    // The empty-brace form lowers and dispatches.
+    let empty_brace = dir.join("empty_brace_impl.ds");
+    fs::write(
+        &empty_brace,
+        concat!(
+            "struct bare_tag { }\n",
+            "trait marked {\n  fn mark(self) -> string\n}\n",
+            "impl marked for bare_tag {\n  fn mark(self) -> string { \"bare\" }\n}\n",
+            "fn main() -> int {\n  const t = bare_tag { }\n  println(t.mark())\n  0\n}\n",
+        ),
+    )
+    .expect("the fixture writes");
+    let out = ds()
+        .arg("run")
+        .arg(&empty_brace)
+        .output()
+        .expect("the binary runs");
+    assert_eq!(out.status.code(), Some(0), "the empty-brace impl runs");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "bare\n");
 }
 
 /// The check/run parity face of the claiming-element read: `list.get`

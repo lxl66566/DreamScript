@@ -48,6 +48,37 @@ fn build_vm() -> (Vm, Lowered) {
 
 /// One refusal probe: the source must check clean, and lowering must
 /// report the named seam at the source's own span.
+/// The named-argument spelling's check-door pin: the checker refuses
+/// the reach at the argument's own span, the lowering seam staying the
+/// backstop these spellings can no longer reach.
+fn check_refused(source: &str, needle: &str) {
+    let mut files = Files::new();
+    let id = files.add_source("refusal_probe.ds", source);
+    let asts = [parse(&files, id).expect("the probe parses")];
+    let analyzed = analyze(&files, &asts);
+    let rendered = analyzed
+        .checked
+        .diags
+        .iter()
+        .map(|diag| human(diag, &files))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rendered.len(),
+        1,
+        "the spelling refuses once at the check: {rendered:?}"
+    );
+    assert!(
+        rendered[0].contains("named arguments fill an enum case's payload only"),
+        "the check names the gate: {}",
+        rendered[0]
+    );
+    assert!(
+        rendered[0].contains(needle),
+        "the span pins the offending argument: {}",
+        rendered[0]
+    );
+}
+
 fn refused(source: &str, seam: &str, needle: &str) -> LowerError {
     let mut files = Files::new();
     let id = files.add_source("refusal_probe.ds", source);
@@ -309,15 +340,14 @@ fn named_arguments_fill_case_construction_fields_by_name() {
     assert_eq!(out, "dot 10 20\n");
 }
 
-/// The named-argument boundary, refused side: the checker accepts named
-/// arguments at every function-call spelling (it fills parameters by
-/// name), but the uop set stages arguments positionally — so every
-/// spelling refuses at the one lowering seam, the message naming the
-/// contract and the span pinning the offending argument.
+/// The named-argument boundary, refused side: the check verb refuses
+/// the spelling at the offending argument's own span — the case
+/// constructor's payload keeps its named fill, every function-call
+/// spelling refusing the same sentence.
 #[test]
 fn named_arguments_refuse_at_every_function_call_spelling() {
     // free fn
-    refused(
+    check_refused(
         concat!(
             "tag int\n",
             "fn add(a: int, b: int) -> int { a + b }\n",
@@ -325,12 +355,10 @@ fn named_arguments_refuse_at_every_function_call_spelling() {
             "  add(a: 1, b: 2)\n",
             "}\n",
         ),
-        "a named argument is outside the M3 runtime contract (named arguments are not in the M3 \
-         contract)",
         "a: 1",
     );
     // inherent member (UFCS)
-    refused(
+    check_refused(
         concat!(
             "tag int\n",
             "struct counter { n: int }\n",
@@ -342,11 +370,10 @@ fn named_arguments_refuse_at_every_function_call_spelling() {
             "  c.bump(by: 2)\n",
             "}\n",
         ),
-        "named arguments are not in the M3 contract",
         "by: 2",
     );
     // trait dispatch
-    refused(
+    check_refused(
         concat!(
             "tag int\n",
             "trait plus { fn p(self, x: int) -> int }\n",
@@ -357,11 +384,10 @@ fn named_arguments_refuse_at_every_function_call_spelling() {
             "  b.p(x: 2)\n",
             "}\n",
         ),
-        "named arguments are not in the M3 contract",
         "x: 2",
     );
     // an indirect call through a lambda-typed binding (CALLS)
-    refused(
+    check_refused(
         concat!(
             "tag int\n",
             "fn main() -> int {\n",
@@ -369,12 +395,11 @@ fn named_arguments_refuse_at_every_function_call_spelling() {
             "  g(a: 1, b: 2)\n",
             "}\n",
         ),
-        "named arguments are not in the M3 contract",
         "a: 1",
     );
     // a reentrant combinator call site (the callable is the last named
     // parameter of the generic's table entry)
-    refused(
+    check_refused(
         concat!(
             "tag int\n",
             "struct list[t]\n",
@@ -385,7 +410,6 @@ fn named_arguments_refuse_at_every_function_call_spelling() {
             "  const out = list_map(xs, f: dbl)\n",
             "}\n",
         ),
-        "named arguments are not in the M3 contract",
         "f: dbl",
     );
 }

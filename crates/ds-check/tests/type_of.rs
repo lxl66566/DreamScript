@@ -3092,3 +3092,219 @@ fn clean_shows(source: &str) {
         diags.join("\n")
     );
 }
+#[test]
+fn a_suffixed_literal_refuses_at_its_own_span() {
+    // The declared width names a runtime atom the uop set does not
+    // cover: the suffixed literal only ever trapped DS4009 at lowering,
+    // so the gate refuses at the literal's own span.
+    assert_eq!(check("tag u32\nconst x = 42u32\n"), ["DS2001 a `u32` \
+                                                      width suffix is \
+                                                      outside the \
+                                                      runtime contract; \
+                                                      write the unsuffixed \
+                                                      literal and \
+                                                      convert through \
+                                                      the width's \
+                                                      checked bridge"],);
+    assert_eq!(check("tag f32\nconst x = 1.5f32\n"), ["DS2001 a `f32` \
+                                                       width suffix is \
+                                                       outside the \
+                                                       runtime contract; \
+                                                       write the unsuffixed \
+                                                       literal and \
+                                                       convert through \
+                                                       the width's \
+                                                       checked bridge"],);
+    // The unsuffixed literals keep typing, and an undeclared suffix
+    // keeps the missing-type refusal the atom vocabulary answers.
+    clean("const x = 42\nconst y = 1.5\n");
+    // The parser's width vocabulary reaches past the declared atoms: an
+    // undeclared width keeps the missing-type refusal.
+    assert_eq!(
+        check("const x = 42u8\n").len(),
+        1,
+        "the undeclared width keeps the missing-type refusal"
+    );
+}
+
+#[test]
+fn named_arguments_on_function_calls_refuse_at_the_call() {
+    // The named-argument form constructs an enum case's payload alone:
+    // the fn-call spelling dropped names into positional slots and only
+    // ever refused DS4009 at lowering.
+    assert_eq!(
+        check("fn add(a: int, b: int) -> int {\n  a + b\n}\nconst v = add(a: 1, b: 2)\n"),
+        [
+            "DS2001 named arguments fill an enum case's payload only; a function call takes its \
+             arguments positionally"
+        ],
+    );
+    // The value callee's spelling refuses at the same sentence.
+    assert_eq!(
+        check(
+            "fn add(a: int, b: int) -> int {\n  a + b\n}\nconst g = add\nconst v = g(a: 1, b: 2)\n"
+        ),
+        [
+            "DS2001 named arguments fill an enum case's payload only; a function call takes its \
+             arguments positionally"
+        ],
+    );
+    // The case constructor keeps its named payload, and the positional
+    // call keeps running.
+    clean("enum shape { dot { x: int } }\nconst s = shape::dot(x: 3)\n");
+    clean("fn add(a: int, b: int) -> int {\n  a + b\n}\nconst v = add(1, 2)\n");
+}
+
+#[test]
+fn a_tuple_element_over_several_members_refuses_at_the_tuple() {
+    // The product distributes into several tuple atoms: the
+    // construction only ever refused DS4009 at lowering, so the gate
+    // refuses at the tuple's own span. A declared enum's element is the
+    // same union face.
+    assert_eq!(
+        check("fn probe(maybe: int | none) -> int {\n  const t = (1, maybe)\n  0\n}\n"),
+        [
+            "DS2001 a tuple element `none | int` spans several members; the product distributes \
+             into several tuple atoms — narrow the element through a match before the tuple"
+        ],
+    );
+    // A variable-mentioning element keeps its feet off: the member span
+    // is the instantiation's runtime fact, and the lowerer's own voice
+    // stays.
+    clean("fn probe[t](x: t) -> int {\n  const t2 = (1, x)\n  0\n}\n");
+    // The scalar tuple keeps constructing.
+    clean("const t = (1, \"a\")\n");
+}
+
+#[test]
+fn a_union_element_collection_equality_refuses_at_the_comparison() {
+    // The content compare descends into the element channel, and a
+    // union element carries no content equality: the comparison only
+    // ever refused DS4009 at lowering's chain.
+    assert_eq!(
+        check("fn probe(xs: list[int | none], ys: list[int | none]) -> bool {\n  xs == ys\n}\n"),
+        [
+            "DS2001 a structural equality descends into `list[none | int]`'s contents, and a \
+             channel in it carries no content equality — the content compare covers the scalars, \
+             bytes, structs, tuples, and nested collections; narrow the union element through a \
+             match before collecting"
+        ],
+    );
+    // The direct union operand keeps its keyed tag dispatch, and the
+    // scalar-element list compares.
+    clean("fn probe(a: int | none, b: int | none) -> bool {\n  a == b\n}\n");
+    clean("fn probe(xs: list[int], ys: list[int]) -> bool {\n  xs == ys\n}\n");
+}
+
+#[test]
+fn an_impl_over_a_bareless_struct_refuses_at_the_impl_head() {
+    // The brace-less bodiless form seeds the tag tables and carries no
+    // value layout: the impl member's receiver frame only ever trapped
+    // DS4009 at lowering, so the gate refuses at the impl target's own
+    // span.
+    assert_eq!(
+        check(concat!(
+            "struct bare_tag\n",
+            "trait marked {\n  fn mark(self) -> string\n}\n",
+            "impl marked for bare_tag {\n  fn mark(self) -> string { \"bare\" }\n}\n",
+        )),
+        [
+            "DS2001 `bare_tag` declares no body, so it carries no value layout; an impl over it \
+             dispatches no receiver — declare the shape (`struct bare_tag { }`) or impl over a \
+             laid-out type"
+        ],
+    );
+    // The empty-brace form lays its one reserved word and keeps its
+    // impl, and the bare mention stays the tag-table territory.
+    clean(concat!(
+        "struct bare_tag { }\n",
+        "trait marked {\n  fn mark(self) -> string\n}\n",
+        "impl marked for bare_tag {\n  fn mark(self) -> string { \"bare\" }\n}\n",
+    ));
+    clean("struct bare_tag\nfn probe(t: bare_tag) -> int {\n  0\n}\n");
+}
+
+#[test]
+fn a_bareless_struct_constructs_no_value() {
+    assert_eq!(
+        check("struct bare_tag\nfn main() -> int {\n  const t = bare_tag { }\n  0\n}\n"),
+        [
+            "DS2001 `bare_tag` declares no body, so it carries no value layout; the brace-less \
+             form seeds the tag tables and constructs no value — declare the shape (`struct \
+             bare_tag { }`)"
+        ],
+    );
+    // The empty-brace form keeps constructing.
+    clean("struct bare_tag { }\nfn main() -> int {\n  const t = bare_tag { }\n  0\n}\n");
+}
+
+/// The owning-container ambient the box-borrow gate reads: a
+/// deinit-carrying held type, the box family's own member tier.
+const BOX_AMBIENT: &str = concat!(
+    "tag int\n",
+    "tag string\n",
+    "tag bool\n",
+    "trait Copyable { }\n",
+    "struct held: ~Copyable {\n  id: int\n  deinit { free_held(self.id) }\n}\n",
+    "extern fn free_held (id: int) -> ()\n",
+    "struct box[t]\n",
+    "impl[t] box[t] {\n  fn get(self) -> t\n  fn unbox(move self) -> t\n}\n",
+);
+
+/// Checks one source over the box ambient.
+fn check_box(source: &str) -> Vec<String> {
+    let combined = format!("{BOX_AMBIENT}{source}");
+    let mut files = Files::new();
+    let file = files.add_source("t.ds", &combined);
+    let ast = parse(&files, file).unwrap_or_else(|diags| panic!("should parse: {diags:?}"));
+    type_check(&files, &[ast])
+        .diags
+        .iter()
+        .map(|d| format!("{} {}", d.code.as_str(), d.message))
+        .collect()
+}
+
+#[test]
+fn a_var_binding_over_the_box_borrowed_answer_refuses_at_the_binding() {
+    // The box's copied-out answer over a claimed held value is a borrow:
+    // the claim belongs to the container's hook fact, and a re-storable
+    // `var` span would re-anchor it past the enclosing statement.
+    let var = check_box(
+        "fn main() -> int {\n  const b = box[held](held { id: 3 })\n  var v = b.get()\n  0\n}\n",
+    );
+    assert_eq!(var.len(), 1, "{var:?}");
+    assert!(
+        var[0].starts_with("DS3005 the box's copied-out answer is a borrow")
+            && var[0].contains("bind with `const`, or move the held value out with `unbox`"),
+        "{var:?}"
+    );
+    // The const alias keeps the borrow-copy discipline, and `unbox`
+    // moves the claim out whole-span.
+    check_box_clean(
+        "fn main() -> int {\n  const b = box[held](held { id: 3 })\n  const v = b.get()\n  0\n}\n",
+    );
+    check_box_clean(
+        "fn main() -> int {\n  const b = box[held](held { id: 3 })\n  var v = b.unbox()\n  0\n}\n",
+    );
+    // The store door refuses the same reach extension.
+    let store = check_box(
+        "fn main() -> int {\n  const b = box[held](held { id: 3 })\n  var v = held { id: 0 }\n  v \
+         = b.get()\n  0\n}\n",
+    );
+    assert_eq!(store.len(), 1, "{store:?}");
+    assert!(
+        store[0].contains("a `var` store re-anchors it"),
+        "{store:?}"
+    );
+    // An unclaimed held value copies out freely.
+    check_box_clean("fn main() -> int {\n  const b = box[int](7)\n  var v = b.get()\n  0\n}\n");
+}
+
+fn check_box_clean(source: &str) {
+    let diags = check_box(source);
+    assert!(
+        diags.is_empty(),
+        "expected clean, got:\n{}",
+        diags.join("\n")
+    );
+}

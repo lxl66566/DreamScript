@@ -1369,8 +1369,8 @@ fn none_fields_items_check_with_the_none_only_rejections() {
 /// written return's variables (the typecheck items, the un-annotated
 /// retry spelling among them), and the rejects pin the refusals: the
 /// identical shape mismatch through a lambda and a named fn, the
-/// generic fn value passed bare keeping its own-variable containment
-/// refusal, and the two inference failures naming the variable no
+/// generic fn value passed bare refusing as the instantiation-less
+/// value, and the two inference failures naming the variable no
 /// argument fixed.
 #[test]
 fn fn_return_inference_first_order_matches_and_refuses() {
@@ -1410,8 +1410,10 @@ fn fn_return_inference_first_order_matches_and_refuses() {
         );
     }
     assert!(
-        by_id("bare-generic").message.contains("$t#"),
-        "the bare generic names its own minted variable"
+        by_id("bare-generic")
+            .message
+            .contains("carries no instantiation"),
+        "the bare generic refuses as the instantiation-less value"
     );
     assert_eq!(
         by_id("unbound-t").message,

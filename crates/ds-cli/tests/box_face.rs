@@ -190,15 +190,17 @@ fn the_claimed_unbox_refuses_a_surviving_receiver() {
 
 /// The structural equality descends into the held value: the container's
 /// word never compares, a callable held value (no content equality)
-/// refusing the chain at the plan.
+/// refusing at the check's content gate.
 #[test]
 fn the_box_equality_descends_and_gates_the_held_value() {
     let dir = workdir("equality");
-    let out = run(ds_in(&dir).arg("run").arg(fixture("box_eq_gate.ds")), &dir);
-    assert!(!out.status.success(), "{out:?}");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("descends into the held value"),
-        "the run refuses the callable held value: {stderr}"
-    );
+    for verb in ["check", "run"] {
+        let out = run(ds_in(&dir).arg(verb).arg(fixture("box_eq_gate.ds")), &dir);
+        assert!(!out.status.success(), "{verb}: {out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("carries no content equality"),
+            "{verb} refuses the callable held value: {stderr}"
+        );
+    }
 }

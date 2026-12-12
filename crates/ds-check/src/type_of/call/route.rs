@@ -233,6 +233,34 @@ impl Bodies<'_> {
         trailing: Option<&Expr>,
         span: Span,
     ) -> Val {
+        // The same named-argument gate the slot-mapped calls carry: the
+        // value callee's spelling drops names into positional slots,
+        // which the lowering refuses on every function call.
+        if let Some(first) = args.iter().find(|arg| arg.name.is_some()) {
+            let name = first
+                .name
+                .as_ref()
+                .expect("the find matched a named argument");
+            self.error(
+                ErrorCode::TypeMismatch,
+                "named arguments fill an enum case's payload only; a function call takes its \
+                 arguments positionally"
+                    .to_owned(),
+                name.span,
+                "named argument on a function call",
+            );
+            for arg in args {
+                self.expr(&arg.value, None);
+            }
+            if let Some(tail) = trailing {
+                self.expr(tail, None);
+            }
+            return Val {
+                ty: self.empty(),
+                diverges: false,
+                poisoned: true,
+            };
+        }
         let Some((param_tys, ret)) = self.decompose_fn(callee.ty) else {
             // A poisoned callee already reported; "not callable" on top of
             // it would be a cascade. The arguments still walk.

@@ -6949,10 +6949,10 @@ fn a_declared_std_dep_compiles_over_the_shrunk_core() {
         "the refusal is the local spelling's own (stderr: {err})"
     );
 
-    // the construction spelling splits the same way: the checker
-    // accepts the part-less construction (resolve's zero-field rows
-    // assert the walk clean), while the lowerer refuses it through
-    // the lowerer arm — no construction lowers, no witness exists
+    // the construction spelling refuses at the check door: the
+    // brace-less form carries no value layout, so no construction
+    // lowers and no witness exists (the check/lower lift — the
+    // lowering arm stays the backstop)
     let root = write_root(
         &work,
         &std_root_manifest(&ver, &std_id.to_string()),
@@ -6968,11 +6968,11 @@ fn a_declared_std_dep_compiles_over_the_shrunk_core() {
     let entry = root.join("app.ds");
     let entry = entry.to_str().expect("temp path is UTF-8");
     let (ok, out, err) = ds_env(&cache, None, &["run", "--print-result", entry]);
-    assert!(!ok, "the opaque construction refuses at the lowering");
+    assert!(!ok, "the opaque construction refuses at the check");
     assert_eq!(out, "");
     assert!(
-        err.contains("outside the M3 lowering contract"),
-        "the checker accepted the construction; the lowerer owns the refusal (stderr: {err})"
+        err.contains("carries no value layout"),
+        "the construction refuses at its own door (stderr: {err})"
     );
 
     // the shrunk core really is the declaring graph's ambient: the

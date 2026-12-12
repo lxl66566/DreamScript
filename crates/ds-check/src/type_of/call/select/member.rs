@@ -67,6 +67,23 @@ impl Bodies<'_> {
     /// argument feeds whichever member the value carries at runtime, so
     /// it checks against every row's substituted parameter type. An `open`
     /// row set arrives from a gate that deferred an ambiguous receiver
+    /// The applied `box[t]` receiver's held element type.
+    pub(in crate::type_of) fn box_element(&self, ty: Ty) -> Option<Ty> {
+        let def = self.package.lookup_type("box")?;
+        let ctor = self.decls.atoms.get(&def).copied()?;
+        let [atom] = self.decls.universe.members(ty) else {
+            return None;
+        };
+        let decl = self.decls.universe.atom_decl(*atom).ok()?;
+        let AtomKind::Apply(head, args) = &decl.kind else {
+            return None;
+        };
+        if *head != ctor || args.len() != 1 {
+            return None;
+        }
+        Some(args[0])
+    }
+
     /// head: the arguments walk once, their types pick the serving face,
     /// and the call proceeds exactly as the refined face's own dispatch.
     #[allow(clippy::too_many_arguments)]
@@ -245,6 +262,21 @@ impl Bodies<'_> {
         };
         if channel_payload && let Some(payload) = param_tys.last().copied().flatten() {
             self.refuse_reference_payload(payload, span, "the channel payload");
+        }
+        // The owning container's copied-out answer over a claimed held
+        // value stages as a borrow: the hook fact belongs to the
+        // container's object, and the answer reaches no past the
+        // enclosing statement. Recording the call's span lets the `var`
+        // binding and the var store refuse the reach extension at their
+        // own spans — the unbox spelling moves the claim out whole-span
+        // and stays free.
+        let record = self.package.method(method);
+        if matches!(&record.owner, MethodOwner::Inherent(owner) if owner == "box")
+            && record.name == "get"
+            && let Some(elem) = self.box_element(recv_ty)
+            && crate::linearity::ty_claims_deinit(self.decls, elem)
+        {
+            self.borrowed_box_gets.insert(span);
         }
         // The receiver expression fills the `self` slot, so a `mut self`
         // member checks its exclusivity exactly like a free call's fed
