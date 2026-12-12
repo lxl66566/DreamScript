@@ -93,7 +93,7 @@ Download the archive for your platform from [GitHub Releases](https://github.com
 
 ## Status
 
-The pipeline runs end to end through M7: front end and checker, Perceus memory, fiber nurseries, derives and comptime reflection, packages with a content-addressed store, script mode, REPL, LSP, hot reload. Open: the M7 residuals (a registry-served dep's declaring facts among them), the wider FFI surface, and the remaining M8 tiers (tier 2's writer coverage and the tier-3 runner). The exact lowered subset and each milestone's boundary are in [docs/en/status.md](docs/en/status.md).
+The pipeline runs end to end through M7: front end and checker, Perceus memory, fiber nurseries, derives and comptime reflection, packages with a content-addressed store, script mode, REPL, LSP, hot reload. Open: the M7 residuals (a registry-served dep's declaring facts among them), the wider FFI surface, and the remaining M8 tiers (tier 2's writer coverage and the tier-3 runner). The exact lowered subset and each milestone's boundary are in [docs/en/status.md](docs/en/status.md) and the per-milestone files it links under `docs/en/status/`.
 
 ## The `ds` CLI
 
@@ -154,7 +154,7 @@ The cargo-fuzz targets live in the separate `fuzz/` workspace (e.g. `cargo fuzz 
 - [docs/en/tutorial.md](docs/en/tutorial.md) — the entire v1 surface in one short tutorial.
 - [docs/en/design-decisions.md](docs/en/design-decisions.md) — the authoritative record of all 45 language decisions.
 - [docs/en/implementation-plan.md](docs/en/implementation-plan.md) — milestones M0-M9 with acceptance criteria, workspace layout, methodology.
-- [docs/en/status.md](docs/en/status.md) — what runs today and the boundary each milestone left.
+- [docs/en/status.md](docs/en/status.md) — what runs today and the boundary each milestone left; per-milestone detail under `docs/en/status/`.
 - [conformance/README.md](conformance/README.md) — how the conformance corpus is organized.
 - [archive/](archive/) — frozen stage 1-3 research notes and decision records; read only when the working record is thin on a point.
 - [AGENTS.md](AGENTS.md) — the project charter: expectations, philosophy, constraints.

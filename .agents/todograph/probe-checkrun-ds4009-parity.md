@@ -1,12 +1,13 @@
 ---
 id: probe-checkrun-ds4009-parity
 description: Seven checker-clean constructs refuse at run with DS4009 whose text says the checker accepted it (handlers, container show, cancel, native shadows)
-status: open
+status: done
 priority: 2
 type: task
 tags: [check, diag]
 created_at: 2026-12-07T20:39:26.324509602Z
-updated_at: 2026-12-07T21:03:46.641662204Z
+updated_at: 2026-12-08T20:08:51.986666699Z
+done_at: 2026-12-08T20:08:51.986666699Z
 ---
 Fresh-eyes probe lane-probe, 2026-12-08, prebuilt ds (main, pre-fix binary).
 
