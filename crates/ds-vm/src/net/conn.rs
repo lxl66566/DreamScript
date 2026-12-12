@@ -990,34 +990,64 @@ impl Connections {
     /// (the tls tier's accepted connection) routes through the rustls
     /// session instead — the records the session seals.
     pub(crate) fn send(&mut self, conn: i64, data: &[u8]) -> io::Result<()> {
+        self.send_bounded(conn, data, self.timeout)
+    }
+
+    /// The blocking send under `bound` (the deadline member's own span,
+    /// the plain send's configured bound): the socket's write timeout
+    /// re-armed for the one drain, the configured bound restored
+    /// whichever door the drain leaves by. A bound past the configured
+    /// ceiling clamps to it — the blocking tier's hostile-host bound
+    /// never loosens.
+    pub(crate) fn send_bounded(
+        &mut self,
+        conn: i64,
+        data: &[u8],
+        bound: Duration,
+    ) -> io::Result<()> {
+        let effective = bound.min(self.timeout);
         if let Some(at) = self.tls_row(conn) {
-            return self.send_tls(conn, at, data);
+            return self.send_tls_bounded(conn, at, data, effective);
         }
         let timeout = self.timeout;
         let stream = self.stream(conn)?;
-        stream
+        let _ = stream.set_write_timeout(Some(effective));
+        let answer = stream
             .write_all(data)
-            .map_err(|err| normalize(err, timeout))
+            .map_err(|err| normalize(err, effective));
+        let _ = stream.set_write_timeout(Some(timeout));
+        answer
     }
 
     /// The blocking send on a session-backed row: the tls tier's step
     /// machine driven to its answer, a would-block the socket timeout's
     /// own expiry rendering the timeout span.
-    fn send_tls(&mut self, conn: i64, at: usize, data: &[u8]) -> io::Result<()> {
-        let timeout = self.timeout;
+    /// The blocking send on a session-backed row: the write
+    /// timeout re-armed for the one drain, the rendered bound the
+    /// deadline member's own (the would-block expiry's message).
+    fn send_tls_bounded(
+        &mut self,
+        conn: i64,
+        at: usize,
+        data: &[u8],
+        timeout: Duration,
+    ) -> io::Result<()> {
         let Some(sa) = self.streams.iter().position(|(id, _)| *id == conn) else {
             return Err(unknown(conn));
         };
         let (_, sock) = &mut self.streams[sa];
+        let _ = sock.set_write_timeout(Some(timeout));
         let (_, session) = &mut self.tls_servers[at];
         let mut pending = data.to_vec();
-        match crate::tls::server_send_step(session, sock, &mut pending) {
+        let answer = match crate::tls::server_send_step(session, sock, &mut pending) {
             NetAttempt::Done(answer) => answer.map_err(|err| normalize(err, timeout)),
             NetAttempt::Park => Err(io::Error::new(
                 ErrorKind::TimedOut,
                 format!("timed out after {timeout:?}"),
             )),
-        }
+        };
+        let _ = sock.set_write_timeout(Some(self.timeout));
+        answer
     }
 
     /// Reads at most `max` bytes on handle `conn`'s socket: one read, so
@@ -1027,41 +1057,70 @@ impl Connections {
     /// cut the read before it took anything, so the read retries (a
     /// would-block stays the socket timeout's own expiry).
     pub(crate) fn recv(&mut self, conn: i64, max: usize) -> io::Result<Vec<u8>> {
+        self.recv_bounded(conn, max, self.timeout)
+    }
+
+    /// The blocking read under `bound` (the deadline member's own span,
+    /// the plain read's configured bound): the socket's read timeout
+    /// re-armed for the one call, the configured bound restored whichever
+    /// door the read leaves by. A bound past the configured ceiling
+    /// clamps to it — the hostile-host bound never loosens.
+    pub(crate) fn recv_bounded(
+        &mut self,
+        conn: i64,
+        max: usize,
+        bound: Duration,
+    ) -> io::Result<Vec<u8>> {
+        let effective = bound.min(self.timeout);
         if let Some(at) = self.tls_row(conn) {
-            return self.recv_tls(conn, at, max);
+            return self.recv_tls_bounded(conn, at, max, effective);
         }
         let timeout = self.timeout;
         let stream = self.stream(conn)?;
+        let _ = stream.set_read_timeout(Some(effective));
         let mut buf = vec![0; max];
-        loop {
+        let answer = loop {
             match os_call(|| stream.read(&mut buf)) {
                 Ok(n) => {
                     buf.truncate(n);
-                    return Ok(buf);
+                    break Ok(buf);
                 },
                 Err(err) if attempt_side(&err) == AttemptSide::Interrupted => {},
-                Err(err) => return Err(normalize(err, timeout)),
+                Err(err) => break Err(normalize(err, effective)),
             }
-        }
+        };
+        let _ = stream.set_read_timeout(Some(timeout));
+        answer
     }
 
     /// The blocking recv on a session-backed row: the tls tier's step
     /// machine driven to its answer, a would-block the socket timeout's
     /// own expiry rendering the timeout span.
-    fn recv_tls(&mut self, conn: i64, at: usize, max: usize) -> io::Result<Vec<u8>> {
-        let timeout = self.timeout;
+    /// The blocking read on a session-backed row: the read
+    /// timeout re-armed for the one call, the rendered bound the
+    /// deadline member's own.
+    fn recv_tls_bounded(
+        &mut self,
+        conn: i64,
+        at: usize,
+        max: usize,
+        timeout: Duration,
+    ) -> io::Result<Vec<u8>> {
         let Some(sa) = self.streams.iter().position(|(id, _)| *id == conn) else {
             return Err(unknown(conn));
         };
         let (_, sock) = &mut self.streams[sa];
+        let _ = sock.set_read_timeout(Some(timeout));
         let (_, session) = &mut self.tls_servers[at];
-        match crate::tls::server_recv_step(session, sock, max) {
+        let answer = match crate::tls::server_recv_step(session, sock, max) {
             NetAttempt::Done(answer) => answer.map_err(|err| normalize(err, timeout)),
             NetAttempt::Park => Err(io::Error::new(
                 ErrorKind::TimedOut,
                 format!("timed out after {timeout:?}"),
             )),
-        }
+        };
+        let _ = sock.set_read_timeout(Some(self.timeout));
+        answer
     }
 
     /// Closes handle `conn` and removes it from the table (the session

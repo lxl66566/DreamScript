@@ -104,9 +104,10 @@ pub const EMBED_NAME: &str = "embed";
 pub use ds_abi::native::{
     OP_ARGS, OP_CLOSE_RAW, OP_COUNT, OP_ENV, OP_EPRINT, OP_EPRINTLN, OP_EXIT, OP_FILE_EXISTS,
     OP_FILE_SIZE, OP_FLUSH_RAW, OP_FS_LIST, OP_HTTP_GET, OP_HTTPS_GET, OP_MKDIR, OP_MONO,
-    OP_NET_ACCEPT, OP_NET_ACCEPT_TLS, OP_NET_CLOSE, OP_NET_CONNECT, OP_NET_LISTEN,
-    OP_NET_LISTENER_CLOSE, OP_NET_LOCAL_ADDR, OP_NET_RECV, OP_NET_RECV_RAW, OP_NET_SEND,
-    OP_NET_SEND_RAW, OP_OPEN_FILE, OP_OPEN_WRITE, OP_PRINT, OP_PRINTLN, OP_PROC_CLOSE,
+    OP_NET_ACCEPT, OP_NET_ACCEPT_DEADLINE, OP_NET_ACCEPT_TLS, OP_NET_CLOSE, OP_NET_CONNECT,
+    OP_NET_LISTEN, OP_NET_LISTENER_CLOSE, OP_NET_LOCAL_ADDR, OP_NET_RECV, OP_NET_RECV_DEADLINE,
+    OP_NET_RECV_RAW, OP_NET_RECV_RAW_DEADLINE, OP_NET_SEND, OP_NET_SEND_DEADLINE, OP_NET_SEND_RAW,
+    OP_NET_SEND_RAW_DEADLINE, OP_OPEN_FILE, OP_OPEN_WRITE, OP_PRINT, OP_PRINTLN, OP_PROC_CLOSE,
     OP_PROC_CLOSE_IN, OP_PROC_READ, OP_PROC_READ_ERR, OP_PROC_RUN, OP_PROC_SPAWN, OP_PROC_TRY_WAIT,
     OP_PROC_WAIT, OP_PROC_WRITE, OP_READ_FILE, OP_READ_LINE, OP_READ_RAW, OP_REMOVE, OP_SEEK_RAW,
     OP_SLEEP, OP_TIME, OP_UTC_OFFSET, OP_WRITE_FILE, OP_WRITE_RAW,
@@ -172,6 +173,11 @@ const OPS: [Op; OP_COUNT as usize] = [
     Op { capability: Capability::Fsys, func: crate::fsys::write_raw_fn },
     Op { capability: Capability::Fsys, func: crate::fsys::flush_raw_fn },
     Op { capability: Capability::Fsys, func: crate::fsys::seek_raw_fn },
+    Op { capability: Capability::Net, func: net::net_recv_deadline_fn },
+    Op { capability: Capability::Net, func: net::net_send_deadline_fn },
+    Op { capability: Capability::Net, func: net::net_recv_raw_deadline_fn },
+    Op { capability: Capability::Net, func: net::net_send_raw_deadline_fn },
+    Op { capability: Capability::Net, func: net::net_accept_deadline_fn },
 ];
 
 macro_rules! unserved {
@@ -234,6 +240,11 @@ unserved!(unserved_op_44 at 44);
 unserved!(unserved_op_45 at 45);
 unserved!(unserved_op_46 at 46);
 unserved!(unserved_op_47 at 47);
+unserved!(unserved_op_48 at 48);
+unserved!(unserved_op_49 at 49);
+unserved!(unserved_op_50 at 50);
+unserved!(unserved_op_51 at 51);
+unserved!(unserved_op_52 at 52);
 
 /// The reserved trap bodies, index-parallel to [`OPS`].
 #[rustfmt::skip]
@@ -250,6 +261,8 @@ const UNSERVED: [NativeFn; OP_COUNT as usize] = [
     unserved_op_36, unserved_op_37, unserved_op_38, unserved_op_39,
     unserved_op_40, unserved_op_41, unserved_op_42, unserved_op_43,
     unserved_op_44, unserved_op_45, unserved_op_46, unserved_op_47,
+    unserved_op_48, unserved_op_49, unserved_op_50, unserved_op_51,
+    unserved_op_52,
 ];
 
 /// An installed platform handler: the world surface one named platform

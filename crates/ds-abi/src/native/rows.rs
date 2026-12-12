@@ -1499,6 +1499,75 @@ pub const NATIVES: &[Native] = &[
             family: FailureClasses::Io,
         },
     },
+    // the deadline twins: the source-supplied bound rides the second
+    // argument (the chan deadline members' order), the expiry answering
+    // the net taxonomy's own timeout class — every shape its untimed
+    // sibling's own
+    Native {
+        name: "net_recv_deadline",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Platform,
+        index: OP_NET_RECV_DEADLINE,
+        params: &[SlotType::I64, SlotType::I64, SlotType::I64],
+        variadic: false,
+        shape: NativeShape::Fallible {
+            payload: SlotType::Ref,
+            fail_payload: SlotType::Ref,
+            family: FailureClasses::NetUtf8,
+        },
+    },
+    Native {
+        name: "net_send_deadline",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Platform,
+        index: OP_NET_SEND_DEADLINE,
+        params: &[SlotType::I64, SlotType::I64, SlotType::Ref],
+        variadic: false,
+        shape: NativeShape::Fallible {
+            payload: SlotType::I64,
+            fail_payload: SlotType::Ref,
+            family: FailureClasses::Net,
+        },
+    },
+    Native {
+        name: "net_recv_raw_deadline",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Platform,
+        index: OP_NET_RECV_RAW_DEADLINE,
+        params: &[SlotType::I64, SlotType::I64, SlotType::I64],
+        variadic: false,
+        shape: NativeShape::Fallible {
+            payload: SlotType::Ref,
+            fail_payload: SlotType::Ref,
+            family: FailureClasses::Net,
+        },
+    },
+    Native {
+        name: "net_send_raw_deadline",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Platform,
+        index: OP_NET_SEND_RAW_DEADLINE,
+        params: &[SlotType::I64, SlotType::I64, SlotType::Ref],
+        variadic: false,
+        shape: NativeShape::Fallible {
+            payload: SlotType::I64,
+            fail_payload: SlotType::Ref,
+            family: FailureClasses::Net,
+        },
+    },
+    Native {
+        name: "net_accept_deadline",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Platform,
+        index: OP_NET_ACCEPT_DEADLINE,
+        params: &[SlotType::I64, SlotType::I64],
+        variadic: false,
+        shape: NativeShape::Fallible {
+            payload: SlotType::I64,
+            fail_payload: SlotType::Ref,
+            family: FailureClasses::Net,
+        },
+    },
     // the owning container's seams: the constructor adopts the value's whole word span into one
     // fresh object (acquiring one count per `Ref` word, the staged words' own counts dying at the
     // call's window flush), the read hands the span out under fresh counts, and the store releases

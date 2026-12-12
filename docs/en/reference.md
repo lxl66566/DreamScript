@@ -437,6 +437,15 @@ handle or the net failure.
 pub fn accept(l: net_listener) -> net_handle | net_err
 ```
 
+#### `accept_deadline`
+
+Accepts one connection under a deadline, answering its handle or
+the net failure (the timeout class at the cut).
+
+```ds
+pub fn accept_deadline(l: net_listener, nanos: int) -> net_handle | net_err
+```
+
 #### `accept_tls`
 
 Accepts and upgrades one connection over the listener, answering
@@ -768,6 +777,16 @@ handle or the net failure.
 pub extern fn net_accept(lid: int) -> net_handle | net_err
 ```
 
+#### `net_accept_deadline`
+
+Accepts one connection under a source-supplied bound, the expiry
+the same timeout class (the plain accept's park is the one
+unbounded wait; this twin arms the wheel at the bound).
+
+```ds
+pub extern fn net_accept_deadline(lid: int, nanos: int) -> net_handle | net_err
+```
+
 #### `net_accept_tls`
 
 Accepts one connection and upgrades it over TLS, answering its
@@ -828,6 +847,16 @@ failure; an invalid-UTF-8 payload answers the utf8_err tag.
 pub extern fn net_recv(conn: int, max_bytes: int) -> string | net_err | utf8_err
 ```
 
+#### `net_recv_deadline`
+
+Reads up to the byte count under a source-supplied bound, the
+expiry the same timeout class; an invalid-UTF-8 payload answers the
+utf8_err tag.
+
+```ds
+pub extern fn net_recv_deadline(conn: int, nanos: int, max_bytes: int) -> string | net_err | utf8_err
+```
+
 #### `net_recv_raw`
 
 Reads up to the byte count from the connection as bytes, or its
@@ -835,6 +864,15 @@ net failure.
 
 ```ds
 pub extern fn net_recv_raw(conn: int, max_bytes: int) -> bytes | net_err
+```
+
+#### `net_recv_raw_deadline`
+
+Reads up to the byte count as bytes under a source-supplied bound,
+the expiry the same timeout class.
+
+```ds
+pub extern fn net_recv_raw_deadline(conn: int, nanos: int, max_bytes: int) -> bytes | net_err
 ```
 
 #### `net_send`
@@ -845,12 +883,30 @@ Sends the text over the connection, or its net failure.
 pub extern fn net_send(conn: int, data: string) -> () | net_err
 ```
 
+#### `net_send_deadline`
+
+Sends the text under a source-supplied bound (nanoseconds), the
+expiry the net taxonomy's own timeout class.
+
+```ds
+pub extern fn net_send_deadline(conn: int, nanos: int, data: string) -> () | net_err
+```
+
 #### `net_send_raw`
 
 Sends the bytes over the connection, or its net failure.
 
 ```ds
 pub extern fn net_send_raw(conn: int, data: bytes) -> () | net_err
+```
+
+#### `net_send_raw_deadline`
+
+Sends the bytes under a source-supplied bound, the expiry the same
+timeout class.
+
+```ds
+pub extern fn net_send_raw_deadline(conn: int, nanos: int, data: bytes) -> () | net_err
 ```
 
 #### `ok_or`
@@ -1054,6 +1110,25 @@ net failure.
 pub fn recv_bytes(h: net_handle, max_bytes: int) -> bytes | net_err
 ```
 
+#### `recv_bytes_deadline`
+
+Reads up to the byte count as bytes under a deadline: the payload
+as it arrived, or the timeout class at the cut.
+
+```ds
+pub fn recv_bytes_deadline(h: net_handle, nanos: int, max_bytes: int) -> bytes | net_err
+```
+
+#### `recv_deadline`
+
+Reads up to the byte count under a deadline: the text, the
+utf8_err tag for an invalid payload, or the timeout class at the
+cut.
+
+```ds
+pub fn recv_deadline(h: net_handle, nanos: int, max_bytes: int) -> string | net_err | utf8_err
+```
+
 #### `remove`
 
 Deletes one entry (a directory only once empty); answers unit
@@ -1095,6 +1170,25 @@ Sends the bytes over the connection, or its net failure.
 
 ```ds
 pub fn send_bytes(h: net_handle, data: bytes) -> () | net_err
+```
+
+#### `send_bytes_deadline`
+
+Sends the bytes under a deadline: the deposited unit, or the
+timeout class at the cut.
+
+```ds
+pub fn send_bytes_deadline(h: net_handle, nanos: int, data: bytes) -> () | net_err
+```
+
+#### `send_deadline`
+
+Sends the text under a deadline: the deposited unit, or the
+timeout class at the cut (the chan deadline members' own shape, the
+nanoseconds the second argument).
+
+```ds
+pub fn send_deadline(h: net_handle, nanos: int, data: string) -> () | net_err
 ```
 
 #### `sleep`

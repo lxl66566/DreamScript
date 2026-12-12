@@ -1,12 +1,13 @@
 ---
 id: frame-cap-budget-diagnostic
 description: The 256-slot frame ceiling rejects ordinary functions and derives with no span and no budget report; raise-or-split needs a ruling, the diagnostic does not
-status: open
+status: in_progress
 priority: 1
 type: task
 tags: [M6, lowering, dx]
+assignee: lane-derive
 created_at: 2026-12-10T20:33:06.307034879Z
-updated_at: 2026-12-10T21:00:11.965230669Z
+updated_at: 2026-12-10T21:53:57.894942293Z
 ---
 ## Current state
 Review finding #10 and P1-3 (docs/reviews/2026-12-11-language-and-dx-review.md): the 256-slot frame cap refuses ordinary data-heavy functions and a 7-field from_json derive at 258 slots, with no span and no budget information. Known boundary (the done corpus-real-programs record and pitfalls own the workaround seams); no open card carries this slice.

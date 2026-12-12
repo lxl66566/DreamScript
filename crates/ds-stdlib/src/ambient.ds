@@ -1818,6 +1818,19 @@ pub extern fn net_send_raw (conn: int, data: bytes) -> () | net_err
 /// Reads up to the byte count from the connection as bytes, or its
 /// net failure.
 pub extern fn net_recv_raw (conn: int, max_bytes: int) -> bytes | net_err
+/// Sends the text under a source-supplied bound (nanoseconds), the
+/// expiry the net taxonomy's own timeout class.
+pub extern fn net_send_deadline (conn: int, nanos: int, data: string) -> () | net_err
+/// Reads up to the byte count under a source-supplied bound, the
+/// expiry the same timeout class; an invalid-UTF-8 payload answers the
+/// utf8_err tag.
+pub extern fn net_recv_deadline (conn: int, nanos: int, max_bytes: int) -> string | net_err | utf8_err
+/// Sends the bytes under a source-supplied bound, the expiry the same
+/// timeout class.
+pub extern fn net_send_raw_deadline (conn: int, nanos: int, data: bytes) -> () | net_err
+/// Reads up to the byte count as bytes under a source-supplied bound,
+/// the expiry the same timeout class.
+pub extern fn net_recv_raw_deadline (conn: int, nanos: int, max_bytes: int) -> bytes | net_err
 /// Closes the connection id, idempotently.
 pub extern fn net_close (conn: int) -> ()
 // The http face: the one-shot fetch answering a response record, not a
@@ -1935,6 +1948,32 @@ pub fn recv_bytes (h: net_handle, max_bytes: int) -> bytes | net_err {
   const reply = net_recv_raw(h.conn, max_bytes)
   reply
 }
+/// Sends the text under a deadline: the deposited unit, or the
+/// timeout class at the cut (the chan deadline members' own shape, the
+/// nanoseconds the second argument).
+pub fn send_deadline (h: net_handle, nanos: int, data: string) -> () | net_err {
+  const sent = net_send_deadline(h.conn, nanos, data)
+  sent
+}
+/// Reads up to the byte count under a deadline: the text, the
+/// utf8_err tag for an invalid payload, or the timeout class at the
+/// cut.
+pub fn recv_deadline (h: net_handle, nanos: int, max_bytes: int) -> string | net_err | utf8_err {
+  const reply = net_recv_deadline(h.conn, nanos, max_bytes)
+  reply
+}
+/// Sends the bytes under a deadline: the deposited unit, or the
+/// timeout class at the cut.
+pub fn send_bytes_deadline (h: net_handle, nanos: int, data: bytes) -> () | net_err {
+  const sent = net_send_raw_deadline(h.conn, nanos, data)
+  sent
+}
+/// Reads up to the byte count as bytes under a deadline: the payload
+/// as it arrived, or the timeout class at the cut.
+pub fn recv_bytes_deadline (h: net_handle, nanos: int, max_bytes: int) -> bytes | net_err {
+  const reply = net_recv_raw_deadline(h.conn, nanos, max_bytes)
+  reply
+}
 /// Closes the connection; the deinit closes what it already
 /// closed.
 pub fn close_conn (h: net_handle) -> () {
@@ -1971,6 +2010,10 @@ pub extern fn net_listen (host: string, port: int) -> net_listener | net_err
 /// Accepts one connection over the listener id, answering its
 /// handle or the net failure.
 pub extern fn net_accept (lid: int) -> net_handle | net_err
+/// Accepts one connection under a source-supplied bound, the expiry
+/// the same timeout class (the plain accept's park is the one
+/// unbounded wait; this twin arms the wheel at the bound).
+pub extern fn net_accept_deadline (lid: int, nanos: int) -> net_handle | net_err
 /// Closes the listener id, idempotently.
 pub extern fn net_listener_close (lid: int) -> ()
 /// The listener's bound local address, "host:port".
@@ -1992,6 +2035,12 @@ pub extern fn net_accept_tls (lid: int) -> net_handle | net_err
 /// handle or the net failure.
 pub fn accept (l: net_listener) -> net_handle | net_err {
   const conn = net_accept(l.lid)
+  conn
+}
+/// Accepts one connection under a deadline, answering its handle or
+/// the net failure (the timeout class at the cut).
+pub fn accept_deadline (l: net_listener, nanos: int) -> net_handle | net_err {
+  const conn = net_accept_deadline(l.lid, nanos)
   conn
 }
 /// Closes the listener; the deinit closes what it already

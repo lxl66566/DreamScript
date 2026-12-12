@@ -605,6 +605,22 @@ pub const OP_FLUSH_RAW: u32 = 46;
 /// `seek_raw(fd: int, pos: int) -> int | io_err` — the absolute seek,
 /// answering the new offset.
 pub const OP_SEEK_RAW: u32 = 47;
+/// `net_recv_deadline(conn, nanos, max_bytes) -> string | net_err |
+/// utf8_err` — the string read under a source-supplied bound, the
+/// expiry the net taxonomy's own timeout class.
+pub const OP_NET_RECV_DEADLINE: u32 = 48;
+/// `net_send_deadline(conn, nanos, data) -> () | net_err` — the send
+/// drain under a source-supplied bound.
+pub const OP_NET_SEND_DEADLINE: u32 = 49;
+/// `net_recv_raw_deadline(conn, nanos, max_bytes) -> bytes | net_err` —
+/// the binary read's deadline twin.
+pub const OP_NET_RECV_RAW_DEADLINE: u32 = 50;
+/// `net_send_raw_deadline(conn, nanos, data) -> () | net_err` — the
+/// binary send's deadline twin.
+pub const OP_NET_SEND_RAW_DEADLINE: u32 = 51;
+/// `net_accept_deadline(lid, nanos) -> net_handle | net_err` — the
+/// accept under a source-supplied bound.
+pub const OP_NET_ACCEPT_DEADLINE: u32 = 52;
 
 /// The platform world-call ABI's width: the fixed op table's length.
-pub const OP_COUNT: u32 = 48;
+pub const OP_COUNT: u32 = 53;

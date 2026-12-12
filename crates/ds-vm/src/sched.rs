@@ -17,7 +17,7 @@
 use std::{
     cmp::Reverse,
     collections::{BinaryHeap, HashMap, VecDeque},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -38,30 +38,42 @@ pub enum WorldWait {
     /// `net_recv(conn, max)` / `net_recv_raw(conn, max)`: the readable
     /// wake performs the read (one read, at most `max` bytes) and
     /// answers the string span or, `raw`, the bytes as they arrived;
-    /// the empty answer is the orderly close.
+    /// the empty answer is the orderly close. `bound` carries the
+    /// source-supplied deadline member's own span (`None` the
+    /// configured wait bound), the wheel's firing and the timeout
+    /// span's rendering both reading it.
     Recv {
         conn: i64,
         max: usize,
         deadline: Instant,
         raw: bool,
+        bound: Option<Duration>,
     },
     /// `net_send(conn, data)`: the writable wake writes as much of
     /// `data` as the buffer takes; a partial write re-waits on the
     /// remainder (level-triggered readiness, no re-arm needed), the
-    /// full drain answering the unit span.
+    /// full drain answering the unit span. `bound` is the deadline
+    /// member's own span, `recv`'s reading.
     Send {
         conn: i64,
         data: Vec<u8>,
         deadline: Instant,
+        bound: Option<Duration>,
     },
-    /// `net_accept(lid)`: the readable wake (a pending connection is
-    /// readable) performs the accept and answers the accepted
-    /// connection's handle, the stream registering into the connection
-    /// table like a connecting one. The wait carries no deadline: the
-    /// signal is the quiet accept's backstop, so the park stands until a
-    /// connection arrives, the
-    /// nursery's cancel cut, or the host's shutdown.
-    Accept { listener: i64 },
+    /// `net_accept(lid)` / `net_accept_deadline(lid, nanos)`: the
+    /// readable wake (a pending connection is readable) performs the
+    /// accept and answers the accepted connection's handle, the stream
+    /// registering into the connection table like a connecting one. The
+    /// plain wait carries no deadline: the signal is the quiet accept's
+    /// backstop, so the park stands until a connection arrives, the
+    /// nursery's cancel cut, or the host's shutdown. The deadline twin
+    /// folds its source-supplied span into `deadline` (the wheel arms)
+    /// and carries it in `bound` (the timeout span's rendering).
+    Accept {
+        listener: i64,
+        deadline: Option<Instant>,
+        bound: Option<Duration>,
+    },
     /// `net_connect(host, port)`: the staged machine's rows — the
     /// resolve stage first and the in-progress raw connect
     /// after. The row's fd releases with the
@@ -213,6 +225,7 @@ impl WorldWait {
             max,
             deadline,
             raw: false,
+            bound: None,
         }
     }
 
@@ -224,6 +237,21 @@ impl WorldWait {
             max,
             deadline,
             raw: true,
+            bound: None,
+        }
+    }
+
+    /// The deadline member's read wait: the source-supplied span folds
+    /// into the deadline (the wheel's line) and rides in `bound` (the
+    /// timeout span's rendering), `raw` picking the binary face.
+    #[must_use]
+    pub fn recv_bounded(conn: i64, max: usize, raw: bool, bound: Duration) -> Self {
+        Self::Recv {
+            conn,
+            max,
+            deadline: Instant::now() + bound,
+            raw,
+            bound: Some(bound),
         }
     }
 
@@ -244,6 +272,19 @@ impl WorldWait {
             conn,
             data,
             deadline,
+            bound: None,
+        }
+    }
+
+    /// The deadline member's send wait: the source-supplied span the
+    /// deadline and the rendering alike.
+    #[must_use]
+    pub fn send_bounded(conn: i64, data: Vec<u8>, bound: Duration) -> Self {
+        Self::Send {
+            conn,
+            data,
+            deadline: Instant::now() + bound,
+            bound: Some(bound),
         }
     }
 
@@ -272,7 +313,23 @@ impl WorldWait {
     /// op's deadline discipline unchanged).
     #[must_use]
     pub fn accept(listener: i64) -> Self {
-        Self::Accept { listener }
+        Self::Accept {
+            listener,
+            deadline: None,
+            bound: None,
+        }
+    }
+
+    /// The deadline member's accept wait: the source-supplied span arms
+    /// the wheel (the fired wait answers the timeout span at the
+    /// generic deadline door) and renders it.
+    #[must_use]
+    pub fn accept_bounded(listener: i64, bound: Duration) -> Self {
+        Self::Accept {
+            listener,
+            deadline: Some(Instant::now() + bound),
+            bound: Some(bound),
+        }
     }
 
     /// An owned exchange's constructor (the threadpool bridge's shape): the URL the error
@@ -382,10 +439,24 @@ impl WorldWait {
             | Self::Sleep { deadline }
             | Self::Timeout { deadline, .. }
             | Self::ChanDeadline { deadline, .. } => Some(*deadline),
-            // the accept's park is unbounded (the signal its backstop) and the bridge's
-            // owned exchange and dial bound themselves with the twin's net timeout: no
-            // wheel entry stands
-            Self::Accept { .. } | Self::OwnedFetch { .. } | Self::OwnedConnect { .. } => None,
+            // the plain accept's park is unbounded (the signal its backstop; the deadline
+            // twin's own span arms above) and the bridge's owned exchange and dial bound
+            // themselves with the twin's net timeout: no wheel entry stands
+            Self::Accept { deadline, .. } => *deadline,
+            Self::OwnedFetch { .. } | Self::OwnedConnect { .. } => None,
+        }
+    }
+
+    /// The source-supplied bound the deadline members arm (`None` the
+    /// configured wait bound): the timeout span's rendering names the
+    /// span the caller asked for, never the host's default.
+    #[must_use]
+    pub fn user_bound(&self) -> Option<Duration> {
+        match self {
+            Self::Recv { bound, .. } | Self::Send { bound, .. } | Self::Accept { bound, .. } => {
+                *bound
+            },
+            _ => None,
         }
     }
 
@@ -421,7 +492,7 @@ impl WorldWait {
     pub(crate) fn watches(&self, seam: CloseSeam, id: i64) -> bool {
         match (seam, self) {
             (CloseSeam::NetConn, Self::Recv { conn, .. } | Self::Send { conn, .. }) => *conn == id,
-            (CloseSeam::NetListener, Self::Accept { listener }) => *listener == id,
+            (CloseSeam::NetListener, Self::Accept { listener, .. }) => *listener == id,
             (CloseSeam::Proc, Self::ProcRead { pid, .. } | Self::ProcWait { pid, .. }) => {
                 *pid == id
             },
@@ -483,15 +554,26 @@ impl WorldWait {
     #[must_use]
     pub fn op_name(&self) -> &'static str {
         match self {
-            Self::Recv { raw, .. } => {
-                if *raw {
-                    "net_recv_raw"
+            Self::Recv { raw, bound, .. } => match (*raw, bound.is_some()) {
+                (true, true) => "net_recv_raw_deadline",
+                (true, false) => "net_recv_raw",
+                (false, true) => "net_recv_deadline",
+                (false, false) => "net_recv",
+            },
+            Self::Send { bound, .. } => {
+                if bound.is_some() {
+                    "net_send_deadline"
                 } else {
-                    "net_recv"
+                    "net_send"
                 }
             },
-            Self::Send { .. } => "net_send",
-            Self::Accept { .. } => "net_accept",
+            Self::Accept { bound, .. } => {
+                if bound.is_some() {
+                    "net_accept_deadline"
+                } else {
+                    "net_accept"
+                }
+            },
             Self::Connect { .. } | Self::OwnedConnect { .. } => "net_connect",
             Self::Fetch { .. } => "http_get",
             Self::OwnedFetch { op, .. } | Self::TlsFetch { op, .. } => op,
@@ -702,6 +784,35 @@ mod tests {
         assert_eq!(sched.pop_expired(now + Duration::from_millis(6)).len(), 0);
         assert_eq!(sched.pop_expired(now + Duration::from_millis(30)).len(), 0);
         assert_eq!(sched.next_deadline(), None);
+    }
+
+    /// The deadline members' wait rows: the source-supplied span folds
+    /// into the deadline (the wheel's line) and rides `bound` (the
+    /// timeout span's rendering), the op name the deadline member's own.
+    #[test]
+    fn the_bounded_wait_rows_carry_the_source_bound() {
+        let bound = Duration::from_millis(50);
+        let recv = WorldWait::recv_bounded(4, 8, false, bound);
+        assert_eq!(recv.user_bound(), Some(bound));
+        assert_eq!(recv.op_name(), "net_recv_deadline");
+        let raw = WorldWait::recv_bounded(4, 8, true, bound);
+        assert_eq!(raw.op_name(), "net_recv_raw_deadline");
+        let send = WorldWait::send_bounded(4, vec![b'x'], bound);
+        assert_eq!(send.user_bound(), Some(bound));
+        assert_eq!(send.op_name(), "net_send_deadline");
+        let accept = WorldWait::accept_bounded(4, bound);
+        assert_eq!(accept.user_bound(), Some(bound));
+        assert_eq!(accept.op_name(), "net_accept_deadline");
+        assert!(
+            accept.deadline().is_some(),
+            "the bounded accept arms the wheel"
+        );
+        // the configured-bound rows render the configured bound: no
+        // user bound rides
+        let at = Instant::now();
+        assert_eq!(WorldWait::recv(4, 8, at).user_bound(), None);
+        assert_eq!(WorldWait::accept(5).op_name(), "net_accept");
+        assert_eq!(WorldWait::accept(5).deadline(), None);
     }
 
     /// A re-armed wait's replaced entry never fires: the row records

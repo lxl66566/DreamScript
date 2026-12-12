@@ -474,7 +474,15 @@ impl Listeners {
     /// accept rows map to the shutdown trap, never a net failure span. A signal cutting the accept
     /// polls again like the would-block it is not: the attempt took nothing.
     pub(crate) fn accept(&mut self, lid: i64) -> io::Result<TcpStream> {
-        let timeout = self.timeout;
+        self.accept_bounded(lid, self.timeout)
+    }
+
+    /// The bounded blocking accept under `bound` (the deadline member's
+    /// own span, the plain accept's configured bound): the poll's line
+    /// drawn at the nearer of the two, the hostile-host ceiling never
+    /// loosened.
+    pub(crate) fn accept_bounded(&mut self, lid: i64, bound: Duration) -> io::Result<TcpStream> {
+        let timeout = bound.min(self.timeout);
         let stopped = self.stop.clone();
         let listener = self.listener(lid)?;
         let _ = listener.set_nonblocking(true);
@@ -1128,7 +1136,7 @@ pub(crate) fn net_send_fn(
 ) -> Result<NativeResult, Trap> {
     let conn = i64_arg(args, 0)?;
     let data = heaps.str_at(ref_arg(args, 1)?)?.as_bytes().to_vec();
-    send_impl(heaps, out, conn, "net_send", data)
+    send_impl(heaps, out, conn, "net_send", data, None)
 }
 
 /// `net_send_raw(conn: int, data: bytes) -> unit | net_err`: the binary
@@ -1140,11 +1148,13 @@ pub(crate) fn net_send_raw_fn(
 ) -> Result<NativeResult, Trap> {
     let conn = i64_arg(args, 0)?;
     let data = heaps.bytes_at(ref_arg(args, 1)?)?.to_vec();
-    send_impl(heaps, out, conn, "net_send_raw", data)
+    send_impl(heaps, out, conn, "net_send_raw", data, None)
 }
 
 /// The send's shared body: the bridge's offloaded drain, the parking
-/// attempt, or the blocking twin, over the staged bytes.
+/// attempt, or the blocking twin, over the staged bytes. `bound` (the
+/// deadline members' own) replaces the configured wait bound where the
+/// discipline parks, and re-arms the blocking twin's one drain.
 // the send twins tail-call through one seam sharing the native
 // signature
 #[allow(clippy::unnecessary_wraps)]
@@ -1154,15 +1164,18 @@ fn send_impl(
     conn: i64,
     op: &'static str,
     data: Vec<u8>,
+    bound: Option<Duration>,
 ) -> Result<NativeResult, Trap> {
     if out.bridge_active() && !out.net().is_tls_row(conn) {
         // the threadpool bridge: the full drain on the socket's clone runs on a side
         // thread (the staged bytes copied once, the frame's own word keeping its count)
-        return Ok(NativeResult::Park(crate::sched::WorldWait::send(
-            conn,
-            data,
-            std::time::Instant::now() + out.net().timeout(),
-        )));
+        let wait = if let Some(bound) = bound {
+            crate::sched::WorldWait::send_bounded(conn, data, bound)
+        } else {
+            let deadline = std::time::Instant::now() + out.net().timeout();
+            crate::sched::WorldWait::send(conn, data, deadline)
+        };
+        return Ok(NativeResult::Park(wait));
     }
     if out.net().parking() {
         // the parking discipline: drain what the buffer takes now, park
@@ -1179,14 +1192,24 @@ fn send_impl(
                 &err.to_string(),
             )),
             NetAttempt::Park => {
-                let deadline = std::time::Instant::now() + out.net().timeout();
-                Ok(NativeResult::Park(crate::sched::WorldWait::send(
-                    conn, pending, deadline,
-                )))
+                let wait = if let Some(bound) = bound {
+                    crate::sched::WorldWait::send_bounded(conn, pending, bound)
+                } else {
+                    let deadline = std::time::Instant::now() + out.net().timeout();
+                    crate::sched::WorldWait::send(conn, pending, deadline)
+                };
+                Ok(NativeResult::Park(wait))
             },
         };
     }
-    match out.net().send(conn, &data) {
+    let sent = match bound {
+        // the blocking twin: the source's bound re-arms the one call's
+        // write timeout (clamped to the configured ceiling), the
+        // configured bound restored whichever door the drain leaves by
+        Some(bound) => out.net().send_bounded(conn, &data, bound),
+        None => out.net().send(conn, &data),
+    };
+    match sent {
         // the payload word is the inert unit word, like write_file's
         Ok(()) => Ok(ok(Value::I64(0))),
         Err(err) => Ok(net_err(
@@ -1199,6 +1222,61 @@ fn send_impl(
     }
 }
 
+/// `net_send_deadline(conn: int, nanos: int, data: string) -> unit |
+/// net_err`: the drain under a source-supplied bound — the wheel fires
+/// the parked wait at the bound, answering the net taxonomy's own
+/// timeout class. A non-positive bound answers the timeout span at
+/// once, no wait.
+pub(crate) fn net_send_deadline_fn(
+    heaps: &mut Heaps,
+    out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    deadline_send_impl(heaps, out, args, "net_send_deadline", Face::Text)
+}
+
+/// `net_send_raw_deadline(conn: int, nanos: int, data: bytes) -> unit |
+/// net_err`: the binary send's deadline twin.
+pub(crate) fn net_send_raw_deadline_fn(
+    heaps: &mut Heaps,
+    out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    deadline_send_impl(heaps, out, args, "net_send_raw_deadline", Face::Raw)
+}
+
+/// The send faces the deadline body stages its payload over.
+#[derive(Clone, Copy)]
+enum Face {
+    /// The string payload's read.
+    Text,
+    /// The bytes payload's read.
+    Raw,
+}
+
+/// The deadline send's shared body: the immediate expiry, then the
+/// ordinary staging (the payload read past the nanos argument) into
+/// `send_impl` with the bound riding.
+fn deadline_send_impl(
+    heaps: &mut Heaps,
+    out: &mut OutputSink,
+    args: &[Value],
+    op: &'static str,
+    face: Face,
+) -> Result<NativeResult, Trap> {
+    let conn = i64_arg(args, 0)?;
+    let nanos = i64_arg(args, 1)?;
+    let bound = Duration::from_nanos(nanos.cast_unsigned());
+    if nanos <= 0 {
+        return Ok(expired(heaps, op, &conn.to_string(), bound));
+    }
+    let data = match face {
+        Face::Text => heaps.str_at(ref_arg(args, 2)?)?.as_bytes().to_vec(),
+        Face::Raw => heaps.bytes_at(ref_arg(args, 2)?)?.to_vec(),
+    };
+    send_impl(heaps, out, conn, op, data, Some(bound))
+}
+
 /// `net_recv(conn: int, max_bytes: int) -> string | net_err`: one read of
 /// at most `max_bytes` bytes (clamped to [`NET_CAP`]); the empty string
 /// is an orderly close, an invalid-UTF-8 payload the `utf8_err` tag.
@@ -1207,7 +1285,7 @@ pub(crate) fn net_recv_fn(
     out: &mut OutputSink,
     args: &[Value],
 ) -> Result<NativeResult, Trap> {
-    recv_impl(heaps, out, args, "net_recv", false)
+    recv_impl(heaps, out, args, "net_recv", false, None)
 }
 
 /// `net_recv_raw(conn: int, max_bytes: int) -> bytes | net_err`: the
@@ -1218,18 +1296,62 @@ pub(crate) fn net_recv_raw_fn(
     out: &mut OutputSink,
     args: &[Value],
 ) -> Result<NativeResult, Trap> {
-    recv_impl(heaps, out, args, "net_recv_raw", true)
+    recv_impl(heaps, out, args, "net_recv_raw", true, None)
+}
+
+/// `net_recv_deadline(conn: int, nanos: int, max_bytes: int) -> string |
+/// net_err | utf8_err`: the read under a source-supplied bound — the
+/// wheel fires the parked wait at the bound, answering the net
+/// taxonomy's own timeout class. A non-positive bound answers the
+/// timeout span at once, no wait (the chan deadline members' rule).
+pub(crate) fn net_recv_deadline_fn(
+    heaps: &mut Heaps,
+    out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    deadline_recv_impl(heaps, out, args, "net_recv_deadline", false)
+}
+
+/// `net_recv_raw_deadline(conn: int, nanos: int, max_bytes: int) ->
+/// bytes | net_err`: the binary read's deadline twin.
+pub(crate) fn net_recv_raw_deadline_fn(
+    heaps: &mut Heaps,
+    out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    deadline_recv_impl(heaps, out, args, "net_recv_raw_deadline", true)
+}
+
+/// The deadline read's shared body: the immediate expiry, then the
+/// ordinary read with the source's bound riding.
+fn deadline_recv_impl(
+    heaps: &mut Heaps,
+    out: &mut OutputSink,
+    args: &[Value],
+    op: &'static str,
+    raw: bool,
+) -> Result<NativeResult, Trap> {
+    let conn = i64_arg(args, 0)?;
+    let nanos = i64_arg(args, 1)?;
+    let bound = Duration::from_nanos(nanos.cast_unsigned());
+    if nanos <= 0 {
+        return Ok(expired(heaps, op, &conn.to_string(), bound));
+    }
+    recv_impl(heaps, out, args, op, raw, Some(bound))
 }
 
 /// The read's shared body: the bridge's offloaded read, the parking
 /// attempt, or the blocking twin, the answer the string or the bytes
-/// face.
+/// face. `bound` (the deadline members' own) replaces the configured
+/// wait bound where the discipline parks, and re-arms the blocking
+/// twin's one read.
 fn recv_impl(
     heaps: &mut Heaps,
     out: &mut OutputSink,
     args: &[Value],
     op: &'static str,
     raw: bool,
+    bound: Option<Duration>,
 ) -> Result<NativeResult, Trap> {
     let conn = i64_arg(args, 0)?;
     let max = i64_arg(args, 1)?;
@@ -1247,18 +1369,22 @@ fn recv_impl(
         // the threadpool bridge: one blocking read on the socket's clone runs on a side
         // thread, its answer staged at this call site; a session-backed row keeps the
         // blocking twin below (no thread-side completion twin exists for a rustls session)
-        let deadline = std::time::Instant::now() + out.net().timeout();
-        let wait = if raw {
-            crate::sched::WorldWait::recv_raw(conn, max, deadline)
+        let wait = if let Some(bound) = bound {
+            crate::sched::WorldWait::recv_bounded(conn, max, raw, bound)
         } else {
-            crate::sched::WorldWait::recv(conn, max, deadline)
+            let deadline = std::time::Instant::now() + out.net().timeout();
+            if raw {
+                crate::sched::WorldWait::recv_raw(conn, max, deadline)
+            } else {
+                crate::sched::WorldWait::recv(conn, max, deadline)
+            }
         };
         return Ok(NativeResult::Park(wait));
     }
     if out.net().parking() {
         // the parking discipline: one non-blocking attempt, the
         // would-block answered as the park request (the scheduler owns
-        // the wait, the deadline the same configured bound)
+        // the wait, the deadline the source's bound or the configured one)
         return match out.net().try_recv(conn, max) {
             NetAttempt::Done(Ok(bytes)) => Ok(recv_answer(heaps, raw, bytes)),
             NetAttempt::Done(Err(err)) => Ok(net_err(
@@ -1269,17 +1395,27 @@ fn recv_impl(
                 &err.to_string(),
             )),
             NetAttempt::Park => {
-                let deadline = std::time::Instant::now() + out.net().timeout();
-                let wait = if raw {
-                    crate::sched::WorldWait::recv_raw(conn, max, deadline)
+                let wait = if let Some(bound) = bound {
+                    crate::sched::WorldWait::recv_bounded(conn, max, raw, bound)
                 } else {
-                    crate::sched::WorldWait::recv(conn, max, deadline)
+                    let deadline = std::time::Instant::now() + out.net().timeout();
+                    if raw {
+                        crate::sched::WorldWait::recv_raw(conn, max, deadline)
+                    } else {
+                        crate::sched::WorldWait::recv(conn, max, deadline)
+                    }
                 };
                 Ok(NativeResult::Park(wait))
             },
         };
     }
-    let bytes = match out.net().recv(conn, max) {
+    let bytes = match match bound {
+        // the blocking twin: the source's bound re-arms the one call's
+        // read timeout (clamped to the configured ceiling), the
+        // configured bound restored whichever door the read leaves by
+        Some(bound) => out.net().recv_bounded(conn, max, bound),
+        None => out.net().recv(conn, max),
+    } {
         Ok(bytes) => bytes,
         Err(err) => {
             return Ok(net_err(
@@ -1292,6 +1428,19 @@ fn recv_impl(
         },
     };
     Ok(recv_answer(heaps, raw, bytes))
+}
+
+/// The deadline members' non-positive bound answer: the timeout class
+/// span at once, no wait (the chan deadline members' own rule), the
+/// rendered bound the one the caller named.
+fn expired(heaps: &mut Heaps, op: &'static str, target: &str, bound: Duration) -> NativeResult {
+    net_err(
+        heaps,
+        NetClass::Timeout,
+        op,
+        target,
+        &format!("timed out after {bound:?}"),
+    )
 }
 
 /// The recv's answer shape, shared by the blocking path, the parked
@@ -1409,6 +1558,59 @@ pub(crate) fn net_accept_fn(
             heaps,
             NetClass::of(&err),
             "net_accept",
+            &target,
+            &err.to_string(),
+        )),
+    }
+}
+
+/// `net_accept_deadline(lid: int, nanos: int) -> int | net_err`: the
+/// accept under a source-supplied bound — the wheel arms (the plain
+/// accept's park is the one unbounded wait, the signal its backstop),
+/// the fired wait answering the net taxonomy's own timeout class at the
+/// generic deadline door. A non-positive bound answers the timeout span
+/// at once, no park.
+pub(crate) fn net_accept_deadline_fn(
+    heaps: &mut Heaps,
+    out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    let lid = i64_arg(args, 0)?;
+    let nanos = i64_arg(args, 1)?;
+    let bound = Duration::from_nanos(nanos.cast_unsigned());
+    let target = lid.to_string();
+    if nanos <= 0 {
+        return Ok(expired(heaps, "net_accept_deadline", &target, bound));
+    }
+    if out.bridge_active() {
+        // the threadpool bridge: the bounded blocking accept runs on a side thread, the
+        // twin's own bound the source's
+        return Ok(NativeResult::Park(crate::sched::WorldWait::accept_bounded(
+            lid, bound,
+        )));
+    }
+    if out.listeners().parking() {
+        return match out.listeners().try_accept(lid) {
+            NetAttempt::Done(Ok(stream)) => Ok(ok(Value::I64(out.net().register(stream)))),
+            NetAttempt::Done(Err(err)) => Ok(net_err(
+                heaps,
+                NetClass::of(&err),
+                "net_accept_deadline",
+                &target,
+                &err.to_string(),
+            )),
+            NetAttempt::Park => Ok(NativeResult::Park(crate::sched::WorldWait::accept_bounded(
+                lid, bound,
+            ))),
+        };
+    }
+    match out.listeners().accept_bounded(lid, bound) {
+        Ok(stream) => Ok(ok(Value::I64(out.net().register(stream)))),
+        Err(err) if err.kind() == ErrorKind::Interrupted => Err(Trap::Shutdown),
+        Err(err) => Ok(net_err(
+            heaps,
+            NetClass::of(&err),
+            "net_accept_deadline",
             &target,
             &err.to_string(),
         )),
@@ -1570,14 +1772,20 @@ mod tests {
     fn the_scheme_owns_the_default_port() {
         let (host, port, authority, path) =
             split_target(Scheme::Https, "example.com/a?b").expect("an https rest resolves");
-        assert_eq!((host.as_str(), port, authority.as_str(), path.as_str()), ("example.com", 443, "example.com", "/a?b"));
+        assert_eq!(
+            (host.as_str(), port, authority.as_str(), path.as_str()),
+            ("example.com", 443, "example.com", "/a?b")
+        );
         let (host, port, _, path) =
             split_target(Scheme::Http, "example.com").expect("an http rest resolves");
-        assert_eq!((host.as_str(), port, path.as_str()), ("example.com", 80, "/"));
-        let (_, port, _, _) =
+        assert_eq!(
+            (host.as_str(), port, path.as_str()),
+            ("example.com", 80, "/")
+        );
+        let (_, port, ..) =
             split_target(Scheme::Https, "example.com:8443/").expect("an explicit port resolves");
         assert_eq!(port, 8443);
-        let (_, port, _, _) =
+        let (_, port, ..) =
             split_target(Scheme::Http, "example.com:8080").expect("an explicit port resolves");
         assert_eq!(port, 8080);
         assert!(split_target(Scheme::Http, "example.com:notaport").is_err());
@@ -1671,6 +1879,57 @@ mod tests {
         let err = conns.send(7, b"x").expect_err("handle 7 was never opened");
         assert_eq!(err.to_string(), "unknown connection 7");
         conns.close(7);
+    }
+
+    /// The deadline members' non-positive bound answers the timeout
+    /// class span at once — no wait, no socket reached — the rendered
+    /// bound the one the caller named.
+    #[test]
+    fn a_non_positive_deadline_answers_the_timeout_span_at_once() {
+        let mut objects = Objects::new(FIBER_ROOT);
+        let mut fibers: Vec<crate::fiber::Fiber> = Vec::new();
+        let mut claims: Vec<crate::claims::ClaimTable> = vec![crate::claims::ClaimTable::default()];
+        let mut heaps = Heaps::new(FIBER_ROOT, &mut objects, &mut fibers, &mut claims, true);
+        let mut out = OutputSink::captured();
+        for (op, answer) in [
+            (
+                "net_recv_deadline",
+                net_recv_deadline_fn(&mut heaps, &mut out, &[
+                    Value::I64(7),
+                    Value::I64(0),
+                    Value::I64(64),
+                ]),
+            ),
+            (
+                "net_send_deadline",
+                net_send_deadline_fn(&mut heaps, &mut out, &[
+                    Value::I64(7),
+                    Value::I64(-5),
+                    Value::I64(0),
+                ]),
+            ),
+            (
+                "net_accept_deadline",
+                net_accept_deadline_fn(&mut heaps, &mut out, &[Value::I64(7), Value::I64(0)]),
+            ),
+        ] {
+            let Ok(NativeResult::Tag {
+                tag,
+                payload: Value::Ref(message),
+            }) = answer
+            else {
+                panic!("{op}'s zero bound answers the failure span")
+            };
+            assert_eq!(
+                tag, PLATFORM_NET_TIMEOUT,
+                "{op}'s zero bound is the timeout class"
+            );
+            let message = heaps.str_at(message).expect("the message reads");
+            assert!(
+                message.contains("timed out after"),
+                "{op}'s span names the cut: {message}"
+            );
+        }
     }
 
     /// The argument guards answer the `net_other` floor: a port the

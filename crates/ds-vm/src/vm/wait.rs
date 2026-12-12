@@ -126,22 +126,28 @@ impl Vm {
     /// already staged) or the wait names no offloadable shape.
     fn bridge_op(&mut self, token: u64, fiber: FiberId, wait: &WorldWait) -> Option<CompletionOp> {
         match wait {
-            WorldWait::Accept { listener } => match self.out.listeners().clone_handle(*listener) {
-                Ok(listener) => Some(CompletionOp::Accept {
-                    listener,
-                    timeout: self.out.listeners().timeout(),
-                    stop: self.out.listeners().stop_flag(),
-                }),
-                Err(err) => {
-                    self.refuse_bridge_wait(token, fiber, wait, &err.to_string());
-                    None
-                },
+            WorldWait::Accept { listener, .. } => {
+                match self.out.listeners().clone_handle(*listener) {
+                    Ok(listener) => Some(CompletionOp::Accept {
+                        listener,
+                        timeout: wait
+                            .user_bound()
+                            .unwrap_or_else(|| self.out.listeners().timeout()),
+                        stop: self.out.listeners().stop_flag(),
+                    }),
+                    Err(err) => {
+                        self.refuse_bridge_wait(token, fiber, wait, &err.to_string());
+                        None
+                    },
+                }
             },
             WorldWait::Recv { conn, max, .. } => match self.out.net().clone_stream(*conn) {
                 Ok(stream) => Some(CompletionOp::Recv {
                     stream,
                     max: *max,
-                    timeout: self.out.net().timeout(),
+                    timeout: wait
+                        .user_bound()
+                        .unwrap_or_else(|| self.out.net().timeout()),
                 }),
                 Err(err) => {
                     self.refuse_bridge_wait(token, fiber, wait, &err.to_string());
@@ -152,7 +158,9 @@ impl Vm {
                 Ok(stream) => Some(CompletionOp::Send {
                     stream,
                     data: data.clone(),
-                    timeout: self.out.net().timeout(),
+                    timeout: wait
+                        .user_bound()
+                        .unwrap_or_else(|| self.out.net().timeout()),
                 }),
                 Err(err) => {
                     self.refuse_bridge_wait(token, fiber, wait, &err.to_string());
@@ -529,7 +537,11 @@ impl Vm {
             });
         }
         let (class, detail) = if timed_out {
-            let bound = self.out.net().timeout();
+            // the deadline members' own bound renders (the span the
+            // caller named), the configured wait bound the default
+            let bound = wait
+                .user_bound()
+                .unwrap_or_else(|| self.out.net().timeout());
             (
                 crate::net::NetClass::Timeout,
                 format!("timed out after {bound:?}"),
