@@ -211,6 +211,65 @@ fn batch_module() -> Module {
     .with_function(plain)
     .with_function(str_loop())
     .with_function(str_loop_bounded())
+    .with_function(arena_loop_forever())
+}
+
+/// The arena-bracket looper child: an unbounded ride whose every
+/// iteration opens a bracket (the loop-head mark), concatenates two
+/// borrowed operands into the fiber arena (the designated concat), and
+/// rewinds at the restore before the back edge — the whole-frame edge
+/// carries the concat's dead slot version, and the pasted stop door sits
+/// behind the restore, so a stopped ride parks the frame's raw word
+/// exactly as tier 1's frame holds it. The counter wraps past every
+/// bound, so the body never exits on its own.
+fn arena_loop_forever() -> Function {
+    Function::new(
+        "arena_loop",
+        layout(
+            &[
+                I64,  // 0: i
+                Bool, // 1: t
+                Ref,  // 2: the arena word, dead raw across the edge
+                I64,  // 3: the mark
+                Ref,  // 4: lit
+                I64,  // 5: zero
+                I64,  // 6: one
+            ],
+            0,
+            0,
+        ),
+        vec![
+            Constant::I64(1),
+            Constant::I64(0),
+            Constant::Str("#".to_owned()),
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 7 },          // 0
+            Uop::Kimm { dst: 5, kidx: k(1) },       // 1: zero
+            Uop::Kimm { dst: 6, kidx: k(0) },       // 2: one
+            Uop::ArenaMark { dst: 3 },              // 3: the loop head
+            Uop::KstrBorrow { dst: 4, kidx: k(2) }, // 4
+            Uop::StrCatArena {
+                dst: 2,
+                lhs: 4,
+                rhs: 4,
+            }, // 5: the designated concat
+            Uop::WrapAddI64 {
+                dst: 0,
+                lhs: 0,
+                rhs: 6,
+            }, // 6: i += 1 (wraps)
+            Uop::NeqI64 {
+                dst: 1,
+                lhs: 0,
+                rhs: 5,
+            }, // 7: t = i != 0
+            Uop::ArenaRestore { src: 3 },           // 8: the rewind before the edge
+            Uop::Jmpif { cond: 1, target: 3 },      // 9: the back edge carrying slot 2
+            Uop::Ret { src: 0 },                    // 10: reached past the wrap
+        ],
+    )
+    .expect("valid function")
 }
 
 /// The str-building loop child: an unbounded ride whose every
@@ -525,6 +584,72 @@ fn a_spawned_entry_parks_at_the_cargo_ride_end_and_the_batch_resolves() {
         ChildOutcome::Completed(FrameAnswer::one(Value::I64(7))),
     ]);
     let _ = batch_nursery;
+}
+
+/// The arena-bracket looper answers the same ride-end stop through the
+/// relaxed edge carry: its page flips (the loop carries the designated
+/// concat's slot version across its back edge, the restore reclaims
+/// before the terminator, and no admitted read observes the stale word),
+/// the trapped sibling cuts the ride at the back edge's stop door, the
+/// parked frame holds the dead raw word tier 1's frame holds, and the
+/// batch resolves to the interpreted ride's outcomes.
+#[test]
+fn an_arena_bracket_loop_parks_at_the_cargo_ride_end_identically() {
+    let program = |vm: &mut Vm| -> Vec<ChildOutcome> {
+        let n = vm.open_root_nursery();
+        vm.spawn_fiber_in(n, "ef", "div_zero", &[]).expect("spawn");
+        let looper = vm
+            .spawn_fiber_in(n, "ef", "arena_loop", &[])
+            .expect("spawn");
+        vm.spawn_fiber_in(n, "ef", "plain", &[Value::I64(7)])
+            .expect("spawn");
+        let started = Instant::now();
+        let outcome = match vm.join_nursery(n).expect("the join resolves") {
+            JoinOutcome::Failed(outcomes) => outcomes,
+            outcome @ JoinOutcome::Joined(_) => panic!("the batch fails: {outcome:?}"),
+        };
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the pump bounds the trapped batch: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(vm.fiber_state(looper), Some(FiberState::Dead));
+        outcome
+    };
+
+    let mut off = Vm::new(ModuleRegistry::new());
+    off.enable_multithread_executor();
+    off.install_dsmod(batch_module()).expect("module installs");
+    let off_outcomes = program(&mut off);
+
+    let mut on = Vm::new(ModuleRegistry::new());
+    on.enable_multithread_executor();
+    on.enable_tier2();
+    let row = on.install_dsmod(batch_module()).expect("module installs");
+    let version = on.registry().version(row).expect("the row is live");
+    let tier_of = |name: &str| {
+        version
+            .functions()
+            .iter()
+            .find(|f| f.name == name)
+            .expect("the fixture function is in the table")
+            .entry
+            .tier()
+    };
+    if version.word1(5).is_some() {
+        assert_eq!(
+            tier_of("arena_loop"),
+            Tier::Compiled,
+            "the arena-bracket looper's page flips"
+        );
+    }
+    let on_outcomes = program(&mut on);
+    assert_eq!(on_outcomes, off_outcomes, "the park answers tier 1");
+    assert_eq!(on_outcomes, vec![
+        ChildOutcome::Trapped(Trap::DivideByZero),
+        ChildOutcome::Cancelled,
+        ChildOutcome::Completed(FrameAnswer::one(Value::I64(7))),
+    ]);
 }
 
 /// The host's shutdown door standing cuts a page-resident child at the

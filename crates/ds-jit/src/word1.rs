@@ -178,7 +178,7 @@
 //! functions still answers interpreted, where tier 1's reuse bounds it.
 
 #[cfg(ds_jit_stencil_target)]
-use crate::ssa::{Bin, Callee, Cvt, Ins, Term, Vreg};
+use crate::ssa::{Bin, Block, BlockId, Callee, Cvt, Ins, Term, Vreg};
 use crate::{lower::LoweredModule, ssa::SsaFunction};
 
 /// The scratch word budget one compiled leaf may demand: the trap record's
@@ -1029,36 +1029,73 @@ fn arena_vregs(f: &SsaFunction) -> Vec<bool> {
 #[cfg(ds_jit_stencil_target)]
 /// The arena vreg closure gate: the placement proves a designated word
 /// dies inside its own loop iteration or frame and never transits a
-/// count, so the set is closed over the single definitions — no edge,
-/// call, return, RC word, or string comparison may carry one, and a use
-/// outside the two concats names the face that keeps the function
-/// interpreted.
+/// count. The whole-frame edge transfer may carry the word: the restore
+/// reclaims the range before the terminator on both tiers, so the
+/// landing move stub moves the same dead raw slot word tier 1's frame
+/// already holds across the back edge. What stays refused is every
+/// admitted read of a stale word past its defining block — the walk
+/// decodes a carried slot as a store word (the domain bits name only
+/// the concat-defined registers) where tier 1 traps on the truncated
+/// range — so the gate computes the stale-word reach over the edges
+/// (the concat-defined words seeding, each edge's argument absorbing
+/// into the target block's same-slot parameter until a fresh definition
+/// replaces the slot) and refuses every read of a reached register, the
+/// count moves and string comparisons and call stagings over a stale
+/// word, and the answer exits carrying one. The two concat forms'
+/// operand reads over a concat-defined word keep the placement's own
+/// admission.
 fn arena_closure_gate(f: &SsaFunction, arena: &[bool]) -> Result<(), Refused> {
-    for block in &f.blocks {
-        let carried: Vec<Vreg> = match &block.term {
-            Term::Jmp { args, .. } => args.clone(),
-            Term::Jmpif { targs, oargs, .. } => targs.iter().chain(oargs.iter()).copied().collect(),
-            Term::Ret { word } | Term::Halt { word } => vec![*word],
-            Term::RetSpan { words } => words.clone(),
-        };
-        if carried.iter().any(|v| arena[v.0 as usize]) {
-            return Err(Refused::Instruction);
+    let mut stale: Vec<bool> = arena.to_vec();
+    loop {
+        let mut changed = false;
+        for block in &f.blocks {
+            match &block.term {
+                Term::Jmp { target, args, .. } => {
+                    absorb(&mut stale, &f.blocks, *target, args, &mut changed);
+                },
+                Term::Jmpif {
+                    target,
+                    targs,
+                    otherwise,
+                    oargs,
+                    ..
+                } => {
+                    absorb(&mut stale, &f.blocks, *target, targs, &mut changed);
+                    absorb(&mut stale, &f.blocks, *otherwise, oargs, &mut changed);
+                },
+                _ => {},
+            }
+        }
+        if !changed {
+            break;
         }
     }
+    // a merely-carried word: the walk would paste the store domain over
+    // a truncated range, so only a concat-defined register reads as one
+    let carried = |v: &Vreg| stale[v.0 as usize] && !arena[v.0 as usize];
     for block in &f.blocks {
         for ins in &block.insts {
             match ins {
-                Ins::Rc { src, .. } if arena[src.0 as usize] => return Err(Refused::Instruction),
+                Ins::Rc { src, .. } if stale[src.0 as usize] => return Err(Refused::Instruction),
+                Ins::Binary {
+                    op: Bin::StrCat,
+                    lhs,
+                    rhs,
+                    ..
+                } if carried(lhs) || carried(rhs) => return Err(Refused::Instruction),
+                Ins::ArenaConcat { lhs, rhs, .. } if carried(lhs) || carried(rhs) => {
+                    return Err(Refused::Instruction)
+                },
                 Ins::Binary {
                     op: Bin::EqStr | Bin::NeqStr,
                     lhs,
                     rhs,
                     ..
-                } if arena[lhs.0 as usize] || arena[rhs.0 as usize] => {
+                } if stale[lhs.0 as usize] || stale[rhs.0 as usize] => {
                     return Err(Refused::Instruction)
                 },
                 Ins::Call { args, .. } | Ins::CallSpan { args, .. }
-                    if args.iter().any(|v| arena[v.0 as usize]) =>
+                    if args.iter().any(|v| stale[v.0 as usize]) =>
                 {
                     return Err(Refused::Instruction)
                 },
@@ -1066,15 +1103,68 @@ fn arena_closure_gate(f: &SsaFunction, arena: &[bool]) -> Result<(), Refused> {
                     if args
                         .iter()
                         .chain(evidence.iter())
-                        .any(|v| arena[v.0 as usize]) =>
+                        .any(|v| stale[v.0 as usize]) =>
+                {
+                    return Err(Refused::Instruction)
+                },
+                // the reads no concat-defined word can reach (the uop
+                // contract's typed operands keep the lowerer from
+                // generating them), refused where a carried one does
+                Ins::Cvt { src, .. } | Ins::TagTest { src, .. } | Ins::TagTestNot { src, .. }
+                    if stale[src.0 as usize] =>
+                {
+                    return Err(Refused::Instruction)
+                },
+                Ins::Calls { callee, args, .. }
+                    if stale[callee.0 as usize] || args.iter().any(|v| stale[v.0 as usize]) =>
+                {
+                    return Err(Refused::Instruction)
+                },
+                Ins::ClosureNew { func, caps, .. }
+                    if stale[func.0 as usize] || caps.iter().any(|v| stale[v.0 as usize]) =>
                 {
                     return Err(Refused::Instruction)
                 },
                 _ => {},
             }
         }
+        match &block.term {
+            Term::Jmpif { cond, .. } if stale[cond.0 as usize] => return Err(Refused::Instruction),
+            Term::Ret { word } | Term::Halt { word } if stale[word.0 as usize] => {
+                return Err(Refused::Instruction)
+            },
+            Term::RetSpan { words } if words.iter().any(|v| stale[v.0 as usize]) => {
+                return Err(Refused::Instruction)
+            },
+            _ => {},
+        }
     }
     Ok(())
+}
+
+#[cfg(ds_jit_stencil_target)]
+/// One edge's stale-word transfer: each argument the reach already named
+/// absorbs into the target block's parameter at the same slot — the
+/// landing move stub's dead raw word, the frame slot's own memory.
+fn absorb(
+    stale: &mut [bool],
+    blocks: &[Block],
+    target: BlockId,
+    args: &[Vreg],
+    changed: &mut bool,
+) {
+    let Some(tb) = blocks.get(target.index()) else {
+        return;
+    };
+    for (slot, v) in args.iter().enumerate() {
+        let Some(p) = tb.params.get(slot) else {
+            continue;
+        };
+        if stale[v.index()] && !stale[p.index()] {
+            stale[p.index()] = true;
+            *changed = true;
+        }
+    }
 }
 
 #[cfg(ds_jit_stencil_target)]
@@ -1310,10 +1400,12 @@ fn compile_x64(
     // re-checks, the same face the runtime runs)
     // the arena words: the registers the arena concat defines. The
     // placement proves a designated word dies inside its own loop
-    // iteration or frame and never transits a count, so the set is closed
-    // over the single definitions: no edge, call, return, RC word, or
-    // string comparison may carry one, and a use outside the two concats
-    // names the face that keeps the function interpreted
+    // iteration or frame and never transits a count, so the set stays
+    // closed over the single definitions: an edge may transfer the dead
+    // raw word the restore already reclaimed, and any read of a stale
+    // word past its defining block — call, return, RC word, string
+    // comparison, or the carried slot's own re-read — names the face
+    // that keeps the function interpreted
     let arena = arena_vregs(f);
     arena_closure_gate(f, &arena)?;
     strict_word_gate(f)?;

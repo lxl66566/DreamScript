@@ -97,6 +97,116 @@ fn leaf_record() -> Module {
     Module::new("w1pins", TargetClass::Bytecode, Hash128::ZERO).with_function(sum)
 }
 
+/// The loop-bracket record the gate pins ride: an arena mark, one
+/// designated concat, the counter's wrap, the rewind before the back
+/// edge, and the whole-frame edge carrying the concat's slot version.
+/// `exit_read` moves the read past the edge: `false` exits on the
+/// counter (the carried word dead, the shape the strings/maps kernel
+/// loops spell), `true` joins the carried slot in the exit block (the
+/// stale word a read observes past its defining block).
+fn arena_edge_record(exit_read: bool) -> Module {
+    let mut body = vec![
+        Uop::Funcf { frame_slots: 7 }, // 0
+        Uop::Kimm {
+            dst: 0,
+            kidx: ConstIdx(0),
+        }, // 1: i = 0
+        Uop::Kimm {
+            dst: 5,
+            kidx: ConstIdx(0),
+        }, // 2: bound = 24
+        Uop::Kimm {
+            dst: 6,
+            kidx: ConstIdx(1),
+        }, // 3: one = 1
+        Uop::KstrBorrow {
+            dst: 4,
+            kidx: ConstIdx(2),
+        }, // 4
+        Uop::ArenaMark { dst: 3 },     // 5: the loop head
+        Uop::StrCatArena {
+            dst: 2,
+            lhs: 4,
+            rhs: 4,
+        }, // 6: the designated concat
+        Uop::WrapAddI64 {
+            dst: 0,
+            lhs: 0,
+            rhs: 6,
+        }, // 7: i += 1
+        Uop::LtI64 {
+            dst: 1,
+            lhs: 0,
+            rhs: 5,
+        }, // 8: t = i < bound
+        Uop::ArenaRestore { src: 3 },  // 9: the rewind before the edge
+        Uop::Jmpif { cond: 1, target: 5 }, // 10: the back edge carrying slot 2
+    ];
+    if exit_read {
+        body.push(Uop::StrCatArena {
+            dst: 2,
+            lhs: 2,
+            rhs: 2,
+        }); // 11: the stale word read past its edge
+    }
+    body.push(Uop::Ret { src: 0 }); // 12/12: the counter
+    let entry = Function::new(
+        "arena_edge",
+        FrameLayout::new(
+            vec![
+                SlotType::I64,  // 0: i
+                SlotType::Bool, // 1: t
+                SlotType::Ref,  // 2: the arena word, dead raw across the edge
+                SlotType::I64,  // 3: the mark
+                SlotType::Ref,  // 4: lit
+                SlotType::I64,  // 5: bound
+                SlotType::I64,  // 6: one
+            ],
+            0,
+            0,
+        )
+        .expect("fixture layout"),
+        vec![
+            Constant::I64(0),
+            Constant::I64(1),
+            Constant::Str(";".to_owned()),
+        ],
+        body,
+    )
+    .expect("fixture function");
+    Module::new("w1pins", TargetClass::Bytecode, Hash128::ZERO).with_function(entry)
+}
+
+/// The bracket's edge carry compiles: the restore reclaims before the
+/// terminator on both tiers, so the carried slot version is dead raw
+/// frame memory the landing move stub moves the way tier 1's frame
+/// holds it.
+#[test]
+fn the_loop_bracket_carries_the_arena_word_across_its_back_edge() {
+    if !stencils() {
+        return;
+    }
+    let lowered = lower(&arena_edge_record(false)).expect("the fixture lowers");
+    let ssa = lowered.function(0).expect("the function lowered");
+    word1::compile(ssa, 0, TEST_MODULE_ID).expect("the edge-carrying bracket compiles");
+}
+
+/// A stale word read past its edge keeps the function interpreted: the
+/// walk would paste the store domain over the truncated range where
+/// tier 1 traps the misuse, so the gate refuses at the read.
+#[test]
+fn an_arena_word_read_past_its_edge_refuses() {
+    if !stencils() {
+        return;
+    }
+    let lowered = lower(&arena_edge_record(true)).expect("the fixture lowers");
+    let ssa = lowered.function(0).expect("the function lowered");
+    assert_eq!(
+        word1::compile(ssa, 0, TEST_MODULE_ID).err(),
+        Some(word1::Refused::Instruction),
+    );
+}
+
 /// The entry contract: stage the argument word, call the code pointer,
 /// read the answer word back. The frame's elision counter rides the fifth
 /// SysV argument register, so the two words between stay zero.

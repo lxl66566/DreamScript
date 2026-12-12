@@ -9695,6 +9695,161 @@ fn tier_pair_a_str_building_loop_traps_identically_after_the_build() {
     ]);
 }
 
+// ---- the arena bracket's edge-carry legs ----
+//
+// The whole-frame back edge carries the designated concat's slot version:
+// tier 1's frame holds the same dead raw word across the edge (the
+// restore reclaimed the range before the terminator), and the page's
+// landing move stub moves it the same way. The gates refuse every read
+// of a stale word past its defining block, so the carried bits stay
+// unobserved; these legs drive the shape whole on both tiers.
+
+/// The loop bracket's edge carry answering: the mark, the designated
+/// concat, the counter, the rewind, and the back edge carrying the
+/// concat's slot version — bound 24 iterations fold the counter, the
+/// arena stays bounded (one concat's bytes per iteration, reclaimed at
+/// the restore), and both tiers answer the same fold behind the flip.
+#[test]
+fn tier_pair_a_loop_answers_carrying_the_arena_word_across_its_back_edge() {
+    let leaf = fix(
+        "arena_loop",
+        &[
+            SlotType::I64,  // 0: i
+            SlotType::Bool, // 1: t
+            SlotType::Ref,  // 2: the arena word, dead raw across the edge
+            SlotType::I64,  // 3: the mark
+            SlotType::Ref,  // 4: lit
+            SlotType::I64,  // 5: acc
+            SlotType::I64,  // 6: bound
+            SlotType::I64,  // 7: one
+        ],
+        0,
+        0,
+        vec![Pool::Int(0), Pool::Str(";"), Pool::Int(24), Pool::Int(1)],
+        vec![
+            Uop::Funcf { frame_slots: 8 }, // 0
+            kimm(0, 0),                    // 1: i = 0
+            kimm(5, 0),                    // 2: acc = 0
+            kimm(6, 2),                    // 3: bound = 24
+            kimm(7, 3),                    // 4: one = 1
+            Uop::KstrBorrow {
+                dst: 4,
+                kidx: ConstIdx(1),
+            }, // 5
+            Uop::ArenaMark { dst: 3 },     // 6: the loop head
+            Uop::StrCatArena {
+                dst: 2,
+                lhs: 4,
+                rhs: 4,
+            }, /* 7: the designated concat, its slot version the
+                                            * edge carries */
+            Uop::WrapAddI64 {
+                dst: 0,
+                lhs: 0,
+                rhs: 7,
+            }, // 8: i += 1
+            Uop::LtI64 {
+                dst: 1,
+                lhs: 0,
+                rhs: 6,
+            }, // 9: t = i < bound
+            Uop::AddI64 {
+                dst: 5,
+                lhs: 5,
+                rhs: 0,
+            }, // 10: acc += i (300 at the bound)
+            Uop::ArenaRestore { src: 3 }, // 11: the rewind before the edge
+            Uop::Jmpif { cond: 1, target: 6 }, // 12: the back edge carrying slot 2
+            ret(5),                       // 13
+        ],
+    );
+    let defs = vec![leaf];
+    assert_tier_pair(MODULE, &defs, "arena_loop", &[], Some(&[NWord::I(300)]), &[
+        "arena_loop",
+    ]);
+}
+
+/// The same shape tripping the divide's trap edge inside the bracket:
+/// the record names the divide's own pc for both tiers, the backtraces
+/// ride row for row, and the carried arena word plays no part in the
+/// report.
+#[test]
+fn tier_pair_a_loop_carrying_the_arena_word_traps_identically_inside_the_bracket() {
+    let leaf = fix(
+        "arena_loop_trap",
+        &[
+            SlotType::I64,  // 0: i
+            SlotType::Bool, // 1: t
+            SlotType::Ref,  // 2: the arena word, dead raw across the edge
+            SlotType::I64,  // 3: the mark
+            SlotType::Ref,  // 4: lit
+            SlotType::I64,  // 5: acc
+            SlotType::I64,  // 6: i - 3
+            SlotType::I64,  // 7: the divide
+            SlotType::I64,  // 8: bound
+            SlotType::I64,  // 9: one
+            SlotType::I64,  // 10: three
+        ],
+        0,
+        0,
+        vec![
+            Pool::Int(0),   // 0
+            Pool::Str(";"), // 1
+            Pool::Int(24),  // 2
+            Pool::Int(1),   // 3
+            Pool::Int(3),   // 4
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 11 }, // 0
+            kimm(0, 0),                     // 1: i = 0
+            kimm(5, 0),                     // 2: acc = 0
+            kimm(8, 2),                     // 3: bound = 24
+            kimm(9, 3),                     // 4: one = 1
+            kimm(10, 4),                    // 5: three = 3
+            Uop::KstrBorrow {
+                dst: 4,
+                kidx: ConstIdx(1),
+            }, // 6
+            Uop::ArenaMark { dst: 3 },      // 7: the loop head
+            Uop::StrCatArena {
+                dst: 2,
+                lhs: 4,
+                rhs: 4,
+            }, // 8
+            Uop::SubI64 {
+                dst: 6,
+                lhs: 0,
+                rhs: 10,
+            }, // 9: i - 3
+            Uop::DivI64 {
+                dst: 7,
+                lhs: 9,
+                rhs: 6,
+            }, // 10: one / (i - 3), the trap edge at i == 3
+            Uop::WrapAddI64 {
+                dst: 0,
+                lhs: 0,
+                rhs: 9,
+            }, // 11
+            Uop::LtI64 {
+                dst: 1,
+                lhs: 0,
+                rhs: 8,
+            }, // 12
+            Uop::AddI64 {
+                dst: 5,
+                lhs: 5,
+                rhs: 0,
+            }, // 13
+            Uop::ArenaRestore { src: 3 },   // 14
+            Uop::Jmpif { cond: 1, target: 7 }, // 15: the back edge carrying slot 2
+            ret(5),                         // 16
+        ],
+    );
+    let defs = vec![leaf];
+    assert_tier_trap_pair(MODULE, &defs, "arena_loop_trap", &[], &["arena_loop_trap"]);
+}
+
 // ---- the span answer's boundary (the delimited end section) ----
 
 /// The span-answer leaf: two computed words answer as one span. The
