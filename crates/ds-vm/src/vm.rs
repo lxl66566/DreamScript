@@ -1002,16 +1002,17 @@ impl Vm {
         self.tier2 = true;
     }
 
-    /// Opts this VM's completion-shaped net ops — `net_accept`, `net_recv`, `net_send`, and
-    /// the owned `http(s)_get` exchange — onto the threadpool bridge: each parks its fiber and
-    /// runs its blocking twin on a side thread, whose answer the executor stages at the parked
-    /// call site. For a host with no readiness driver, where the blocking twin would otherwise
-    /// pin the single-threaded drive. Default off, and inert beside an installed reactor (the
-    /// readiness discipline owns every shape).
+    /// Opts this VM's completion-shaped net ops — `net_accept`, `net_recv`, `net_send`, the
+    /// owned `http(s)_get` exchange, and `net_connect` — onto the completion half's driver
+    /// (the threadpool bridge): each parks its fiber and hands its owned subject to the
+    /// driver, whose twin answers on a side thread and the executor stages the answer at
+    /// the parked call site. For a host with no readiness driver, where the blocking twin
+    /// would otherwise pin the single-threaded drive. Default off, and inert beside an
+    /// installed reactor (the readiness discipline owns every shape).
     ///
-    /// The readiness-shaped rows — `net_connect`, the staged TLS machines, the proc pidfd rows
-    /// — have no thread-side completion twin and keep their blocking natives: a host enabling
-    /// the bridge still blocks on a connect.
+    /// The readiness-shaped rows still without a twin — the staged TLS machines,
+    /// `net_accept_tls`, and the proc pidfd rows — keep their blocking natives: a host
+    /// enabling the bridge still blocks on those shapes.
     pub fn enable_threadpool_bridge(&mut self) {
         self.out.enable_threadpool_bridge();
     }

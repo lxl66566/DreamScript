@@ -40,10 +40,11 @@ pub struct OutputSink {
     /// one door the sink's own state reaches the wait table through,
     /// since a native body sees exactly the store and the sink.
     closed: Vec<(crate::sched::CloseSeam, i64)>,
-    /// The threadpool bridge's pool (`crate::bridge`): `None` runs every blocking twin on
+    /// The completion half's driver (`crate::bridge`): `None` runs every blocking twin on
     /// the calling thread, the default. A host with no readiness driver opts in through
-    /// [`crate::Vm::enable_threadpool_bridge`].
-    bridge: Option<crate::bridge::Bridge>,
+    /// [`crate::Vm::enable_threadpool_bridge`]; the executor's wait seam consumes the
+    /// driver through its face alone, never the threadpool type.
+    bridge: Option<Box<dyn crate::bridge::CompletionIo>>,
 }
 
 /// The write target of an [`OutputSink`].
@@ -157,15 +158,23 @@ impl OutputSink {
     }
 
     /// Installs the threadpool bridge: the completion-shaped net ops (accept, recv, send,
-    /// and the owned http(s) exchange) park instead of pinning the drive, each running its
-    /// blocking twin on a side thread and answering through the bridge's own door.
+    /// the owned http(s) exchange, and the dial) park instead of pinning the drive, each
+    /// handing its owned subject to the completion driver and answering through its drain.
     pub(crate) fn enable_threadpool_bridge(&mut self) {
-        self.bridge = Some(crate::bridge::Bridge::new());
+        self.bridge = Some(Box::new(crate::bridge::Bridge::new()));
     }
 
-    /// The bridge's pool, when the host opted in.
-    pub(crate) fn bridge(&self) -> Option<&crate::bridge::Bridge> {
-        self.bridge.as_ref()
+    /// The completion half's driver, when the host opted in.
+    pub(crate) fn bridge(&self) -> Option<&dyn crate::bridge::CompletionIo> {
+        self.bridge.as_deref()
+    }
+
+    /// Whether a posted answer stands or an op still runs: the executor's quiet seam
+    /// bounds its own waits while it does.
+    pub(crate) fn bridge_pending(&self) -> bool {
+        self.bridge
+            .as_deref()
+            .is_some_and(crate::bridge::CompletionIo::pending)
     }
 
     /// Whether the completion-shaped net ops offload. An installed reactor's readiness

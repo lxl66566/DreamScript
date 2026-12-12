@@ -1050,6 +1050,14 @@ pub(crate) fn net_connect_fn(
         ));
     };
     let target = format!("{host}:{port}");
+    // the completion driver's twin: the dial parks, the twin owning the whole exchange
+    // (its own resolution, then the blocking open below) on its own thread — the wait
+    // names no table row and arms no wheel entry, the twin's configured bound its line
+    if out.bridge_active() {
+        return Ok(NativeResult::Park(crate::sched::WorldWait::owned_connect(
+            &host, port,
+        )));
+    }
     // the parked twin: a reactor owns
     // readiness, so the connect rides the raw OS socket —
     // non-blocking, EINPROGRESS parked on the writability the

@@ -2,6 +2,7 @@
 //! the wakes, the deadline wheel step, and the driver's continue seam.
 
 use super::*;
+use crate::bridge::CompletionOp;
 
 impl Vm {
     /// Registers one world park with the scheduler: the token minted,
@@ -22,6 +23,7 @@ impl Vm {
                     | WorldWait::Recv { .. }
                     | WorldWait::Send { .. }
                     | WorldWait::OwnedFetch { .. }
+                    | WorldWait::OwnedConnect { .. }
             )
         {
             self.sched.waits.insert(token, WaitEntry {
@@ -105,57 +107,72 @@ impl Vm {
         });
     }
 
-    /// Hands one completion-shaped wait's subject to the threadpool bridge: the clone leaves
-    /// the table, the twin runs on a side thread and posts its answer, and the executor's wait
-    /// seam stages it at the parked call site. A subject that cannot be taken — the row closed
-    /// or already gone — answers the wait's refusal span now, the registration refusal's shape.
+    /// Hands one completion-shaped wait's subject to the completion driver: the subject
+    /// leaves its table at the submit site, the driver runs the op on its own strategy and
+    /// posts the answer, and the executor's wait seam stages it at the parked call site. A
+    /// subject that cannot be taken — the row closed or already gone — answers the wait's
+    /// refusal span now, the registration refusal's shape.
     fn spawn_bridge_twin(&mut self, token: u64, fiber: FiberId, wait: &WorldWait) {
-        let Some(bridge) = self.out.bridge().cloned() else {
+        let Some(op) = self.bridge_op(token, fiber, wait) else {
             return;
         };
+        if let Some(bridge) = self.out.bridge() {
+            bridge.submit(token, op);
+        }
+    }
+
+    /// Builds one offloaded op's submission — the owned subject and the parameters the
+    /// twin runs with. `None` when the subject cannot leave its table (the refusal is
+    /// already staged) or the wait names no offloadable shape.
+    fn bridge_op(&mut self, token: u64, fiber: FiberId, wait: &WorldWait) -> Option<CompletionOp> {
         match wait {
             WorldWait::Accept { listener } => match self.out.listeners().clone_handle(*listener) {
-                Ok(handle) => {
-                    let timeout = self.out.listeners().timeout();
-                    let stop = self.out.listeners().stop_flag();
-                    bridge.spawn(token, move || {
-                        crate::bridge::accept_twin(handle, timeout, stop)
-                    });
+                Ok(listener) => Some(CompletionOp::Accept {
+                    listener,
+                    timeout: self.out.listeners().timeout(),
+                    stop: self.out.listeners().stop_flag(),
+                }),
+                Err(err) => {
+                    self.refuse_bridge_wait(token, fiber, wait, &err.to_string());
+                    None
                 },
-                Err(err) => self.refuse_bridge_wait(token, fiber, wait, &err.to_string()),
             },
             WorldWait::Recv { conn, max, .. } => match self.out.net().clone_stream(*conn) {
-                Ok(stream) => {
-                    let timeout = self.out.net().timeout();
-                    let max = *max;
-                    bridge.spawn(token, move || {
-                        crate::bridge::recv_twin(stream, max, timeout)
-                    });
+                Ok(stream) => Some(CompletionOp::Recv {
+                    stream,
+                    max: *max,
+                    timeout: self.out.net().timeout(),
+                }),
+                Err(err) => {
+                    self.refuse_bridge_wait(token, fiber, wait, &err.to_string());
+                    None
                 },
-                Err(err) => self.refuse_bridge_wait(token, fiber, wait, &err.to_string()),
             },
             WorldWait::Send { conn, data, .. } => match self.out.net().clone_stream(*conn) {
-                Ok(stream) => {
-                    let timeout = self.out.net().timeout();
-                    let data = data.clone();
-                    bridge.spawn(token, move || {
-                        crate::bridge::send_twin(stream, data, timeout)
-                    });
+                Ok(stream) => Some(CompletionOp::Send {
+                    stream,
+                    data: data.clone(),
+                    timeout: self.out.net().timeout(),
+                }),
+                Err(err) => {
+                    self.refuse_bridge_wait(token, fiber, wait, &err.to_string());
+                    None
                 },
-                Err(err) => self.refuse_bridge_wait(token, fiber, wait, &err.to_string()),
             },
             WorldWait::OwnedFetch {
                 target, https_only, ..
-            } => {
-                let timeout = self.out.net().timeout();
-                let config = self.out.net().tls_config();
-                let url = target.clone();
-                let https_only = *https_only;
-                bridge.spawn(token, move || {
-                    crate::bridge::fetch_twin(url, https_only, timeout, config)
-                });
-            },
-            _ => {},
+            } => Some(CompletionOp::Fetch {
+                url: target.clone(),
+                https_only: *https_only,
+                timeout: self.out.net().timeout(),
+                config: self.out.net().tls_config(),
+            }),
+            WorldWait::OwnedConnect { host, port } => Some(CompletionOp::Connect {
+                host: host.clone(),
+                port: *port,
+                timeout: self.out.net().timeout(),
+            }),
+            _ => None,
         }
     }
 
@@ -172,10 +189,12 @@ impl Vm {
     /// precedent). An answer whose wait left the table (a cut, a close wake) drops with its
     /// owned subject.
     pub(super) fn drain_bridge(&mut self) {
-        let Some(bridge) = self.out.bridge().cloned() else {
+        // the answers leave the pool before the staging loop: the loop body reaches
+        // `self` mutably, so the driver's borrow ends at the take
+        let Some(answers) = self.out.bridge().map(crate::bridge::CompletionIo::drain) else {
             return;
         };
-        for (token, completion) in bridge.drain() {
+        for (token, completion) in answers {
             let Some(entry) = self.sched.waits.get(&token).cloned() else {
                 continue;
             };
@@ -208,9 +227,13 @@ impl Vm {
                     };
                     self.finish_wait(token, answer);
                 },
-                // the accepted stream registers like a connecting one, so the parked wake
-                // answers the connection handle the caller's net_handle pairs with
-                crate::bridge::Completion::Accept(result) => {
+                // the accepted stream and the dial's stream both register like a
+                // connecting one — the dial's stream registering at the drain exactly the
+                // blocking native's open does — so the parked wake answers the connection
+                // handle the caller's net_handle pairs with, the same handle ids and the
+                // same failure classes the blocking path answers
+                crate::bridge::Completion::Accept(result)
+                | crate::bridge::Completion::Connect(result) => {
                     let answer = match result {
                         Ok(stream) => crate::net::ok(Value::I64(self.out.net().register(stream))),
                         Err(err) => net_err(self, crate::net::NetClass::of(&err), &err.to_string()),
@@ -733,9 +756,9 @@ impl Vm {
                         crate::net::NetAttempt::Park => return,
                     }
                 },
-                // the threadpool bridge's owned exchange answers at the bridge's own door
-                // alone: no reactor event and no wheel firing names it
-                WorldWait::OwnedFetch { .. } => return,
+                // the completion driver's owned exchange and dial answer at its own door
+                // alone: no reactor event and no wheel firing names them
+                WorldWait::OwnedFetch { .. } | WorldWait::OwnedConnect { .. } => return,
                 // the staged connect machine's wake: the readable eventfd takes the resolver
                 // helper's answer and starts the connect over the
                 // resolved addresses, the writable (or errored) wake
@@ -913,11 +936,7 @@ impl Vm {
                 // the threadpool bridge's offloaded twin posts its answer on its own cell:
                 // the executor waits there rather than on the wheel, and the twin's own
                 // configured bound is what ends a quiet wait
-                if self
-                    .out
-                    .bridge()
-                    .is_some_and(crate::bridge::Bridge::pending)
-                {
+                if self.out.bridge_pending() {
                     let timeout = match (self.sched.next_deadline(), budget) {
                         (Some(at), Some(budget)) => {
                             Some(budget.min(at.saturating_duration_since(now)))
@@ -965,11 +984,7 @@ impl Vm {
             // beside reactor interests (a reactor installed while a bridge wait stands)
             // the poll bounds itself so the loop top's drain stages the twin's answer
             // within one round instead of waiting a readiness that never comes
-            let timeout = if self
-                .out
-                .bridge()
-                .is_some_and(crate::bridge::Bridge::pending)
-            {
+            let timeout = if self.out.bridge_pending() {
                 Some(timeout.map_or(crate::bridge::DRAIN_POLL, |left| {
                     left.min(crate::bridge::DRAIN_POLL)
                 }))

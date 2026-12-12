@@ -1,22 +1,27 @@
-//! The threadpool bridge: the completion-shaped twin of the blocking net ops, for a
-//! host with no readiness driver (macOS and Windows before their kqueue/IOCP rounds).
-//! A parked op hands its subject — an owned clone of the socket or the listener — to a
-//! side thread that runs the blocking twin, and posts the answer as a plain value; the
-//! executor drains the posted answers at its wait seam and stages them at the parked
-//! call sites.
+//! The completion half of the IO scheduler: [`CompletionIo`] is its driver face —
+//! a submission hands one op its owned subject, the drain answers the tokens in post
+//! order — and the threadpool bridge is its first implementation, for a host with no
+//! readiness driver (Windows before IOCP; the unix drivers cover the readiness half
+//! on Linux and macOS). A parked op hands its subject — an owned clone of the socket
+//! or the listener, or the dial's own host and port — to a side thread that runs the
+//! blocking twin, and posts the answer as a plain value; the executor drains the
+//! posted answers at its wait seam and stages them at the parked call sites.
 //!
-//! The bridge is not a reactor: the readiness-shaped rows (`net_connect`, the staged
-//! TLS machines, the proc pidfd rows) have no thread-side completion twin, so a host
-//! enabling the bridge still blocks on a connect — the asymmetry the readiness/
-//! completion trait split owns at its own seam. Each twin bounds itself with the
-//! configured net timeout, and the VM's death closes the door and joins the threads,
-//! so a parked op leaves no thread holding a subject behind.
+//! The completion face is bounded where the readiness face is not: every wait through
+//! it carries the twin's own configured bound, no wheel entry and no reactor interest —
+//! a parked accept under the bridge ends at its deadline where the reactor's quiet
+//! accept is unbounded (the signal its backstop). The readiness-shaped rows still
+//! without a twin (the staged TLS machines, `net_accept_tls`, the proc pidfd rows)
+//! keep their blocking natives, the reactor the only face that serves them. Each twin
+//! bounds itself with the configured net timeout, and the VM's death closes the door
+//! and joins the threads, so a parked op leaves no thread holding a subject behind.
 //!
 //! Nothing but the answer crosses the thread boundary: the twin owns its subject
 //! exclusively and touches no RC, no fiber and no VM state, so the driving thread
 //! renders the answer where the parked fiber's store is reachable.
 
 use std::{
+    fmt::Debug,
     io::{self, ErrorKind, Read, Write},
     net::{TcpListener, TcpStream},
     sync::{
@@ -34,6 +39,128 @@ use crate::net::{self, ACCEPT_POLL};
 /// twin bounds its poll and re-drains the posted answers within one round.
 pub(crate) const DRAIN_POLL: Duration = Duration::from_millis(100);
 
+/// One offloaded op's submission: the owned subject and the parameters the twin runs
+/// with — the whole shape crossing [`CompletionIo::submit`], so a completion driver
+/// picks its own execution per op (the threadpool a side thread, IOCP an overlapped
+/// post against the same subject). No RC, no fiber and no VM state crosses beside it.
+#[derive(Debug)]
+pub(crate) enum CompletionOp {
+    /// `net_recv`: one bounded read on the socket's clone.
+    Recv {
+        stream: TcpStream,
+        max: usize,
+        timeout: Duration,
+    },
+    /// `net_send`: one full drain of `data` on the socket's clone.
+    Send {
+        stream: TcpStream,
+        data: Vec<u8>,
+        timeout: Duration,
+    },
+    /// `net_accept`: the listener's clone, the bounded poll and the host's stop flag
+    /// its cut.
+    Accept {
+        listener: TcpListener,
+        timeout: Duration,
+        stop: Arc<AtomicBool>,
+    },
+    /// The owned http(s) exchange: the twin opens its own connection, no table row.
+    Fetch {
+        url: String,
+        https_only: bool,
+        timeout: Duration,
+        config: Arc<rustls::ClientConfig>,
+    },
+    /// `net_connect`: the twin owns the whole dial — its own resolution, then the
+    /// blocking native's own open — no table row behind it.
+    Connect {
+        host: String,
+        port: u16,
+        timeout: Duration,
+    },
+}
+
+/// The completion half's driver face, the readiness half's own
+/// ([`crate::reactor::Reactor`]) counterpart: a driver takes one op's owned subject at
+/// [`CompletionIo::submit`] and answers it at the drain, and the executor's wait seam
+/// consumes the posted answers without naming the implementation. The threadpool
+/// bridge implements the face with one blocking twin per op on a side thread; a
+/// completion-shaped OS driver (IOCP, io_uring) implements the same face by posting
+/// the op to the kernel and answering its completions from the same drain.
+pub(crate) trait CompletionIo: Debug + Send + Sync {
+    /// Posts one op under `token`: the answer stages at that token's parked call site
+    /// when the executor drains. The subject is the op's own from here — the driver
+    /// owns it to the completion, a cut wait's late answer dropping with it.
+    fn submit(&self, token: u64, op: CompletionOp);
+
+    /// Whether an answer is posted or an op still runs: the executor's quiet seam
+    /// reads this rather than the reactor or the wheel while it stands.
+    fn pending(&self) -> bool;
+
+    /// Waits up to `timeout` for a post (`None` waits as long as an op runs):
+    /// whether an answer stands. A quiet pool answers at once.
+    fn wait(&self, timeout: Option<Duration>) -> bool;
+
+    /// Takes every posted answer in post order, dropping none: a refresh no op has
+    /// to signal answers empty.
+    fn drain(&self) -> Vec<(u64, Completion)>;
+}
+
+impl CompletionIo for Bridge {
+    fn submit(&self, token: u64, op: CompletionOp) {
+        match op {
+            CompletionOp::Recv {
+                stream,
+                max,
+                timeout,
+            } => {
+                self.spawn(token, move || recv_twin(stream, max, timeout));
+            },
+            CompletionOp::Send {
+                stream,
+                data,
+                timeout,
+            } => {
+                self.spawn(token, move || send_twin(stream, data, timeout));
+            },
+            CompletionOp::Accept {
+                listener,
+                timeout,
+                stop,
+            } => {
+                self.spawn(token, move || accept_twin(listener, timeout, stop));
+            },
+            CompletionOp::Fetch {
+                url,
+                https_only,
+                timeout,
+                config,
+            } => {
+                self.spawn(token, move || fetch_twin(url, https_only, timeout, config));
+            },
+            CompletionOp::Connect {
+                host,
+                port,
+                timeout,
+            } => {
+                self.spawn(token, move || connect_twin(host, port, timeout));
+            },
+        }
+    }
+
+    fn pending(&self) -> bool {
+        Bridge::pending(self)
+    }
+
+    fn wait(&self, timeout: Option<Duration>) -> bool {
+        Bridge::wait(self, timeout)
+    }
+
+    fn drain(&self) -> Vec<(u64, Completion)> {
+        Bridge::drain(self)
+    }
+}
+
 /// One offloaded op's answer: the subject already left the VM's table (or was never in
 /// one), so the completion is a plain value — its rendering happens on the driving
 /// thread, in the parked fiber's own store.
@@ -45,6 +172,9 @@ pub(crate) enum Completion {
     Send(io::Result<()>),
     /// `net_accept`: the accepted stream, or the bound's expiry.
     Accept(io::Result<TcpStream>),
+    /// `net_connect`: the twin's connected stream (the table registers it at the
+    /// drain), or the dial's failure.
+    Connect(io::Result<TcpStream>),
     /// The owned http(s) exchange: the parsed response, or the normalized failure.
     Fetch(io::Result<net::HttpResponse>),
     /// The host's stop flag cut the twin before the op answered: the parked fiber
@@ -55,10 +185,11 @@ pub(crate) enum Completion {
     Refused { detail: String },
 }
 
-/// The bridge's thread pool: the posted answers, the wake the executor waits on, and
-/// the twins' own handles. `Clone` so a spawn site can hold the pool across a table
-/// borrow; the last handle's drop closes the door and joins the threads.
-#[derive(Debug, Clone)]
+/// The threadpool implementation of the completion half: the posted answers, the wake
+/// the executor waits on, and the twins' own handles. The executor's seam borrows the
+/// pool through [`CompletionIo`]; the last handle's drop closes the door and joins the
+/// threads.
+#[derive(Debug)]
 pub(crate) struct Bridge {
     state: Arc<State>,
 }
@@ -310,6 +441,15 @@ pub(crate) fn accept_twin(
             Err(err) => return Completion::Accept(Err(net::normalize(err, timeout))),
         }
     }
+}
+
+/// The connect twin: the whole dial on the side thread — the twin's own resolution,
+/// then the blocking native's exact open (the timeout-bounded connect over every
+/// resolved address, the stream's timeouts set) — no table row behind it, the
+/// configured bound drawing the line per address.
+#[allow(clippy::needless_pass_by_value)]
+pub(crate) fn connect_twin(host: String, port: u16, timeout: Duration) -> Completion {
+    Completion::Connect(net::Connections::open_owned(&host, port, timeout))
 }
 
 /// The fetch twin: the owned http(s) exchange — the thread opens its own bounded

@@ -13,9 +13,14 @@
 //! - a byte-identical run of the same program with the bridge off: the round trip prints and
 //!   answers the same bytes over the blocking twin, so parity is the pixels, not the route.
 //! - the owned `http_get` exchange answers the local server from a side thread.
+//! - the dial (`net_connect`) parks the same way: the twin owns the whole exchange, the posted
+//!   handle answers value-identical to the blocking path, and a cut while it parks leaves no thread
+//!   behind.
 //!
-//! The readiness-shaped rows keep their blocking twins under the bridge (`net_connect` here),
-//! so a host enabling it still blocks on a connect, a recorded asymmetry.
+//! The readiness-shaped rows still without a twin — the staged TLS machines, `net_accept_tls`,
+//! and the proc pidfd rows — keep their blocking natives under the bridge, the reactor the
+//! only face that serves them (a recorded boundary, bounded where the reactor's quiet accept
+//! is unbounded).
 
 use std::{
     io::{Read, Write},
@@ -101,6 +106,24 @@ fn listener() -> (TcpListener, SocketAddr) {
 
 fn accept(listener: &TcpListener) -> TcpStream {
     listener.accept().expect("acceptor accepted").0
+}
+
+/// A loopback address whose dial hangs: the listener's accept queue filled with held
+/// dials, the kernel dropping every further SYN — the blackhole the cut-while-connecting
+/// pin parks against. `None` where the fill failed (a host tuning the queue past the
+/// holders' reach), the pin needing the hang and never a flake.
+fn blackhole() -> Option<(SocketAddr, Vec<TcpStream>)> {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("loopback listener");
+    let addr = listener.local_addr().expect("local address");
+    let mut holders = Vec::new();
+    for _ in 0..4096 {
+        match TcpStream::connect_timeout(&addr, Duration::from_millis(1000)) {
+            Ok(peer) => holders.push(peer),
+            // the queue filled: the next dial hangs to its own bound
+            Err(_) => return Some((addr, holders)),
+        }
+    }
+    None
 }
 
 /// A VM over `defs` with the bridge opted in and no reactor: the host without a readiness
@@ -384,9 +407,9 @@ fn bind(vm: &mut Vm) -> (i64, SocketAddr) {
     (lid, addr.parse().expect("the local address parses"))
 }
 
-/// One connect through the blocking twin: `net_connect` is readiness-shaped, so the bridge
-/// does not offload it (a host enabling the bridge still blocks on a connect), answering the
-/// handle and the peer.
+/// One connect: under the bridge the dial parks and the twin answers from its drain,
+/// beside no bridge the blocking native answers on the calling thread — the same handle
+/// either way, and the peer.
 fn connect(vm: &mut Vm, listener: &TcpListener, addr: &SocketAddr) -> (i64, TcpStream) {
     let host = vm.intern_str(&addr.ip().to_string());
     let answer = vm
@@ -481,6 +504,47 @@ fn fetch_session(url: &str) -> Module {
         ds_mod::Hash128::compute(b"bridge-fetch"),
     );
     splice_park(module.with_function(main), "main", 3).expect("the splice lands")
+}
+
+/// The same seam over one dial: the host and port the twin exchanges.
+fn connect_session(host: &str, port: i64) -> Module {
+    let main = Function::new(
+        "main".to_owned(),
+        FrameLayout::new(vec![Raw, Raw, Raw, Raw], 0, 2).expect("layout"),
+        vec![
+            Constant::Str(host.to_owned()), // k0: the host
+            Constant::I64(port),            // k1: the port
+            Constant::FuncRef {
+                key: FuncRefKey::Native(STD_NAME.into()),
+                func: OP_NET_CONNECT,
+            }, // k2: the dial
+        ],
+        vec![
+            // the call's staged tail names the last two slots: the host's ref word, the
+            // port's i64 word; the parked answer overlays the tail's last slot
+            Uop::Funcf { frame_slots: 4 },
+            Uop::Kstr {
+                dst: 2,
+                kidx: ConstIdx(0),
+            },
+            Uop::Kimm {
+                dst: 3,
+                kidx: ConstIdx(1),
+            },
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 2,
+            },
+            Uop::Ret { src: 3 },
+        ],
+    )
+    .expect("valid");
+    let module = Module::new(
+        "repl",
+        TargetClass::Bytecode,
+        ds_mod::Hash128::compute(b"bridge-connect"),
+    );
+    splice_park(module.with_function(main), "main", 4).expect("the splice lands")
 }
 
 /// The same seam over one recv.
@@ -673,6 +737,133 @@ fn a_completion_delivered_after_the_twin_finished() {
     };
     assert_eq!(answer_string(&vm, &answer), "late");
     vm.repl_teardown();
+}
+
+/// The dial parks on the bridge and the completion drains it: the session seam parks the
+/// submission (the blocking native would hold the drive), the twin's dial completes into
+/// the listener's backlog while nothing drains, the zero-budget pump stages the posted
+/// handle at once, and the handle answers the blocking path's own value — the same id the
+/// same program mints over the blocking native — and it is live: the marker rides it to
+/// the peer the listener hands back.
+#[test]
+fn a_parked_connect_drains_through_the_completion() {
+    let (listener, addr) = listener();
+    let mut vm = bridged_vm(
+        vec![connect_def(), send_child_def()],
+        Duration::from_secs(20),
+    );
+    vm.install_dsmod(connect_session(
+        &addr.ip().to_string(),
+        i64::from(addr.port()),
+    ))
+    .expect("the session module installs");
+    let started = Instant::now();
+    assert_eq!(
+        vm.repl_start("repl", "main"),
+        Ok(ds_vm::ReplOutcome::WorldParked),
+        "the dial parks, the drive never blocks"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "the parked dial never pins the executor ({:?})",
+        started.elapsed()
+    );
+    // the twin finishes and posts while the host drives nothing: the zero-budget pump
+    // stages the posted handle without waiting
+    thread::sleep(Duration::from_millis(200));
+    let answer = match vm.repl_continue(Some(Duration::ZERO)) {
+        Ok(ds_vm::ReplOutcome::Parked(answer)) => answer,
+        other => panic!("the pump lands the dial's handle: {other:?}"),
+    };
+    assert!(
+        matches!(answer.as_slice(), [Value::I64(_)]),
+        "the dial answered a handle: {answer:?}"
+    );
+    // the same program over the blocking native answers the same value: parity is the
+    // values, not the route
+    let mut plain = blocking_vm(vec![connect_def()]);
+    let plain_host = plain.intern_str(&addr.ip().to_string());
+    let blocking = plain
+        .run("bridge", "connect", &[
+            plain_host,
+            Value::I64(i64::from(addr.port())),
+        ])
+        .expect("the blocking dial lands");
+    assert_eq!(
+        blocking.as_slice(),
+        answer.as_slice(),
+        "the bridged dial answers the blocking path's value"
+    );
+    // the handle is live: the marker rides it to the accepted peer
+    let [Value::I64(conn)] = answer.as_slice() else {
+        unreachable!("the handle matched above")
+    };
+    let staged = vm
+        .run("bridge", "send_child", &[Value::I64(*conn)])
+        .expect("the send lands");
+    assert!(
+        matches!(staged.as_slice(), [Value::I64(0)]),
+        "the send answers unit"
+    );
+    let mut peer = accept(&listener);
+    let mut buf = [0; 16];
+    let got = peer.read(&mut buf).expect("the peer reads");
+    assert_eq!(&buf[..got], b"bridge");
+    vm.repl_teardown();
+}
+
+/// A teardown while the dial parks against a filled accept queue: the cut drops the wait
+/// row, the twin's own bound ends its thread, and the VM's death joins it — no thread
+/// behind, the scheduler still answering a fresh dial through the same machinery.
+#[test]
+fn a_teardown_while_the_connect_parks_leaves_no_thread_behind() {
+    let Some((blackhole_addr, holders)) = blackhole() else {
+        return; // the hang is the fill's own; a host that will not fill the queue skips
+    };
+    let bound = Duration::from_millis(600);
+    let mut vm = bridged_vm(vec![connect_def()], bound);
+    let nursery = vm.open_root_nursery();
+    let hole_host = vm.intern_str(&blackhole_addr.ip().to_string());
+    let child = vm
+        .spawn_fiber_in(nursery, "bridge", "connect", &[
+            hole_host,
+            Value::I64(i64::from(blackhole_addr.port())),
+        ])
+        .expect("the parked child spawns");
+    let outcomes = vm.teardown_nursery(nursery).expect("the teardown lands");
+    assert!(
+        matches!(outcomes.as_slice(), [ds_vm::ChildOutcome::Cancelled]),
+        "the parked child cut: {outcomes:?}"
+    );
+    assert_eq!(
+        vm.fiber_state(child),
+        Some(ds_vm::FiberState::Dead),
+        "the cut fiber is dead"
+    );
+    // the scheduler stays healthy: a fresh dial through the same twin machinery answers
+    // a handle (the standing twin's quiet seam bounds the pump, its post never named)
+    let (listener, addr) = listener();
+    let fresh_host = vm.intern_str(&addr.ip().to_string());
+    let answer = vm
+        .run("bridge", "connect", &[
+            fresh_host,
+            Value::I64(i64::from(addr.port())),
+        ])
+        .expect("the fresh dial lands");
+    assert!(
+        matches!(answer.as_slice(), [Value::I64(_)]),
+        "the fresh dial answers a handle: {answer:?}"
+    );
+    // a twin still dialing ends at its own bound: the death joins it, never hanging the drop
+    let started = Instant::now();
+    drop(vm);
+    drop(listener);
+    drop(holders);
+    assert!(
+        started.elapsed() < bound + Duration::from_secs(3),
+        "the death joined the twin inside its bound: {:?}",
+        started.elapsed()
+    );
 }
 
 /// A teardown while the accept parks: the cut drops the wait row, the twin's own bound ends
