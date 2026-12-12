@@ -996,16 +996,33 @@ fn calling_a_consumed_capture_closure_twice_is_currently_unaudited() {
 
 #[test]
 fn cross_file_top_level_consumption_is_order_independent() {
-    // A body in file A consuming file B's top-level binding: every
-    // file's top-levels come live before any body walks, so the move
-    // and the use-after-move fire with the consuming file processed
-    // first — a per-file interleave would silently skip them.
+    // A body in file A reading file B's plain top-level binding: the
+    // read refuses at the value-use door whichever file walks first —
+    // the refusal is order-independent because every file's top-levels
+    // collect before any body walks. The initializer surface (where the
+    // const plan evaluates) keeps its own order pin in the corpus's
+    // toplevel_consumption gate.
+    let order_independent_refusal = |files: &Files, asts: &[ds_parse::Ast]| {
+        let (checked, lin) = linearity::check(files, asts);
+        let mut all = checked.diags.iter().chain(lin.diags.iter());
+        let diag = all.next().expect("the read refuses");
+        assert_eq!(
+            all.count(),
+            0,
+            "the refusal is the one diagnostic: {:#?}",
+            checked.diags
+        );
+        assert_eq!(diag.code.as_str(), "DS2067");
+        assert!(
+            diag.message.contains("`shared` is a top-level value"),
+            "{diag:?}"
+        );
+    };
     let mut files = Files::new();
     let a = files.add_source(
         "a.ds",
         concat!(
             "pub fn go() -> int {\n",
-            "  take_handle(shared)\n",
             "  take_handle(shared)\n",
             "  0\n",
             "}\n",
@@ -1017,11 +1034,8 @@ fn cross_file_top_level_consumption_is_order_independent() {
     );
     let ast_a = parse(&files, a).unwrap_or_else(|d| panic!("a parses: {d:?}"));
     let ast_b = parse(&files, b).unwrap_or_else(|d| panic!("b parses: {d:?}"));
-    let (checked, lin) = linearity::check(&files, &[ast_a, ast_b]);
-    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
-    let diag = expect_one(&lin);
-    assert_eq!(diag.code.as_str(), "DS3001");
-    assert_eq!(diag.message, "value `shared` is no longer usable");
+    order_independent_refusal(&files, &[ast_a.clone(), ast_b.clone()]);
+    order_independent_refusal(&files, &[ast_b, ast_a]);
 }
 
 /// The loop audit compounds: a loop's audit re-walks its body, and a
@@ -1184,9 +1198,10 @@ fn the_served_prefix_walk_answers_the_one_walk_per_compile() {
             "pub const probe = share_handle(held_other)\n",
             "pub fn walk(p: string) -> int {\n",
             "  const h = open_handle(p)\n",
+            "  const two = open_handle(\"two\")\n",
             "  var total = 0\n",
             "  while total < 3 {\n",
-            "    total = total + share_handle(held2)\n",
+            "    total = total + share_handle(two)\n",
             "  }\n",
             "  take_handle(h)\n",
             "}\n",
@@ -1201,28 +1216,31 @@ fn the_served_prefix_walk_answers_the_one_walk_per_compile() {
             "}\n",
         )
     );
-    // The first member: borrows a binding the prefix used (the parked
-    // last-use entry must be overwritten, not duplicated), consumes a
-    // binding the prefix only borrowed (a fresh move row whose binder
-    // names a prefix span), and leaves its own value to a scope-exit
-    // drop.
+    // The first member: the cross-file rows ride the initializer surface
+    // (the const plan's own ground, the reads a body may never spell).
+    // Its initializer borrows a binding the prefix used (the parked
+    // last-use entry must be overwritten, not duplicated) and consumes a
+    // binding the prefix only declared (a fresh move row whose binder
+    // names a prefix span); its body leaves its own value to a
+    // scope-exit drop.
     let first = concat!(
         "pub fn main() -> int {\n",
         "  const mine = open_handle(\"mine\")\n",
-        "  const again = share_handle(held_other)\n",
-        "  take_handle(held2)\n",
         "  share_handle(mine)\n",
         "}\n",
+        "pub const again = share_handle(held_other)\n",
+        "pub const consumed = take_handle(held2)\n",
     );
-    // The second member: uses a binding the prefix moved — the parked
-    // dead state must surface the same two-span refusal the one walk
-    // reports, proving the boundary state rides the park.
+    // The second member: its initializer uses a binding the prefix
+    // moved — the parked dead state must surface the same two-span
+    // refusal the one walk reports, proving the boundary state rides
+    // the park.
     let second = concat!(
         "pub fn main() -> int {\n",
         "  const fresh = open_handle(\"b\")\n",
-        "  share_handle(held)\n",
         "  take_handle(fresh)\n",
         "}\n",
+        "pub const echo = share_handle(held)\n",
     );
 
     let park = ds_check::Park::new();

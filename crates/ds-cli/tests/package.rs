@@ -11113,6 +11113,41 @@ fn an_unserved_origin_impl_refuses_naming_the_reexport_chain() {
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 
+/// A used top-level value refuses at the checker, never at the lowerer:
+/// a plain `const` beside a manifest materializes no runtime value (only
+/// functions and unit tags do), so the member's read answers DS2067 with
+/// the boundary and the remedy, and no DS4009 backstop ever runs.
+#[test]
+fn a_used_top_level_value_refuses_at_the_check_with_the_boundary() {
+    let work = temp_dir("toplevel-value");
+    let root = work.join("root");
+    write_pkg(&root, "name = \"app\"\nversion = \"0.1.0\"\n", &[
+        ("lib.ds", "pub const SEVEN: int = 7\n"),
+        ("app.ds", "fn main() -> int {\n  SEVEN\n}\n"),
+    ]);
+    let (ok, out, err) = ds(&[
+        "run",
+        "--print-result",
+        root.join("app.ds").to_str().expect("UTF-8"),
+    ]);
+    assert!(!ok, "the used top-level value refuses the run");
+    assert_eq!(out, "");
+    assert!(err.contains("DS2067"), "the check-side code answers: {err}");
+    assert!(
+        err.contains("only functions and unit tags materialize at package scope"),
+        "the message states the boundary: {err}"
+    );
+    assert!(
+        err.contains("move the binding into the reading function's body"),
+        "the note names the remedy: {err}"
+    );
+    assert!(
+        !err.contains("error[DS4009]"),
+        "no lower-side backstop runs: {err}"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
 /// The folded origin impl serves warm: the cold facade run's module
 /// persists to the run cache, the warm run serves it whole — the
 /// folded row and the origin's body indexes replay from the recorded

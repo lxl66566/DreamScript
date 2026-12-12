@@ -1,13 +1,16 @@
 ---
 id: test-main-composition-model
 description: ds test on a package with fn main fails DS2005 on the synthesized main; package entries refuse top-level statements with a hint that points at the failing path
-status: open
+status: done
 priority: 1
 type: task
 tags: [packages, cli, docs]
+assignee: lane-testmain
 created_at: 2026-12-10T19:52:06.426972946Z
-updated_at: 2026-12-10T20:43:35.859836024Z
+updated_at: 2026-12-11T20:48:25.993561372Z
+done_at: 2026-12-11T20:48:25.993561372Z
 ---
+
 ## Current state
 Review findings #6/#7 in docs/reviews/2026-12-11-language-and-dx-review.md. Repros in section 10: a package with main.ds + tests/a.ds fails every test with DS2005 `main is already defined`; a top-level println beside ds.pkg refuses DS1014 while the hint tells the user to run the file as the entry, which is exactly what fails. The tutorial says a ds.pkg beside the file makes the run a package run.
 
@@ -41,4 +44,16 @@ Verified: a package whose `main.ds` declares `fn main` plus a top-level-statemen
 
 Cross-lane find, fixed on this branch: 62202210 edited `ambient.ds` without regenerating the embedded pair, so every run over a declaring graph refused "the checked-in @std bundle artifact does not verify" (reproduced on pristine main). d4ae2227 regenerates the six artifacts and `std_identity.rs` (identity first, per the gen examples' own ordering note); main still needs this chore if the branch does not carry it.
 
-Remaining on this card: (a) the composed-test DS2005 renders its primary span unlabeled and the defined/redefined story still reads inverted (the negative pin passes with the sane DS2005 text, but the span polish stands); (b) the checker-accepted used top-level `const` refusing DS4009 at lowering — its own slice, seam recorded above.
+### Lane findings, 2026-12-12 (both residual slices landed in lane/r14-testmain, machine-made)
+
+Slice (a) — the renderer draws the offense first. The human renderer's excerpt blocks now render primary labels before secondary labels (each group in insertion order), so the header's own span always shows its labeled excerpt directly beneath it and the story reads offense-first, context-second: the composed-test DS2005 names `main.ds` at the header with its `redefined here` excerpt under it, and the earlier definition (`first defined here`) follows as the labeled secondary. The JSON renderer keeps its insertion-order contract (the schema never changes; `primary`/`focus` already carry the roles). The DS2005 emission sites were swept (declare_name's two duplicate paths, the tag/case file shadow, the reserved-conversion and call-formed gates, register_method, reserve.rs's case and trait clashes, file.rs's bind/record_dup): every one already emits the coherent labeled pair, so the sweep needed no site changes, only the renderer's order. Pins: ds-diag's shape goldens re-anchored (the docstring example included), a new `ds2005_duplicate_definition` negative golden (human + json), the DS3001/DS3006 goldens regenerated, the e2e pin asserts `redefined here` precedes `first defined here`, and the JSON goldens answer byte-identical (unchanged).
+
+Slice (b) — the check-side refusal (machine-made ruling, 2026-12-12, test-main-composition-model): a body-side read of a plain top-level value (a non-lambda `const`/`var` at package scope) refuses DS2067 `TopLevelValueUse` at the checker, with the boundary and the remedy in the diagnostic (the note names moving the binding into the reading function or passing the value in, and the const plan as the seam's future); the lowerer's own top-level-value sentence stays as the unplanned backstop. Lower-side support was examined and rejected as more than one small step: the const-plan machinery that exists is the dep-side evaluation slice (exported consts' facts, the fenced run driving zero-parameter bodies, cross-package reads embedding facts, library_provision's neighbour reads green), while a module-local runtime read needs module-init storage or per-use re-evaluation (semantics-altering for effectful inits) — neither is a small step. The line the refusal draws matches the machinery: the initializer surface (a top-level binding's own initializer, the linked export slice) is the const plan's ground and reads neighbouring values freely; any lambda body steps back out to the refusing class because a lambda lowers as a planned function. The `Package::module_values` set fills beside the `DefKind` mints at collection (every binder of a plain `Local`, mutable or not), and the value-use door consults it behind the init flag. Pins: the `entry/ds2067_top_level_value_read` negative golden (human + json), the package e2e `a_used_top_level_value_refuses_at_the_check_with_the_boundary` (run refuses with DS2067, never `error[DS4009]`), the errors registry row (regenerated `ds doc --errors`), and the pitfalls/lowering boundary note. The check-side idiom migrated: 27 ds-check fixtures and the toplevel_cross package fixture converted to the surviving surface (initializer reads, zero-param fn reads, body-locals), the cross-file order pin now pins the refusal's order independence, and the corpus's single-file top-level-consumption file is untouched (its initializer consumption stays legal).
+
+Also on this branch: the stale `build_input_face` pin flipped — b1ffdbea gave `ds run` the package-root reading for directory targets, so the run verb's directory refusal is the root fact (`holds no ds.pkg; a directory target names a package root`) while `ds build` keeps the one-file extension fact; the test now pins both faces and the one refusal class.
+
+Suite evidence: ds-diag 30 green, ds-parse+ds-check+ds-diag 1110 green, ds-lower+ds-lsp+ds-query 1357 green, ds-check 748 green, ds-cli full 1013 green (the targeted batches: test_cmd, negative_goldens, package, check, testent e2e, doc, goldens, process, die_split, save, comptime_field_seam, error_format, diag_order_parity), fmt + clippy clean on ds-diag/ds-check/ds-cli.
+
+Rebase note (2026-12-12): the branch rebased onto main at 9cb7a58c; two of its commits dropped as already upstream (the build input face pin and the timeout.rs fmt, both fixed on main), and the recorded cross-lane chore ran again for the std side — the stdlib wave left the checked-in `std.ast` stale, the bundle-family gate refusing the blob at its pre-expanded tree assert; the gen example regenerates it (chore commit). Rebased evidence: ds-check 748 green, ds-parse+ds-lower+ds-diag 1439 green, the ds-cli targeted batches 128 green, the testent e2e 5 green, fmt and clippy (-D warnings) clean on ds-diag/ds-check/ds-cli.
+
+Remaining on this card: nothing from the two residual slices; both faces are closed with the pins above.

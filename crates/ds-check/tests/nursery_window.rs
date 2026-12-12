@@ -251,13 +251,20 @@ fn a_spawned_body_rejects_mut_windows_over_outlived_bindings() {
         ),
         [REJECTED],
     );
-    // a top-level var always outlives
+    // a top-level var's body reads refuse at the value-use door, one
+    // per read, and the outlives face still follows at its own window
     assert_eq!(
         check(
             "pub var xs = [1]\npub fn f() -> int {\n  nursery {\n    spawn {\n      \
              xs.list_push(2)\n    }\n  }\n  list_len(xs)\n}\n"
         ),
-        [REJECTED],
+        [
+            "DS2067 `xs` is a top-level value; only functions and unit tags materialize at \
+             package scope, so a member cannot read it",
+            "DS2067 `xs` is a top-level value; only functions and unit tags materialize at \
+             package scope, so a member cannot read it",
+            REJECTED,
+        ],
     );
     // a mut-mode receiver over a linear binding outliving the block
     assert_eq!(

@@ -43,27 +43,29 @@ fn check(source: &str) -> Vec<String> {
 
 #[test]
 fn optional_and_union_arguments_construct_like_annotations() {
-    for source in [
-        // the list's element spells optional and union both ways
-        "var v = list[int?]()\n",
-        "var v = list[int | none]()\n",
-        "var v = list[tone?]()\n",
-        "var v = list[tone | none]()\n",
-        // the constructed type agrees with the annotated binding
-        "const v: list[int?] = list[int?]()\n",
-        // the map's key and value compose every spelling
-        "var m = map[string, int?]()\n",
-        "var m = map[string, int | none]()\n",
-        "var m = map[string, (int | none)]()\n",
-        // the nesting composes through the inner application
-        "var m = map[string, list[int?]]()\n",
-        "var v = list[list[int?]]()\n",
-        // elements stage against the solved element type both ways
-        "var v = list[int?]()\nfn use() {\n  v.list_push(1)\n  v.list_push(none)\n}\n",
-        // read-back carries the element type over `t | none`
-        "var v = list[int?]()\nfn use() -> int {\n  v.list_push(1)\n  const g = v.list_get(0)\n  \
-         if g is none { 0 } else { 1 }\n}\n",
-    ] {
+    for source in
+        [
+            // the list's element spells optional and union both ways
+            "var v = list[int?]()\n",
+            "var v = list[int | none]()\n",
+            "var v = list[tone?]()\n",
+            "var v = list[tone | none]()\n",
+            // the constructed type agrees with the annotated binding
+            "const v: list[int?] = list[int?]()\n",
+            // the map's key and value compose every spelling
+            "var m = map[string, int?]()\n",
+            "var m = map[string, int | none]()\n",
+            "var m = map[string, (int | none)]()\n",
+            // the nesting composes through the inner application
+            "var m = map[string, list[int?]]()\n",
+            "var v = list[list[int?]]()\n",
+            // elements stage against the solved element type both ways
+            "fn use() {\n  var v = list[int?]()\n  v.list_push(1)\n  v.list_push(none)\n}\n",
+            // read-back carries the element type over `t | none`
+            "fn use() -> int {\n  var v = list[int?]()\n  v.list_push(1)\n  const g = \
+             v.list_get(0)\n  if g is none { 0 } else { 1 }\n}\n",
+        ]
+    {
         assert_eq!(check(source), Vec::<String>::new(), "{source} checks clean");
     }
 }

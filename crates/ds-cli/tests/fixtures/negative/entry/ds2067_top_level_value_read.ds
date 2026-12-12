@@ -1,0 +1,15 @@
+// A package member's read of a plain top-level `const`: no runtime value
+// materializes at package scope (only functions and unit tags do), so the
+// checker refuses the read the lowerer would refuse (DS4009's boundary,
+// reported here with the remedy). The manifest beside this fixture keeps
+// the member reading; a bare file is the entry, whose script form folds
+// this declaration into `main` as a local. The `int` tag declares the
+// primitive this no-ambient fixture's arithmetic needs.
+
+tag int
+
+pub const SEVEN: int = 7
+
+fn get() -> int {
+  SEVEN
+}

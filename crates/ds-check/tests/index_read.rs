@@ -46,7 +46,7 @@ fn check(source: &str) -> Vec<String> {
 #[test]
 fn reads_type_over_the_collections_with_the_place_probe() {
     for source in [
-        "pub const xs = [1, 2]\npub fn f() -> int {\n  xs[0]\n}\n",
+        "pub fn xs() -> list[int] { [1, 2] }\npub fn f() -> int {\n  xs()[0]\n}\n",
         "pub fn f(xs: list[string]) -> string {\n  xs[0]\n}\n",
         // the probe expression checks against the collection's parameter
         // type, so a computed index composes
@@ -95,7 +95,7 @@ fn a_non_collection_receiver_refuses_the_read() {
 fn the_checked_get_members_keep_their_spelling() {
     // the read answers the element; `get` answers the union
     for source in [
-        "pub const xs = [1, 2]\npub fn f() -> int | none {\n  xs.get(0)\n}\n",
+        "pub fn xs() -> list[int] { [1, 2] }\npub fn f() -> int | none {\n  xs().get(0)\n}\n",
         "pub fn f(m: map[string, int]) -> int | none {\n  m.get(\"a\")\n}\n",
     ] {
         assert_eq!(check(source), Vec::<String>::new(), "{source} checks clean");
@@ -103,11 +103,11 @@ fn the_checked_get_members_keep_their_spelling() {
     // the read answers the bare element, so it contains into the plain
     // element return, while `get`'s union does not
     assert_eq!(
-        check("pub const xs = [1, 2]\npub fn f() -> int {\n  xs.get(0)\n}\n"),
+        check("pub fn xs() -> list[int] { [1, 2] }\npub fn f() -> int {\n  xs().get(0)\n}\n"),
         ["DS2001 `function body` has type `none | int`, not contained in `int`"]
     );
     assert_eq!(
-        check("pub const xs = [1, 2]\npub fn f() -> int | none {\n  xs[0]\n}\n"),
+        check("pub fn xs() -> list[int] { [1, 2] }\npub fn f() -> int | none {\n  xs()[0]\n}\n"),
         Vec::<String>::new(),
         "the read's bare element contains into the wider union"
     );

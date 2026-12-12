@@ -912,8 +912,8 @@ fn tuples_surface_items_check_with_the_union_destructure_rejection() {
     let rejects = gate("../../conformance/tuples_surface.ds", TUPLES_AMBIENT);
     let [
         (u_id, u_what, u_diag),
-        (r_id, r_what, r_diag),
-        (w_id, w_what, w_diag),
+        (r_id, _r_what, r_diag),
+        (w_id, _w_what, w_diag),
     ] = rejects.try_into().expect("exactly the three reject items");
     assert_eq!(u_id, "reject-union-destructure");
     assert!(u_what.contains("DS2001"), "the reject text names the code");

@@ -57,21 +57,24 @@ fn fn_typed_arguments_construct_and_inhabit_bindings() {
 
 #[test]
 fn fn_typed_elements_push_and_read_back() {
-    for source in [
-        // a named fn element and a non-capturing lambda element (the
-        // lambda/closure lowering boundary is owned by the callable-word
-        // seam, not the checker)
-        "fn inc(x: int) -> int { x + 1 }\nvar fns = list[fn(int) -> int]()\nfn use() -> int {\n  \
-         fns.list_push(inc)\n  fns.list_push((x: int) => x + 1)\n  list_len(fns)\n}\n",
-        // read-back: list_get's member carries the fn type, `is` narrows,
-        // and the call goes through the narrowed fn-typed binding
-        "fn inc(x: int) -> int { x + 1 }\nvar fns = list[fn(int) -> int]()\nfn use() -> int {\n  \
-         fns.list_push(inc)\n  const m = fns.list_get(0)\n  if m is fn(int) -> int { m(1) } else \
-         { 0 }\n}\n",
-        // the map's fn-typed value pushes beside the string key
-        "fn inc(x: int) -> int { x + 1 }\nvar m = map[string, fn(int) -> int]()\nfn use() -> int \
-         {\n  m.map_set(\"k\", inc)\n  0\n}\n",
-    ] {
+    for source in
+        [
+            // a named fn element and a non-capturing lambda element (the
+            // lambda/closure lowering boundary is owned by the callable-word
+            // seam, not the checker)
+            "fn inc(x: int) -> int { x + 1 }\nfn use() -> int {\n  var fns = list[fn(int) -> \
+             int]()\n  fns.list_push(inc)\n  fns.list_push((x: int) => x + 1)\n  \
+             list_len(fns)\n}\n",
+            // read-back: list_get's member carries the fn type, `is` narrows,
+            // and the call goes through the narrowed fn-typed binding
+            "fn inc(x: int) -> int { x + 1 }\nfn use() -> int {\n  var fns = list[fn(int) -> \
+             int]()\n  fns.list_push(inc)\n  const m = fns.list_get(0)\n  if m is fn(int) -> int \
+             { m(1) } else { 0 }\n}\n",
+            // the map's fn-typed value pushes beside the string key
+            "fn inc(x: int) -> int { x + 1 }\nfn use() -> int {\n  var m = map[string, fn(int) -> \
+             int]()\n  m.map_set(\"k\", inc)\n  0\n}\n",
+        ]
+    {
         assert_eq!(check(source), Vec::<String>::new(), "{source} checks clean");
     }
 }

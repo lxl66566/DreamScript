@@ -54,7 +54,7 @@ fn unwrap_or_types_t_none_to_t_and_checks_eagerly() {
     // the extracted type is the receiver minus none, the fallback meets
     // it, and the plain-name spelling carries the same rule
     for source in [
-        "pub const x = list_get([1, 2], 0)\nfn f() -> int {\n  x.unwrap_or(0)\n}\n",
+        "pub fn x() -> int? { list_get([1, 2], 0) }\nfn f() -> int {\n  x().unwrap_or(0)\n}\n",
         "fn f(present: bool) -> int {\n  const x = if present {\n    1\n  } else {\n    none\n  \
          }\n  x.unwrap_or(2)\n}\n",
         "pub fn f(x: int?) -> int {\n  unwrap_or(x, 3)\n}\n",

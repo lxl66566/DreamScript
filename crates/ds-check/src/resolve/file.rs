@@ -53,6 +53,11 @@ pub(super) struct FileResolver<'a> {
     /// projection owning the diagnostic for a name that resolves to
     /// nothing.
     pub(super) quiet_projection_args: usize,
+    /// Whether the walk sits inside a top-level binding's initializer
+    /// (lambda bodies excluded): the const plan evaluates those
+    /// initializers itself, so a plain top-level value's read there is
+    /// the plan's own surface and never trips the module-value refusal.
+    pub(super) in_module_init: bool,
 }
 
 /// What a bare identifier in a pattern names.
@@ -74,8 +79,13 @@ impl FileResolver<'_> {
                 // A top-level binding declares a PACKAGE def, not a
                 // local: the initializer and annotation resolve here, the
                 // binders bind nowhere, and uses reach the name through
-                // the package table.
+                // the package table. The initializer walk sits inside
+                // the const plan's own surface (lambda bodies step back
+                // out), so a neighbouring value's read there is exempt
+                // from the module-value refusal.
+                let outer_init = std::mem::replace(&mut self.in_module_init, true);
                 self.expr(&local.init);
+                self.in_module_init = outer_init;
                 if let Some(ty) = &local.ty {
                     self.type_(ty);
                 }
@@ -315,7 +325,13 @@ impl FileResolver<'_> {
                 if let Some(ret) = ret {
                     self.type_(ret);
                 }
+                // A lambda body is runtime code wherever it sits: even a
+                // top-level initializer's lambda lowers as a planned
+                // function, so its reads owe the module-value refusal
+                // like any fn body's.
+                let outer_init = std::mem::replace(&mut self.in_module_init, false);
                 self.expr(body);
+                self.in_module_init = outer_init;
                 self.scopes.pop();
                 self.type_scopes.pop();
             },
@@ -708,6 +724,31 @@ impl FileResolver<'_> {
             // `none` spellings hear no privacy refusal
             .filter(|&def| name.name != "none" || self.package.vis_serves(def, Some(self.file)))
         {
+            // A read of a plain top-level `const`/`var`: no runtime value
+            // materializes at package scope (only functions and unit
+            // tags), so the read refuses here, ahead of the lowerer's own
+            // top-level refusal. The use still records, so the check's
+            // later passes type the read through and the refusal stays
+            // the one diagnostic.
+            if !self.in_module_init && self.package.module_values.contains(&def) {
+                let message = format!(
+                    "`{}` is a top-level value; only functions and unit tags materialize at \
+                     package scope, so a member cannot read it",
+                    name.name
+                );
+                self.diags.push(
+                    Diagnostic::error(ErrorCode::TopLevelValueUse, message)
+                        .with_primary(name.span, "the read of a top-level value")
+                        .with_note(
+                            "move the binding into the reading function's body, or pass the value \
+                             in as a parameter",
+                        )
+                        .with_note(
+                            "a read that reached lowering would refuse DS4009; module-scope value \
+                             materialization is the const plan's future",
+                        ),
+                );
+            }
             self.def_use(name.span, def);
         } else if let Some(def) = self.import_binding(&name.name) {
             self.uses.push((name.span, Res::Def(def)));

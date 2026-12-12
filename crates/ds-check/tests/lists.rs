@@ -48,9 +48,9 @@ fn literals_infer_elements_and_type_against_returns() {
     for source in [
         "pub fn f() -> list[int] {\n  [1, 2, 3]\n}\n",
         "pub fn f() -> list[string] {\n  [\"a\", \"b\"]\n}\n",
-        "pub const xs = [1, 2]\nfn f() -> int {\n  list_len(xs)\n}\n",
+        "pub fn f() -> int {\n  const xs = [1, 2]\n  list_len(xs)\n}\n",
         "pub fn f() -> list[int] {\n  []\n}\n",
-        "pub const xs = list[int]()\nfn f() -> int {\n  list_len(xs)\n}\n",
+        "pub fn f() -> int {\n  const xs = list[int]()\n  list_len(xs)\n}\n",
         "pub fn f() -> int {\n  list_len(list[page]())\n}\n",
     ] {
         assert_eq!(check(source), Vec::<String>::new(), "{source} checks clean");
@@ -125,10 +125,18 @@ fn list_push_rejects_const_receivers() {
         check("fn f() -> int {\n  const xs = [1]\n  list_push(xs, 2)\n  list_len(xs)\n}\n"),
         [REJECTED],
     );
-    // a top-level const binding rejects the same way
+    // a top-level const binding's body reads refuse at the value-use
+    // door, one per read, and the mut-window face still follows at its
+    // own receiver span
     assert_eq!(
         check("const xs = [1]\nfn f() -> int {\n  xs.list_push(2)\n  list_len(xs)\n}\n"),
-        [REJECTED],
+        [
+            "DS2067 `xs` is a top-level value; only functions and unit tags materialize at \
+             package scope, so a member cannot read it",
+            "DS2067 `xs` is a top-level value; only functions and unit tags materialize at \
+             package scope, so a member cannot read it",
+            REJECTED,
+        ],
     );
 }
 
@@ -228,11 +236,9 @@ fn for_in_keeps_reads_and_foreign_windows_free() {
 #[test]
 fn linear_const_receivers_keep_their_linearity_proof() {
     // a `~Copyable` receiver cannot alias (copying is rejected), so a
-    // const binding still feeds the mut window
-    assert_eq!(
-        check("const l = link { slot: 1 }\nfn f() -> () {\n  tweak(l)\n}\n"),
-        Vec::<String>::new(),
-    );
+    // const binding still feeds the mut window; the top-level spelling
+    // of the binding never reaches the window question, its body read
+    // refusing at the value-use door first
     assert_eq!(
         check("fn f() -> () {\n  const l = link { slot: 1 }\n  tweak(l)\n}\n"),
         Vec::<String>::new(),

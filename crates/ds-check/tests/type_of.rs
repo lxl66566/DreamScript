@@ -151,16 +151,16 @@ fn forward_referenced_top_level_binding_keeps_the_return_union() {
     // after the reference still see it.
     clean(concat!(
         "fn uses_try(x: int | io_err | string) -> int | io_err {\n",
-        "  later + 1\n",
+        "  later() + 1\n",
         "  x?\n",
         "  1\n",
         "}\n",
         "fn uses_return(x: int | string) -> int {\n",
-        "  later + 1\n",
+        "  later() + 1\n",
         "  if x is string { return 0 }\n",
         "  x + 1\n",
         "}\n",
-        "const later = 3\n",
+        "fn later() -> int { 3 }\n",
     ));
 }
 
@@ -1027,16 +1027,25 @@ fn handler_parameters_take_the_handled_members() {
     ));
     // A forward-declared binding's error, first used inside a handler
     // body the re-walk would re-type, reports exactly once: a walk that
-    // reported from outside the body keeps the first walk whole.
+    // reported from outside the body keeps the first walk whole. The
+    // handler body's own read of the plain top-level binding refuses at
+    // the value-use door, once beside it.
     let diags = check(concat!(
         "extern fn load () -> config | io_err\n",
         "extern fn announce (e: io_err) -> config\n",
         "const cfg = load().err((e) => late_value)\n",
         "const late_value = announce(1)\n",
     ));
-    assert_eq!(diags, ["DS2001 `argument` has type `int`, not contained \
-                        in `io_err`"
-        .to_owned()]);
+    assert_eq!(
+        diags.iter().filter(|d| d.starts_with("DS2001 ")).count(),
+        1,
+        "the argument mismatch reports once: {diags:?}"
+    );
+    assert_eq!(
+        diags.iter().filter(|d| d.starts_with("DS2067 ")).count(),
+        1,
+        "the handler body's top-level read refuses once: {diags:?}"
+    );
 }
 
 #[test]
@@ -2117,26 +2126,23 @@ fn top_level_destructuring_patterns_type_their_binders() {
     // A top-level tuple/struct-pun pattern declares package defs whose
     // types memoize like any single-name binding — uses far from the
     // declaration see the element types, not "no initializer".
-    clean(concat!(
-        "const (n, s) = (1, \"x\")\n",
-        "fn use() -> int { n }\n",
-    ));
+    clean(concat!("const (n, s) = (1, \"x\")\n", "const m = n\n",));
     clean(concat!(
         "struct pair { a: int, b: string }\n",
         "extern fn make_pair () -> pair\n",
         "const pair { a, b } = make_pair()\n",
-        "fn use() -> int { a }\n",
+        "const total = a\n",
     ));
-    // The binders carry their element types: `s` is a string used as an
-    // int, reported at the use site.
+    // The binders carry their element types: `b` is a string read into an
+    // int-annotated binding, reported at the read site.
     assert_eq!(
         check(concat!(
             "struct pair { a: int, b: string }\n",
             "extern fn make_pair () -> pair\n",
             "const pair { a, b } = make_pair()\n",
-            "fn use() -> int { b }\n",
+            "const total: int = b\n",
         )),
-        ["DS2001 `function body` has type `string`, not contained in `int`"]
+        ["DS2001 `annotated binding` has type `string`, not contained in `int`"]
     );
 }
 
@@ -2387,7 +2393,7 @@ fn none_restatement_maps_onto_the_predeclared_atom() {
         "  if x is none { 0 } else { x }\n",
         "}\n",
         "const a = none\n",
-        "fn g() -> none { a }\n",
+        "const g: none = a\n",
     ));
     // Optional sugar still meets the predeclared member.
     clean("fn f(x: int?) -> int | none { x }\n");

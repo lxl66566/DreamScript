@@ -123,6 +123,16 @@ const CASES: &[Case] = &[
         json: include_str!("goldens/ds2005_duplicate_definition.json"),
     },
     Case {
+        // The fixture sits beside the entry/ manifest: a member reading,
+        // so the plain top-level `const` stays a declaration the script
+        // fold would otherwise turn into a local. The refusal is the
+        // checker's own: the boundary and the remedy in one diagnostic,
+        // the lowerer's DS4009 backstop never reached.
+        stem: "entry/ds2067_top_level_value_read",
+        human: include_str!("goldens/entry/ds2067_top_level_value_read.human"),
+        json: include_str!("goldens/entry/ds2067_top_level_value_read.json"),
+    },
+    Case {
         stem: "ds2006_instance_overlap",
         human: include_str!("goldens/ds2006_instance_overlap.human"),
         json: include_str!("goldens/ds2006_instance_overlap.json"),

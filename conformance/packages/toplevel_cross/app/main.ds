@@ -1,15 +1,16 @@
 // source: G3 order-independent top levels, the cross-file direction's package-fixture port
-// purpose: the entry file's top-level binding consumes a later member's top-level binding - the composing walk reads the consuming file first - and the run refuses at the M3 top-level-value boundary the single-file corpus records (DS4009), so the fixture gates through the check leg alone
+// purpose: the entry file's top-level binding consumes a later member's top-level binding in its initializer - the composing walk reads the consuming file first, and the initializer surface is the const plan's own ground; a body read of the plain top-level value refuses at the checker (DS2067, the boundary the single-file corpus records at the lowering door), so the entry body spells none and the fixture gates through the check leg alone
 // items:
 // std-io: stage: m7
 // cross-echo: stage: typecheck
+// echoed-twice: stage: typecheck
 // main: stage: typecheck
 
 import @std/io (println)
 
 const echo = far_seed
+const echoed_twice = echo + echo
 
 fn main() -> int {
-  println("${echo}")
   0
 }

@@ -1,0 +1,8 @@
+error[DS2067]: `SEVEN` is a top-level value; only functions and unit tags materialize at package scope, so a member cannot read it
+ --> tests/fixtures/negative/entry/ds2067_top_level_value_read.ds:14:3
+   |
+14 |   SEVEN
+   |   ^^^^^ the read of a top-level value
+   |
+   = note: move the binding into the reading function's body, or pass the value in as a parameter
+   = note: a read that reached lowering would refuse DS4009; module-scope value materialization is the const plan's future

@@ -163,6 +163,14 @@ pub struct Package {
     /// validate against does not exist, so the selection checks skip
     /// these rows — the segment refusal is the one diagnostic.
     pub(super) refused_rows: FxHashSet<Span>,
+    /// The package-scope value bindings whose value never materializes
+    /// at runtime: a plain top-level `const`/`var` — a lambda initializer
+    /// plans as a module function, everything else stays a declaration
+    /// the runtime has no storage for. Only functions and unit tags
+    /// materialize at package scope, so a member's read of one of these
+    /// names refuses at the checker (the boundary the lowerer's own
+    /// top-level refusal states, reported before any body lowers).
+    pub(super) module_values: FxHashSet<DefId>,
 }
 
 impl Package {
@@ -578,6 +586,7 @@ impl Package {
             scopes: vec![FxHashMap::default()],
             type_scopes: vec![FxHashMap::default()],
             quiet_projection_args: 0,
+            in_module_init: false,
         };
         for block in &ast.blocks {
             for item in &block.items {
@@ -636,7 +645,18 @@ impl Package {
                     return;
                 }
                 let kind = if local.mutable { DefKind::Var } else { DefKind::Const };
-                self.collect_pattern_defs(&local.pat, kind, vis, diags);
+                // A lambda initializer plans as a module function (the
+                // value use lowers as its callable word); every other
+                // initializer stays a declaration the runtime never
+                // materializes, so its binders join the module-value set
+                // the value-use door refuses on.
+                let materializes = matches!(local.init, Expr::Lambda { .. });
+                for (span, name) in crate::pattern::pattern_binders(&local.pat) {
+                    let def = self.declare_name(name, span, kind, vis, diags);
+                    if !materializes {
+                        self.module_values.insert(def);
+                    }
+                }
             },
             ItemKind::Fn(f) | ItemKind::ExternFn(f) => {
                 // A fn head claims the value namespace: the claim alone
@@ -1047,21 +1067,6 @@ impl Package {
             linked,
         });
         id
-    }
-
-    /// Top-level binding patterns declare one def per bound name, through
-    /// the shared binder walker so pun fields and case sub-patterns
-    /// declare like any other binder shape.
-    fn collect_pattern_defs(
-        &mut self,
-        pat: &Pattern,
-        kind: DefKind,
-        vis: Vis,
-        diags: &mut Vec<Diagnostic>,
-    ) {
-        for (span, name) in crate::pattern::pattern_binders(pat) {
-            self.declare_name(name, span, kind, vis, diags);
-        }
     }
 }
 

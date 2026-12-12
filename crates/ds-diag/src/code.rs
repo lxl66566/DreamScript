@@ -267,6 +267,8 @@ error_codes! {
     EmptyRemainder => "DS2065", Type,
     /// A match arm's bare identifier spells no case yet reads as one gone wrong: the label nears a case of the tested type in spelling, or it alone swallows one untested payload-less case, and the warning names that case with the spelling that tests it. A deliberate catch-all stays silent when the arm spells `_`, annotates the binder, or uses the bound value.
     NearMissCaseLabel => "DS2066", Type,
+    /// A package member reads a top-level `const`/`var` binding's value: only functions and unit tags materialize at package scope, so no runtime value exists to read (the read would refuse at lowering, DS4009). Move the binding into the reading function's body, or pass the value in as a parameter; module-scope value materialization is the const plan's future.
+    TopLevelValueUse => "DS2067", Type,
     /// Binding used after being moved.
     MovedThenUsed => "DS3001", Linearity,
     /// Binding read on a path where it may not be initialized yet.
@@ -457,6 +459,7 @@ mod tests {
             ("CancelOutsideNursery", "DS2064", ErrorClass::Type),
             ("EmptyRemainder", "DS2065", ErrorClass::Type),
             ("NearMissCaseLabel", "DS2066", ErrorClass::Type),
+            ("TopLevelValueUse", "DS2067", ErrorClass::Type),
             ("MovedThenUsed", "DS3001", ErrorClass::Linearity),
             ("UninitializedUse", "DS3002", ErrorClass::Linearity),
             ("LinearCopy", "DS3003", ErrorClass::Linearity),

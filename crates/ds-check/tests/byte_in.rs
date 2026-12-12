@@ -87,7 +87,7 @@ fn a_byte_literal_without_a_byte_atom_names_it() {
 
 #[test]
 fn the_ambient_declares_byte() {
-    let diags = check_ambient("const sep = b'\\n'\nfn f() -> byte { sep }\n");
+    let diags = check_ambient("const sep = b'\\n'\nconst echo: byte = sep\n");
     assert!(
         diags.is_empty(),
         "expected clean, got:\n{}",
