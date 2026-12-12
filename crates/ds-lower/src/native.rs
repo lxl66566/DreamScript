@@ -273,21 +273,47 @@ mod tests {
         assert_eq!(COMPTIME_MODULE_NAME, ds_vm::comptime::COMPTIME_MODULE);
     }
 
-    /// The checker's consuming-door rows name ambient container members
-    /// this routing serves: every door's container is a row of the shared
-    /// heap-reference vocabulary and its member routes through the seam,
-    /// so a door added without its routing row fails here — never a
+    /// Every consuming-door mark a native row carries routes through the
+    /// member seam: the door row is some member's seam, the member's
+    /// container is a row of the shared heap-reference vocabulary, and
+    /// the checker's adapter — resolving the member through its retired
+    /// free spelling — answers exactly the row's marks. A door added to
+    /// a row with no routing row, or a door member whose ambient
+    /// spelling parts from the free spelling, fails here — never a
     /// silent borrow of a consuming staging.
     #[test]
     fn the_consuming_doors_route_through_the_member_seam() {
-        for &(target, member, doors) in ds_check::AMBIENT_CONSUMING_DOORS {
+        for row in ds_abi::native::NATIVES
+            .iter()
+            .filter(|row| !row.doors.is_empty())
+        {
+            let seam = AMBIENT_MEMBER_SEAMS
+                .iter()
+                .find(|seam| seam.native == row.name)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{} carries doors {:?} but no routing row",
+                        row.name, row.doors
+                    )
+                });
             assert!(
-                ds_check::import::heap_ref(target).is_some(),
-                "{target} is no shared heap-reference container"
+                ds_check::import::heap_ref(seam.target).is_some(),
+                "{} is no shared heap-reference container",
+                seam.target
             );
             assert!(
-                member_seam(target, member).is_some(),
-                "{target}.{member} carries consuming doors {doors:?} but no routing row"
+                member_seam(seam.target, seam.member).is_some(),
+                "{}.{} routes no seam door",
+                seam.target,
+                seam.member
+            );
+            assert_eq!(
+                ds_check::consuming_doors(seam.target, seam.member),
+                row.doors,
+                "{}.{} derives doors from the row {}",
+                seam.target,
+                seam.member,
+                row.name
             );
         }
     }

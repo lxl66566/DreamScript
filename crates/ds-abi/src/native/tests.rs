@@ -2,6 +2,35 @@ use super::*;
 
 /// Every module's rows are one-to-one with their reserved indices, in index order, with unique
 /// names.
+/// Every consuming-door mark sits inside the row's own staged words: a
+/// position under the named params, or exactly at the variadic tail's
+/// first word (`map_set`'s value stages wholly in the tail). A mark
+/// naming the row names a lowered row — a door is a source call's
+/// staging contract, no host splice carries one — and a door-carrying
+/// row resolves through the member adapter, so the marks and the
+/// retired free spellings stay one vocabulary.
+#[test]
+fn the_door_marks_stay_within_the_staged_words() {
+    for row in NATIVES.iter().filter(|row| !row.doors.is_empty()) {
+        assert!(
+            row.routing == NativeRouting::Lowered,
+            "{} carries doors on a non-lowered row",
+            row.name
+        );
+        for &door in row.doors {
+            let door = usize::from(door);
+            assert!(
+                door < row.params.len() || (door == row.params.len() && row.variadic),
+                "{} marks door {} outside its staged words ({} params, variadic: {})",
+                row.name,
+                door,
+                row.params.len(),
+                row.variadic
+            );
+        }
+    }
+}
+
 #[test]
 fn the_rows_are_dense_and_unique() {
     for module in [

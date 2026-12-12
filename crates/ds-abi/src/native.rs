@@ -159,6 +159,13 @@ pub struct Native {
     /// Whether the staged span may carry more words than `params` names: the tail is one element's
     /// whole inline word span (`list_push`, `list_set`).
     pub variadic: bool,
+    /// The consuming doors: the parameter positions (the receiver at 0) whose staged words spend
+    /// the argument's deinit claim — the store this row's body serves, so a second store of one
+    /// binding would read a claim the first store already spent. Empty names a row with no door:
+    /// a probe reads its element and never stores it (`list_contains`), and a member whose own
+    /// staging spends unconditionally (`chan_send`, `box_set`) marks none — the spend rides the
+    /// signature's consume mode, not a door.
+    pub doors: &'static [u8],
     /// The result shape.
     pub shape: NativeShape,
 }
@@ -202,6 +209,23 @@ pub fn lookup(name: &str) -> Option<&'static Native> {
     NATIVES
         .iter()
         .find(|row| row.routing == NativeRouting::Lowered && row.name == name)
+}
+
+/// The row an ambient member call addresses: the member's retired free
+/// spelling, the `{target}_{member}` product the member's routing spells.
+/// Members whose ambient spelling parts from the product (`coll_len`,
+/// `box_take`) are answered by no row here — this resolves the store
+/// contract's key, it is not the ambient member router.
+#[must_use]
+pub fn lookup_member(target: &str, member: &str) -> Option<&'static Native> {
+    let spelt = target.len() + 1 + member.len();
+    NATIVES.iter().find(|row| {
+        row.routing == NativeRouting::Lowered
+            && row.name.len() == spelt
+            && row.name.as_bytes().starts_with(target.as_bytes())
+            && row.name.as_bytes()[target.len()] == b'_'
+            && &row.name[target.len() + 1..] == member
+    })
 }
 
 /// The generic row a call name addresses, if any.

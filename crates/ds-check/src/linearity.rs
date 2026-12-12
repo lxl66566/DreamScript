@@ -109,61 +109,25 @@ pub struct Linearity {
     pub last_uses: Vec<LastUse>,
 }
 
-/// The ambient container members whose borrow-mode parameters consume a
-/// deinit-carrying argument at the call: one row per member — the
-/// container's name in the shared heap-reference vocabulary, the
-/// member's own declared name, and the parameter positions (the receiver
-/// at 0) whose staging spends the argument's deinit claim (a second
-/// store of one binding reads a claim the first store already spent).
-/// The door set is exactly the members whose native stores a
-/// deinit-carrying element; a member outside the table owns no
-/// claim-spending door (a probe reads the element and never stores it).
-/// The lowerer's member routing serves every row, and the unit test
-/// beside that seam pins the agreement, so a door added here lands
-/// beside a routing row there.
-pub const AMBIENT_CONSUMING_DOORS: &[(&str, &str, &[usize])] = &[
-    ("list", "push", &[1]),
-    ("list", "set", &[2]),
-    ("list", "insert", &[2]),
-    ("map", "set", &[1, 2]),
-    ("arena", "insert", &[1]),
-];
-
-/// The consuming door positions of one resolved member's owner head and
-/// declared name: `None` names a member the door table carries no row
-/// for.
+/// The consuming door positions of one resolved member: the member's
+/// owner head and declared name resolve the row through the member's
+/// retired free spelling, and the row's own marks answer — the store
+/// contract lives beside the row's params, so a door added there is
+/// the checker's answer here with no second table to mirror. An empty
+/// slice names a member whose spelling addresses no door row (the
+/// checker consumes only borrow-mode parameters at a marked position).
 #[must_use]
-pub fn consuming_doors(target: &str, member: &str) -> Option<&'static [usize]> {
-    AMBIENT_CONSUMING_DOORS
-        .iter()
-        .find(|&&(row_target, row_member, _)| row_target == target && row_member == member)
-        .map(|&(_, _, doors)| doors)
+pub fn consuming_doors(target: &str, member: &str) -> &'static [u8] {
+    ds_abi::native::lookup_member(target, member).map_or(&[], |row| row.doors)
 }
 
-/// The ambient door members' free spellings: the extern's own name and
-/// the parameter positions (the receiver at 0) whose staging spends the
-/// argument's deinit claim. The free spelling feeds the receiver as its
-/// first argument exactly like the member route does, so the positions
-/// are the member rows' verbatim, and every row names its member row's
-/// `{target}_{member}` spelling. The lowerer's free staging spends the
-/// same claims at the same native slots, so a free row added here lands
-/// beside a member row above and a spend there.
-pub const AMBIENT_CONSUMING_DOOR_FNS: &[(&str, &[usize])] = &[
-    ("list_push", &[1]),
-    ("list_set", &[2]),
-    ("list_insert", &[2]),
-    ("map_set", &[1, 2]),
-    ("arena_insert", &[1]),
-];
-
-/// The consuming door positions of one free spelling's own name:
-/// `None` names a fn the free door table carries no row for.
+/// The consuming door positions of one extern's own name: the free
+/// spelling feeds the receiver as its first argument exactly like the
+/// member route does, so the row answers the same positions on both
+/// tiers. An empty slice names a fn whose name addresses no door row.
 #[must_use]
-pub fn consuming_door_fns(name: &str) -> Option<&'static [usize]> {
-    AMBIENT_CONSUMING_DOOR_FNS
-        .iter()
-        .find(|&&(row_name, _)| row_name == name)
-        .map(|&(_, doors)| doors)
+pub fn consuming_door_fns(name: &str) -> &'static [u8] {
+    ds_abi::native::lookup(name).map_or(&[], |row| row.doors)
 }
 
 /// The full static check of one package: bidirectional types then the
@@ -556,22 +520,6 @@ mod tests {
     //! fires on the first read.
 
     use super::*;
-
-    /// The free door rows mirror the member rows: every free spelling is
-    /// its member row's `{target}_{member}` name and carries the same
-    /// positions (the receiver feeds the first argument on both tiers),
-    /// so a row added on one table without the other fails here.
-    #[test]
-    fn the_free_door_rows_mirror_the_member_rows() {
-        for &(name, doors) in AMBIENT_CONSUMING_DOOR_FNS {
-            let (target, member) = name
-                .split_once('_')
-                .unwrap_or_else(|| panic!("{name} spells no target_member pair"));
-            let member_doors = consuming_doors(target, member)
-                .unwrap_or_else(|| panic!("{target}.{member} names no member door row"));
-            assert_eq!(doors, member_doors, "{name} mirrors the member row's doors");
-        }
-    }
 
     #[test]
     fn an_uninitialized_read_reports_ds3002() {

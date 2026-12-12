@@ -1463,11 +1463,8 @@ impl<'a> Lin<'a> {
                         // free spellings: a bodied fn's borrow parameter
                         // stores nothing, so a body of the same name
                         // never opens a door.
-                        let doors = if bodied {
-                            &[]
-                        } else {
-                            consuming_door_fns(only.name.as_str()).unwrap_or(&[])
-                        };
+                        let doors: &'static [u8] =
+                            if bodied { &[] } else { consuming_door_fns(only.name.as_str()) };
                         let _ = self.sig_call(&sig, None, args, trailing.as_deref(), bodied, doors);
                         return self.expr_diverges(e.span());
                     }
@@ -1561,10 +1558,10 @@ impl<'a> Lin<'a> {
                 }
                 if let Some(sig) = self.decls.fns.get(&func).cloned() {
                     let bodied = self.decls.bodied_fns.contains(&func);
-                    let doors = if bodied {
+                    let doors: &'static [u8] = if bodied {
                         &[]
                     } else {
-                        consuming_door_fns(self.package.def(func).name.as_str()).unwrap_or(&[])
+                        consuming_door_fns(self.package.def(func).name.as_str())
                     };
                     self.sig_call(
                         &sig,
@@ -1891,7 +1888,7 @@ impl<'a> Lin<'a> {
         for (index, (slot, param)) in slots.iter().zip(sig.params.iter()).enumerate() {
             if let Some(arg) = slot {
                 let consume = matches!(param.mode, ParamMode::Consume(_))
-                    || (doors.contains(&index)
+                    || (doors.iter().any(|&door| usize::from(door) == index)
                         && matches!(param.mode, ParamMode::Borrow)
                         && self.arg_claims(arg));
                 let outer = self.escaping;
@@ -1906,14 +1903,15 @@ impl<'a> Lin<'a> {
 
     /// The consuming door parameters of one resolved member: the
     /// member's own declaration — the owner head and the member name the
-    /// package's method table carries — keys [`consuming_doors`], so the
-    /// call site's spelling never reaches the match.
-    fn member_doors(&self, method: MethodId) -> &'static [usize] {
+    /// package's method table carries — derives through
+    /// [`consuming_doors`], so the call site's spelling never reaches
+    /// the match.
+    fn member_doors(&self, method: MethodId) -> &'static [u8] {
         let decl = self.package.method(method);
         let crate::MethodOwner::Inherent(target) = &decl.owner else {
             return &[];
         };
-        consuming_doors(target, &decl.name).unwrap_or(&[])
+        consuming_doors(target, &decl.name)
     }
 
     /// Whether one call argument's own words carry a deinit claim — the
@@ -1947,13 +1945,13 @@ impl<'a> Lin<'a> {
         args: &'a [CallArg],
         trailing: Option<&'a Expr>,
         bodied: bool,
-        doors: &'static [usize],
+        doors: &'static [u8],
     ) -> bool {
         let slots = Self::slots(fed, 0, args, trailing, sig);
         for (index, (slot, param)) in slots.iter().zip(sig.params.iter()).enumerate() {
             if let Some(arg) = slot {
                 let consume = matches!(param.mode, ParamMode::Consume(_))
-                    || (doors.contains(&index)
+                    || (doors.iter().any(|&door| usize::from(door) == index)
                         && matches!(param.mode, ParamMode::Borrow)
                         && self.arg_claims(arg));
                 let outer = self.escaping;

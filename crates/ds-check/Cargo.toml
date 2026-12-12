@@ -16,6 +16,7 @@ harness = false
 name    = "check_perf"
 
 [dependencies]
+ds-abi              = { path = "../ds-abi" }
 ds-diag             = { path = "../ds-diag" }
 ds-mod              = { path = "../ds-mod" }
 ds-parse            = { path = "../ds-parse" }

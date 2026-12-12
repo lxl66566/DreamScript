@@ -11,6 +11,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_STR_INT,
         params: &[SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     Native {
@@ -20,6 +21,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_STR_FLOAT,
         params: &[SlotType::F64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     Native {
@@ -29,6 +31,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_STR_BOOL,
         params: &[SlotType::Bool],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     Native {
@@ -38,6 +41,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_STR_SHOW,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     // the ok/none span re-spans into the call's own `string | none` union, the payload the
@@ -49,6 +53,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_SUBSTRING,
         params: &[SlotType::Ref, SlotType::I64, SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Checked,
     },
     Native {
@@ -58,6 +63,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_CONCAT,
         params: &[SlotType::Ref, SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     Native {
@@ -67,6 +73,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_TO_UPPER,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     Native {
@@ -76,6 +83,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_TO_LOWER,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     Native {
@@ -85,6 +93,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_TRIM,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     Native {
@@ -94,6 +103,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_PARSE_INT,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::I64,
             fail_payload: SlotType::I64,
@@ -117,6 +127,7 @@ pub const NATIVES: &[Native] = &[
             SlotType::I64,
         ],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     // the ok/none span re-spans into the call's own `char | none` union (the hit payload the
@@ -129,6 +140,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_CHAR_AT,
         params: &[SlotType::Ref, SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Checked,
     },
     Native {
@@ -138,6 +150,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_PARSE_FLOAT,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::F64,
             fail_payload: SlotType::I64,
@@ -151,6 +164,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_LIST_NEW,
         params: &[],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     Native {
@@ -160,6 +174,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_FIBER_RESUME,
         params: &[SlotType::I64, SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Raw),
     },
     Native {
@@ -169,6 +184,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_NURSERY_JOIN,
         params: &[SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     Native {
@@ -178,6 +194,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_LIST_PUSH,
         params: &[SlotType::Ref, SlotType::Raw],
         variadic: true,
+        doors: &[1],
         shape: NativeShape::Total(SlotType::Ref),
     },
     Native {
@@ -187,6 +204,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_MAP_NEW,
         params: &[],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     Native {
@@ -196,6 +214,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_MAP_SET,
         params: &[SlotType::Ref, SlotType::Raw],
         variadic: true,
+        doors: &[1, 2],
         shape: NativeShape::Total(SlotType::Ref),
     },
     // The nursery surface's internal seams: no ambient spelling declares these, so no call site
@@ -208,6 +227,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_NURSERY_OPEN,
         params: &[],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     Native {
@@ -217,6 +237,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_NURSERY_SPAWN,
         params: &[SlotType::I64, SlotType::Fn],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     Native {
@@ -226,6 +247,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_NURSERY_BOUNDARY,
         params: &[SlotType::I64, SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Checked,
     },
     Native {
@@ -235,6 +257,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_NURSERY_CANCEL,
         params: &[SlotType::Tag],
         variadic: true,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     Native {
@@ -250,6 +273,7 @@ pub const NATIVES: &[Native] = &[
             SlotType::I64,
         ],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     Native {
@@ -259,6 +283,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_TOTAL_COMPARE,
         params: &[SlotType::F64, SlotType::F64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     Native {
@@ -268,6 +293,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_STR_COMPARE,
         params: &[SlotType::Ref, SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     Native {
@@ -277,6 +303,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_CHAR_COMPARE,
         params: &[SlotType::I64, SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     Native {
@@ -286,6 +313,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_BYTE_COMPARE,
         params: &[SlotType::I64, SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     Native {
@@ -295,6 +323,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_STR_HASH,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     Native {
@@ -304,6 +333,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_FLOAT_HASH,
         params: &[SlotType::F64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     Native {
@@ -313,6 +343,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_CHAR_HASH,
         params: &[SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     Native {
@@ -322,6 +353,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_REPL_PARK,
         params: &[],
         variadic: true,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Raw),
     },
     // the fixed-point float formatter: the digits word clamps into the honest f64 fraction window,
@@ -333,6 +365,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_STR_FIXED,
         params: &[SlotType::F64, SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     // the codepoint→char reader: the ok/none span the @std json parser's `\u` decoding extracts,
@@ -345,6 +378,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_CHAR_OF,
         params: &[SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Checked,
     },
     Native {
@@ -354,6 +388,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_CODE_OF,
         params: &[SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     // the byte string's construction seam: the `list[byte]` bridge in, one payload byte per
@@ -365,6 +400,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_BYTES_OF,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     // the bridge back out: one fresh list word per payload byte
@@ -375,6 +411,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_BYTE_LIST,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     // the checked indexed read, the ok/none span re-spanning into the call's own `byte | none`
@@ -386,6 +423,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_BYTE_AT,
         params: &[SlotType::Ref, SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Checked,
     },
     // the bytes collection's structural content compare: the `==`/`!=` chain over bytes operands
@@ -398,6 +436,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_BYTES_EQ,
         params: &[SlotType::Ref, SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Bool),
     },
     // the bytes sort key the `ord` derive orders bytes parts through: lexicographic over the
@@ -409,6 +448,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_BYTES_COMPARE,
         params: &[SlotType::Ref, SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     // the bytes content hash the `hash` derive folds bytes parts through: FNV-1a over the payload
@@ -419,6 +459,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_BYTES_HASH,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     // the string->bytes bridge: the string's own UTF-8 bytes
@@ -429,6 +470,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_UTF8_ENCODE,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     // the bytes->string bridge: UTF-8 validated on the way back, invalid sequences answering the
@@ -440,6 +482,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_UTF8_DECODE,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::Ref,
             fail_payload: SlotType::Ref,
@@ -455,6 +498,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_TRAP,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     // the list collection's structural content compare: the `==`/`!=` chain over list operands (a
@@ -467,6 +511,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_LIST_EQ,
         params: &[SlotType::Ref, SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Bool),
     },
     // the map collection's structural content compare: the `==`/`!=` chain over map operands
@@ -478,6 +523,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_MAP_EQ,
         params: &[SlotType::Ref, SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Bool),
     },
     // the byte width bridge in: the ok/none span re-spanning into the call's own `byte | none`
@@ -489,6 +535,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_BYTE_OF,
         params: &[SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Checked,
     },
     // the byte width bridge read back: the 0-255 number for the json face's json_int construction
@@ -499,6 +546,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_INT_OF_BYTE,
         params: &[SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     // the u32 width bridge in: the ok/none span re-spanning into the call's own `u32 | none`
@@ -510,6 +558,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_U32_OF,
         params: &[SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Checked,
     },
     // the u32 width bridge read back: the word's number for the json face's json_int construction
@@ -520,6 +569,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_INT_OF_U32,
         params: &[SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     // The pure-builtin round's families: the float math answers one f64 word each, total by
@@ -534,6 +584,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_SQRT,
         params: &[SlotType::F64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::F64),
     },
     Native {
@@ -543,6 +594,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_SIN,
         params: &[SlotType::F64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::F64),
     },
     Native {
@@ -552,6 +604,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_COS,
         params: &[SlotType::F64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::F64),
     },
     // (y, x): the quadrant reads off both operands' signs
@@ -562,6 +615,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_ATAN2,
         params: &[SlotType::F64, SlotType::F64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::F64),
     },
     Native {
@@ -571,6 +625,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_FLOOR,
         params: &[SlotType::F64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::F64),
     },
     Native {
@@ -580,6 +635,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_CEIL,
         params: &[SlotType::F64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::F64),
     },
     // (base, exp): powf's IEEE edge answers
@@ -590,6 +646,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_POW,
         params: &[SlotType::F64, SlotType::F64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::F64),
     },
     // the membership read, the empty needle always occurring
@@ -600,6 +657,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_CONTAINS,
         params: &[SlotType::Ref, SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Bool),
     },
     // the checked search: the ok/none span re-spans into the call's own `int | none` union, the
@@ -612,6 +670,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_INDEX_OF,
         params: &[SlotType::Ref, SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Checked,
     },
     // the one-pass swap: every non-overlapping occurrence replaced left to right, the inserted
@@ -623,6 +682,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_REPLACE,
         params: &[SlotType::Ref, SlotType::Ref, SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     // the bounded channel's seams: the constructor answers the channel's Ref word, send the unit
@@ -635,6 +695,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_CHAN_NEW,
         params: &[SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     Native {
@@ -644,6 +705,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_CHAN_SEND,
         params: &[SlotType::Ref, SlotType::Raw],
         variadic: true,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     Native {
@@ -653,6 +715,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_CHAN_RECV,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::TotalByResultType,
     },
     // the in-place element replacement at the index: the element's whole word span stages variadic
@@ -665,6 +728,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_LIST_SET,
         params: &[SlotType::Ref, SlotType::I64, SlotType::Raw],
         variadic: true,
+        doors: &[2],
         shape: NativeShape::Total(SlotType::Ref),
     },
     // the in-place element removal, the removed words releasing their counts; an out-of-range
@@ -676,6 +740,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_LIST_REMOVE,
         params: &[SlotType::Ref, SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     // the in-place splice before the index, `index == len` appending; the element stages variadic
@@ -687,6 +752,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_LIST_INSERT,
         params: &[SlotType::Ref, SlotType::I64, SlotType::Raw],
         variadic: true,
+        doors: &[2],
         shape: NativeShape::Total(SlotType::Ref),
     },
     // the in-place emptying, every element word releasing its count
@@ -697,6 +763,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_LIST_CLEAR,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     // the in-place row removal, a missing key a no-op
@@ -707,6 +774,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_MAP_REMOVE,
         params: &[SlotType::Ref, SlotType::Raw],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     // the membership read, no value handed out
@@ -717,6 +785,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_MAP_CONTAINS,
         params: &[SlotType::Ref, SlotType::Raw],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Bool),
     },
     // the entry-order pair list: one key word then the value span per row, the fresh list's edge
@@ -728,6 +797,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_MAP_ENTRIES,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     // the read-side aliasing container's seams: the constructor answers the arena's Ref word,
@@ -741,6 +811,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_ARENA_NEW,
         params: &[],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     Native {
@@ -750,6 +821,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_ARENA_INSERT,
         params: &[SlotType::Ref, SlotType::Raw],
         variadic: true,
+        doors: &[1],
         shape: NativeShape::Total(SlotType::I64),
     },
     Native {
@@ -759,6 +831,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_ARENA_REMOVE,
         params: &[SlotType::Ref, SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     Native {
@@ -768,6 +841,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_ARENA_AT,
         params: &[SlotType::Ref, SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::TotalByResultType,
     },
     // the half rounds away from zero, the IEEE edges answering (a NaN or infinite operand
@@ -779,6 +853,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_ROUND,
         params: &[SlotType::F64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::F64),
     },
     // the integer-valued float, the fraction discarded toward zero
@@ -789,6 +864,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_TRUNC,
         params: &[SlotType::F64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::F64),
     },
     // the natural logarithm (Rust's `ln` spelling: the flat `log` name stays the corpus files' own
@@ -800,6 +876,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_LN,
         params: &[SlotType::F64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::F64),
     },
     // the natural exponential
@@ -810,6 +887,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_EXP,
         params: &[SlotType::F64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::F64),
     },
     Native {
@@ -819,6 +897,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_TAN,
         params: &[SlotType::F64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::F64),
     },
     // the timer race: the deadline's failure class the io taxonomy's own `timed_out` tag, the
@@ -833,6 +912,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_TIMEOUT,
         params: &[SlotType::I64, SlotType::Fn],
         variadic: false,
+        doors: &[],
         shape: NativeShape::FallibleByResultType {
             fail_payload: SlotType::I64,
             family: FailureClasses::TimedOut,
@@ -850,6 +930,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_CHAN_SEND_DEADLINE,
         params: &[SlotType::Ref, SlotType::I64, SlotType::Raw],
         variadic: true,
+        doors: &[],
         shape: NativeShape::FallibleByResultType {
             fail_payload: SlotType::I64,
             family: FailureClasses::TimedOut,
@@ -862,6 +943,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_CHAN_RECV_DEADLINE,
         params: &[SlotType::Ref, SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::FallibleByResultType {
             fail_payload: SlotType::I64,
             family: FailureClasses::TimedOut,
@@ -876,6 +958,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_LIST_CONTAINS,
         params: &[SlotType::Ref, SlotType::Raw],
         variadic: true,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Bool),
     },
     // the scalar-to-text conversion over the char width: the code point's UTF-8 encoding, the
@@ -887,6 +970,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_STR_CHAR,
         params: &[SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     Native {
@@ -896,6 +980,7 @@ pub const NATIVES: &[Native] = &[
         index: COMPTIME_FIELDS,
         params: &[SlotType::Tag],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     Native {
@@ -905,6 +990,7 @@ pub const NATIVES: &[Native] = &[
         index: COMPTIME_TYPE_NAME,
         params: &[SlotType::Tag],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     Native {
@@ -914,6 +1000,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_PRINTLN,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     Native {
@@ -923,6 +1010,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_PRINT,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     Native {
@@ -932,6 +1020,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_READ_FILE,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::Ref,
             fail_payload: SlotType::Ref,
@@ -945,6 +1034,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_WRITE_FILE,
         params: &[SlotType::Ref, SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::I64,
             fail_payload: SlotType::Ref,
@@ -958,6 +1048,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_FILE_EXISTS,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::Bool,
             fail_payload: SlotType::Ref,
@@ -971,6 +1062,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_FS_LIST,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::Ref,
             fail_payload: SlotType::Ref,
@@ -984,6 +1076,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_FILE_SIZE,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::I64,
             fail_payload: SlotType::Ref,
@@ -997,6 +1090,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_NET_CONNECT,
         params: &[SlotType::Ref, SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::I64,
             fail_payload: SlotType::Ref,
@@ -1010,6 +1104,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_NET_SEND,
         params: &[SlotType::I64, SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::I64,
             fail_payload: SlotType::Ref,
@@ -1023,6 +1118,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_NET_RECV,
         params: &[SlotType::I64, SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::Ref,
             fail_payload: SlotType::Ref,
@@ -1036,6 +1132,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_NET_CLOSE,
         params: &[SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     Native {
@@ -1045,6 +1142,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_HTTP_GET,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::FallibleByResultType {
             fail_payload: SlotType::Ref,
             family: FailureClasses::Net,
@@ -1057,6 +1155,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_OPEN_FILE,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::I64,
             fail_payload: SlotType::Ref,
@@ -1070,6 +1169,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_READ_RAW,
         params: &[SlotType::I64, SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::Ref,
             fail_payload: SlotType::Ref,
@@ -1083,6 +1183,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_CLOSE_RAW,
         params: &[SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     Native {
@@ -1092,6 +1193,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_TIME,
         params: &[],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     Native {
@@ -1101,6 +1203,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_HTTPS_GET,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::FallibleByResultType {
             fail_payload: SlotType::Ref,
             family: FailureClasses::Net,
@@ -1114,6 +1217,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_READ_LINE,
         params: &[],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Checked,
     },
     Native {
@@ -1123,6 +1227,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_EPRINTLN,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     Native {
@@ -1132,6 +1237,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_EPRINT,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     // the host-staged process arguments, one list object
@@ -1142,6 +1248,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_ARGS,
         params: &[],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     // the environment read's checked span: the value under the ok member, the none member when
@@ -1153,6 +1260,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_ENV,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Checked,
     },
     Native {
@@ -1162,6 +1270,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_PROC_RUN,
         params: &[SlotType::Ref, SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::I64,
             fail_payload: SlotType::Ref,
@@ -1178,6 +1287,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_EXIT,
         params: &[SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     // the monotonic clock read: nanoseconds since a process-fixed origin, never moving backward
@@ -1188,6 +1298,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_MONO,
         params: &[],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     // the parking sleep: the unit word on wake (the timer-only wait under an installed reactor,
@@ -1199,6 +1310,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_SLEEP,
         params: &[SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     // the listener face: `net_listen` and `net_accept` answer the two-word span (the
@@ -1212,6 +1324,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_NET_LISTEN,
         params: &[SlotType::Ref, SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::I64,
             fail_payload: SlotType::Ref,
@@ -1225,6 +1338,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_NET_ACCEPT,
         params: &[SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::I64,
             fail_payload: SlotType::Ref,
@@ -1240,6 +1354,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_NET_LISTENER_CLOSE,
         params: &[SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     // the capture half: `proc_spawn` answers the two-word span (the piped child's handle word on
@@ -1252,6 +1367,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_PROC_SPAWN,
         params: &[SlotType::Ref, SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::I64,
             fail_payload: SlotType::Ref,
@@ -1265,6 +1381,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_PROC_WRITE,
         params: &[SlotType::I64, SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::I64,
             fail_payload: SlotType::Ref,
@@ -1278,6 +1395,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_PROC_READ,
         params: &[SlotType::I64, SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::Ref,
             fail_payload: SlotType::Ref,
@@ -1291,6 +1409,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_PROC_WAIT,
         params: &[SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::I64,
             fail_payload: SlotType::Ref,
@@ -1306,6 +1425,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_PROC_CLOSE,
         params: &[SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     // the stdin-close seam (the write row's own close): the child's end-of-input while the handle
@@ -1317,6 +1437,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_PROC_CLOSE_IN,
         params: &[SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     // the stderr read row, `proc_read`'s own discipline over the child's captured diagnostics
@@ -1327,6 +1448,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_PROC_READ_ERR,
         params: &[SlotType::I64, SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::Ref,
             fail_payload: SlotType::Ref,
@@ -1342,6 +1464,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_PROC_TRY_WAIT,
         params: &[SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Checked,
     },
     // the bound listener's local address, the port-0 bind's report (the ds-source `local_addr`
@@ -1353,6 +1476,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_NET_LOCAL_ADDR,
         params: &[SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     // the listener face's tls upgrade (the tls capability's own op): the accepted connection's
@@ -1365,6 +1489,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_NET_ACCEPT_TLS,
         params: &[SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::I64,
             fail_payload: SlotType::Ref,
@@ -1381,6 +1506,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_MKDIR,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::I64,
             fail_payload: SlotType::Ref,
@@ -1396,6 +1522,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_REMOVE,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::I64,
             fail_payload: SlotType::Ref,
@@ -1412,6 +1539,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_UTC_OFFSET,
         params: &[SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     // the binary twins: the send stages the bytes' one `Ref` word (the
@@ -1424,6 +1552,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_NET_SEND_RAW,
         params: &[SlotType::I64, SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::I64,
             fail_payload: SlotType::Ref,
@@ -1437,6 +1566,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_NET_RECV_RAW,
         params: &[SlotType::I64, SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::Ref,
             fail_payload: SlotType::Ref,
@@ -1454,6 +1584,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_OPEN_WRITE,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::I64,
             fail_payload: SlotType::Ref,
@@ -1467,6 +1598,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_WRITE_RAW,
         params: &[SlotType::I64, SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::I64,
             fail_payload: SlotType::Ref,
@@ -1480,6 +1612,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_FLUSH_RAW,
         params: &[SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::I64,
             fail_payload: SlotType::Ref,
@@ -1493,6 +1626,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_SEEK_RAW,
         params: &[SlotType::I64, SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::I64,
             fail_payload: SlotType::Ref,
@@ -1510,6 +1644,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_NET_RECV_DEADLINE,
         params: &[SlotType::I64, SlotType::I64, SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::Ref,
             fail_payload: SlotType::Ref,
@@ -1523,6 +1658,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_NET_SEND_DEADLINE,
         params: &[SlotType::I64, SlotType::I64, SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::I64,
             fail_payload: SlotType::Ref,
@@ -1536,6 +1672,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_NET_RECV_RAW_DEADLINE,
         params: &[SlotType::I64, SlotType::I64, SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::Ref,
             fail_payload: SlotType::Ref,
@@ -1549,6 +1686,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_NET_SEND_RAW_DEADLINE,
         params: &[SlotType::I64, SlotType::I64, SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::I64,
             fail_payload: SlotType::Ref,
@@ -1562,6 +1700,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_NET_ACCEPT_DEADLINE,
         params: &[SlotType::I64, SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::I64,
             fail_payload: SlotType::Ref,
@@ -1580,6 +1719,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_FS_SEP,
         params: &[],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     Native {
@@ -1589,6 +1729,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_FS_IS_DIR,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::Bool,
             fail_payload: SlotType::Ref,
@@ -1602,6 +1743,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_FS_RENAME,
         params: &[SlotType::Ref, SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::I64,
             fail_payload: SlotType::Ref,
@@ -1615,6 +1757,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_FS_CWD,
         params: &[],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Fallible {
             payload: SlotType::Ref,
             fail_payload: SlotType::Ref,
@@ -1632,6 +1775,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_BOX_NEW,
         params: &[SlotType::Raw],
         variadic: true,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     Native {
@@ -1641,6 +1785,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_BOX_GET,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::TotalByResultType,
     },
     Native {
@@ -1650,6 +1795,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_BOX_SET,
         params: &[SlotType::Ref, SlotType::Raw],
         variadic: true,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     Native {
@@ -1659,6 +1805,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_BOX_TAKE,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::TotalByResultType,
     },
     Native {
@@ -1668,6 +1815,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_BOX_EQ,
         params: &[SlotType::Ref, SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Bool),
     },
     Native {
@@ -1677,6 +1825,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_ARENA_REF,
         params: &[SlotType::Ref, SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::TaglessTotal,
     },
     // the element's whole span crosses borrowed: the native moves no count, and the arena's own
@@ -1688,6 +1837,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_REF_DEREF,
         params: &[SlotType::I64, SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Borrowed,
     },
     // the borrowed read over a claimed held value: the held span's words answer with no count
@@ -1699,6 +1849,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_BOX_READ,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Borrowed,
     },
     // the int width's float read: the conversion's own rounding is the semantics, no failure
@@ -1710,6 +1861,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_TO_FLOAT,
         params: &[SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::F64),
     },
     // the float width's int read: the truncated value under the ok discriminant, none for NaN
@@ -1721,6 +1873,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_TO_INT,
         params: &[SlotType::F64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Checked,
     },
     // the shared cell's identity compare: the two words name the same object or they do not,
@@ -1732,6 +1885,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_CELL_EQ,
         params: &[SlotType::Ref, SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Bool),
     },
     // The construction push's static door: an installed-only row the name lookup never
@@ -1744,6 +1898,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_LIST_PUSH_UNIQUE,
         params: &[SlotType::Ref, SlotType::Raw],
         variadic: true,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
     // The additive string face: both operands borrow, so the byte-prefix facts compare without a
@@ -1755,6 +1910,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_STR_STARTS_WITH,
         params: &[SlotType::Ref, SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Bool),
     },
     Native {
@@ -1764,6 +1920,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_STR_ENDS_WITH,
         params: &[SlotType::Ref, SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Bool),
     },
     Native {
@@ -1773,6 +1930,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_STR_BYTE_LEN,
         params: &[SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     Native {
@@ -1782,6 +1940,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_CHAR_UTF8_LEN,
         params: &[SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::I64),
     },
     // The for-walk's one step: the char word and the next byte offset, no discriminant (the loop
@@ -1793,6 +1952,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_STR_CHAR_STEP,
         params: &[SlotType::Ref, SlotType::I64],
         variadic: false,
+        doors: &[],
         shape: NativeShape::TaglessTotal,
     },
     // the two payloads joined into one fresh counted block: both operands borrow shared, the
@@ -1804,6 +1964,7 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_BYTES_CONCAT,
         params: &[SlotType::Ref, SlotType::Ref],
         variadic: false,
+        doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
     },
 ];

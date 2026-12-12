@@ -433,6 +433,7 @@ version = "0.4.0"
 name = "ds-check"
 version = "0.4.0"
 dependencies = [
+ "ds-abi",
  "ds-corpus-path",
  "ds-diag",
  "ds-mod",

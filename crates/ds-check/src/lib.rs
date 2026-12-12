@@ -187,9 +187,8 @@ pub use instance::{
 };
 pub use instance_solve::BoundAnswer;
 pub use linearity::{
-    AMBIENT_CONSUMING_DOOR_FNS, AMBIENT_CONSUMING_DOORS, BinderFact, DropSite, LastUse, Linearity,
-    Move, ServedLinearity, check, consuming_door_fns, consuming_doors, linearity_check,
-    linearity_check_served,
+    BinderFact, DropSite, LastUse, Linearity, Move, ServedLinearity, check, consuming_door_fns,
+    consuming_doors, linearity_check, linearity_check_served,
 };
 pub use park::Park;
 pub use pooled::check_pooled_bodies;
