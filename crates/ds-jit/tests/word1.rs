@@ -930,7 +930,7 @@ fn trap_kind_codes_round_trip() {
 // test drives through them
 #[allow(clippy::missing_safety_doc)]
 mod ctx_probe {
-    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+    use std::cell::Cell;
 
     use ds_abi::word1::Ctx;
     use ds_jit::word1::TRAP_LINK_SLOT;
@@ -943,31 +943,82 @@ mod ctx_probe {
     /// The toy owner fiber every interned word carries.
     const FIBER: u32 = 7;
 
-    static SEEN_CTX: AtomicUsize = AtomicUsize::new(0);
-    static INTERN_CALLS: AtomicU32 = AtomicU32::new(0);
-    static FAIL_NOW: AtomicBool = AtomicBool::new(false);
-    static RC_INCS: AtomicU32 = AtomicU32::new(0);
-    static RC_DECS: AtomicU32 = AtomicU32::new(0);
-    static RC_WORD: AtomicU64 = AtomicU64::new(0);
-    static RC_FAIL: AtomicBool = AtomicBool::new(false);
-    static CAT_CALLS: AtomicU32 = AtomicU32::new(0);
-    static CAT_A: AtomicU64 = AtomicU64::new(0);
-    static CAT_B: AtomicU64 = AtomicU64::new(0);
-    static CAT_FAIL: AtomicBool = AtomicBool::new(false);
-    static DOOR_TICKS: AtomicU64 = AtomicU64::new(0);
+    /// The probe state one test drives through the toy shims: the
+    /// tallies, the observed context word, and the fail switches the
+    /// trap tests arm.
+    struct Probe {
+        seen_ctx: Cell<usize>,
+        intern_calls: Cell<u32>,
+        fail_now: Cell<bool>,
+        rc_incs: Cell<u32>,
+        rc_decs: Cell<u32>,
+        rc_word: Cell<u64>,
+        rc_fail: Cell<bool>,
+        cat_calls: Cell<u32>,
+        cat_a: Cell<u64>,
+        cat_b: Cell<u64>,
+        cat_fail: Cell<bool>,
+        door_ticks: Cell<u64>,
+    }
+
+    impl Probe {
+        const fn fresh() -> Self {
+            Self {
+                seen_ctx: Cell::new(0),
+                intern_calls: Cell::new(0),
+                fail_now: Cell::new(false),
+                rc_incs: Cell::new(0),
+                rc_decs: Cell::new(0),
+                rc_word: Cell::new(0),
+                rc_fail: Cell::new(false),
+                cat_calls: Cell::new(0),
+                cat_a: Cell::new(0),
+                cat_b: Cell::new(0),
+                cat_fail: Cell::new(false),
+                door_ticks: Cell::new(0),
+            }
+        }
+    }
+
+    impl Probe {
+        /// Zeroes every tally and disarms every fail switch.
+        fn reset(&self) {
+            self.seen_ctx.set(0);
+            self.intern_calls.set(0);
+            self.fail_now.set(false);
+            self.rc_incs.set(0);
+            self.rc_decs.set(0);
+            self.rc_word.set(0);
+            self.rc_fail.set(false);
+            self.cat_calls.set(0);
+            self.cat_a.set(0);
+            self.cat_b.set(0);
+            self.cat_fail.set(false);
+            self.door_ticks.set(0);
+        }
+    }
+
+    thread_local! {
+        // The shims run on the test's own thread, so one instance per
+        // thread is one instance per test: bare `cargo test` runs this
+        // binary's tests on parallel in-process threads, and parallel
+        // writers on shared statics stepped on each other's tallies and
+        // fail switches.
+        static PROBE: Probe = const { Probe::fresh() };
+    }
 
     /// The toy intern: one id per distinct content, owner-stamped. A set
     /// `FAIL_NOW` answers `UnknownObject` with a fixed payload, driving
     /// the trap path through the record.
     unsafe extern "C" fn toy_intern_body(ctx: *const Ctx, out: *mut u64, a: u64, _b: u64) -> u64 {
-        SEEN_CTX.store(ctx as usize, Ordering::SeqCst);
-        INTERN_CALLS.fetch_add(1, Ordering::SeqCst);
+        PROBE.with(|p| p.seen_ctx.set(ctx as usize));
+        PROBE.with(|p| p.intern_calls.set(p.intern_calls.get() + 1));
         let kidx = usize::try_from(a).expect("a pool index fits the pointer width");
         let Some(text) = POOL.get(kidx) else {
             unsafe { *out = u64::from(u16::try_from(kidx).expect("the pool index fits u16")) };
             return TrapKind::PoolKind as u64;
         };
-        if FAIL_NOW.load(Ordering::SeqCst) {
+        if PROBE.with(|p| p.fail_now.get()) {
             unsafe { *out = 99 };
             return TrapKind::UnknownObject as u64;
         }
@@ -1101,8 +1152,8 @@ mod ctx_probe {
         _r8: u64,
         _dec: u64,
     ) -> u64 {
-        RC_WORD.store(a, Ordering::SeqCst);
-        if RC_FAIL.load(Ordering::SeqCst) {
+        PROBE.with(|p| p.rc_word.set(a));
+        if PROBE.with(|p| p.rc_fail.get()) {
             unsafe { *out = 77 };
             return TrapKind::UnknownObject as u64;
         }
@@ -1142,12 +1193,12 @@ mod ctx_probe {
     }
 
     unsafe extern "C" fn toy_rc_inc(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
-        RC_INCS.fetch_add(1, Ordering::SeqCst);
+        PROBE.with(|p| p.rc_incs.set(p.rc_incs.get() + 1));
         unsafe { toy_rc_move(ctx, out, a, b, 0) }
     }
 
     unsafe extern "C" fn toy_rc_dec(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
-        RC_DECS.fetch_add(1, Ordering::SeqCst);
+        PROBE.with(|p| p.rc_decs.set(p.rc_decs.get() + 1));
         unsafe { toy_rc_move(ctx, out, a, b, 1) }
     }
 
@@ -1155,11 +1206,11 @@ mod ctx_probe {
     /// and answers a fixed fresh-row word; a set `CAT_FAIL` answers
     /// `UnknownObject` with a fixed payload, driving the trap path.
     unsafe extern "C" fn toy_str_cat_body(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
-        SEEN_CTX.store(ctx as usize, Ordering::SeqCst);
-        CAT_CALLS.fetch_add(1, Ordering::SeqCst);
-        CAT_A.store(a, Ordering::SeqCst);
-        CAT_B.store(b, Ordering::SeqCst);
-        if CAT_FAIL.load(Ordering::SeqCst) {
+        PROBE.with(|p| p.seen_ctx.set(ctx as usize));
+        PROBE.with(|p| p.cat_calls.set(p.cat_calls.get() + 1));
+        PROBE.with(|p| p.cat_a.set(a));
+        PROBE.with(|p| p.cat_b.set(b));
+        if PROBE.with(|p| p.cat_fail.get()) {
             unsafe { *out = 42 };
             return TrapKind::UnknownObject as u64;
         }
@@ -1194,7 +1245,7 @@ mod ctx_probe {
     /// The observation shim: tallies one entry and answers the clean
     /// observation, the page continuing with its counter reset.
     unsafe extern "C" fn toy_stop_body(_ctx: *const Ctx, _out: *mut u64, _a: u64, _b: u64) -> u64 {
-        DOOR_TICKS.fetch_add(1, Ordering::SeqCst);
+        PROBE.with(|p| p.door_ticks.set(p.door_ticks.get() + 1));
         0
     }
 
@@ -1222,7 +1273,7 @@ mod ctx_probe {
 
     /// The tally the observation shim keeps, read by the tail loop's probe.
     pub(super) fn door_ticks() -> u64 {
-        DOOR_TICKS.load(Ordering::SeqCst)
+        PROBE.with(|p| p.door_ticks.get())
     }
 
     /// The toy context, the same word spellings the seam stamps.
@@ -1238,18 +1289,7 @@ mod ctx_probe {
     }
 
     fn reset_probe() {
-        SEEN_CTX.store(0, Ordering::SeqCst);
-        INTERN_CALLS.store(0, Ordering::SeqCst);
-        FAIL_NOW.store(false, Ordering::SeqCst);
-        RC_INCS.store(0, Ordering::SeqCst);
-        RC_DECS.store(0, Ordering::SeqCst);
-        RC_WORD.store(0, Ordering::SeqCst);
-        RC_FAIL.store(false, Ordering::SeqCst);
-        CAT_CALLS.store(0, Ordering::SeqCst);
-        CAT_A.store(0, Ordering::SeqCst);
-        CAT_B.store(0, Ordering::SeqCst);
-        CAT_FAIL.store(false, Ordering::SeqCst);
-        DOOR_TICKS.store(0, Ordering::SeqCst);
+        PROBE.with(Probe::reset);
     }
 
     /// A frame: one borrowed load answered raw, the intern map's pinned
@@ -1438,7 +1478,7 @@ mod ctx_probe {
             );
         }
         assert_eq!(
-            INTERN_CALLS.load(Ordering::SeqCst),
+            PROBE.with(|p| p.intern_calls.get()),
             1,
             "the shim served the load"
         );
@@ -1507,12 +1547,12 @@ mod ctx_probe {
             );
         }
         assert_eq!(
-            INTERN_CALLS.load(Ordering::SeqCst),
+            PROBE.with(|p| p.intern_calls.get()),
             1,
             "the callee's shim ran"
         );
         assert_eq!(
-            SEEN_CTX.load(Ordering::SeqCst),
+            PROBE.with(|p| p.seen_ctx.get()),
             std::ptr::from_ref(&ctx) as usize,
             "the callee read the context the entry stamped"
         );
@@ -1533,7 +1573,7 @@ mod ctx_probe {
             return;
         }
         reset_probe();
-        FAIL_NOW.store(true, Ordering::SeqCst);
+        PROBE.with(|p| p.fail_now.set(true));
         let lowered = lower(&caller_over(borrow_leaf())).expect("the fixture lowers");
         let bodies = word1::compile_module(&lowered);
         let (caller_body, caller_facts) = bodies[1].as_ref().expect("the caller compiles");
@@ -1685,17 +1725,17 @@ mod ctx_probe {
             );
         }
         assert_eq!(
-            RC_INCS.load(Ordering::SeqCst),
+            PROBE.with(|p| p.rc_incs.get()),
             1,
             "the increment shim served once, through its table slot"
         );
         assert_eq!(
-            RC_DECS.load(Ordering::SeqCst),
+            PROBE.with(|p| p.rc_decs.get()),
             1,
             "the decrement shim served once, through its table slot"
         );
         assert_eq!(
-            RC_WORD.load(Ordering::SeqCst),
+            PROBE.with(|p| p.rc_word.get()),
             (u64::from(FIBER) << 32) | 1,
             "the shims saw the borrowed canonical word"
         );
@@ -1716,7 +1756,7 @@ mod ctx_probe {
             return;
         }
         reset_probe();
-        RC_FAIL.store(true, Ordering::SeqCst);
+        PROBE.with(|p| p.rc_fail.set(true));
         let lowered = lower(&rc_caller_over()).expect("the fixture lowers");
         let bodies = word1::compile_module(&lowered);
         assert!(bodies.iter().all(Option::is_some), "both pages compile");
@@ -1909,17 +1949,17 @@ mod ctx_probe {
             );
         }
         assert_eq!(
-            CAT_CALLS.load(Ordering::SeqCst),
+            PROBE.with(|p| p.cat_calls.get()),
             1,
             "the concat shim served once, through its table slot"
         );
         assert_eq!(
-            CAT_A.load(Ordering::SeqCst),
+            PROBE.with(|p| p.cat_a.get()),
             (u64::from(FIBER) << 32) | 1,
             "the first operand rode its canonical word"
         );
         assert_eq!(
-            CAT_B.load(Ordering::SeqCst),
+            PROBE.with(|p| p.cat_b.get()),
             (u64::from(FIBER) << 32) | 3,
             "the second operand rode its canonical word"
         );
@@ -1944,7 +1984,7 @@ mod ctx_probe {
             return;
         }
         reset_probe();
-        CAT_FAIL.store(true, Ordering::SeqCst);
+        PROBE.with(|p| p.cat_fail.set(true));
         let lowered = lower(&caller_over(concat_leaf())).expect("the fixture lowers");
         let bodies = word1::compile_module(&lowered);
         assert!(bodies.iter().all(Option::is_some), "both pages compile");
