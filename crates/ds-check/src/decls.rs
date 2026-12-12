@@ -1150,9 +1150,12 @@ pub fn render_type(ty: &Type) -> String {
         Type::Fn { params, ret, .. } => {
             let params: Vec<String> = params
                 .iter()
-                .map(|p| match &p.ty {
-                    Some(ty) => format!("{}: {}", p.name.name, render_type(ty)),
-                    None => p.name.name.clone(),
+                .map(|p| match (&p.ty, p.name.name.is_empty()) {
+                    // an empty name is a fn type's anonymous slot: the
+                    // type stands alone, nothing binds
+                    (Some(ty), true) => render_type(ty),
+                    (Some(ty), false) => format!("{}: {}", p.name.name, render_type(ty)),
+                    (None, _) => p.name.name.clone(),
                 })
                 .collect();
             match ret {

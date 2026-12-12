@@ -174,6 +174,14 @@ pub(crate) fn write_param(ctx: &Ctx, out: &mut String, p: &Param) {
         out.push_str(mode_str(p.mode));
         out.push(' ');
     }
+    // An empty name is a fn type's anonymous slot: the type stands
+    // alone, nothing binds, so no colon spelling renders.
+    if p.name.name.is_empty() {
+        if let Some(t) = &p.ty {
+            write_ty(ctx, out, t);
+        }
+        return;
+    }
     out.push_str(&p.name.name);
     if let Some(t) = &p.ty {
         out.push_str(": ");

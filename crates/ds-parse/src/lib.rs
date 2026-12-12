@@ -1195,8 +1195,12 @@ fn format_rule(rule: Rule) -> &'static str {
         Rule::path_sep => "`::`",
         Rule::generics => "generic parameters",
         Rule::gparam => "a generic parameter",
-        Rule::params => "a parameter list",
-        Rule::param => "a parameter",
+        Rule::params | Rule::fn_params => "a parameter list",
+        Rule::param
+        // A fn type's slot list: the slot is a type positionally, so the
+        // expectation names the type spelling the slot admits.
+        | Rule::fn_param
+        | Rule::param_ann => "a parameter",
         Rule::param_mode => "a parameter mode",
         Rule::args => "call arguments",
         Rule::arg => "an argument",

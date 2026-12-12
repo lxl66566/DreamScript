@@ -1574,3 +1574,39 @@ fn main() -> int {{
         b"VALUE-3-AAAAAAAAAAAAAAAAAAAA\n" as &[u8],
     );
 }
+
+/// The router's shape: a fn-typed parameter whose slots are spelled
+/// signatures — a bracketed applied type inside the slot list, the
+/// spelling the grammar refused before the fn-type slot widened —
+/// checks, lowers, and runs through the callable-defaulted slot, the
+/// alias binding and the inline spelling taking a named fn and a
+/// capturing lambda through the one classification.
+#[test]
+fn the_router_shape_spelled_signature_slots_run() {
+    acceptance(
+        "router_shape",
+        &format!(
+            "{PRELUDE}
+struct req {{ n: int }}
+struct store[k, v]
+
+fn handle(r: req, t: store[string, int]) -> int {{ r.n }}
+fn apply(h: fn(req, store[string, int]) -> int, r: req, t: store[string, int]) -> int {{
+  h(r, t)
+}}
+
+fn main() -> int {{
+  const r = req {{ n: 40 }}
+  const t: store[string, int] = store {{}}
+  const h: fn(req, store[string, int]) -> int = handle
+  println(\"aliased ${{apply(h, r, t)}}\")
+  const k = 2
+  println(\"inline ${{apply((q: req, _: store[string, int]) => q.n + k, r, t)}}\")
+  apply(h, r, t)
+}}
+"
+        ),
+        Value::I64(40),
+        b"aliased 40\ninline 42\n",
+    );
+}

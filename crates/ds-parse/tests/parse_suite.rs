@@ -1342,6 +1342,74 @@ fn constructor_brackets_admit_fn_types() {
 }
 
 #[test]
+fn fn_type_slots_carry_their_reading() {
+    // A bare single-ident slot keeps the name-carrying representation:
+    // the checker's in-scope-variable reading reads the name as the
+    // written type, so `fn(t) -> r` inside `impl[t]` binds the variable.
+    let ast = ok("type h = fn(req, resp) -> resp\n");
+    let Type::Fn { params, .. } = alias_type(&ast) else {
+        panic!("the alias holds the fn type");
+    };
+    assert_eq!(params[0].name.name, "req");
+    assert!(params[0].ty.is_none(), "the bare slot names its type");
+    assert_eq!(params[1].name.name, "resp");
+    // A spelled slot stores the type and an empty name: the slot never
+    // binds, so nothing carries the binder fields.
+    let ast = ok("type h = fn(req, map[string, string]) -> resp\n");
+    let Type::Fn { params, .. } = alias_type(&ast) else {
+        panic!("the alias holds the fn type");
+    };
+    assert!(
+        params[1].name.name.is_empty(),
+        "the spelled slot is anonymous"
+    );
+    let Some(ty) = &params[1].ty else {
+        panic!("the spelled slot stores its type");
+    };
+    let Type::Path { path, args, .. } = ty else {
+        panic!("the spelled slot is the applied path");
+    };
+    assert_eq!(path.text(), "map");
+    assert_eq!(
+        args.len(),
+        2,
+        "the applied path carries both type arguments"
+    );
+    // The binder-flavored vestiges keep their reading: the annotated
+    // slot stores the name beside its type.
+    let ast = ok("type h = fn(a: int) -> int\n");
+    let Type::Fn { params, .. } = alias_type(&ast) else {
+        panic!("the alias holds the fn type");
+    };
+    assert_eq!(params[0].name.name, "a");
+    assert!(params[0].ty.is_some(), "the annotation rides the slot");
+}
+
+#[test]
+fn malformed_fn_type_slots_refuse_at_the_offending_token() {
+    // A slot that spells no type reports at the token that cannot open
+    // one; the expectation names the type spelling the slot admits. The
+    // refusal span is a point, so the pin is the offset it lands on.
+    for (src, at) in [
+        ("type h = fn(0) -> int\n", "0"),
+        ("type h = fn(fn) -> int\n", ")"),
+        ("type h = fn(req resp) -> int\n", "resp"),
+        ("type h = fn(%) -> int\n", "%"),
+    ] {
+        let mut files = Files::new();
+        let f = files.add_source("t.ds", src);
+        let diags = parse(&files, f).expect_err("should fail");
+        assert_eq!(diags[0].code, ErrorCode::UnexpectedToken, "source: {src}");
+        let span = diags[0].labels[0].span;
+        assert_eq!(
+            span.start as usize,
+            src.find(at).expect("the token appears"),
+            "the refusal lands at the offending token, source: {src}"
+        );
+    }
+}
+
+#[test]
 fn map_applications_take_exactly_two_type_arguments() {
     // the two-argument form parses as the map application, call position
     // or bare (the call makes the outer expression a call)
@@ -1730,6 +1798,13 @@ parses! {
     type_set_algebra => "type t = a | b & c - d\n",
     negation => "struct f: ~Copyable { fd: int }\ntype t = circle & ~shadowed\n",
     fn_types => "type h = fn(a: int) -> int\n",
+    // The fn-type slot is a type positionally: a spelled signature in the
+    // slot list parses everywhere a fn type goes, not just the bare
+    // idents the shared binder rule historically allowed.
+    fn_type_router_slots => "fn route(h: fn(req, map[string, string]) -> resp) -> resp { h }\n",
+    fn_type_spelled_slot_positions => "struct router { h: fn(req, map[string, string]) -> resp }\ntype handler = fn(req, map[string, string]) -> resp\nfn factory() -> fn(req, map[string, string]) -> resp { route }\nenum ev { made(fn(req, map[string, string]) -> resp), none }\nfn f() {\nconst fallback: fn(req, map[string, string]) -> resp = route\nconst fs = list[fn(req, map[string, string]) -> resp]()\nconst m = map[string, fn(req, map[string, string]) -> resp]()\n}\n",
+    fn_type_spelled_slot_shapes => "type h1 = fn(fn(req) -> resp) -> resp\ntype h2 = fn(f: fn(req) -> resp, table[req, list[resp]]) -> resp\ntype h3 = fn(pkg::req, (req, resp), *const req, req | none, req?) -> resp\n",
+    fn_type_slot_vestiges => "type h1 = fn(mut req) -> int\ntype h2 = fn(x: int = 0) -> int\ntype h3 = fn(req, resp,) -> int\n",
     fn_type_ctor_args => "fn f() { const fns = list[fn(int) -> int]()\n const m = map[string, fn(int) -> int]()\n const n = list[list[fn() -> int]]()\n}\n",
     fn_type_annotation_positions => "struct handler { f: fn(int) -> int, pending: list[fn(int) -> int] }\nenum ev { made(fn(int) -> int), none }\nfn gen[t: fn(int) -> int](x: t) -> t { x }\nfn f(g: fn(int) -> int) -> fn(int) -> int {\nconst a: fn(int) -> int = g\nvar b: fn(int) -> int = g\nmatch g {\n  h: fn(int) -> int => ()\n}\nif g is fn(int) -> int { g }\n}\n",
     unit_type => "fn main() -> () | io_error { 0 }\n",
@@ -2718,6 +2793,14 @@ fn adversarial_input_never_panics() {
 }
 
 // ===== helpers =====
+
+/// The aliased type of the first item, a `type` alias declaration.
+fn alias_type(ast: &Ast) -> &Type {
+    let ItemKind::TypeAlias(a) = &ast.blocks[0].items[0].kind else {
+        panic!("first item is not a type alias");
+    };
+    &a.ty
+}
 
 fn init_expr(ast: &Ast) -> &Expr {
     let ItemKind::Local(l) = &ast.blocks[0].items[0].kind else {

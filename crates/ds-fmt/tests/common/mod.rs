@@ -140,6 +140,10 @@ pub const POSITIVE: &[&str] = &[
     "type t = a | b & c - d\n",
     "struct f: ~Copyable { fd: int }\ntype t = circle & ~shadowed\n",
     "type h = fn(a: int) -> int\n",
+    "type h = fn(req, map[string, string]) -> resp\n",
+    "fn route(h: fn(req, map[string, string]) -> resp) -> resp { h }\n",
+    "type deep = fn(f: fn(req) -> resp, table[req, list[resp]]) -> resp\n",
+    "type vestige = fn(mut req, x: int = 0) -> int\n",
     "fn f() { const fns = list[fn(int) -> int]()\n const m = map[string, fn(int) -> int]()\n \
      const n = list[list[fn() -> int]]()\n}\n",
     "fn main() -> () | io_error { 0 }\n",

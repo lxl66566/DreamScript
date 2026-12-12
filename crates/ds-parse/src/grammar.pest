@@ -155,7 +155,17 @@ type_unary = { (neg_prefix ~ sp)* ~ type_atom }
 
 type_atom = _{ fn_type | ptr_type | tuple_type | case_type | path_type | type_kw }
 type_kw = { kw_type }
-fn_type = { kw_fn ~ h ~ params ~ ret_ann? }
+// A fn type's slots are types, positionally (`fn(req, map[string, string]) ->
+// resp`), not the binder-shaped `param` list a fn item takes: the slot never
+// binds, so any type spelling the rest of the grammar admits parses here.
+// The binder-flavored forms the shared rule historically allowed stay legal:
+// a `mut` prefix (ignored by every consumer) and the `name: type` spelling
+// (the name never binds either). A bare single-ident slot keeps the
+// name-carrying representation, the checker's in-scope-variable reading.
+fn_type = { kw_fn ~ h ~ fn_params ~ ret_ann? }
+fn_params = { "(" ~ sp ~ (fn_param ~ (sp ~ "," ~ sp ~ fn_param)* ~ h ~ ","?)? ~ sp ~ ")" }
+fn_param = { param_mode? ~ h ~ (param_ann | type_expr) }
+param_ann = { ident ~ h ~ ":" ~ sp ~ param_mode? ~ sp ~ type_expr ~ param_default? }
 ptr_type = { "*" ~ h ~ ("const" ~ !ident_cont | kw_mut) ~ sp ~ type_unary }
 // `()`, `(t)`, and `(a, b)` — unit, parenthesized, and tuple types.
 tuple_type = { "(" ~ sp ~ (type_expr ~ (sp ~ "," ~ sp ~ type_expr)* ~ h ~ ","?)? ~ sp ~ ")" }

@@ -193,7 +193,7 @@ impl Ctx {
                         continue;
                     }
                     match c.as_rule() {
-                        Rule::params => params = self.params(c),
+                        Rule::fn_params => params = self.fn_params(c),
                         Rule::ret_ann => {
                             if let Some(t) = self.first_child(&c) {
                                 ret = Some(Box::new(self.type_expr(t)));

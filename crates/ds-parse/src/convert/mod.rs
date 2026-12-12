@@ -1076,6 +1076,118 @@ impl Ctx {
         out
     }
 
+    /// The fn-type slot list. A slot is a type positionally (`fn(req,
+    /// map[string, string]) -> resp`); the binder-flavored vestiges the
+    /// shared parameter rule historically allowed stay legal (a mode
+    /// prefix, the `name: type` spelling, a literal default), with the
+    /// same last-mode-wins reading. A bare single-ident slot keeps the
+    /// name-carrying representation — the checker's in-scope-variable
+    /// reading reads the name as the written type — while every other
+    /// spelling stores the type and an empty name: the slot never binds.
+    fn fn_params(&mut self, p: Pair<'_, Rule>) -> Vec<Param> {
+        let mut out = Vec::new();
+        for c in p.clone().into_inner() {
+            if self.note(&c) {
+                continue;
+            }
+            if c.as_rule() != Rule::fn_param {
+                continue;
+            }
+            let span = self.span(&c);
+            let mut mode = ParamMode::Borrow;
+            let mut ann: Option<(Option<Ident>, Option<Type>, Option<Expr>)> = None;
+            let mut written: Option<Type> = None;
+            for pc in c.clone().into_inner() {
+                if self.note(&pc) {
+                    continue;
+                }
+                match pc.as_rule() {
+                    Rule::param_mode => {
+                        mode = match pc.as_str() {
+                            "mut" => ParamMode::Mut(self.span(&pc)),
+                            "move" => ParamMode::Consume(self.span(&pc)),
+                            "comptime" => ParamMode::Comptime(self.span(&pc)),
+                            _ => ParamMode::Borrow,
+                        };
+                    },
+                    Rule::param_ann => {
+                        let mut name = None;
+                        let mut ty = None;
+                        let mut default = None;
+                        for ac in pc.clone().into_inner() {
+                            if self.note(&ac) {
+                                continue;
+                            }
+                            match ac.as_rule() {
+                                Rule::param_mode => {
+                                    mode = match ac.as_str() {
+                                        "mut" => ParamMode::Mut(self.span(&ac)),
+                                        "move" => ParamMode::Consume(self.span(&ac)),
+                                        "comptime" => ParamMode::Comptime(self.span(&ac)),
+                                        _ => ParamMode::Borrow,
+                                    };
+                                },
+                                Rule::ident => name = Some(self.ident(ac)),
+                                Rule::type_expr => ty = Some(self.type_expr(ac)),
+                                Rule::param_default => {
+                                    if let Some(e) = self.first_child(&ac) {
+                                        let dspan = self.span(&ac);
+                                        let value = self.expr(e);
+                                        default = Some(self.literal_default(value, dspan));
+                                    }
+                                },
+                                _ => {},
+                            }
+                        }
+                        ann = Some((name, ty, default));
+                    },
+                    Rule::type_expr => written = Some(self.type_expr(pc)),
+                    _ => {},
+                }
+            }
+            let param = match (ann, written) {
+                // the binder-flavored spelling: the name rides along
+                (Some((name, ty, default)), _) => Param {
+                    span,
+                    mode,
+                    name: name.unwrap_or_else(|| self.bad_ident(span)),
+                    ty,
+                    default,
+                },
+                // a bare single-ident slot keeps the name-carrying shape
+                (
+                    None,
+                    Some(Type::Path {
+                        path, args: ref a, ..
+                    }),
+                ) if a.is_empty() && path.segments.len() == 1 => Param {
+                    span,
+                    mode,
+                    name: path.segments[0].clone(),
+                    ty: None,
+                    default: None,
+                },
+                // every other spelling: the type stands alone
+                (None, Some(ty)) => Param {
+                    span,
+                    mode,
+                    name: self.bad_ident(span),
+                    ty: Some(ty),
+                    default: None,
+                },
+                (None, None) => Param {
+                    span,
+                    mode,
+                    name: self.bad_ident(span),
+                    ty: None,
+                    default: None,
+                },
+            };
+            out.push(param);
+        }
+        out
+    }
+
     fn params(&mut self, p: Pair<'_, Rule>) -> Vec<Param> {
         let mut out = Vec::new();
         for c in p.clone().into_inner() {
