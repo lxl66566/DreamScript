@@ -76,6 +76,9 @@ enum RoleKind {
 /// magic code, so an insert renumbers the C constants and the extraction
 /// together.
 const OPS: &[(&str, RoleKind)] = &[
+    ("IDX", RoleKind::Imm),
+    ("SPILL_OFF", RoleKind::Imm),
+    ("SRC", RoleKind::Slot),
     ("DST", RoleKind::Slot),
     ("LHS", RoleKind::Slot),
     ("RHS", RoleKind::Slot),
@@ -615,6 +618,7 @@ const STENCILS: &[StencilSpec] = &[
         end: End::CutRet,
         ops: &[
             "SPILL",
+            "SPILL_OFF",
             "REGION",
             "ANSWER",
             "ENTRY",
@@ -997,6 +1001,20 @@ const STENCILS: &[StencilSpec] = &[
         ],
         checked: true,
         calls: true,
+    },
+    // The span answer's store: one word of the function's span answer
+    // through the answer address the entry pair leaves standing, at its
+    // own word offset. Straight-line by contract: the paste order is the
+    // execution order, the stores falling into the exit's kept return
+    // (RET_ONE carries the head word and ends the page), so the span
+    // answer is stores for words 1.. beside RET_ONE for word 0. Appended
+    // past the guarded hop, so every baked table offset stays stable.
+    StencilSpec {
+        name: "ans_store",
+        end: End::CutRet,
+        ops: &["IDX", "SRC"],
+        checked: false,
+        calls: false,
     },
 ];
 

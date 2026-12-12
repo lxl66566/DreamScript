@@ -1419,6 +1419,21 @@ ahead of the argument's.
 impl bytes { fn concat(self, other: bytes) -> bytes }
 ```
 
+The first occurrence's byte index, none on a miss; the empty
+needle at index 0.
+
+```ds
+impl bytes { fn index_of(self, needle: bytes) -> int | none }
+```
+
+The first occurrence's byte index at or after the given byte, none
+on a miss or over a from outside the payload's range; the empty
+needle at the from itself.
+
+```ds
+impl bytes { fn find(self, needle: bytes, from: int) -> int | none }
+```
+
 The bytes type's `default` member: the empty payload.
 
 ```ds
@@ -2242,6 +2257,7 @@ pub struct http_req {
   target: string
   headers: map[string, string]
   body: bytes
+  params: map[string, string]
 }
 ```
 
@@ -2252,6 +2268,27 @@ pub struct http_req {
 - `headers`: The request headers, names lowercased; a repeated name keeps its last value.
 
 - `body`: The Content-Length body as bytes; the empty payload over a request that carried none.
+
+- `params`: The segment params the router captured, percent-decoded; the empty map over the face's own parse.
+
+#### `http_route`
+
+One route row: the method and path pattern a request matches, the
+handler answering it.
+
+```ds
+pub struct http_route {
+  method: string
+  pattern: string
+  handler: fn(http_req) -> http_resp
+}
+```
+
+- `method`: The method the route answers, matched exactly as sent.
+
+- `pattern`: The path pattern, `/`-separated: a literal segment matches equal text, a `:name` segment captures the path segment at its position into the params (percent-decoded).
+
+- `handler`: The handler: the face's own request shape, the captured params riding the request's `params` map.
 
 ### Tags
 
@@ -2555,6 +2592,20 @@ A fresh state from the wall clock.
 pub fn rand_seed() -> int
 ```
 
+#### `router`
+
+Builds the handler `serve` takes over a route table: each
+request's method and path match the rows in order, the first
+matching row's handler answering a request whose `params` map
+carries the pattern's captures (a `:name` segment percent-decoding
+one path segment); a path some pattern matches but no method
+answers 405, a path no pattern matches 404. First match wins — the
+table's order is the author's precedence.
+
+```ds
+pub fn router(routes: list[http_route]) -> fn(http_req) -> http_resp
+```
+
 #### `scan`
 
 The running fold: the accumulated value at every step.
@@ -2568,11 +2619,16 @@ pub fn scan[t, r](xs: list[t], init: r, f: fn(r, t) -> r) -> list[r]
 Serves the listener: every accepted connection crosses a
 rendezvous channel to one of four worker fibers, each request
 parsed into `http_req` and answered with the handler's `http_resp`
-(the client face's own response record). The call parks for the
-listener's life; an accepted connection keeps its HTTP/1.1
-keep-alive across requests until the request asks to close or its
-5-second idle deadline cuts it, and a zero-length read (the peer's
-end of file) always ends the connection's loop. The shutdown is
+(the client face's own response record). The answer frames by the
+declared count: an explicit `content-length` header keeps the
+identity shape (the handler's count riding verbatim, the body
+unframed), an undecorated non-empty body rides the chunked coding
+(each piece's lowercase-hex size line ahead of it, the zero chunk
+closing), and the empty body answers content-length 0. The call
+parks for the listener's life; an accepted connection keeps its
+HTTP/1.1 keep-alive across requests until the request asks to close
+or its 5-second idle deadline cuts it, and a zero-length read (the
+peer's end of file) always ends the connection's loop. The shutdown is
 honest: closing the listener ends the accept loop (the closed
 listener's wake answers the net error), the serve loop then closes
 the rendezvous channel, the workers drain the connections still in

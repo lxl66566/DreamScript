@@ -308,6 +308,18 @@ impl string { fn concat (self, other: string) -> string }
 /// ahead of the argument's.
 impl bytes { fn concat (self, other: bytes) -> bytes }
 
+// The bytes search members, the string face's own pair over byte
+// indices: the first occurrence's payload position, the windowed twin
+// scanning at or after the given byte, both answering none over a
+// miss — never a clamp and never a trap.
+/// The first occurrence's byte index, none on a miss; the empty
+/// needle at index 0.
+impl bytes { fn index_of (self, needle: bytes) -> int | none }
+/// The first occurrence's byte index at or after the given byte, none
+/// on a miss or over a from outside the payload's range; the empty
+/// needle at the from itself.
+impl bytes { fn find (self, needle: bytes, from: int) -> int | none }
+
 // The string face's member tier: the pure string operations the @std
 // string face once served as free spellings, the receiver feeding the
 // first argument each free spelling took. The checked reads answer the
@@ -1633,6 +1645,11 @@ extern fn str_concat (a: string, b: string) -> string
 // calls lowering here — the same private routing shape, one fresh
 // counted block for the joined payload.
 extern fn bytes_concat (a: bytes, b: bytes) -> bytes
+// The bytes search's own seams, the `index_of`/`find` members' calls
+// lowering here — the byte-index twins of the string face's checked
+// search, the windowed twin taking the scan's start byte.
+extern fn bytes_index_of (haystack: bytes, needle: bytes) -> int | none
+extern fn bytes_find (haystack: bytes, needle: bytes, from: int) -> int | none
 // The pure string operations' native seams, the member tier's own
 // natives beside the `concat` one: the string-receiving free spellings
 // retired to the string type's member tier (the impl above), so these

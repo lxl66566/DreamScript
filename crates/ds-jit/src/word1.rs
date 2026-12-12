@@ -49,10 +49,10 @@
 //! the i64-to-f64 conversion, the checked i64 arithmetic with its trap
 //! edges (add/sub/mul overflow, divide and remainder over zero and
 //! `MIN / -1`, the shifts past the bit width) and the f64-to-i64
-//! conversion's range trap, branches, the one-word return, the tag
-//! discriminant word's construction and its two tests, the placed RC pair
-//! over a `Ref`-kind operand register (the count move rides the
-//! context's RC shims), the string concatenation over `Ref`-kind operands
+//! conversion's range trap, branches, the one-word return and the uniform span return (every return
+//! path one span of one width, the words answering the boundary raw), the tag discriminant word's
+//! construction and its two tests, the placed RC pair over a `Ref`-kind operand register (the count
+//! move rides the context's RC shims), the string concatenation over `Ref`-kind operands
 //! (the fresh row's claim rides the context's concat shim), intra-module
 //! calls whose callee compiled, and the builtin rows the context's
 //! covered list names: a plain call reaches the callee's page
@@ -287,7 +287,9 @@ pub use trap::{
 pub enum Refused {
     /// This target verified no stencil build; no compiled code exists.
     NoStencils,
-    /// The answer is a span or the body halts, not a one-word return.
+    /// The return paths disagree about the answer's shape — a word
+    /// beside a span, span widths apart — the span exceeds the answer
+    /// convention, or the body halts.
     AnswerShape,
     /// The return paths disagree about the answer's word kind.
     AnswerKindConflict,
@@ -329,10 +331,19 @@ pub enum Refused {
 pub struct Facts {
     /// The scratch word count the entry reads (the seam's buffer width).
     pub scratch: usize,
-    /// The answer word's kind: the one static spelling of the boundary's
-    /// raw answer word, derived once from the answer register and gated
-    /// to the kinds the seam decodes.
+    /// The answer word's kind: the one static spelling of the word
+    /// boundary's raw answer word, derived once from the answer register
+    /// and gated to the kinds the seam decodes. A span boundary answers
+    /// raw words the seam copies whole, so the decode is unused there;
+    /// the spelling stays the head word's kind for one row of facts.
     pub answer: ds_abi::SlotType,
+    /// The answer's word count: `1` the word boundary (the seam decodes
+    /// the one word by [`Facts::answer`]), past it the span boundary (the
+    /// page writes the words through the answer address and the boundary
+    /// moves them raw — the plain call seam into the caller's overlay, a
+    /// page-to-page call through the window). The entry, tail, hosted,
+    /// and debugger seams refuse past 1 and fall to the interpreted run.
+    pub words: u8,
 }
 
 /// One compiled function: the executable page plus its entry pointer.
@@ -453,6 +464,9 @@ pub fn compile_module(m: &LoweredModule, module_id: u32) -> Vec<Option<(Compiled
 struct Link {
     code: usize,
     scratch: usize,
+    /// The link's answer word count: the span sites read it, the window
+    /// sizing to a span past the answer word.
+    words: u8,
 }
 
 #[cfg(ds_jit_stencil_target)]
@@ -584,6 +598,7 @@ fn compile_module_x64(m: &LoweredModule, module_id: u32) -> Vec<Option<(Compiled
             links[f] = Some(Link {
                 code: body.code_ptr(),
                 scratch: facts.scratch,
+                words: facts.words,
             });
             out[f] = Some((body, facts));
         }
@@ -616,6 +631,12 @@ struct CallSites {
     /// arguments, then the evidence words) plus the kinds word trailing
     /// them, past every vreg word.
     generic_words: usize,
+    /// The widest span answer a page-to-page site receives, the run the
+    /// window reserves past the answer word: the callee's span writes
+    /// through the answer address, so the spill and the callee region
+    /// shift past it and the restore's spill read stays intact. Zero
+    /// names no span site (the word answer's one-word window).
+    span_answers: usize,
     /// The widest guarded self-call site's staged arguments, past every
     /// vreg word. Zero names no guarded site.
     rec_args: usize,
@@ -655,6 +676,7 @@ fn call_sites(
         domain_sites: false,
         region_width: 0,
         plain: false,
+        span_answers: 0,
         tail_args: 0,
         span_words: 0,
         span_kinds: Vec::new(),
@@ -684,6 +706,30 @@ fn call_sites(
                 Ins::Call {
                     callee, tail, args, ..
                 } => (*callee, *tail, &args[..], &[][..]),
+                // the span answer's page-to-page site: the head word
+                // rides the call restore's copy into the site's first
+                // overlay register, words 1.. move from the window's
+                // answer run, so the site needs the callee's link and a
+                // window holding the span past the answer word. A width
+                // drift between the overlay registers and the callee's
+                // answer is the corrupted module (the lowering types the
+                // registers from the callee's own record)
+                Ins::CallSpan {
+                    dsts,
+                    callee: Callee::Uop(at),
+                    ..
+                } => {
+                    let Some(link) = links.get(*at as usize).and_then(|l| l.as_ref()) else {
+                        return Err(Refused::Callee);
+                    };
+                    if usize::from(link.words) != dsts.len() {
+                        return Err(Refused::AnswerShape);
+                    }
+                    sites.plain = true;
+                    sites.region_width = sites.region_width.max(link.scratch);
+                    sites.span_answers = sites.span_answers.max(dsts.len());
+                    continue;
+                },
                 // the span-answer site stages no tail transfer (its
                 // callee answers whole) and stages no evidence words
                 Ins::CallSpan { callee, args, .. } => (*callee, false, &args[..], &[][..]),
@@ -1077,7 +1123,8 @@ struct Windows {
     staging: usize,
     /// The plain call's answer word, its neighbor spill (the paste
     /// reaches it through the answer word's address, so it stands one
-    /// slot past it), and the callee's region.
+    /// slot past it — past the span answer's run where span sites
+    /// exist), and the callee's region.
     answer: usize,
     spill: usize,
     region: usize,
@@ -1108,8 +1155,18 @@ impl Windows {
         let win = if sites.domain_sites { take(3, scratch) } else { 0 };
         let staging = if sites.tail_args > 0 { take(sites.tail_args, scratch) } else { 0 };
         let (answer, spill, region) = if sites.plain {
-            let answer = take(2 + sites.region_width, scratch);
-            (answer, answer + 1, answer + 2)
+            // the span answer's run sits past the answer word: a span
+            // site's callee writes the words through the answer address,
+            // so the spill (the restore's r10 read) and the callee
+            // region (the trap take's record read) shift past the widest
+            // span, and a word-answer site in the same page rides the
+            // shifted window unchanged
+            let answer = take(2 + sites.span_answers + sites.region_width, scratch);
+            (
+                answer,
+                answer + 1 + sites.span_answers,
+                answer + 2 + sites.span_answers,
+            )
         } else {
             (0, 0, 0)
         };
@@ -1134,28 +1191,73 @@ impl Windows {
 }
 
 #[cfg(ds_jit_stencil_target)]
-/// The answer kind: every return path agrees, or the function refuses;
-/// and the seam spells a compiled answer by this one derivation, so a
-/// register whose kind the seam cannot decode refuses here — the page
-/// boundary answers raw bits, the interpreter answers words that carry
-/// their own kind, and a runtime-kind answer (a `TotalByInstance` row's)
-/// lives only inside a page, in the `Raw` wildcard register.
-fn answer_kind(f: &SsaFunction) -> Result<ds_abi::SlotType, Refused> {
+/// The answer kind and width: every return path agrees, or the function
+/// refuses; and the seam spells a compiled answer by this one derivation,
+/// so a register whose kind the seam cannot decode refuses here — the
+/// page boundary answers raw bits, the interpreter answers words that
+/// carry their own kind, and a runtime-kind answer (a `TotalByInstance`
+/// row's) lives only inside a page, in the `Raw` wildcard register.
+/// The span answer joins the word answer: every return path one
+/// `RetSpan` of one width — a word beside a span, widths apart, a width
+/// past the convention, or a `Halt` refuses. The span's words gate no
+/// kinds: the boundary moves them raw (the overlay slot kinds stay the
+/// callee layout's own, the same facts tier 1's slots carry), so the
+/// head word's kind rides the facts row unused.
+fn answer_kind(f: &SsaFunction) -> Result<(ds_abi::SlotType, u8), Refused> {
     let mut answer: Option<ds_abi::SlotType> = None;
+    let mut span: Option<u8> = None;
     for block in &f.blocks {
-        if let Term::Ret { word } = &block.term {
-            let kind = f.ty(*word);
-            if !kind.is_word1_answer() {
-                return Err(Refused::AnswerKindUnspelled);
-            }
-            match answer {
-                None => answer = Some(kind),
-                Some(same) if same == kind => {},
-                Some(_) => return Err(Refused::AnswerKindConflict),
-            }
+        match &block.term {
+            Term::Ret { word } => {
+                if span.is_some() {
+                    return Err(Refused::AnswerShape);
+                }
+                let kind = f.ty(*word);
+                if !kind.is_word1_answer() {
+                    return Err(Refused::AnswerKindUnspelled);
+                }
+                match answer {
+                    None => answer = Some(kind),
+                    Some(same) if same == kind => {},
+                    Some(_) => return Err(Refused::AnswerKindConflict),
+                }
+            },
+            Term::RetSpan { words } => {
+                if answer.is_some()
+                    || words.is_empty()
+                    || words.len() > ds_abi::word1::ret_span::MAX_WORDS
+                {
+                    return Err(Refused::AnswerShape);
+                }
+                let width =
+                    u8::try_from(words.len()).expect("the width answered the convention's cap");
+                match span {
+                    None => span = Some(width),
+                    Some(same) if same == width => {},
+                    Some(_) => return Err(Refused::AnswerShape),
+                }
+            },
+            // a halting body keeps the interpreter's exit shape: the
+            // page's exits answer, they never halt mid-frame
+            Term::Halt { .. } => return Err(Refused::AnswerShape),
+            _ => {},
         }
     }
-    answer.ok_or(Refused::AnswerShape)
+    match (answer, span) {
+        (Some(kind), None) => Ok((kind, 1)),
+        (None, Some(width)) => {
+            // the head word's kind rides the facts row unused (the span
+            // boundary decodes nothing); the register itself may be any
+            // spelling, the raw move carrying it
+            let head = &f.blocks.iter().find_map(|block| match &block.term {
+                Term::RetSpan { words, .. } => Some(words),
+                _ => None,
+            });
+            let kind = f.ty(head.expect("the span width came from a site")[0]);
+            Ok((kind, width))
+        },
+        _ => Err(Refused::AnswerShape),
+    }
 }
 
 #[cfg(ds_jit_stencil_target)]
@@ -1215,7 +1317,7 @@ fn compile_x64(
     let arena = arena_vregs(f);
     arena_closure_gate(f, &arena)?;
     strict_word_gate(f)?;
-    let answer = answer_kind(f)?;
+    let (answer, answer_words) = answer_kind(f)?;
 
     // the call sites: the plain window sizes to the widest callee the
     // sites share, one call completing before the next; a tail call
@@ -1423,7 +1525,25 @@ fn compile_x64(
                 let word = scratch_of[word.0 as usize];
                 e.paste_slots(stencil::RET_ONE, &[(Role::Lhs, word)]);
             },
-            Term::RetSpan { .. } | Term::Halt { .. } => return Err(Refused::AnswerShape),
+            Term::RetSpan { words } => {
+                // the span answer: the words ride the answer address the
+                // entry pair leaves standing — the fall-through stores
+                // carry words 1.. at their own byte offsets (the store's
+                // addressing rides the raw hole), RET_ONE the head word
+                // and the page's exit, the caller (seam or window)
+                // reading the run through r10. The words need no run of
+                // their own: each store names its own source slot.
+                for (at, v) in words.iter().enumerate().skip(1) {
+                    e.paste_trap(
+                        stencil::ANS_STORE,
+                        &[(Role::Src, scratch_of[v.0 as usize])],
+                        &[(Role::Idx, (at as u64) * 8)],
+                    );
+                }
+                let head = scratch_of[words[0].0 as usize];
+                e.paste_slots(stencil::RET_ONE, &[(Role::Lhs, head)]);
+            },
+            Term::Halt { .. } => return Err(Refused::AnswerShape),
         }
     }
 
@@ -1435,6 +1555,7 @@ fn compile_x64(
     Ok((body, Facts {
         scratch: TRAP_WORDS + scratch,
         answer,
+        words: answer_words,
     }))
 }
 
@@ -1672,6 +1793,92 @@ impl Emitter<'_> {
             imms.len(),
             "stencil {id}: the paste supplies an unused immediate role"
         );
+    }
+
+    /// One page-to-page plain call's paste: the staged arguments into
+    /// the callee's parameter slots, the call (the entry pointer the
+    /// immediate, the restores riding the answer word's address the
+    /// callee leaves standing), and the trap take propagating a trapped
+    /// callee's report. `dst_slot` names where the head answer word
+    /// lands — the word answer's own register, or the span site's first
+    /// overlay register (words 1.. the caller moves from the window).
+    fn paste_uop_call(
+        &mut self,
+        at: u32,
+        args: &[Vreg],
+        dst_slot: usize,
+        pc: u32,
+    ) -> Result<(), Refused> {
+        use stencil::{CALL, MOVE, TRAP_TAKE};
+        let Some(&link) = self.links.get(at as usize).and_then(|l| l.as_ref()) else {
+            return Err(Refused::Callee);
+        };
+        // stage: each argument lands in the callee's parameter slot, past
+        // the trap record's words at the callee array's base
+        for (index, &arg) in args.iter().enumerate() {
+            let src = self.scratch_of[arg.0 as usize];
+            self.paste_slots(MOVE, &[
+                (Role::Dst, self.region + TRAP_WORDS + index),
+                (Role::Lhs, src),
+            ]);
+        }
+        let dst = i64::try_from(dst_slot).expect("a slot index fits i64");
+        let answer = i64::try_from(self.answer).expect("a slot index fits i64");
+        let start = self.paste_simple(CALL);
+        let dst_off = (dst - answer) * 8;
+        // the base's reference frame is the page's entry base, so trap
+        // record's shift counts; the dst offset rides the answer word's
+        // address and cancels it
+        let shifted = i64::try_from(TRAP_WORDS + self.answer).expect("a slot index fits i64");
+        let base = -shifted * 8;
+        self.fill(
+            CALL,
+            start,
+            &[
+                (Role::Spill, self.spill),
+                (Role::Region, self.region),
+                (Role::Answer, self.answer),
+                (Role::CallerFn, self.region + TRAP_CALLER_FN_SLOT),
+                (Role::CallerPc, self.region + TRAP_CALLER_PC_SLOT),
+                // the callee region's ctx word; the source is the
+                // caller's own record word, the C's plain define
+                (Role::CtxDst, self.region + TRAP_CTX_SLOT),
+            ],
+            &[
+                (Role::Entry, link.code as u64),
+                (Role::Dstoff, dst_off.cast_unsigned()),
+                (Role::Base, base.cast_unsigned()),
+                // the spill's offset from the answer word, in bytes (the
+                // restore's addressing rides the raw hole): one word past
+                // it for the word answer, past the span answer's run
+                // where the function's span sites reserve it
+                (
+                    Role::SpillOff,
+                    u64::try_from((self.spill - self.answer) * 8)
+                        .expect("the spill sits past the answer word"),
+                ),
+                (Role::Pc, u64::from(pc)),
+                (Role::Fn, u64::from(self.func)),
+            ],
+        );
+        // the trap take: a trapped callee's report propagates out of this
+        // page verbatim, the callee's record words sitting at the region's
+        // base, and the callee base's offset joins the chain the report
+        // walks
+        self.paste_trap(
+            TRAP_TAKE,
+            &[
+                (Role::Dst, self.region),
+                (Role::Lhs, self.region + 1),
+                (Role::Rhs, self.region + 2),
+                (Role::Payload, dst_slot),
+            ],
+            &[(
+                Role::Link,
+                u64::try_from(self.region + TRAP_WORDS).expect("a slot index fits u64"),
+            )],
+        );
+        Ok(())
     }
 
     /// A guarded self-call's paste pair: the staged arguments park into
@@ -2260,72 +2467,27 @@ impl Emitter<'_> {
                 pc,
                 tail: false,
             } => {
-                let Some(&link) = self.links.get(at as usize).and_then(|l| l.as_ref()) else {
-                    return Err(Refused::Callee);
-                };
-                // stage: each argument lands in the callee's parameter
-                // slot, past the trap record's words at the callee array's base
                 let dst_slot = self.scratch_of[dst.0 as usize];
-                for (index, &arg) in args.iter().enumerate() {
-                    let src = self.scratch_of[arg.0 as usize];
-                    self.paste_slots(MOVE, &[
-                        (Role::Dst, self.region + TRAP_WORDS + index),
-                        (Role::Lhs, src),
-                    ]);
+                self.paste_uop_call(at, args, dst_slot, pc)?;
+            },
+            // the span answer's page-to-page call: the staged arguments
+            // ride the same region, the head word rides the call
+            // restore's copy into the site's first overlay register, and
+            // words 1.. move from the window's answer run into theirs —
+            // the callee's span answer writing through the answer address
+            // the entry pair leaves standing
+            Ins::CallSpan {
+                ref dsts,
+                callee: Callee::Uop(at),
+                ref args,
+                pc,
+            } => {
+                let base = self.scratch_of[dsts[0].0 as usize];
+                self.paste_uop_call(at, args, base, pc)?;
+                for (at, v) in dsts.iter().enumerate().skip(1) {
+                    let src = self.scratch_of[v.0 as usize];
+                    self.paste_slots(MOVE, &[(Role::Dst, src), (Role::Lhs, self.answer + at)]);
                 }
-                // the pasted call: the callee's entry pointer is the
-                // immediate, and the restores ride the answer word's
-                // address the callee leaves standing, so DSTOFF and BASE
-                // carry raw byte offsets around that word
-                let dst = self.scratch_of[dst.0 as usize];
-                let dst = i64::try_from(dst).expect("a slot index fits i64");
-                let answer = i64::try_from(self.answer).expect("a slot index fits i64");
-                let start = self.paste_simple(CALL);
-                let dst_off = (dst - answer) * 8;
-                // the base's reference frame is the page's entry base, so
-                // trap record's shift counts; the dst offset rides the
-                // answer word's address and cancels it
-                let shifted =
-                    i64::try_from(TRAP_WORDS + self.answer).expect("a slot index fits i64");
-                let base = -shifted * 8;
-                self.fill(
-                    CALL,
-                    start,
-                    &[
-                        (Role::Spill, self.spill),
-                        (Role::Region, self.region),
-                        (Role::Answer, self.answer),
-                        (Role::CallerFn, self.region + TRAP_CALLER_FN_SLOT),
-                        (Role::CallerPc, self.region + TRAP_CALLER_PC_SLOT),
-                        // the callee region's ctx word; the source is the
-                        // caller's own record word, the C's plain define
-                        (Role::CtxDst, self.region + TRAP_CTX_SLOT),
-                    ],
-                    &[
-                        (Role::Entry, link.code as u64),
-                        (Role::Dstoff, dst_off.cast_unsigned()),
-                        (Role::Base, base.cast_unsigned()),
-                        (Role::Pc, u64::from(pc)),
-                        (Role::Fn, u64::from(self.func)),
-                    ],
-                );
-                // the trap take: a trapped callee's report propagates out
-                // of this page verbatim, the callee's record words sitting
-                // at the region's base, and the callee base's offset joins
-                // the chain the report walks
-                self.paste_trap(
-                    TRAP_TAKE,
-                    &[
-                        (Role::Dst, self.region),
-                        (Role::Lhs, self.region + 1),
-                        (Role::Rhs, self.region + 2),
-                        (Role::Payload, dst_slot),
-                    ],
-                    &[(
-                        Role::Link,
-                        u64::try_from(self.region + TRAP_WORDS).expect("a slot index fits u64"),
-                    )],
-                );
             },
             Ins::Call {
                 dst,
@@ -2761,6 +2923,7 @@ mod pins {
             stencil::JMP,
             stencil::JMPIF,
             stencil::RET_ONE,
+            stencil::ANS_STORE,
             stencil::CALL,
             stencil::KSTR_BORROW,
             stencil::RC_INC,

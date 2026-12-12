@@ -317,7 +317,11 @@ void s_call(void) {
     ((void (*)(uint64_t *, uint64_t *))target)(region, answer);
     uint64_t word = *ans;
     uint64_t *at = ans;
-    ans = (uint64_t *)ans[1];
+    // the spill's offset from the answer word is a hole: a word answer's
+    // spill sits one word past it, a span answer's run occupies that word
+    // and the spill shifts past the run (the span site's paste carries
+    // the offset)
+    ans = (uint64_t *)at[M(call, SPILL_OFF)];
     *(uint64_t *)((char *)at + M(call, DSTOFF)) = word;
     slots = (uint64_t *)((char *)at + M(call, BASE));
 }
@@ -1062,4 +1066,13 @@ void s_rec_hop(void) {
     }
     slots[M(rec_hop, DST)] = word;
     goto *(void *)M(rec_hop, ALT);
+}
+
+// The span answer's store: one word of the function's span answer through
+// the answer address the entry pair leaves standing, at its own word
+// offset. Straight-line by contract: the stores fall into the exit's kept
+// return (RET_ONE carries the head word and ends the page), so the paste
+// order is the execution order.
+void s_ans_store(void) {
+    ans[M(ans_store, IDX)] = slots[M(ans_store, SRC)];
 }

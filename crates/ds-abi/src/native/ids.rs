@@ -545,8 +545,19 @@ pub const BUILTIN_BYTES_CONCAT: u32 = 133;
 pub const BUILTIN_CHAN_CLOSE: u32 = 134;
 /// `chan_closed(ch: chan[t]) -> bool` — whether `chan_close` landed on the channel.
 pub const BUILTIN_CHAN_CLOSED: u32 = 135;
+/// `bytes_index_of(haystack, needle: bytes) -> int | none` — the checked search: the first
+/// occurrence's byte index under the ok discriminant (the payload's own indexing, so the answer
+/// composes with `byte_at`), a miss the `none` member, the empty needle index 0. The bytes type's
+/// `index_of` member lowers here, the byte-index twin of the string face's checked search.
+pub const BUILTIN_BYTES_INDEX_OF: u32 = 136;
+/// `bytes_find(haystack, needle: bytes, from: int) -> int | none` — the windowed checked search:
+/// the first occurrence at or after the `from` byte, a from outside the payload's range answering
+/// `none` (the checked-API convention: never a clamp and never a trap), the empty needle sitting
+/// at `from` itself. The bytes type's `find` member lowers here, the search family's progressive
+/// scan.
+pub const BUILTIN_BYTES_FIND: u32 = 137;
 /// The builtin table's length: one entry past the highest reserved index.
-pub const BUILTIN_TABLE_LEN: u32 = BUILTIN_CHAN_CLOSED + 1;
+pub const BUILTIN_TABLE_LEN: u32 = BUILTIN_BYTES_FIND + 1;
 
 // The comptime reflection module's rows.
 

@@ -201,6 +201,46 @@ fn a_checked_read_spanning_the_variable_word_refuses() {
     );
 }
 
+/// The belt is total over the union shape's construction: a match whose
+/// arms read no payload still needs the union's layout (the tag decision
+/// and the payload region's width differ per solved shape), so the
+/// payload-free-armed spelling refuses exactly where the payload-reading
+/// one does.
+#[test]
+fn the_union_shape_refuses_even_when_no_arm_reads_the_payload() {
+    let body = concat!(
+        "      const y = match list_first(self) {\n",
+        "        none => { \"e\" }\n",
+        "        _ => { \"f\" }\n",
+        "      }\n",
+        "      acc = \"${y}\"",
+    );
+    refuses_with(&driven_story(body), "a union member over a type variable");
+}
+
+/// The refusal names the ONE-body contract and the remedies: the shared
+/// body lowers once for every entering shape (no entering shape pins the
+/// union's layout), and the spelled escapes are keeping the union whole
+/// (the unwrap family or a trait-member call on the variable) or
+/// narrowing it where the shape is concrete (at the caller, or in
+/// distinct concrete impl bodies).
+#[test]
+fn the_refusal_names_the_one_body_contract_and_the_remedies() {
+    refuses_with(
+        &driven_story("      const y = list_first(self)\n      acc = \"${acc}\""),
+        "the shared ONE Raw-word body that every runtime-evidence dispatch enters",
+    );
+    refuses_with(
+        &driven_story("      const y = list_first(self)\n      acc = \"${acc}\""),
+        "keep the union whole (the unwrap family or a trait-member call on the variable crosses \
+         it as one Raw word)",
+    );
+    refuses_with(
+        &driven_story("      const y = list_first(self)\n      acc = \"${acc}\""),
+        "narrow it where the shape is concrete, at the caller or in distinct concrete impl bodies",
+    );
+}
+
 /// A call into a generic inherent member from inside another generic
 /// body: the site's record is the runtime form, so its words read the
 /// enclosing frame's evidence slots by the callee's own demand — the

@@ -30,6 +30,9 @@ pub struct http_req {
   /// The Content-Length body as bytes; the empty payload over a
   /// request that carried none.
   body: bytes
+  /// The segment params the router captured, percent-decoded; the
+  /// empty map over the face's own parse.
+  params: map[string, string]
 }
 
 // The head's parse: the request line and the header map, plus the
@@ -263,21 +266,9 @@ fn http_drain_body (h: net_handle, head: http_req_head, buf: string, total: int)
   if live { body } else { none }
 }
 
-// The response on the wire: the status line, the handler's headers
-// (the face owns content-length and connection), and the body. The
-// answer keeps the connection or ends it.
-fn http_write_resp (h: net_handle, status: int, headers: map[string, string], body: string, keep: bool) -> bool {
-  var head = "HTTP/1.1 ${status} ${status_text(status)}\r\n"
-  for name in headers.keys() {
-    if name != "content-length" && name != "connection" {
-      const value = headers.get(name)
-      if value is string {
-        head = head + "${name}: ${value}\r\n"
-      }
-    }
-  }
-  const conn_word = if keep { "keep-alive" } else { "close" }
-  const wire = head + "Content-Length: ${utf8_encode(body).len()}\r\nConnection: ${conn_word}\r\n\r\n" + body
+// One send's round: false over every failure class — a failed write
+// ends the connection whatever the error.
+fn http_send (h: net_handle, wire: string) -> bool {
   const sent = send(h, wire)
   match sent {
     timeout => false
@@ -285,8 +276,60 @@ fn http_write_resp (h: net_handle, status: int, headers: map[string, string], bo
     refused => false
     addr_in_use => false
     net_other { msg } => false
-    ok => keep
+    ok => true
   }
+}
+
+// One chunked piece on the wire: the piece's byte count (lowercase
+// hex, the client face's own decode reading hex either case) ahead of
+// it, the CRLF pair closing both the size line and the piece.
+fn http_send_piece (h: net_handle, piece: string) -> bool {
+  const count = utf8_encode(piece).len()
+  http_send(h, "${count.hex()}\r\n${piece}\r\n")
+}
+
+// The response on the wire: the status line, the handler's headers
+// (the face owns connection), the body framed by the declared count.
+// An explicit content-length keeps the identity shape — the handler's
+// count rides verbatim, the body unframed, a lying count the
+// handler's own wire contract. No declared count frames the chunked
+// coding over a non-empty body (each piece's size line ahead of it,
+// the zero chunk closing, no trailer section) and content-length 0
+// over the empty one. The answer keeps the connection or ends it.
+fn http_write_resp (h: net_handle, resp: http_resp, keep: bool) -> bool {
+  const conn_word = if keep { "keep-alive" } else { "close" }
+  var head = "HTTP/1.1 ${resp.status} ${status_text(resp.status)}\r\n"
+  var declared = false
+  for name in resp.headers.keys() {
+    if name != "connection" {
+      const value = resp.headers.get(name)
+      if value is string {
+        if name == "content-length" {
+          declared = true
+        }
+        head = head + "${name}: ${value}\r\n"
+      }
+    }
+  }
+  var ok = false
+  if declared {
+    ok = http_send(h, head + "Connection: ${conn_word}\r\n\r\n" + resp.body)
+  } else if resp.body == "" {
+    ok = http_send(h, head + "Content-Length: 0\r\nConnection: ${conn_word}\r\n\r\n")
+  } else {
+    ok = http_send(h, head + "Transfer-Encoding: chunked\r\nConnection: ${conn_word}\r\n\r\n")
+    var at = 0
+    while ok && at < resp.body.len() {
+      const end = if at + 4096 < resp.body.len() { at + 4096 } else { resp.body.len() }
+      const piece = resp.body.substring(at, end).unwrap_or(resp.body)
+      ok = http_send_piece(h, piece)
+      at = end
+    }
+    if ok {
+      ok = http_send(h, "0\r\n\r\n")
+    }
+  }
+  ok && keep
 }
 
 // One request's round: drain the declared body, run the handler,
@@ -300,23 +343,24 @@ fn http_answer (h: net_handle, head: http_req_head, buf: string, handler: fn(htt
   if declared is int {
     const total = declared
     if total > 4_194_304 {
-      const refused = http_write_resp(h, 413, map[string, string](), "payload too large", false)
+      const too_big = http_resp { status: 413, headers: map[string, string](), body: "payload too large" }
+      const refused = http_write_resp(h, too_big, false)
       refused
     } else {
       const drained = http_drain_body(h, head, buf, total)
       if drained is bytes {
-        const req = http_req { method: head.method, target: head.target, headers: head.headers, body: drained }
+        const req = http_req { method: head.method, target: head.target, headers: head.headers, body: drained, params: map[string, string]() }
         const resp = handler(req)
-        const written = http_write_resp(h, resp.status, resp.headers, resp.body, want_keep)
+        const written = http_write_resp(h, resp, want_keep)
         written
       } else {
         false
       }
     }
   } else {
-    const req = http_req { method: head.method, target: head.target, headers: head.headers, body: bytes.default() }
+    const req = http_req { method: head.method, target: head.target, headers: head.headers, body: bytes.default(), params: map[string, string]() }
     const resp = handler(req)
-    const written = http_write_resp(h, resp.status, resp.headers, resp.body, want_keep)
+    const written = http_write_resp(h, resp, want_keep)
     written
   }
 }
@@ -358,6 +402,127 @@ fn http_worker (conns: chan[net_handle], handler: fn(http_req) -> http_resp) -> 
       return
     }
   }
+}
+
+// The routing surface: a route table over the face's handler shape,
+// plain records and one builder — no inheritance, no magic, the
+// handler `serve` takes composed from rows the author lists.
+
+/// One route row: the method and path pattern a request matches, the
+/// handler answering it with the pattern's captured segment params.
+pub struct http_route {
+  /// The method the route answers, matched exactly as sent.
+  method: string
+  /// The path pattern, `/`-separated: a literal segment matches equal
+  /// text, a `:name` segment captures the path segment at its
+  /// position into the params (percent-decoded).
+  pattern: string
+  /// The handler: the face's own request shape, the captured params
+  /// riding the request's `params` map.
+  handler: fn(http_req) -> http_resp
+}
+
+// The request target's path: the text before a `?` query mark, the
+// whole target when none rides.
+fn http_path_of (target: string) -> string {
+  const at = target.index_of("?")
+  if at is int {
+    target.substring(0, at).unwrap_or(target)
+  } else {
+    target
+  }
+}
+
+// One pattern segment against one path segment: the params grown by
+// a `:name` capture, the same map over a literal's equality, none
+// over a literal's mismatch. A helper so the loop's narrowing runs
+// in a fresh frame.
+fn http_seg_of (pat: string, seg: string, params: map[string, string]) -> map[string, string] | none {
+  if pat.starts_with(":") {
+    var grown = params
+    grown.set(pat.substring(1, pat.len()).unwrap_or(pat), percent_decode(seg))
+  } else if pat == seg {
+    params
+  } else {
+    none
+  }
+}
+
+// The pattern's captures over the path's segments: equal segment
+// counts, every literal equal, every `:name` capturing its decoded
+// segment. none over a count or literal mismatch — never a partial
+// answer.
+fn http_params_of (pattern: string, segs: list[string]) -> map[string, string] | none {
+  const pat = pattern.split("/")
+  if pat.len() != segs.len() {
+    none
+  } else {
+    var params = map[string, string]()
+    var live = true
+    var i = 0
+    while i < pat.len() && live {
+      const p = pat.get(i)
+      const s = segs.get(i)
+      if p is string && s is string {
+        const grown = http_seg_of(p, s, params)
+        if grown is map[string, string] {
+          params = grown
+        } else {
+          live = false
+        }
+      } else {
+        live = false
+      }
+      i += 1
+    }
+    if live { params } else { none }
+  }
+}
+
+// One request's dispatch over the table: the first route whose
+// pattern and method both match answers (the table's order the
+// author's precedence, first match wins); a path some pattern
+// matches but no method answers 405, a path no pattern matches 404.
+fn http_dispatch (routes: list[http_route], req: http_req) -> http_resp {
+  const segs = http_path_of(req.target).split("/")
+  var path_hit = false
+  var i = 0
+  while i < routes.len() {
+    const route = routes.get(i)
+    if route is http_route {
+      const params = http_params_of(route.pattern, segs)
+      if params is map[string, string] {
+        path_hit = true
+        if route.method == req.method {
+          const routed = http_req {
+            method: req.method,
+            target: req.target,
+            headers: req.headers,
+            body: req.body,
+            params: params
+          }
+          return route.handler(routed)
+        }
+      }
+    }
+    i += 1
+  }
+  if path_hit {
+    http_resp { status: 405, headers: map[string, string](), body: "method not allowed" }
+  } else {
+    http_resp { status: 404, headers: map[string, string](), body: "not found" }
+  }
+}
+
+/// Builds the handler `serve` takes over a route table: each
+/// request's method and path match the rows in order, the first
+/// matching row's handler answering a request whose `params` map
+/// carries the pattern's captures (a `:name` segment percent-decoding
+/// one path segment); a path some pattern matches but no method
+/// answers 405, a path no pattern matches 404. First match wins — the
+/// table's order is the author's precedence.
+pub fn router (routes: list[http_route]) -> fn(http_req) -> http_resp {
+  (req) => http_dispatch(routes, req)
 }
 
 /// Serves the listener: every accepted connection crosses a

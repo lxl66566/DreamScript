@@ -1220,11 +1220,25 @@ impl<'a> Shapes<'a> {
             // shape: the member's runtime word kind is the caller's fact,
             // and a checked read would need runtime reflection to re-span
             // (under an instantiation the lens replaced the member, so
-            // this is a generic body's own union)
+            // this is a generic body's own union). The refusing body is
+            // the shared ONE Raw-word body, planned at declaration from
+            // the package-wide demand propagation before any entering
+            // shape exists, so no shape-independent-match slice can
+            // lower it: the union's tag decision and payload slots
+            // differ per solved shape, and even a match whose arms read
+            // no payload needs the layout. The lift is lens re-seating
+            // (concrete sites enter per-shape instances off the chain);
+            // in-body detours keep the union whole: the unwrap family,
+            // or a trait-member call on the variable
             ds_check::AtomKind::Unit if self.is_var_atom(atom) => Err(unsupported(
                 "a union member over a type variable",
-                "the variable's runtime word kind is a runtime fact; a runtime reflection table \
-                 is the seam",
+                "the variable's runtime word kind is a runtime fact, and this body lowers once as \
+                 the shared ONE Raw-word body that every runtime-evidence dispatch enters, so no \
+                 entering shape pins the union's layout and a match or narrow here would bake one \
+                 shape into every shape's body; keep the union whole (the unwrap family or a \
+                 trait-member call on the variable crosses it as one Raw word) or narrow it where \
+                 the shape is concrete, at the caller or in distinct concrete impl bodies; a \
+                 runtime reflection table is the seam",
             )),
             ds_check::AtomKind::Unit => match primitive_slot(&decl.name) {
                 Some(slot) => Ok(vec![PayloadField::word(None, slot)]),

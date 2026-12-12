@@ -1247,9 +1247,17 @@ fn both_native_modules_are_installed_and_resolvable() {
             "the channel close face's intercepted seam {index}"
         );
     }
+    // the bytes search pair (136, 137): the checked index_of and the
+    // windowed find, the byte-index twins of the string face's search
+    for index in 136..=137 {
+        assert!(
+            reg.resolve_native("builtin", index).is_some(),
+            "the bytes search member's seam {index}"
+        );
+    }
     assert!(
-        reg.resolve_native("builtin", 136).is_none(),
-        "136 table entries: the core's, the list block, the fiber pair, the push, the map
+        reg.resolve_native("builtin", 138).is_none(),
+        "138 table entries: the core's, the list block, the fiber pair, the push, the map
  block, the generic container closes, the reentrant combinators, the nursery seams, the
  join, the partition, the fork-join combinator, the fork-join fold, the float sort key,
  the string, char, and byte sort keys, the string, float, and char content hashes, the

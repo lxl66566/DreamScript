@@ -1993,4 +1993,28 @@ pub const NATIVES: &[Native] = &[
         doors: &[],
         shape: NativeShape::Total(SlotType::Bool),
     },
+    // the checked bytes search: the ok/none span re-spans into the call's own `int | none` union,
+    // the payload the first occurrence's byte index, the empty needle index 0
+    Native {
+        name: "bytes_index_of",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Builtin,
+        index: BUILTIN_BYTES_INDEX_OF,
+        params: &[SlotType::Ref, SlotType::Ref],
+        variadic: false,
+        doors: &[],
+        shape: NativeShape::Checked,
+    },
+    // the windowed checked bytes search: the from outside the payload's range answers none, never
+    // a clamp and never a trap, the empty needle sitting at the from itself
+    Native {
+        name: "bytes_find",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Builtin,
+        index: BUILTIN_BYTES_FIND,
+        params: &[SlotType::Ref, SlotType::Ref, SlotType::I64],
+        variadic: false,
+        doors: &[],
+        shape: NativeShape::Checked,
+    },
 ];

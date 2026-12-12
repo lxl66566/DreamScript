@@ -9694,3 +9694,168 @@ fn tier_pair_a_str_building_loop_traps_identically_after_the_build() {
         "build_trap",
     ]);
 }
+
+// ---- the span answer's boundary (the delimited end section) ----
+
+/// The span-answer leaf: two computed words answer as one span. The
+/// overlay slot kinds spell the answer's own kinds — the same facts the
+/// lowering reads for every caller's overlay registers.
+fn span_leaf() -> FnFix {
+    fix(
+        "span_leaf",
+        &[
+            SlotType::I64, // 0: n
+            SlotType::I64, // 1: a
+            SlotType::I64, // 2: b
+            SlotType::I64, // 3: o0, the answer's head kind
+            SlotType::I64, // 4: o1, the answer's tail kind
+        ],
+        1,
+        2,
+        vec![Pool::Int(10)],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            kimm(1, 0),                    // 1: a = 10
+            Uop::WrapAddI64 {
+                dst: 2,
+                lhs: 1,
+                rhs: 0,
+            }, // 2: b = a + n
+            Uop::RetSpan { src: 1, n: 2 }, // 3: the span (10, 10 + n)
+        ],
+    )
+}
+
+/// The trapping twin: the span's second word divides by zero before the
+/// span returns, the record naming the divide both tiers.
+fn span_leaf_trap() -> FnFix {
+    fix(
+        "span_leaf_trap",
+        &[
+            SlotType::I64, // 0: n
+            SlotType::I64, // 1: a
+            SlotType::I64, // 2: b
+            SlotType::I64, // 3: zero
+            SlotType::I64, // 4: o0, the answer's head kind
+            SlotType::I64, // 5: o1, the answer's tail kind
+        ],
+        1,
+        2,
+        vec![Pool::Int(10), Pool::Int(0)],
+        vec![
+            Uop::Funcf { frame_slots: 6 }, // 0
+            kimm(1, 0),                    // 1: a = 10
+            kimm(3, 1),                    // 2: zero = 0
+            Uop::DivI64 {
+                dst: 2,
+                lhs: 1,
+                rhs: 3,
+            }, // 3: the trap edge
+            Uop::RetSpan { src: 1, n: 2 }, // 4: never reached
+        ],
+    )
+}
+
+/// The span site's caller: stages one argument, reads the whole span
+/// answer off its overlay words, folds it into one word answer.
+fn span_user() -> FnFix {
+    fix(
+        "span_user",
+        &[
+            SlotType::I64, // 0: n
+            SlotType::I64, // 1: acc
+            SlotType::I64, // 2: tmp
+            SlotType::I64, // 3: o0, the staged argument, then the answer's head
+            SlotType::I64, // 4: o1, the answer's tail
+        ],
+        1,
+        2,
+        vec![Pool::Callee("span_leaf")],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            mov(3, 0),                     // 1: stage the argument
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 2: the span answer overlays words 0..2
+            mov(2, 4),                     // 3: the answer's tail word
+            Uop::WrapAddI64 {
+                dst: 1,
+                lhs: 3,
+                rhs: 2,
+            }, // 4: acc = head + tail
+            ret(1),                        // 5
+        ],
+    )
+}
+
+/// The span-answer entry: its own answer is a span, so the entry seam
+/// refuses its page (an entry answers the completion word alone) and the
+/// drive runs it interpreted — the honest fall-through face the covered
+/// callees' pages ride under.
+fn span_main() -> FnFix {
+    fix(
+        "span_main",
+        &[
+            SlotType::I64, // 0: n
+            SlotType::I64, // 1: c
+            SlotType::I64, // 2: o0, the staged argument, then the answer's head
+            SlotType::I64, // 3: o1, the answer's tail
+        ],
+        1,
+        2,
+        vec![Pool::Callee("span_user"), Pool::Int(5)],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            kimm(1, 1),                    // 1: c = 5
+            mov(2, 0),                     // 2: stage the argument
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 3: the word answer overlays o0
+            mov(3, 1),                     // 4: the span's tail
+            Uop::RetSpan { src: 2, n: 2 }, // 5: the span (answer, c)
+        ],
+    )
+}
+
+/// The span answer's whole chain: the entry (a span answer the entry
+/// seam refuses) runs interpreted over the covered caller's page, whose
+/// span site rides the window to the covered leaf's page — the answers
+/// byte-identical, the descriptors flipping exactly the covered set.
+#[test]
+fn tier_pair_a_span_answer_rides_the_page_whole() {
+    let defs = vec![span_leaf(), span_user(), span_main()];
+    // span_main answers (user(n), 5); user answers (10, 10 + n) folded to
+    // 20 + n — the span (20 + n, 5)
+    for (n, want) in [(0i64, 20i64), (7, 27), (95, 115)] {
+        assert_tier_pair(
+            MODULE,
+            &defs,
+            "span_main",
+            &[Value::I64(n)],
+            Some(&[NWord::I(want), NWord::I(5)]),
+            &["span_leaf", "span_user", "span_main"],
+        );
+    }
+}
+
+/// The trap edge through the span chain: the leaf divides by zero
+/// computing the span's second word, the whole backtrace — the caller's
+/// hop row above the leaf's innermost — matching tier 1 row for row.
+#[test]
+fn tier_pair_a_span_answer_traps_identically_across_the_hop() {
+    let leaf = span_leaf_trap();
+    let mut user = span_user();
+    user.name = "span_user_trap";
+    user.pool = vec![Pool::Callee("span_leaf_trap")];
+    let mut main = span_main();
+    main.name = "span_main_trap";
+    main.pool = vec![Pool::Callee("span_user_trap"), Pool::Int(5)];
+    let defs = vec![leaf, user, main];
+    assert_tier_trap_pair(MODULE, &defs, "span_main_trap", &[Value::I64(7)], &[
+        "span_leaf_trap",
+        "span_user_trap",
+        "span_main_trap",
+    ]);
+}

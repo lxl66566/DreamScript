@@ -1889,23 +1889,45 @@ impl Vm {
                                     vm,
                                     &mut self.out,
                                 );
-                                match word1::call(
-                                    &self.registry,
-                                    &self.stack,
-                                    &ctx,
-                                    *version,
-                                    *func,
-                                    &f.layout,
-                                    fp,
-                                    &[],
-                                ) {
-                                    Ok(Some(value)) => {
-                                        self.stack[fp + 2 + body_len] = Word::Slot(value);
-                                        pc.0 += 1;
-                                        continue;
-                                    },
-                                    Ok(None) => {},
-                                    Err(e) => return Err(word1_trap!(e, *version)),
+                                // a span answer wider than the caller's
+                                // overlay runs interpreted, where tier 1's
+                                // return raises the same RetSpanTooWide
+                                let span_fits =
+                                    self.registry.pinned(*version).word1(*func).is_none_or(
+                                        |facts| usize::from(facts.words) <= f.layout.arg_area_len(),
+                                    );
+                                if span_fits {
+                                    match word1::call(
+                                        &self.registry,
+                                        &self.stack,
+                                        &ctx,
+                                        *version,
+                                        *func,
+                                        &f.layout,
+                                        fp,
+                                        &[],
+                                    ) {
+                                        Ok(Some(word1::SeamAnswer::Word(value))) => {
+                                            self.stack[fp + 2 + body_len] = Word::Slot(value);
+                                            pc.0 += 1;
+                                            continue;
+                                        },
+                                        Ok(Some(word1::SeamAnswer::Span { words, len })) => {
+                                            // the span answer rides the
+                                            // overlay words whole — the
+                                            // slots tier 1's aliased callee
+                                            // slots place them in — and the
+                                            // caller resumes
+                                            for (at, &word) in words[..len].iter().enumerate() {
+                                                self.stack[fp + 2 + body_len + at] =
+                                                    Word::Slot(word);
+                                            }
+                                            pc.0 += 1;
+                                            continue;
+                                        },
+                                        Ok(None) => {},
+                                        Err(e) => return Err(word1_trap!(e, *version)),
+                                    }
                                 }
                             }
                             // a past-limit frame falls to the general path,
@@ -1970,23 +1992,49 @@ impl Vm {
                                         vm,
                                         &mut self.out,
                                     );
-                                    match word1::call(
-                                        &self.registry,
-                                        &self.stack,
-                                        &ctx,
-                                        version,
-                                        func,
-                                        &f.layout,
-                                        fp,
-                                        &[],
-                                    ) {
-                                        Ok(Some(value)) => {
-                                            self.stack[fp + 2 + body_len] = Word::Slot(value);
-                                            pc.0 += 1;
-                                            continue;
-                                        },
-                                        Ok(None) => {},
-                                        Err(e) => return Err(word1_trap!(e, version)),
+                                    // a span answer wider than the
+                                    // caller's overlay runs interpreted,
+                                    // where tier 1's return raises the
+                                    // same RetSpanTooWide
+                                    let span_fits =
+                                        self.registry.pinned(version).word1(func).is_none_or(
+                                            |facts| {
+                                                usize::from(facts.words) <= f.layout.arg_area_len()
+                                            },
+                                        );
+                                    if span_fits {
+                                        match word1::call(
+                                            &self.registry,
+                                            &self.stack,
+                                            &ctx,
+                                            version,
+                                            func,
+                                            &f.layout,
+                                            fp,
+                                            &[],
+                                        ) {
+                                            Ok(Some(word1::SeamAnswer::Word(value))) => {
+                                                self.stack[fp + 2 + body_len] = Word::Slot(value);
+                                                pc.0 += 1;
+                                                continue;
+                                            },
+                                            Ok(Some(word1::SeamAnswer::Span { words, len })) => {
+                                                // the span answer rides the
+                                                // overlay words whole — the
+                                                // slots tier 1's aliased
+                                                // callee slots place them
+                                                // in — and the caller
+                                                // resumes
+                                                for (at, &word) in words[..len].iter().enumerate() {
+                                                    self.stack[fp + 2 + body_len + at] =
+                                                        Word::Slot(word);
+                                                }
+                                                pc.0 += 1;
+                                                continue;
+                                            },
+                                            Ok(None) => {},
+                                            Err(e) => return Err(word1_trap!(e, version)),
+                                        }
                                     }
                                 }
                                 let mut st = stack_state!();
@@ -2221,8 +2269,14 @@ impl Vm {
                                     fp,
                                     &[],
                                 ) {
-                                    Ok(Some(value)) => word1_tail_return!(value),
-                                    Ok(None) => {},
+                                    Ok(Some(word1::SeamAnswer::Word(value))) => {
+                                        word1_tail_return!(value);
+                                    },
+                                    // the span answer rides no tail
+                                    // boundary (the tail contract returns
+                                    // one word): the span arm joins the
+                                    // interpreted tail below
+                                    Ok(Some(word1::SeamAnswer::Span { .. }) | None) => {},
                                     Err(e) => word1_tail_trap!(e, version),
                                 }
                             }
@@ -2300,8 +2354,14 @@ impl Vm {
                                         fp,
                                         &[],
                                     ) {
-                                        Ok(Some(value)) => word1_tail_return!(value),
-                                        Ok(None) => {},
+                                        Ok(Some(word1::SeamAnswer::Word(value))) => {
+                                            word1_tail_return!(value);
+                                        },
+                                        // the span answer rides no tail
+                                        // boundary (the tail contract
+                                        // returns one word): the span arm
+                                        // joins the interpreted tail below
+                                        Ok(Some(word1::SeamAnswer::Span { .. }) | None) => {},
                                         Err(e) => word1_tail_trap!(e, version),
                                     }
                                 }
@@ -2784,17 +2844,15 @@ impl Vm {
                                 )
                             };
                             match entered {
-                                Ok(Some(value)) => {
+                                Ok(Some(word1::SeamAnswer::Word(value))) => {
                                     self.stack[fp + 2 + body_len] = Word::Slot(value);
                                     pc.0 += 1;
                                     continue;
                                 },
-                                // the flip stood when the copy-in ran, but the
-                                // entry can still refuse a word it cannot
-                                // stage — a callable-defaulted closure into
-                                // a `Fn` parameter — and the ordinary push
-                                // below answers the call tier 1's own way
-                                Ok(None) => {},
+                                // a span answer rides no staged-entry
+                                // boundary here: the span arm joins the
+                                // interpreted push below
+                                Ok(Some(word1::SeamAnswer::Span { .. }) | None) => {},
                                 // the page trapped: the routed release burns
                                 // the ledger rows the copy-in took, the same
                                 // words the pushed frame's drain frees

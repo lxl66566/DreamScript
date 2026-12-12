@@ -570,11 +570,17 @@ impl Vm {
         ) {
             // the page answered the root: the death boundary runs the
             // same drain and delivery the interpreted drive's did
-            Ok(Some(value)) => RootEntry::Done(self.finish_root(FrameAnswer::one(value))),
+            Ok(Some(word1::SeamAnswer::Word(value))) => {
+                RootEntry::Done(self.finish_root(FrameAnswer::one(value)))
+            },
+            // the span answer rides a caller's overlay; the root
+            // boundary answers the completion word alone, so the span
+            // arm joins the interpreted fall-through below
             // unreachable past the facts read above; and a staging
             // refusal names no entered page, so nothing ran — the
             // interpreted dispatch answers either way
-            Ok(None) | Err(word1::SeamRefusal::Trap { page: None, .. }) => RootEntry::Interpreted,
+            Ok(Some(word1::SeamAnswer::Span { .. }) | None)
+            | Err(word1::SeamRefusal::Trap { page: None, .. }) => RootEntry::Interpreted,
             // the cut fiber is the root with no resume point: the
             // sentinel death the dispatch arms answer when no frame
             // resumes

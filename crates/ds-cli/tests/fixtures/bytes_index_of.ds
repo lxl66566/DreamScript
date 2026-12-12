@@ -1,0 +1,30 @@
+// The bytes search members over the ambient through the `ds` binary:
+// the first occurrence's byte index answering the checked none on a
+// miss, the windowed twin scanning at or after its from byte, the
+// empty needle sitting at the position (index 0 for the unwindowed
+// one), the out-of-range from answering none — never a clamp and
+// never a trap — and the answer composing with byte_at over the found
+// byte.
+
+fn main() -> () {
+  const hay = utf8_encode("hello world")
+  const world = utf8_encode("world")
+  const o = utf8_encode("o")
+  const empty = bytes_of(list[byte]())
+  const found = hay.index_of(world)
+  println(str(found.unwrap_or(-1)))
+  const miss = hay.index_of(utf8_encode("x"))
+  println(str(miss is none))
+  const at_zero = hay.index_of(empty)
+  println(str(at_zero.unwrap_or(-1)))
+  const windowed = hay.find(o, 5)
+  println(str(windowed.unwrap_or(-1)))
+  const past = hay.find(o, 99)
+  println(str(past is none))
+  const negative = hay.find(o, -1)
+  println(str(negative is none))
+  const tail = hay.find(empty, 11)
+  println(str(tail.unwrap_or(-1)))
+  const at = found.unwrap_or(-1)
+  println(str(byte_at(hay, at).unwrap_or(b'?') == b'w'))
+}

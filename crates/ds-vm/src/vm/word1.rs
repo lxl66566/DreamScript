@@ -184,6 +184,24 @@ pub(super) fn report_frames(
     frames
 }
 
+/// One compiled page's answer at the plain-call seam: the word answer
+/// decoded by the facts row, or the raw span answer the page wrote at
+/// the seam's own buffer — the calling arm copies the words into the
+/// caller's overlay whole, the decode staying tier 1's own read of its
+/// slots. The entry, tail, hosted, and debugger seams refuse the span
+/// shape and fall to the interpreted run.
+pub(super) enum SeamAnswer {
+    /// The one word answer, decoded by the facts row's spelling.
+    Word(Value),
+    /// The span answer: `len` words decoded by the callee's own overlay
+    /// slot kinds — the same facts tier 1's aliased slots carry — the
+    /// convention bounding the width.
+    Span {
+        words: [Value; word1::ret_span::MAX_WORDS],
+        len: usize,
+    },
+}
+
 /// Enters a resolved uop callee's compiled page when its descriptor
 /// flipped, staging the arguments from the caller's outgoing-argument
 /// area and answering the leaf's answer word. `None` means the caller
@@ -209,7 +227,7 @@ pub(super) fn call(
     caller: &FrameLayout,
     fp: usize,
     extra: &[Value],
-) -> Result<Option<Value>, SeamRefusal> {
+) -> Result<Option<SeamAnswer>, SeamRefusal> {
     let Some(facts) = registry.pinned(version).word1(func) else {
         return Ok(None);
     };
@@ -267,14 +285,60 @@ pub(super) fn call(
     }
     let code: unsafe extern "C" fn(*mut u64, *mut u64, u64, u64, *mut u64) =
         unsafe { std::mem::transmute(target.entry.tier2_code()) };
-    let answer = run_page(registry, version, &mut scratch, &ctx, code)?;
-    Ok(Some(value_of(answer, facts.answer)))
+    // the span answer's buffer: the page writes the words through the
+    // answer address, the convention bounding the width, so the buffer
+    // lives on the seam's frame — stable under the value stack's own
+    // growth, which a hosted reentry inside the page may drive
+    let mut span = [0u64; word1::ret_span::MAX_WORDS];
+    let mut answer: u64 = 0;
+    let span_boundary = facts.words > 1;
+    if span_boundary {
+        run_page(
+            registry,
+            version,
+            &mut scratch,
+            &ctx,
+            code,
+            span.as_mut_ptr(),
+        )?;
+    } else {
+        run_page(
+            registry,
+            version,
+            &mut scratch,
+            &ctx,
+            code,
+            std::ptr::from_mut(&mut answer),
+        )?;
+    }
+    Ok(Some(if span_boundary {
+        // the words decode by the callee's own overlay slot kinds, the
+        // same facts tier 1's aliased slots carry; the width the writer
+        // refused past the convention, so the run fits the buffer
+        let kinds = target.layout.slots();
+        let base = target.layout.body_len();
+        let mut words = [Value::I64(0); word1::ret_span::MAX_WORDS];
+        for (at, word) in span.iter().enumerate().take(usize::from(facts.words)) {
+            let want = kinds
+                .get(base + at)
+                .copied()
+                .expect("the facts width rides the callee's own overlay");
+            words[at] = value_of(*word, want);
+        }
+        SeamAnswer::Span {
+            words,
+            len: usize::from(facts.words),
+        }
+    } else {
+        SeamAnswer::Word(value_of(answer, facts.answer))
+    }))
 }
 
 /// The staged page's invocation: enters the code and maps the trap
 /// record — the exhaustive kind table, the chain rows, the hosted
-/// stash — into the seam refusal the calling arm answers, or the raw
-/// answer word for the seam's own decode. Shared by the plain-call
+/// stash — into the seam refusal the calling arm answers, the raw
+/// answer word (the span answer's head, the trap payloads riding the
+/// same address) for the caller's own decode. Shared by the plain-call
 /// seam and the entry seam.
 fn run_page(
     registry: &ModuleRegistry,
@@ -282,8 +346,8 @@ fn run_page(
     scratch: &mut [u64; ds_jit::word1::SCRATCH_SLOTS],
     ctx: &Ctx,
     code: unsafe extern "C" fn(*mut u64, *mut u64, u64, u64, *mut u64),
-) -> Result<u64, SeamRefusal> {
-    let mut answer: u64 = 0;
+    answer: *mut u64,
+) -> Result<(), SeamRefusal> {
     // the entered frame's elision count: the page clears it at its entry, a
     // tail transfer counts into it, and a plain call's boundary stamps the
     // frame's count into the callee region's row before the callee's entry
@@ -292,12 +356,15 @@ fn run_page(
     unsafe {
         code(
             scratch.as_mut_ptr(),
-            std::ptr::from_mut(&mut answer),
+            answer,
             0,
             0,
             std::ptr::from_mut(&mut elided),
         );
     }
+    // the answer word after the run: the clean answer, or the trap
+    // payload a shim's trap arm forwarded through the same address
+    let answer: u64 = unsafe { *answer };
     if scratch[TRAP_KIND_SLOT] != 0 {
         // the page trapped: the trap record names the kind, the trapping
         // word's pc, and the trapping function, all same-build facts the
@@ -430,7 +497,7 @@ fn run_page(
             }),
         ));
     }
-    Ok(answer)
+    Ok(())
 }
 
 /// Enters a fiber's entry function's compiled page at the frame's first
@@ -460,6 +527,11 @@ pub(super) fn entry(
     let Some(facts) = registry.pinned(version).word1(func) else {
         return Ok(None);
     };
+    // the span answer rides a caller's overlay; an entry answers the
+    // completion word alone, so a span-answer entry runs interpreted
+    if facts.words > 1 {
+        return Ok(None);
+    }
     // the context stamps one pool per seam entry, and a page-to-page hop
     // forwards it unchanged — a called page's string loads would read the
     // entered function's pool — so an entry whose page names another
@@ -518,7 +590,15 @@ pub(super) fn entry(
     }
     let code: unsafe extern "C" fn(*mut u64, *mut u64, u64, u64, *mut u64) =
         unsafe { std::mem::transmute(target.entry.tier2_code()) };
-    let answer = run_page(registry, version, &mut scratch, &ctx, code)?;
+    let mut answer: u64 = 0;
+    run_page(
+        registry,
+        version,
+        &mut scratch,
+        &ctx,
+        code,
+        std::ptr::from_mut(&mut answer),
+    )?;
     Ok(Some(value_of(answer, facts.answer)))
 }
 

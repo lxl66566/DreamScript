@@ -6,7 +6,7 @@ priority: 2
 type: task
 tags: [perf, jit, tier2]
 created_at: 2026-12-08T21:00:15.553233231Z
-updated_at: 2026-12-10T20:32:12.081758722Z
+updated_at: 2026-12-11T21:48:07.626385046Z
 ---
 ## Measured evidence (lane/perf-survey, 2026-12-09, harness over the `ds run` chain in /tmp/tier-ab; wall ratios from benchmarks/README.md 2026-12-09)
 
@@ -106,3 +106,11 @@ The face is measured, not picked from the census: the entry-seam era's probe (th
 - Probe (the entry-seam probe technique, 3 interleaved rounds, dev profile, --no-cache, load 700+ from concurrent lanes — read the pair's shape, not the deltas; samples in /tmp/t2faces-lane/): before tier1 2885-2888 ms / tier2 2893-2937 ms (flat, the page refusing); after tier1 2907-3028 ms / tier2 117-118 ms — the tier-2 wall drops clear of tier 1 by ~25x, the entry seam's promise landing on the println-carrying kernel shape.
 - Suites: ds-abi + ds-jit + ds-vm + ds-pins 1092 passed / 0 failed under `flock -s` + nextest `-j 4`; clippy `-D warnings` clean over the four (the stencil C gcc register-variable warnings are the build's own); fmt clean.
 - Remaining faces per kernel: strings/maps mains = the claiming loads (ClaimedLoad) behind their loops' Ref-carrying concats (the arena gate chain); records = re-measure (its str/checked rows are now this landing's); closures = the callable answer-kind face, then the scratch budget; nursery = the checked widths; combinators = the callable rows; `str_show`, the scratch budget, and the claiming loads stay their own slices.
+
+## Re-measure (2026-12-12, machine-made, lane-word1): the mains' refusal chain corrected and the budget measured
+
+The 2026-12-12 remaining-faces line named the claiming loads the strings/maps mains' next face; the real-body probe (word1-calls' census pick: a temporary ds-pins probe reading `word1::compile`'s exact refusals per function over the strings, maps, and records kernel modules; samples in /tmp/word1-lane/probe*.log) corrects it. strings::main and maps::main refuse at the arena closure gate's edge-carry arm (`Refused::Instruction`): the uniform whole-frame edge transfer carries each arena concat result's slot version across its loop's back edge (strings block 4 once; maps four blocks' terms — every inner-loop back edge of the interpolation bodies). The restore reclaims the arena range before the edge on both tiers, and the carried version's uses sit in its own defining block, so the carried bytes are dead raw words — the face is the arena bracket's edge-carry relaxation, not the claiming loads. maps::main holds zero claiming loads; strings::main holds five behind the edge face. The next face behind it is the scratch budget on every main: measured demands 150 (strings, body 68 + fresh 82), 306 (maps, body 140 + fresh 166), 287 (records, body 135 + fresh 152) against the 72-word budget. The claiming loads' own census: 9 functions across the three modules (`show#none#show`, `string#default`, `view_text` per module), all masked behind these faces. The arena edge-carry relaxation and the budget growth stay this card's slices; the per-kernel chains above replace the claiming-loads naming.
+
+## Landing cross-note (2026-12-12, lane-word1): the span answers landed on word1-calls
+
+The span-answer face (162 functions measured in the re-measure above, masked in no kernel main — their callers' flips ride other faces) landed on word1-calls through the entry seam: the uniform span answer rides the boundaries the word answer rode (the ret paste through the entry pair's address, the plain window's span run, the plain call seam's overlay copy), the entry/tail/hosted seams keep refusing it honestly. Per-kernel flip sets grew 36 → 46 (the span-answer leaves and their callers), the walls unchanged (the mains' chain above stands). The mains' chain for this card is unchanged by that landing: the arena edge-carry relaxation, then the scratch budget (measured 150/306/287 against 72 in the re-measure above), then the claiming loads on strings.

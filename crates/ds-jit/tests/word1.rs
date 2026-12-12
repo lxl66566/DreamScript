@@ -2698,3 +2698,156 @@ fn a_callable_answer_word_refuses_the_writer() {
         "the callable answer word refuses the writer"
     );
 }
+
+// ---- the span answer's boundary (the delimited end section) ----
+
+/// Records one span-answer body in the shape the pin names: `arms`
+/// spells the two branch arms' terminators (a clean span, a word beside
+/// a span, span widths apart), `halt` ends the body in the halt exit.
+fn span_shape_record(
+    name: &str,
+    then_span: Option<u8>,
+    else_span: Option<u8>,
+    halt: bool,
+) -> Function {
+    let slots = vec![
+        SlotType::I64,  // 0: n
+        SlotType::I64,  // 1: a
+        SlotType::I64,  // 2: b
+        SlotType::Bool, // 3: t
+        SlotType::I64,  // 4: o0
+        SlotType::I64,  // 5: o1
+    ];
+    let mut body = vec![
+        Uop::Funcf { frame_slots: 6 }, // 0
+        kimm_word1(1),                 // 1: a = 10
+        Uop::LeI64 {
+            dst: 3,
+            lhs: 0,
+            rhs: 0,
+        }, // 2: t = n <= 0
+        Uop::JmpifNot { cond: 3, target: 5 }, // 3
+    ];
+    // the then arm: the span terminator
+    match then_span {
+        Some(n) => body.push(Uop::RetSpan { src: 1, n }), // 4
+        None => body.push(Uop::Ret { src: 1 }),           // 4
+    }
+    // the else arm at 5
+    if halt {
+        body.push(Uop::Halt { slot: 1 }); // 5
+    } else if let Some(n) = else_span {
+        body.push(Uop::RetSpan { src: 1, n }); // 5
+    } else {
+        body.push(Uop::Ret { src: 1 }); // 5
+    }
+    Function::new(
+        name,
+        FrameLayout::new(slots, 1, 2).expect("fixture layout"),
+        vec![Constant::I64(10)],
+        body,
+    )
+    .expect("fixture function")
+}
+
+/// The kimm helper over the pin's own one-constant pool spelling.
+fn kimm_word1(dst: u8) -> Uop {
+    Uop::Kimm {
+        dst,
+        kidx: ConstIdx(0),
+    }
+}
+
+/// The uniform span answer compiles: the facts name the span boundary —
+/// the width the page answers through the entry pair's address.
+#[test]
+fn a_uniform_span_answer_compiles_and_names_its_width() {
+    if !stencils() {
+        return;
+    }
+    let lowered = lower(
+        &Module::new("w1span", TargetClass::Bytecode, Hash128::ZERO)
+            .with_function(span_shape_record("span", Some(2), Some(2), false)),
+    )
+    .expect("the span body lowers");
+    let compiled = word1::compile(
+        lowered.function(0).expect("the function lowered"),
+        0,
+        TEST_MODULE_ID,
+    );
+    let facts = compiled.expect("the span shape compiles").1;
+    assert_eq!(facts.words, 2, "the facts name the span boundary");
+    assert_eq!(facts.answer, SlotType::I64, "the head kind rides the row");
+    // a word answer beside the facts row: the word boundary names 1
+    let lowered = lower(
+        &Module::new("w1word", TargetClass::Bytecode, Hash128::ZERO).with_function(
+            Function::new(
+                "word",
+                FrameLayout::new(vec![SlotType::I64, SlotType::I64], 1, 1).expect("fixture layout"),
+                vec![],
+                vec![
+                    Uop::Funcf { frame_slots: 2 }, // 0
+                    Uop::Mov { dst: 1, src: 0 },   // 1
+                    Uop::Ret { src: 1 },           // 2
+                ],
+            )
+            .expect("fixture function"),
+        ),
+    )
+    .expect("the word body lowers");
+    let facts = word1::compile(
+        lowered.function(0).expect("the function lowered"),
+        0,
+        TEST_MODULE_ID,
+    )
+    .expect("the word shape compiles")
+    .1;
+    assert_eq!(facts.words, 1, "the word boundary names one word");
+}
+
+/// The shapes the boundary refuses: a word beside a span and span widths
+/// apart conflict at the lowering's own shape pass (the same face the
+/// writer's gate re-checks), and the halting body — which the lowering's
+/// shape admits beside a word — refuses at the writer.
+#[test]
+fn the_disagreeing_answer_shapes_refuse() {
+    for (name, then_span, else_span, halt, why) in [
+        ("mixed", Some(2u8), None, false, "a word beside a span"),
+        ("drift", Some(2u8), Some(1u8), false, "span widths apart"),
+        (
+            "haltpair",
+            Some(2u8),
+            Some(2u8),
+            true,
+            "the halt beside a span",
+        ),
+    ] {
+        let error = lower(
+            &Module::new("w1shape", TargetClass::Bytecode, Hash128::ZERO)
+                .with_function(span_shape_record(name, then_span, else_span, halt)),
+        )
+        .expect_err("{why} conflicts at the lowering");
+        assert!(
+            matches!(error, ds_jit::LowerError::AnswerShapeConflict { .. }),
+            "{why}: the lowering's shape pass refuses: {error:?}"
+        );
+    }
+    if !stencils() {
+        return;
+    }
+    let lowered = lower(
+        &Module::new("w1shape", TargetClass::Bytecode, Hash128::ZERO)
+            .with_function(span_shape_record("halts", None, None, true)),
+    )
+    .expect("the halting body lowers");
+    assert_eq!(
+        word1::compile(
+            lowered.function(0).expect("the function lowered"),
+            0,
+            TEST_MODULE_ID
+        )
+        .err(),
+        Some(word1::Refused::AnswerShape),
+        "the halt exit refuses the function"
+    );
+}

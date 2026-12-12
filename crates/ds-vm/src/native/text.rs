@@ -602,6 +602,78 @@ pub(super) fn bytes_concat_fn(
     ))
 }
 
+/// The bytes search's body: the first occurrence of the needle at or
+/// after `from`, the empty needle sitting at `from` itself, a from
+/// past the payload (or a needle the tail cannot hold) answering none.
+/// The naive two-window scan: the payloads these searches walk are
+/// framing-sized, so skipping machinery buys nothing here.
+fn bytes_find_from(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(from);
+    }
+    if from > haystack.len() || needle.len() > haystack.len() - from {
+        return None;
+    }
+    haystack[from..]
+        .windows(needle.len())
+        .position(|window| window == needle)
+        .map(|at| at + from)
+}
+
+/// `bytes_index_of(haystack, needle: bytes) -> int | none` — the checked
+/// search: the first occurrence's byte index under the ok discriminant
+/// (the payload's own indexing, so the answer composes with `byte_at`),
+/// a miss the `none` member with the inert unit word as payload. The
+/// empty needle sits at index 0.
+pub(super) fn bytes_index_of_fn(
+    heaps: &mut Heaps,
+    _out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    let haystack = heaps.bytes_ref(ref_arg(args, 0)?)?;
+    let needle = heaps.bytes_ref(ref_arg(args, 1)?)?;
+    Ok(match bytes_find_from(haystack, needle, 0) {
+        Some(at) => NativeResult::Tag {
+            tag: PLATFORM_IO_OK,
+            payload: Value::I64(i64::try_from(at).expect("byte offset fits i64")),
+        },
+        None => NativeResult::Tag {
+            tag: PLATFORM_NONE,
+            payload: Value::I64(0),
+        },
+    })
+}
+
+/// `bytes_find(haystack, needle: bytes, from: int) -> int | none` — the
+/// windowed checked search: the first occurrence at or after the
+/// `from` byte, a from outside the payload's range answering none (the
+/// checked-API convention: never a clamp and never a trap), the empty
+/// needle sitting at `from` itself.
+pub(super) fn bytes_find_fn(
+    heaps: &mut Heaps,
+    _out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    let haystack = heaps.bytes_ref(ref_arg(args, 0)?)?;
+    let needle = heaps.bytes_ref(ref_arg(args, 1)?)?;
+    let from = i64_arg(args, 2)?;
+    // a negative from sits outside the payload's range: the checked
+    // read answers none, never a trap
+    let start = usize::try_from(from).ok();
+    Ok(
+        match start.and_then(|at| bytes_find_from(haystack, needle, at)) {
+            Some(at) => NativeResult::Tag {
+                tag: PLATFORM_IO_OK,
+                payload: Value::I64(i64::try_from(at).expect("byte offset fits i64")),
+            },
+            None => NativeResult::Tag {
+                tag: PLATFORM_NONE,
+                payload: Value::I64(0),
+            },
+        },
+    )
+}
+
 /// `utf8_encode(s: string) -> bytes` — the string→bytes bridge: the
 /// string's own UTF-8 bytes become one fresh counted block, the string
 /// keeping its own count.

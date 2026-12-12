@@ -543,6 +543,17 @@ pub mod span {
     }
 }
 
+/// The span answer's boundary convention: the widest span one compiled
+/// function may answer. The ret paste writes the words through the entry
+/// pair's answer address, the seam stages a buffer of this width, and the
+/// writer refuses a wider span (the shape stays tier 1's), so one
+/// constant owns the cap. The kernel census's widest span answers eight
+/// words; the headroom is the convention's own.
+pub mod ret_span {
+    /// The widest span answer a compiled body carries.
+    pub const MAX_WORDS: usize = 12;
+}
+
 /// The back-edge stop door's threshold, in taken back edges per
 /// observation. The door's per-edge cost is one increment and one
 /// predicted-not-taken compare against the compiled edge's own body; the
@@ -887,6 +898,14 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The span answer's cap: one constant owns the widest span a
+    /// compiled body answers, and the writer's refusal and the seam's
+    /// buffer read it together.
+    #[test]
+    fn the_span_answer_cap_is_one_constant() {
+        assert_eq!(super::ret_span::MAX_WORDS, 12);
     }
 
     /// The kinds nibbles round-trip through the pack's two fns, a kind
