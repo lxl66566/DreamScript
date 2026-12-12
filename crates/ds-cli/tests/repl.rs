@@ -714,7 +714,7 @@ fn errors_reject_the_line_and_the_session_recovers() {
 /// the session it joined.
 #[test]
 fn a_rolled_back_rounds_diagnostics_stay_out_of_the_next_report() {
-    let (out, ok) = session("const t = (1, \"x\")\nt.0\nt.bad\n");
+    let (out, ok) = session("const t = (1, \"x\")\nt.@\nt.bad\n");
     assert!(!ok, "the failed rounds report in the status: {out}");
     assert_eq!(
         out.matches("error[DS1001]").count(),
@@ -722,7 +722,7 @@ fn a_rolled_back_rounds_diagnostics_stay_out_of_the_next_report() {
         "the parse refusal prints once, in its own round: {out}"
     );
     assert_eq!(
-        out.matches("const __repl_ans = (t.0)").count(),
+        out.matches("const __repl_ans = (t.@)").count(),
         1,
         "the removed line's snippet never replays: {out}"
     );
@@ -732,14 +732,14 @@ fn a_rolled_back_rounds_diagnostics_stay_out_of_the_next_report() {
         "the second round's report carries its own diagnostic: {out}"
     );
     in_order(&out, &[
-        "const __repl_ans = (t.0)",
+        "const __repl_ans = (t.@)",
         "error[DS2001]: `(int, string)` has no field `bad`",
         "const __repl_ans = (t.bad)",
     ]);
 
     // a committing round between the failures: its answer lands and the
     // next failing report addresses the session it joined (line 4)
-    let (out, ok) = session("const t = (1, \"x\")\nt.0\n7\nt.bad\n");
+    let (out, ok) = session("const t = (1, \"x\")\nt.@\n7\nt.bad\n");
     assert!(!ok, "the failed rounds report in the status: {out}");
     assert_eq!(out.matches("error[DS1001]").count(), 1, "{out}");
     assert_eq!(out.matches("error[DS2001]").count(), 1, "{out}");

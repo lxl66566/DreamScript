@@ -184,8 +184,10 @@ fn the_corpus_checks_clean_under_the_stdlib_ambient() {
     // literal, the range-only `in` spelling)
     assert_corpus_clean("lists_surface.ds", 2);
     // the one error is the file's own reject item (the union destructuring)
-    assert_corpus_clean("tuples_surface.ds", 1);
-    // the one error is the file's own reject item (the constructor
+    assert_corpus_clean("tuples_surface.ds", 3);
+    // the three errors are the file's own reject items (the union
+    // destructuring, the past-the-arity projection, the positional
+    // member write)
     // arguments); the `get` spelling item checks under the file's own
     // `get` extern (the ambient shed its dead declarations)
     assert_corpus_clean("maps_surface.ds", 1);

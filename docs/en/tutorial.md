@@ -95,7 +95,7 @@ fn port_of(j: doc) -> int | none | bad_port {
 
 Constructors (brace forms, bare tags, generic applications like `list[page]()`) live in the type namespace, functions in the value namespace: a struct `map` and a function `map` coexist, and a call-form name in both is an ambiguity error.
 
-`[1, 2, 3]` is a `list[int]` literal, `list[page]()` the empty mutable collection; map literals are deferred, maps building by calls, union values riding the map value channel (the ambient's `json_object` is exactly one). Maps carry no iteration; `m.keys()` answers the entry-order key list. Ad-hoc aggregates are anonymous tuples (`("host", 8080)`), destructuring in bindings and patterns.
+`[1, 2, 3]` is a `list[int]` literal, `list[page]()` the empty mutable collection; map literals are deferred, maps building by calls, union values riding the map value channel (the ambient's `json_object` is exactly one). Maps carry no iteration; `m.keys()` answers the entry-order key list. Ad-hoc aggregates are anonymous tuples (`("host", 8080)`), destructuring in bindings and patterns; the positional member read `pair.0` projects the element's own type and composes like any member chain (`rows.entries().sort_by((a, b) => a.0.compare(b.0))`, nested tuples chaining `p.0.1`), a past-the-arity index refusing with the tuple's arity named, and a nested tuple pattern in a match arm binding at the elements' own offsets (`((1, x), y) => ...`).
 
 ## Functions
 

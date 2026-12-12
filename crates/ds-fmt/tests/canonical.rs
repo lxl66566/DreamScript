@@ -7,6 +7,25 @@ mod common;
 use common::fmt_once;
 
 #[test]
+fn tuple_member_chains_round_trip() {
+    // the positional member read renders the digits it parsed, so the
+    // `.N` spelling is a fixed point: bare chains, a UFCS-composed
+    // method, and the next-line dot opening all keep their members
+    assert_eq!(
+        fmt_once(
+            "t.ds",
+            "fn p(t: (int, (int, string))) -> string { t.1.1.trim() }\n"
+        ),
+        "fn p(t: (int, (int, string))) -> string { t.1.1.trim() }\n"
+    );
+    // the next-line dot opening stays a next-line dot
+    assert_eq!(
+        fmt_once("t.ds", "fn q(s: string) -> string {\n  s\n    .trim()\n}\n"),
+        "fn q(s: string) -> string {\n  s\n    .trim()\n}\n"
+    );
+}
+
+#[test]
 fn angle_generics_never_emitted() {
     assert_eq!(
         fmt_once("t.ds", "struct box[t] { item: list<int> }\n"),

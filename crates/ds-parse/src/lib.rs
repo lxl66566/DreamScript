@@ -1229,6 +1229,7 @@ fn format_rule(rule: Rule) -> &'static str {
         Rule::postfix_op | Rule::nos_postfix_op => "a call, index, field access, or `?`",
         Rule::call_select => "an instance selection",
         Rule::keyed_field => "a keyed field read",
+        Rule::numeric_member => "a numeric member",
         Rule::postfix_index => "an index",
         Rule::struct_lit => "a struct literal",
         Rule::list_lit => "a list literal",

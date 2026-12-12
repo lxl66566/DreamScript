@@ -11,7 +11,7 @@ impl FnLower<'_, '_, '_> {
         // resolution: the keyed form resolves the copy's field name from
         // the active `for comptime` loop first, then lowers as that
         // written access (the fixed offset the seam guarantees).
-        let (recv, field_name) = match e {
+        let (recv, field_name, member_index) = match e {
             Expr::Field { recv, name, .. } => {
                 // A module alias's qualified const: the checker bound the
                 // linked binding's def at the member's span, so the value embeds
@@ -22,7 +22,11 @@ impl FnLower<'_, '_, '_> {
                 {
                     return self.embed_const_fact(fact, static_ty, name.span);
                 }
-                (&**recv, name.name.as_str().to_owned())
+                (
+                    &**recv,
+                    name.name.as_str().to_owned(),
+                    name.tuple_member_index(),
+                )
             },
             Expr::FieldKey { recv, name, .. } => {
                 let Some(field_name) = self.comptime_key_name(name) else {
@@ -32,7 +36,7 @@ impl FnLower<'_, '_, '_> {
                         "the key names no active `for comptime` record's `name` member",
                     ));
                 };
-                (&**recv, field_name)
+                (&**recv, field_name, None)
             },
             _ => return Err(mismatch("a field access")),
         };
@@ -76,7 +80,19 @@ impl FnLower<'_, '_, '_> {
                 .iter()
                 .find(|f| f.name.as_deref() == Some(field_name.as_str()))
                 .ok_or_else(|| mismatch("a struct field"))?,
-            Shape::Word(_) | Shape::Tuple(_) => return Err(mismatch("a field access")),
+            // The tuple's positional member: the digits index the
+            // element's own field slice (the checked record typed the
+            // name so), the read addressing the element's words with no
+            // element claim spent.
+            Shape::Tuple(s) => {
+                let Some(index) = member_index else {
+                    return Err(mismatch("a field access"));
+                };
+                s.fields
+                    .get(index)
+                    .ok_or_else(|| mismatch("a tuple member's arity"))?
+            },
+            Shape::Word(_) => return Err(mismatch("a field access")),
         };
         // A word-shaped field reads as its word; every wider-shaped
         // field (a struct, a tuple, a union) reads as the span the

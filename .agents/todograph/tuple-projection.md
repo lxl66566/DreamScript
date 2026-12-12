@@ -1,15 +1,26 @@
 ---
 id: tuple-projection
 description: "Tuples have no projection syntax: p.0 and p[0] refuse; nested tuple patterns refuse DS4009. entries/zip/enumerate need block lambdas or struct wrappers"
-status: in_progress
+status: done
 priority: 1
 type: task
 tags: [dx, lowering]
 assignee: lane-tuple
 created_at: 2026-12-10T20:31:52.15169593Z
-updated_at: 2026-12-10T20:44:44.659364167Z
+updated_at: 2026-12-10T21:44:00.057944532Z
+done_at: 2026-12-10T21:44:00.057944532Z
 ---
 Review 2026-12-11, sections 5.1 and 6.2 (no register number; the review's own priority list ranks tuple projections first among daily ergonomics and the intake triage grades it P1 as a workflow blocker). Evidence: `pair.0` and `pair[0]` refuse; a nested tuple pattern in a match arm refuses at lowering with DS4009; consuming `entries()`, `zip()` or `enumerate()` needs a block lambda with destructuring or a helper fn. Item 140 landed the wide tuple machinery (per-span element claims, var destructuring), so the representation seam exists; the missing piece is surface projection syntax plus the nested-pattern lowering path.
 
 ## Ruling (2026-12-11, machine-made by the manager lane)
 Adopt `.N` numeric member projection for tuples (`p.0`, composable with UFCS; methods still win for named members); nested tuple patterns in match arms and let destructuring ride the landed item-140 machinery. Do NOT adopt `p[0]` indexing on tuples: bracket indexing stays collections-only, one syntax one meaning. Scope this slice: projection typing in ds-check, the field read in ds-lower, the parser's numeric member-name path, and the nested-pattern DS4009 lowering fix. Pins: entries/zip/enumerate consumption via `.0`/`.1`, a nested pattern arm, an out-of-range projection refusal with the tuple's arity named.
+
+## Landed (2026-12-11, lane-tuple, branch lane/r12-tuple over 3406e071)
+
+The ruled slice end to end. Parse: the `.N` positional member (bare digits after the dot, `numeric_member` beside `field_name` in both postfix rules — no float or range collision, a float needs digits before the dot and the range's second dot never matches; the expectation list names `a numeric member`), the digits converting as the field name with `Ident::tuple_member_index` the one shared read. Check: a single tuple atom projects the element's own atom (`tuple_member` in the field walk — each element is one atom by construction), past-the-arity refuses DS2001 naming the rendered tuple, its element count and the member range; every other receiver keeps the named-member refusals untouched; a positional member writes no place (`t.0 = v` refuses with its own spelling — destructuring or a whole-value rebind covers writes); the linearity projection walk reads the element atom's copyability so a consuming read of a copyable element leaves the receiver alive. Lower: the member read addresses the element's field slice under the wide-tuple machinery (a borrow-shaped read spending no element claim, word vs span keyed on the element's checked shape), and the nested tuple pattern lowers in match arms all the way down — the classification recurses through the nested leaves (a tuple alternative of a one-word or-ladder still refuses honestly), the emit recurses at the nested offsets (a tested leaf is one word, its field's own word class), and `bind_tuple_elements` drops the arm gate (arm literals bind nothing, the chain emitted their tests; or-alternatives bind through the last).
+
+Pins: `conformance/tuple_projection.ds` run-golden (entries/zip/enumerate consumption through `.0`/`.1` with the comparator over a projected element, deep chains, a nested arm whose second arm tests the second element's leaf, a `~Copyable` element's repeated borrow reads with the claim firing once at the death — the fire lands inside the reader's own frame so the golden is stable across the drop-order lanes); tuples_surface gains the projection/nested-arm check items and the past-the-arity plus positional-write rejects (the ds-check gate test pins the three rejections and their texts); the ds-lower tuples probe gains the projection chains and the nested arm (literal leaves test, a wide binder the body projects) beside the claim probe (two borrow projections, one fire, a consuming tail of the claim-carrying tuple keeping its seam); the fmt canonical pin holds `.0` chains and the next-line dot as fixed points; the REPL's parse-refusal rounds move to `t.@` (`t.0` is a value now); the tutorial names the projection and the composable spelling.
+
+Suites: ds-parse 328, ds-check 741, ds-fmt 82, ds-cli 977, ds-lsp 184, ds-query 97, ds-comptime 75 all green; ds-lower green on the tuples suite with the full sweep re-run after the clippy refactor.
+
+Recorded boundaries: a consuming depth-2 chain over a linear intermediate (`str(pair.0.key)` twice) refuses DS3001 through the projection walk's conservative transfer — the same shape and message a struct chain (`w.r.key`) already refuses, so it is the linearity walk's precision gap, not a projection defect; the borrow-shaped reads the pins use are the claimed contract. UFCS over a projected element composes (`a.0.compare(b.0)` runs; methods still win for named members) and string interpolation of a projection is a plain value read, so neither lands on the belt. The clippy leg over the four touched lib crates is clean; the ds-cli/--all-targets leg is blocked by a pre-existing ds-vm identical-arms lint landed with the net port round (62202210, main before this branch) — not this slice's file.

@@ -88,6 +88,10 @@ param_mode = @{ (kw_mut | ("move" ~ !ident_cont) | ("comptime" ~ !ident_cont)) }
 
 path = { ident ~ ("::" ~ h ~ ident)* }
 field_name = { ident | keyword }
+// A tuple's positional member after `.` (`pair.0`): bare digits only, so
+// no float or range spelling collides — a float needs digits before the
+// dot, and the range's second dot never matches this member form.
+numeric_member = @{ ASCII_DIGIT+ }
 
 // ===== literals =====
 
@@ -250,7 +254,7 @@ postfix_op = { h ~ ( "(" ~ sp ~ args ~ sp ~ ")" ~ call_select?
                   | postfix_index
                   | "?"
                   | keyed_field
-                  | sp ~ "." ~ h ~ field_name ) }
+                  | sp ~ "." ~ h ~ (field_name | numeric_member) ) }
 // The instance selection on a paren call: `as` names the impl one named
 // instance's declaration carries. Contextual like every other `as` use
 // (imports, impl names), so the ident guard keeps ordinary identifiers
@@ -264,7 +268,8 @@ keyed_field = { sp ~ "." ~ h ~ postfix_index }
 // An index takes exactly one operand: `xs[a..b]` carries a range operand, and
 // no collection index accepts one, so no slicing form exists.
 postfix_index = { "[" ~ sp ~ ctor_arg ~ sp ~ "]" }
-// A keyword is a legal field name after `.` (the record uses `f.type`).
+// A keyword is a legal field name after `.` (the record uses `f.type`),
+// and a tuple projects its positional members through the digits (`pair.0`).
 
 // A constructor bracket's content: a type spelled as an expression, or
 // the one type form no expression can spell — a fn type
@@ -388,7 +393,7 @@ nos_postfix_op = { h ~ ( "(" ~ sp ~ args ~ sp ~ ")" ~ call_select?
                       | postfix_index
                       | "?"
                       | keyed_field
-                      | sp ~ "." ~ h ~ field_name ) }
+                      | sp ~ "." ~ h ~ (field_name | numeric_member) ) }
 primary_nos = { lambda | list_lit | paren_tuple | control | literal | block_expr | path_atom }
 
 // ===== items and file structure =====

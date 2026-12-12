@@ -387,11 +387,34 @@ impl FnLower<'_, '_, '_> {
             },
             Pattern::Or { pats, .. } => {
                 for alt in pats {
+                    if matches!(alt, Pattern::Tuple { .. }) {
+                        // a tuple alternative spans several words: the
+                        // one-word ladder cannot test it
+                        return Err(
+                            LowerError::unsupported(
+                                pattern_span(alt),
+                                what,
+                                "one word tests as a literal or an or-ladder of literals, binds \
+                                 as a                              plain name, or skips as `_`; a \
+                                 tuple alternative needs the word's                              \
+                                 whole span",
+                            ),
+                        );
+                    }
                     if Self::word_sub_kind(alt, what)? == ValueArmKind::Catchall {
                         return Ok(ValueArmKind::Catchall);
                     }
                 }
                 Ok(ValueArmKind::Tested)
+            },
+            // a nested tuple sub-pattern tests through its own leaves;
+            // pure binders and skips catch nothing
+            Pattern::Tuple { pats, .. } => {
+                let mut tested = false;
+                for leaf in pats {
+                    tested |= Self::word_sub_kind(leaf, what)? == ValueArmKind::Tested;
+                }
+                Ok(if tested { ValueArmKind::Tested } else { ValueArmKind::Catchall })
             },
             // a nested struct sub-pattern over a struct-typed field
             // tests its inner fields; pure binders and skips catch
@@ -585,15 +608,13 @@ impl FnLower<'_, '_, '_> {
                 if pats.len() != s.fields.len() {
                     return Err(mismatch("a tuple pattern's arity"));
                 }
+                let elements = self
+                    .shapes
+                    .tuple_elements(scrut.ty)
+                    .ok_or_else(|| mismatch("a tuple destructuring"))?;
                 let addrs = self.word_addrs(&scrut.place, scrut.ty)?;
                 let srcs = ordered_field_srcs(&addrs, &s.fields)?;
-                for (sub, addrs) in pats.iter().zip(srcs) {
-                    if Self::word_sub_kind(sub, "a tuple element test")? == ValueArmKind::Tested {
-                        let addr = single(addrs, pattern_span(sub))?;
-                        self.emit_word_tests(sub, &addr, fail)?;
-                    }
-                }
-                Ok(())
+                self.emit_tuple_element_tests(pats, &srcs, &elements, fail)
             },
             Pattern::Struct { path, fields, .. } => {
                 if self.pattern_head_atom(path).is_none() {
@@ -651,6 +672,66 @@ impl FnLower<'_, '_, '_> {
             },
             _ => Err(mismatch("a value test the classification passed")),
         }
+    }
+
+    /// Emits one tuple pattern's element tests at the elements' own word
+    /// slices: a word-shaped leaf compares in place, and a nested tuple
+    /// element recurses at its own offsets (the same vocabulary one
+    /// level deeper).
+    fn emit_tuple_element_tests(
+        &mut self,
+        pats: &[Pattern],
+        srcs: &[&[WordAddr]],
+        elements: &[TypeId],
+        fail: usize,
+    ) -> Result<(), LowerError> {
+        for ((sub, addrs), atom) in pats.iter().zip(srcs).zip(elements) {
+            match sub {
+                Pattern::Tuple { pats: inner, .. } => {
+                    let shape = self.shapes.atom_shape(*atom)?;
+                    let Shape::Tuple(inner_s) = &*shape else {
+                        return Err(mismatch("a nested tuple pattern"));
+                    };
+                    if inner.len() != inner_s.fields.len() {
+                        return Err(mismatch("a tuple pattern's arity"));
+                    }
+                    let Some(inner_elements) = self.shapes.tuple_atom_elements(*atom) else {
+                        return Err(mismatch("a nested tuple pattern"));
+                    };
+                    // the element's words run consecutively from its own
+                    // base, each inner field addressing its offset (a
+                    // tested leaf is one word, its field's word class)
+                    let elem_base = addrs
+                        .first()
+                        .ok_or_else(|| mismatch("a tuple element's span"))?
+                        .slot;
+                    let inner_addrs: Vec<Vec<WordAddr>> = inner_s
+                        .fields
+                        .iter()
+                        .map(|field| {
+                            (0..field.width())
+                                .map(|w| WordAddr {
+                                    name: field.name.clone(),
+                                    slot: elem_base
+                                        + field.word
+                                        + u8::try_from(w).expect("field span offset fits u8"),
+                                    slot_ty: field.slot(),
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    let inner_srcs: Vec<&[WordAddr]> =
+                        inner_addrs.iter().map(Vec::as_slice).collect();
+                    self.emit_tuple_element_tests(inner, &inner_srcs, &inner_elements, fail)?;
+                },
+                _ if Self::word_sub_kind(sub, "a tuple element test")? == ValueArmKind::Tested => {
+                    let addr = single(addrs, pattern_span(sub))?;
+                    self.emit_word_tests(sub, &addr, fail)?;
+                },
+                _ => {},
+            }
+        }
+        Ok(())
     }
 
     /// Emits a one-word sub-pattern's tests (a tuple element, a struct
@@ -1577,8 +1658,10 @@ impl FnLower<'_, '_, '_> {
     }
 
     /// Binds one tuple pattern's elements at their own word slices. A
-    /// nested tuple element recurses at its own offsets in a declaration
-    /// pattern; a match arm keeps the nested tuple sub-pattern's refusal.
+    /// nested tuple element recurses at its own offsets in both
+    /// conventions: a declaration destructures all the way down, and a
+    /// match arm's tested leaves bind nothing (the chain emitted their
+    /// tests at the same offsets).
     fn bind_tuple_elements(
         &mut self,
         pats: &[Pattern],
@@ -1617,7 +1700,7 @@ impl FnLower<'_, '_, '_> {
                     }
                     self.scope_insert(&name.name, *span);
                 },
-                Pattern::Tuple { pats: sub_pats, .. } if !arm => {
+                Pattern::Tuple { pats: sub_pats, .. } => {
                     let Some(inner) = self.shapes.tuple_atom_elements(*atom) else {
                         return Err(LowerError::unsupported(
                             pattern_span(sub),

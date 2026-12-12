@@ -378,6 +378,35 @@ impl Bodies<'_> {
     /// single-member struct and the field must exist, its declared type
     /// solved under the application's substitution.
     pub(super) fn field_step_ty(&mut self, recv_ty: Ty, name: &Ident) -> Option<Ty> {
+        // A tuple's positional member writes nothing: the elements ride
+        // no named member a place step could descend, so the write
+        // refuses with its own spelling instead of the missing-field
+        // walk's.
+        if let Some(index) = name.tuple_member_index() {
+            let members = self.decls.universe.members(recv_ty);
+            if let [only] = members
+                && matches!(
+                    self.decls
+                        .universe
+                        .atom_decl(*only)
+                        .ok()
+                        .map(|decl| &decl.kind),
+                    Some(AtomKind::Tuple(_))
+                )
+            {
+                let rendered = self.decls.universe.render(recv_ty);
+                self.error(
+                    ErrorCode::TypeMismatch,
+                    format!(
+                        "`{rendered}` has no writable member `{index}`; destructure a `var` \
+                         binding or rebind the tuple whole"
+                    ),
+                    name.span,
+                    "a tuple member writes no place",
+                );
+                return None;
+            }
+        }
         let members = self.decls.universe.members(recv_ty);
         let single = members.first().filter(|_| members.len() == 1).copied();
         let Some(single) = single else {

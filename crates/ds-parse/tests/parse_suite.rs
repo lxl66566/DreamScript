@@ -2940,7 +2940,7 @@ fn expected_phrases_dedup_preserving_report_order() {
 fn expectation_lists_name_no_trivia() {
     let cases = [
         ("const x = @\n", "an expression"),
-        ("x.\nbar()\n", "a name, an index"),
+        ("x.\nbar()\n", "a name, a numeric member, an index"),
         ("fn f() -> () { if x\n}\n", "a block"),
     ];
     for (src, tail) in cases {

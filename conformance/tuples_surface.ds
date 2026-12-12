@@ -11,6 +11,10 @@
 // unit_word: stage: typecheck
 // unit_alias: stage: typecheck
 // reject-union-destructure: stage: reject a destructuring declaration over a union binds unproven members (DS2001)
+// project_read: stage: typecheck
+// nested_arm: stage: typecheck
+// reject-out-of-range: stage: reject a past-the-arity projection names the tuple's arity (DS2001)
+// reject-tuple-write: stage: reject a positional member writes no place (DS2001)
 
 fn pair_of(host: string, port: int) -> (string, int) {
   const t = (host, port)
@@ -62,4 +66,31 @@ struct unit_alias { u: unit_word }
 fn reject_union_destructure(u: (int, int) | none) -> int {
   const (a, b) = u
   a
+}
+
+// the positional member read types as the element's own type and
+// composes: a wide element's nested chain, a member read over a
+// projected list element
+fn project_read(t: (list[int], (int, string))) -> int {
+  const n = t.0.len()
+  n + t.1.0
+}
+
+// the nested tuple arm checks through the element atoms: literal
+// leaves test, binder leaves bind at their offsets
+fn nested_arm(t: ((int, string), int)) -> string {
+  match t {
+    ((1, s), _) => s
+    other => other.0.1
+  }
+}
+
+fn reject_out_of_range(t: (int, string)) -> int {
+  t.2
+}
+
+fn reject_tuple_write(t: (int, int)) -> int {
+  var v = t
+  v.0 = 5
+  v.0
 }

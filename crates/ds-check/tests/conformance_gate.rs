@@ -910,14 +910,31 @@ fn maps_surface_items_check_with_the_constructor_rejection() {
 #[test]
 fn tuples_surface_items_check_with_the_union_destructure_rejection() {
     let rejects = gate("../../conformance/tuples_surface.ds", TUPLES_AMBIENT);
-    let [(id, what, diag)] = rejects.try_into().expect("exactly the one reject item");
-    assert_eq!(id, "reject-union-destructure");
-    assert!(what.contains("DS2001"), "the reject text names the code");
-    assert_eq!(diag.code.as_str(), "DS2001");
+    let [(u_id, u_what, u_diag), (r_id, r_what, r_diag), (w_id, w_what, w_diag)] =
+        rejects.try_into().expect("exactly the three reject items");
+    assert_eq!(u_id, "reject-union-destructure");
+    assert!(u_what.contains("DS2001"), "the reject text names the code");
+    assert_eq!(u_diag.code.as_str(), "DS2001");
     assert!(
-        diag.message.contains("needs one tuple of 2 element(s)"),
+        u_diag.message.contains("needs one tuple of 2 element(s)"),
         "the unproven-member rejection: {}",
-        diag.message
+        u_diag.message
+    );
+    // the past-the-arity projection names the tuple's arity and its
+    // member range; the positional member write names its own spelling
+    assert_eq!(r_id, "reject-out-of-range");
+    assert_eq!(r_diag.code.as_str(), "DS2001");
+    assert!(
+        r_diag.message.contains("holds 2 elements, members 0..1"),
+        "the past-the-arity rejection names the arity: {}",
+        r_diag.message
+    );
+    assert_eq!(w_id, "reject-tuple-write");
+    assert_eq!(w_diag.code.as_str(), "DS2001");
+    assert!(
+        w_diag.message.contains("no writable member `0`"),
+        "the positional member write refuses: {}",
+        w_diag.message
     );
 
     // every other item checks clean under the same stubs

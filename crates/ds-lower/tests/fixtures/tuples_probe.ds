@@ -78,6 +78,27 @@ fn var_wide_slots(t: ((point, int), string)) -> bool {
 // a wide var-destructure element carrying a nested string word: the
 // copy-in takes its own share, the re-store releases the replaced
 // value, and the source tuple keeps its words
+// the positional member read: a borrow-shaped addressing of the
+// element's own words, composed through nested tuples
+fn projected(t: (string, int)) -> int {
+  t.1
+}
+
+fn projected_deep(p: ((int, int), int)) -> int {
+  p.0.1
+}
+
+// the nested tuple arm: literal leaves test at their own offsets, the
+// binder leaves bind there, and a wide element binds as a plain name
+// the body projects
+fn nested_arm(t: ((int, string), int)) -> string {
+  match t {
+    ((1, s), _) => s
+    ((2, s), _) => "${s}2"
+    (other, _) => other.1
+  }
+}
+
 fn var_wide_ref_slots(t: ((string, int), int)) -> bool {
   var (inner, n) = t
   const (s0, k0) = inner
@@ -108,5 +129,8 @@ fn main() -> bool {
   println("var ${var_slots(mk("db.local", 5432))}")
   println("varwide ${var_wide_slots(wide_element(point { x: 20, y: 22 }))}")
   println("varref ${var_wide_ref_slots((("abc", 1), 2))}")
-  pair_sum((20, 22)) == 42 && var_slots(mk("db.local", 5432)) && var_wide_slots(wide_element(point { x: 20, y: 22 })) && var_wide_ref_slots((("abc", 1), 2))
+  println("proj ${projected(mk("db", 5432))}")
+  println("deep ${projected_deep(((3, 4), 5))}")
+  println("arm ${nested_arm(((1, "one"), 0))}${nested_arm(((2, "two"), 0))}${nested_arm(((9, "nine"), 0))}")
+  pair_sum((20, 22)) == 42 && var_slots(mk("db.local", 5432)) && var_wide_slots(wide_element(point { x: 20, y: 22 })) && var_wide_ref_slots((("abc", 1), 2)) && projected(mk("db", 5432)) == 5432 && projected_deep(((3, 4), 5)) == 4
 }

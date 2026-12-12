@@ -1,0 +1,81 @@
+// source: the tuple projection ruling (the review's entries/zip shape), the tuple-projection round 2026-12-11
+// purpose: the `.N` positional member read projects the element's own type and composes with every tier — entries/zip/enumerate consumption through `.0`/`.1`, a method chain over a projected element, nested tuples chaining, a nested tuple arm matching through literal leaves at their own offsets, and a ~Copyable element's repeated borrow reads keeping its claim armed past the tuple's death
+// items:
+// handle: stage: typecheck
+// handle_id: stage: typecheck
+// entries_rows: stage: run
+// zip_pairs: stage: run
+// enumerate_rows: stage: run
+// deep_chain: stage: run
+// nested_arm: stage: run
+// claim_reads: stage: run
+// main: stage: run
+
+struct handle: ~Copyable {
+  id: int
+  deinit { println("free ${self.id}") }
+}
+
+fn handle_id(h: handle) -> int { h.id }
+
+fn entries_rows() -> string {
+  var m = map[string, int]()
+  m.set("b", 2)
+  m.set("a", 1)
+  m.set("c", 3)
+  const rows = m.entries().sort_by((a, b) => a.0.compare(b.0))
+  var out = ""
+  for row in rows {
+    out = out + "${row.0}=${row.1} "
+  }
+  out
+}
+
+fn zip_pairs() -> string {
+  const xs = [10, 20]
+  const ys = ["x", "y"]
+  var out = ""
+  for pair in xs.zip(ys) {
+    out = out + "${pair.0}${pair.1} "
+  }
+  out
+}
+
+fn enumerate_rows() -> string {
+  const xs = [10, 20, 30]
+  const rows = xs.enumerate().sort_by((a, b) => b.1 - a.1)
+  var out = ""
+  for row in rows {
+    out = out + "${row.0}:${row.1} "
+  }
+  out
+}
+
+fn deep_chain() -> int {
+  const p = ((1, 2), 30)
+  p.0.1 + p.1
+}
+
+fn nested_arm(t: ((int, string), (int, string))) -> string {
+  match t {
+    ((1, a), _) => a
+    ((_, a), (2, _)) => a
+    other => other.0.1 + other.1.1
+  }
+}
+
+fn claim_reads() -> int {
+  const pair = (handle { id: 7 }, 4)
+  println("id ${handle_id(pair.0)}")
+  println("id ${handle_id(pair.0)}")
+  pair.1
+}
+
+fn main() -> () {
+  println(entries_rows())
+  println(zip_pairs())
+  println(enumerate_rows())
+  println("deep ${deep_chain()}")
+  println("arm ${nested_arm(((1, "first"), (9, "z")))}${nested_arm(((9, "x"), (2, "second")))}${nested_arm(((3, "a"), (4, "b")))}")
+  const _ = claim_reads()
+}

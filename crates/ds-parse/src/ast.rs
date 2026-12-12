@@ -675,6 +675,17 @@ pub struct Ident {
     pub name: String,
 }
 
+impl Ident {
+    /// The tuple member position the digits spell (`pair.0`): `None`
+    /// for every named member. The check tiers project the element's
+    /// own type through it; the grammar admits bare digits only, so
+    /// the parse and this read answer the same spellings.
+    #[must_use]
+    pub fn tuple_member_index(&self) -> Option<usize> {
+        self.name.parse::<usize>().ok()
+    }
+}
+
 /// A pattern.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]

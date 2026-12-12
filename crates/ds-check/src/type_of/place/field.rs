@@ -15,6 +15,17 @@ pub(in crate::type_of) enum FieldLookup {
     Found(Ty),
 }
 
+/// The tuple member projection's quiet answer.
+pub(in crate::type_of) enum TupleMember {
+    /// The receiver's solved set is no single tuple atom: the named
+    /// member walk keeps its refusals.
+    NotATuple,
+    /// The position is past the arity; the refusal named it.
+    OutOfRange,
+    /// The projected element's type.
+    Projected(Ty),
+}
+
 impl Bodies<'_> {
     /// Bare field access `x.f`: struct-owned, type-directed; on a
     /// generic application through the constructor's shape and the
@@ -89,6 +100,29 @@ impl Bodies<'_> {
                 diverges: false,
                 poisoned: true,
             };
+        }
+        // The tuple's positional member (`pair.0`): the digits name no
+        // struct field, so a single tuple atom projects the element's
+        // own type, and past-the-arity refuses with the arity named.
+        // Any other receiver keeps the named-member walk's refusals.
+        if let Some(index) = name.tuple_member_index() {
+            match self.tuple_member(recv_val.ty, index, name.span) {
+                TupleMember::Projected(ty) => {
+                    return Val {
+                        ty,
+                        diverges: false,
+                        poisoned: false,
+                    };
+                },
+                TupleMember::OutOfRange => {
+                    return Val {
+                        ty: self.empty(),
+                        diverges: false,
+                        poisoned: false,
+                    };
+                },
+                TupleMember::NotATuple => {},
+            }
         }
         // The field lookup is the one table walk the value access and
         // the dot-call's field tier read.
@@ -190,6 +224,59 @@ impl Bodies<'_> {
             Some(ty) => FieldLookup::Found(ty),
             None => FieldLookup::Unsolved,
         }
+    }
+
+    /// The positional member read over a tuple-typed receiver: the
+    /// element's own atom is the projection (each element is a single
+    /// atom by construction). A multi-atom receiver keeps the
+    /// named-member refusals — the product's tuples ride no value shape
+    /// a projection could address, so narrowing through a match comes
+    /// first.
+    pub(in crate::type_of) fn tuple_member(
+        &mut self,
+        recv_ty: Ty,
+        index: usize,
+        span: Span,
+    ) -> TupleMember {
+        let members = self.decls.universe.members(recv_ty);
+        let [only] = members else {
+            return TupleMember::NotATuple;
+        };
+        let Some(AtomKind::Tuple(elements)) = self
+            .decls
+            .universe
+            .atom_decl(*only)
+            .ok()
+            .map(|decl| &decl.kind)
+        else {
+            return TupleMember::NotATuple;
+        };
+        let Some(elem) = elements.get(index) else {
+            let rendered = self.decls.universe.render(recv_ty);
+            let detail = if elements.is_empty() {
+                format!("`{rendered}` holds no element; `{index}` names nothing")
+            } else {
+                format!(
+                    "`{rendered}` holds {} element{}, members 0..{}",
+                    elements.len(),
+                    if elements.len() == 1 { "" } else { "s" },
+                    elements.len() - 1,
+                )
+            };
+            self.error(
+                ErrorCode::TypeMismatch,
+                detail,
+                span,
+                "past the tuple's arity",
+            );
+            return TupleMember::OutOfRange;
+        };
+        let ty = self
+            .decls
+            .universe
+            .atom_ty(*elem)
+            .unwrap_or_else(|_| self.empty());
+        TupleMember::Projected(ty)
     }
 
     pub(super) fn no_field(&mut self, recv_ty: Ty, name: &Ident) {

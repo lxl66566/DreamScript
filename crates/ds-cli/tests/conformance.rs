@@ -847,6 +847,21 @@ fn the_float_surface_answers_the_family_and_the_ordering_pair() {
     );
 }
 
+/// The positional member read's own corpus: the entries/zip/enumerate
+/// consumption through `.0`/`.1`, the method chain over a projected
+/// element, the nested tuple arm matching through its literal leaves,
+/// and a claim-carrying element's repeated borrow reads keeping its
+/// claim armed past the tuple's death (the fire lands once, inside the
+/// reader's own frame, so the golden is stable across the drop-order
+/// lanes)
+#[test]
+fn tuple_projection_consumes_the_pair_surfaces() {
+    run_golden(
+        "tuple_projection.ds",
+        "a=1 b=2 c=3 \n10x 20y \n2:30 1:20 0:10 \ndeep 32\narm firstxab\nid 7\nid 7\nfree 7\n",
+    );
+}
+
 /// The corpus index's file list names every single-file corpus file
 /// and nothing else: the table's first column and the corpus's `.ds`
 /// files — the flat directory and the library staging beside it — are

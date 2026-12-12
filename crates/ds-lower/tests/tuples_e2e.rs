@@ -67,7 +67,7 @@ fn tuples_construct_destructure_and_dispatch_on_the_frame() {
     );
     assert_eq!(
         vm.captured_output(),
-        b"host:8080\nsum 7\narm go\ntail z2\none 5\nunit 1\nlist 23\neq\nwide 45\nwide eq\nvar true\nvarwide true\nvarref true\n"
+        b"host:8080\nsum 7\narm go\ntail z2\none 5\nunit 1\nlist 23\neq\nwide 45\nwide eq\nvar true\nvarwide true\nvarref true\nproj 5432\ndeep 4\narm onetwo2nine\n"
             as &[u8]
     );
 }
@@ -165,6 +165,65 @@ fn a_deinit_carrying_tuple_element_lowers() {
         "fn main() -> int { const t = (session { x: 1 }, 2)\n 0 }\n",
     ))
     .expect("the deinit-carrying tuple element lowers");
+}
+
+/// A claim-carrying element projected repeatedly keeps its claim armed
+/// across both reads: the projection is a borrow-shaped addressing of
+/// the element's own word (no claim spent at the read), so the hook
+/// fires exactly once at the tuple's death and a consuming hand-off of
+/// the element spends it there.
+#[test]
+fn a_claim_carrying_element_projected_repeatedly_fires_once_at_the_death() {
+    let combined = concat!(
+        "tag int\ntag string\n",
+        "extern fn println (s: string) -> ()\n",
+        "trait Copyable { }\n",
+        "struct session: ~Copyable { x: int\n",
+        "  deinit { println(\"drop ${self.x}\") }\n",
+        "}\n",
+        "fn key(r: session) -> int { r.x }\n",
+        "fn rest(t: (session, int)) -> int { t.1 }\n",
+        "fn main() -> int {\n",
+        "  const t = (session { x: 9 }, 4)\n",
+        "  println(\"x ${key(t.0)}\")\n",
+        "  println(\"x ${key(t.0)}\")\n",
+        "  rest(t) + 0\n",
+        "}\n",
+    );
+    let mut files = Files::new();
+    let id = files.add_source("claim_probe.ds", &combined);
+    let asts = [parse(&files, id).expect("the probe parses")];
+    let analyzed = analyze(&files, &asts);
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the probe checks clean: {}",
+        analyzed
+            .checked
+            .diags
+            .iter()
+            .map(|diag| human(diag, &files))
+            .collect::<String>()
+    );
+    let lowered = lower(
+        "claim_probe",
+        Hash128::compute(combined.as_bytes()),
+        &asts,
+        &analyzed,
+    )
+    .expect("the probe lowers");
+    let bytes = write(lowered.module());
+    let module = read(&bytes).expect("the module round-trips");
+    let mut registry = ModuleRegistry::new();
+    registry.install_native(native::BUILTIN_MODULE, native::builtin_module());
+    registry.install_platform(Platform::std());
+    loader::install(&mut registry, module).expect("the module installs");
+    let mut vm = Vm::new(registry);
+    vm.capture_output();
+    assert_eq!(
+        vm.run("claim_probe", "main", &[]),
+        Ok(FrameAnswer::one(Value::I64(4)))
+    );
+    assert_eq!(vm.captured_output(), b"x 9\nx 9\ndrop 9\n" as &[u8]);
 }
 
 /// The empty tuple `()` is the unit value — the frame's one canonical

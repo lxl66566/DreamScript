@@ -560,6 +560,16 @@ impl Ctx {
                 },
                 None => acc,
             },
+            // The tuple's positional member: the digits convert as the
+            // field name, and the type tiers decide the projection.
+            Rule::numeric_member => Expr::Field {
+                span,
+                recv: Box::new(acc),
+                name: Ident {
+                    span: self.span(&shape),
+                    name: shape.as_str().to_owned(),
+                },
+            },
             // Every postfix shape carries its own rule; the childless `?`
             // answered above, so an unmatched child is unreachable.
             _ => acc,

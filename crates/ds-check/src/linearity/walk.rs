@@ -1165,6 +1165,25 @@ impl<'a> Lin<'a> {
                     all_copy &=
                         expr_copyable(self.decls, &field.ty, no_linear_vars(), &mut Vec::new());
                 },
+                // A tuple's positional member projects the element's own
+                // atom.
+                AtomKind::Tuple(elements) => {
+                    let elem = name
+                        .tuple_member_index()
+                        .and_then(|index| elements.get(index));
+                    let Some(elem) = elem else {
+                        // An ill-typed projection (a named member over a
+                        // tuple, past-the-arity digits): the type walk
+                        // reports it.
+                        continue;
+                    };
+                    all_copy &= expr_copyable(
+                        self.decls,
+                        &TypeExpr::Atom(*elem),
+                        no_linear_vars(),
+                        &mut Vec::new(),
+                    );
+                },
                 // Unions of shapes, generic applications, enums: the
                 // projected type is not decidable here.
                 _ => return true,
