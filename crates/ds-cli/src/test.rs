@@ -191,6 +191,9 @@ pub fn test(args: &TestArgs) -> Result<ExitCode> {
         if args.scheduler.multithread_executor {
             command.arg("--multithread-executor");
         }
+        if args.scheduler.par {
+            command.arg("--par");
+        }
         if args.scheduler.tier2 {
             command.arg("--tier2");
         }

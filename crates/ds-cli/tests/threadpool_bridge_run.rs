@@ -198,9 +198,9 @@ fn the_dev_takes_the_flag() {
     );
 }
 
-/// The test runner takes the flag: the runner parses both asks, and the
-/// per-test re-entry it spawns takes the forwarded asks too — a child
-/// that refused a flag would fail the run here.
+/// The test runner takes the flag: the runner parses the scheduler asks,
+/// and the per-test re-entry it spawns takes the forwarded asks too — a
+/// child that refused a flag would fail the run here.
 #[test]
 fn the_test_runner_takes_the_flag() {
     let dir = support::guarded_dir("ds-cli-bridge-test-");
@@ -214,6 +214,7 @@ fn the_test_runner_takes_the_flag() {
         .arg("test")
         .arg("--threadpool-bridge")
         .arg("--multithread-executor")
+        .arg("--par")
         .arg(&dir)
         .output()
         .expect("ds test spawns");
