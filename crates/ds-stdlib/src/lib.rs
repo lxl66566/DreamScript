@@ -92,7 +92,7 @@ pub mod std_blob;
 #[cfg(feature = "ast-serde")]
 pub mod std_dsi;
 #[cfg(feature = "ast-serde")]
-pub use ambient_blob::{AmbientBlobError, ambient_ast};
+pub use ambient_blob::{AmbientBlobError, ambient_ast, ambient_source_hash};
 #[cfg(feature = "ast-serde")]
 pub use ambient_dsi::{ambient_dsi, ambient_effect_names, ambient_linearity};
 #[cfg(feature = "ast-serde")]

@@ -29,6 +29,30 @@ use crate::AmbientShape;
 /// expanded tree.
 static MERGED_BLOB: &[u8] = include_bytes!("ambient.ast");
 
+/// The merged ambient composition's source hash, folded at most once
+/// per process: the AST blob's header, the `.dsi` tables' key, the
+/// dsmod artifact's source-hash check, and the script-cache identity
+/// folds all verify against this one fold of the same bytes, so the
+/// fold runs once and every reader takes the memoized answer.
+#[must_use]
+pub fn ambient_source_hash() -> Hash128 {
+    static HASH: std::sync::OnceLock<Hash128> = std::sync::OnceLock::new();
+    *HASH.get_or_init(|| Hash128::compute(crate::AMBIENT_SOURCE.as_bytes()))
+}
+
+/// The shape composition's source hash, folded at most once per shape
+/// per process: the artifact headers key on it, and every shape keeps
+/// its own cell so a serve of one never folds another's bytes.
+fn shape_source_hash(shape: AmbientShape) -> Hash128 {
+    static CORE: std::sync::OnceLock<Hash128> = std::sync::OnceLock::new();
+    match shape {
+        AmbientShape::Merged => ambient_source_hash(),
+        AmbientShape::Core => {
+            *CORE.get_or_init(|| Hash128::compute(crate::AMBIENT_CORE_SOURCE.as_bytes()))
+        },
+    }
+}
+
 /// One shape's artifact bytes, or `None` for a shape with no artifact.
 fn blob(shape: AmbientShape) -> Option<&'static [u8]> {
     match shape {
@@ -71,7 +95,7 @@ fn decode_tree(shape: AmbientShape) -> Result<Ast, AmbientBlobError> {
     let Some((header, payload)) = blob.split_first_chunk::<HEADER>() else {
         return Err(AmbientBlobError::SourceDrift);
     };
-    if header != Hash128::compute(shape.source().as_bytes()).as_bytes() {
+    if header != shape_source_hash(shape).as_bytes() {
         return Err(AmbientBlobError::SourceDrift);
     }
     postcard::from_bytes(payload).map_err(AmbientBlobError::Decode)

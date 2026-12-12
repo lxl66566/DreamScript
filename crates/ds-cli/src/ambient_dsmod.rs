@@ -135,7 +135,7 @@ fn decode(bytes: &[u8], identity: &Hash128) -> Option<Module> {
     if module.name() != AMBIENT_MODULE_NAME {
         return None;
     }
-    if module.source_hash() != Hash128::compute(ds_stdlib::AMBIENT_SOURCE.as_bytes()) {
+    if module.source_hash() != ds_stdlib::ambient_source_hash() {
         return None;
     }
     if !module.chains().is_empty() {

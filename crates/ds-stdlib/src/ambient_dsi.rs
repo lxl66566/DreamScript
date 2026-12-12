@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 use ds_check::{DefId, IdTable, Park};
 use ds_dsi::{PrefixDsi, PrefixDsiError, ServedPrefix};
-use ds_mod::Hash128;
 use ds_parse::LocalDecl;
 
 /// The embedded artifact: source-hash header plus the postcard-encoded
@@ -146,9 +145,8 @@ pub fn generate() -> PrefixDsi {
 /// [`PrefixDsiError`]: a stale header, a foreign file id, or a corrupt
 /// payload — all of them cache misses, never source problems.
 pub fn ambient_dsi(file: ds_diag::FileId) -> Result<ServedPrefix, PrefixDsiError> {
-    let artifact = ARTIFACT.get_or_init(|| {
-        ds_dsi::decode_prefix(DSI, Hash128::compute(crate::AMBIENT_SOURCE.as_bytes()))
-    });
+    let artifact = ARTIFACT
+        .get_or_init(|| ds_dsi::decode_prefix(DSI, crate::ambient_blob::ambient_source_hash()));
     let artifact = artifact.as_ref().map_err(Clone::clone)?;
     let tables = TABLES.get_or_init(|| ds_dsi::convert_tables(artifact));
     let tables = tables.as_ref().map_err(Clone::clone)?;
