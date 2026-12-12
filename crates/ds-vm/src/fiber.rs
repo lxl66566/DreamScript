@@ -97,6 +97,12 @@ pub(crate) struct ResumePoint {
     pub(crate) version: VersionIdx,
     pub(crate) func: u32,
     pub(crate) pc: CodePc,
+    /// The position a trap that strands this park reports at: the call
+    /// site that parked for a world or channel park (the pending return
+    /// site for a tail park in a caller's context), the parked pc
+    /// itself for the preempts and suspensions whose resume is the
+    /// position. The trap report reads it alone — no execution does.
+    pub(crate) park: CodePc,
 }
 
 /// One pooled fiber: its value-stack segment, its call chain, its heap

@@ -260,6 +260,7 @@ impl Vm {
                             version: active.version,
                             func: active.func,
                             pc,
+                            park: pc,
                         });
                         fiber.state = FiberState::Preempted;
                         self.last_breakpoint = Some((active.version, active.func, pc.0));
@@ -408,6 +409,7 @@ impl Vm {
                                     version: active.version,
                                     func: active.func,
                                     pc: CodePc(pc.0),
+                                    park: CodePc(pc.0),
                                 });
                                 fiber.state = FiberState::Preempted;
                                 return Ok(DriveOutcome::Yielded(Value::Tag(PLATFORM_NONE)));

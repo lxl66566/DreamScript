@@ -1476,13 +1476,16 @@ impl Vm {
 
     /// Parks the running fiber at `resume_pc` (the instruction after the
     /// call that is switching): only the resume point is recorded; segment
-    /// and call chain are untouched.
-    fn park_current(&mut self, active: &Active, resume_pc: CodePc) {
+    /// and call chain are untouched. `park` is the position the parked
+    /// fiber's trap report anchors at, in the continuation frame's own
+    /// code.
+    fn park_current(&mut self, active: &Active, park: CodePc, resume_pc: CodePc) {
         let fiber = &mut self.pool[self.current.index()];
         fiber.resume = Some(ResumePoint {
             version: active.version,
             func: active.func,
             pc: resume_pc,
+            park,
         });
         fiber.state = FiberState::Suspended;
     }
@@ -1504,7 +1507,7 @@ impl Vm {
         pc: CodePc,
         kind: ParkKind,
     ) -> Result<DriveOutcome, (Trap, CodePc)> {
-        self.park_current(active, CodePc(pc.0 + 1));
+        self.park_current(active, pc, CodePc(pc.0 + 1));
         let fiber = self.current;
         self.pool[fiber.index()].state = FiberState::WorldParked;
         Ok(DriveOutcome::WorldPark(WorldParkRequest { fiber, kind }))
@@ -1547,7 +1550,7 @@ impl Vm {
             // the entry frame's return is pending on the world: the
             // sentinel resume point marks the final delivery — the wake
             // completes the fiber with the delivered answer
-            self.park_current(active, CodePc(u32::MAX));
+            self.park_current(active, pc, CodePc(u32::MAX));
             let fiber = self.current;
             self.pool[fiber.index()].state = FiberState::WorldParked;
             return Ok(DriveOutcome::WorldPark(WorldParkRequest { fiber, kind }));
@@ -1576,7 +1579,7 @@ impl Vm {
             version: caller_row,
             func: caller_func,
         };
-        self.park_current(&caller, meta.return_pc);
+        self.park_current(&caller, meta.return_pc, meta.return_pc);
         let fiber = self.current;
         self.pool[fiber.index()].state = FiberState::WorldParked;
         Ok(DriveOutcome::WorldPark(WorldParkRequest { fiber, kind }))

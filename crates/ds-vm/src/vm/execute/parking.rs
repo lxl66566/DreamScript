@@ -21,6 +21,7 @@ impl Vm {
             version: active.version,
             func: active.func,
             pc,
+            park: pc,
         });
         fiber.state = FiberState::Preempted;
         DriveOutcome::Yielded(Value::Tag(PLATFORM_NONE))

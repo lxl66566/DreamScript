@@ -190,9 +190,9 @@ impl<'a> Index<'a> {
                 let mut diagnostic = Diagnostic::error(
                     ErrorCode::CancelOutsideNursery,
                     "this `cancel` runs on the script entry's own fiber: no nursery frame arrives \
-                     above the call on the entry's path, so the run traps (a fiber cancelled its \
-                     nursery and never resumed); cancellation is nursery-scoped — reach the call \
-                     from a `nursery` block's spawned child",
+                     above the call on the entry's path, so the run traps (a nursery ended by its \
+                     cancel discipline instead of a clean join); cancellation is nursery-scoped — \
+                     reach the call from a `nursery` block's spawned child",
                 )
                 .with_primary(site.call, "cancel outside a nursery's reach");
                 if site.reached {

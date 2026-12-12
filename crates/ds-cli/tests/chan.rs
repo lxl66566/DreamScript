@@ -10,7 +10,9 @@
 //! - a string payload crossing heaps: a child's own-heap string deposits through the foreign-post
 //!   funnel and reads back on the parent's drain.
 //! - the honest deadlock: a recv with no live sender traps (exit 1, the stall guard's report), the
-//!   rendezvous send's own degenerate with it (a parked sender no live fiber serves).
+//!   rendezvous send's own degenerate with it (a parked sender no live fiber serves), the stranded
+//!   root rendering the parking call's own position, and a deadlock inside a nursery reporting the
+//!   deadlock as the cut's cause at the boundary.
 //! - the bound: `chan_new(-1)` traps its named refusal; zero is the rendezvous bound.
 //! - the rendezvous (the zero-bound channel): a send parks its staged span until a receive takes it
 //!   whole, a receive parks until a send pairs directly — both orders, a multi-word span, and the
@@ -145,11 +147,41 @@ fn a_recv_with_no_live_sender_traps_the_stall_guard() {
 }
 
 #[test]
-fn a_deadlock_inside_a_nursery_joins_as_the_interrupted_drive() {
+fn nursery_deadlock_at_the_root_renders_the_parking_site() {
+    // the root's own recv parks on an empty channel with no sender: the
+    // stall guard traps at the scheduler, and the report anchors the
+    // parked root at the parking call's own position — never a stale
+    // step-start pc
+    let (status, _stdout, stderr) = run_source(
+        r"fn main() -> int {
+  const ch = chan[int](0)
+  ch.recv()
+}
+",
+    );
+    assert_eq!(status.code(), Some(1), "the deadlock traps: {status}");
+    assert!(
+        stderr.contains("nothing runnable"),
+        "the stall guard reports: {stderr}"
+    );
+    assert!(
+        stderr.contains("chan_main.ds:3:3"),
+        "the stranded root renders its parking site: {stderr}"
+    );
+    assert!(
+        !stderr.contains("at pc 0"),
+        "no raw pc stands in for the parking site: {stderr}"
+    );
+}
+
+#[test]
+fn nursery_deadlock_inside_the_block_reports_the_deadlock() {
     // the stall guard raises the block's flag, the parked child cuts,
     // and the boundary answers the cut sentinel — never the clean join
     // answer, whose single word would land in the joiner's
-    // reference-classified block value
+    // reference-classified block value. The report names the deadlock
+    // inside the nursery as the cut's cause, never a cancel the
+    // script never made
     let (status, _stdout, stderr) = run_source(
         r#"fn main() -> int {
   const xs = nursery {
@@ -166,8 +198,12 @@ fn a_deadlock_inside_a_nursery_joins_as_the_interrupted_drive() {
     );
     assert_eq!(status.code(), Some(1), "the cut surfaces: {status}");
     assert!(
-        stderr.contains("cancelled its nursery"),
+        stderr.contains("a nursery ended by its cancel discipline"),
         "the interrupted drive's sentinel reports: {stderr}"
+    );
+    assert!(
+        stderr.contains("deadlock inside the nursery"),
+        "the report names the deadlock as the cut's cause: {stderr}"
     );
 }
 

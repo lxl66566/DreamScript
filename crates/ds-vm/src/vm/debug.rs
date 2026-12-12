@@ -706,7 +706,7 @@ impl Vm {
                             unreachable!("the blocking executor wait never idles")
                         },
                         Err(trap) => {
-                            self.trap_pc = Some(pc);
+                            self.trap_pc = self.executor_trap_anchor(Some(pc));
                             self.host_release();
                             self.trap_child(self.current, &trap);
                             self.trap_delivery(&trap);
@@ -762,6 +762,28 @@ impl Vm {
                 .layout
                 .arg_area_len(),
         )
+    }
+
+    /// The position an executor-sourced trap reports at: the fiber the
+    /// last drive ended on, when it stands parked, anchors at its resume
+    /// point's park position — the stall guard's report renders the
+    /// stranded fiber's parking site this way, where the last step's own
+    /// start pc would render a stale position for any step that parked
+    /// mid-way. A woken fiber's staged trap, or a fiber the drive never
+    /// left, answers `last_step` — `None` when the pump drove no step.
+    pub(crate) fn executor_trap_anchor(&self, last_step: Option<CodePc>) -> Option<CodePc> {
+        let fiber = &self.pool[self.current.index()];
+        fiber
+            .resume
+            .as_ref()
+            .filter(|_| {
+                matches!(
+                    fiber.state,
+                    FiberState::Suspended | FiberState::WorldParked | FiberState::Preempted
+                )
+            })
+            .map(|point| point.park)
+            .or(last_step)
     }
 
     /// Renders the live frames of the fiber the last drive ended on

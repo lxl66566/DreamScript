@@ -3356,6 +3356,7 @@ mod entry_pins {
             version,
             func: func_id,
             pc: CodePc(0),
+            park: CodePc(0),
         });
         root.resumer = None;
         root.state = FiberState::Running;

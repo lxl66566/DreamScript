@@ -164,7 +164,14 @@ impl FnLower<'_, '_, '_> {
             Expr::Call { .. } => {
                 let ty = self.val(e.span())?.ty;
                 if self.is_tail_callee(e) && ty == self.ret_ty {
-                    self.call_impl(e, ty, true)?;
+                    // the tail call lowers outside the value walk, so the
+                    // call's own span stands in for the walk's swap — the
+                    // staged ops mint the call site's region (the span
+                    // table's answer for a trap at the CALLT)
+                    let enclosing = std::mem::replace(&mut self.cur_span, e.span());
+                    let staged = self.call_impl(e, ty, true);
+                    self.cur_span = enclosing;
+                    staged?;
                 } else if self.members(ty).is_empty() {
                     // a diverging tail (`exit`/`panic` in the body's
                     // final position) never hands its answer to the

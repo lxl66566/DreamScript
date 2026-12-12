@@ -320,6 +320,7 @@ impl Vm {
             version,
             func: func_id,
             pc: CodePc(0),
+            park: CodePc(0),
         });
         root.state = FiberState::Ready;
         root.resumer = None;
@@ -394,6 +395,7 @@ impl Vm {
             version,
             func: func_id,
             pc,
+            park: pc,
         });
         root.resumer = None;
         self.repl_pre = Some(pre);
@@ -463,6 +465,7 @@ impl Vm {
             version,
             func: func_id,
             pc,
+            park: pc,
         });
         root.state = FiberState::Suspended;
         root.resumer = None;
@@ -799,9 +802,10 @@ impl Vm {
                 Ok(ExecutorStep::Idle) => return Ok(ReplOutcome::WorldParked),
                 Err(trap) => {
                     // an executor-sourced trap (a scheduler stall, a
-                    // woken drive's own trap) reports at the last step
-                    // this pump drove
-                    self.trap_pc = last_pc;
+                    // woken drive's own trap) reports at the stranded
+                    // fiber's parking site, else the last step this
+                    // pump drove
+                    self.trap_pc = self.executor_trap_anchor(last_pc);
                     self.host_release();
                     self.trap_child(self.current, &trap);
                     self.trap_delivery(&trap);

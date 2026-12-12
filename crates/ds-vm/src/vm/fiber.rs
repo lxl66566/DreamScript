@@ -270,6 +270,7 @@ impl Vm {
             version,
             func: func_id,
             pc: CodePc(0),
+            park: CodePc(0),
         });
         fiber.state = FiberState::Ready;
         fiber.resumer = None;
@@ -560,9 +561,10 @@ impl Vm {
                 Ok(ExecutorStep::Idle) => return Ok(IoDrive::Parked),
                 Err(trap) => {
                     // an executor-sourced trap (a scheduler stall, a
-                    // woken drive's own trap) reports at the last step
-                    // this pump drove
-                    self.trap_pc = last_pc;
+                    // woken drive's own trap) reports at the stranded
+                    // fiber's parking site, else the last step this
+                    // pump drove
+                    self.trap_pc = self.executor_trap_anchor(last_pc);
                     self.host_release();
                     self.trap_child(self.current, &trap);
                     self.trap_delivery(&trap);
@@ -970,7 +972,7 @@ impl Vm {
                     overlay_word(Value::Tag(PLATFORM_NONE), &mut self.stack, caller, fp);
                     return Ok(SwitchOutcome::Bounced);
                 };
-                self.park_current(active, CodePc(pc + 1));
+                self.park_current(active, CodePc(pc), CodePc(pc + 1));
                 self.pool[target.index()].resumer = Some(self.current);
                 let (a, at) = self.switch_in(target, Value::I64(payload));
                 Ok(SwitchOutcome::Entered(a, at))
@@ -1006,7 +1008,7 @@ impl Vm {
                         func: nursery.0,
                     });
                 }
-                self.park_current(active, CodePc(pc + 1));
+                self.park_current(active, CodePc(pc), CodePc(pc + 1));
                 Ok(SwitchOutcome::Interlock(InterlockRequest {
                     nursery,
                     joiner: self.current,
@@ -1082,7 +1084,7 @@ impl Vm {
                         func: nursery.0,
                     });
                 }
-                self.park_current(active, CodePc(pc + 1));
+                self.park_current(active, CodePc(pc), CodePc(pc + 1));
                 Ok(SwitchOutcome::Interlock(InterlockRequest {
                     nursery,
                     joiner: self.current,
@@ -1130,7 +1132,7 @@ impl Vm {
                     control_word(&self.stack, fp, caller, index)
                 })?;
                 let head = answer.as_slice().first().copied().unwrap_or(Value::I64(0));
-                self.park_current(active, CodePc(pc + 1));
+                self.park_current(active, CodePc(pc), CodePc(pc + 1));
                 let resumer = self.pool[self.current.index()].resumer;
                 match resumer.filter(|&r| self.pool[r.index()].resumable()) {
                     None => {

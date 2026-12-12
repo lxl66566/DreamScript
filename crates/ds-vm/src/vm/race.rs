@@ -177,6 +177,7 @@ impl Vm {
                 version: active.version,
                 func: active.func,
                 pc,
+                park: pc,
             });
             fiber.state = FiberState::Suspended;
             self.sched.deliveries.insert(

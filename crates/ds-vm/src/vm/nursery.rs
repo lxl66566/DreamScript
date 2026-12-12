@@ -1734,7 +1734,7 @@ impl Vm {
                 pc,
             ));
         }
-        self.park_current(active, resume_pc);
+        self.park_current(active, pc, resume_pc);
         Ok(DriveOutcome::Interlock(InterlockRequest {
             nursery,
             joiner: self.current,

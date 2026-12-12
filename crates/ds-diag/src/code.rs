@@ -261,7 +261,7 @@ error_codes! {
     LinkedConstCycle => "DS2062", Type,
     /// A derive attribute that names nothing: `#[derive]` bare or `#[derive()]` with an empty list. The attribute's entire effect is absent, so it refuses at the attribute instead of silently dropping.
     DeriveEmptyList => "DS2063", Type,
-    /// A `cancel` call the script entry reaches with no nursery frame above it: the call would run on the entry's own fiber and trap at run (a fiber cancelled its nursery and never resumed). The walk covers the entry's own path — the `main` body plus the same-package plain callees it reaches; a spawned body's cancel answers its own boundary and keeps out.
+    /// A `cancel` call the script entry reaches with no nursery frame above it: the call would run on the entry's own fiber and trap at run (a nursery ended by its cancel discipline instead of a clean join). The walk covers the entry's own path — the `main` body plus the same-package plain callees it reaches; a spawned body's cancel answers its own boundary and keeps out.
     CancelOutsideNursery => "DS2064", Type,
     /// A handler, a `map_err`, or a `?` propagation consumed every member of the receiver: the extraction's remainder is the empty set, and no member survives to answer the site. A total spelling (the handler's own result, a fallback argument) keeps the site legal.
     EmptyRemainder => "DS2065", Type,

@@ -1560,10 +1560,12 @@ fn describe_trap(trap: &Trap) -> String {
                                                 interception"
                 .to_owned(),
         },
-        Trap::NurseryCancelled { .. } => "a fiber cancelled its nursery and never resumed; the \
-                                          payload unions out at the boundary, or the trap escaped \
-                                          one"
-        .to_owned(),
+        Trap::NurseryCancelled { .. } => {
+            "a nursery ended by its cancel discipline instead of a clean join: the script's own \
+             `cancel` call, or a deadlock inside the nursery nothing could wake; the payload \
+             unions out at the boundary, or the trap escaped one"
+                .to_owned()
+        },
         Trap::NurseryUncontained { .. } => {
             "a nursery child failed with an error outside the boundary's return union".to_owned()
         },
