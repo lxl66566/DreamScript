@@ -1,7 +1,8 @@
 //! The `ds build` input face: a wrong-shaped target refuses in the
-//! verb's own words — the convention-naming refusal `ds run` answers
-//! for the identical input, the same exit-code class beside it — never
-//! the raw OS error the compile's read printed before the shape gate.
+//! verb's own words — over a file target the extension refusal is the
+//! one `ds run` answers with its own verb's words, one exit-code class
+//! beside it — never the raw OS error the compile's read printed before
+//! the shape gate.
 
 use std::{path::PathBuf, process::Command};
 
@@ -20,11 +21,20 @@ fn ds(args: &[&str]) -> (Option<i32>, String, String) {
     )
 }
 
-/// One existing directory without an extension: the refused input shape.
+/// One existing directory without an extension: the refused directory
+/// shape (a package-root concept on the run path, a file shape here).
 fn input_dir() -> PathBuf {
     let dir = support::guarded_dir("ds-cli-build-face-");
     std::fs::create_dir_all(dir.join("num")).expect("the input directory creates");
     dir.join("num")
+}
+
+/// One existing file without an extension: the refused file shape.
+fn input_file() -> PathBuf {
+    let dir = support::guarded_dir("ds-cli-build-face-");
+    let file = dir.join("num");
+    std::fs::write(&file, "").expect("the input file creates");
+    file
 }
 
 /// The refusal line's subject half, before the shared fact.
@@ -71,18 +81,26 @@ fn a_directory_input_refuses_naming_the_convention() {
 
 #[test]
 fn the_same_input_refuses_through_run_with_the_same_fact() {
-    // the parity the gate pins: `ds run` over the identical directory
-    // states the same extension fact in its own verb's words, at the
-    // same exit-code class
-    let input = input_dir();
+    // the parity the gate pins, per input class: an extension-less FILE
+    // is a file shape, so both verbs answer the extension fact in their
+    // own verb's words over the identical path, at the same exit-code
+    // class; a DIRECTORY is a package-root concept on the run path, so
+    // run answers the package-root fact there while build — a verb whose
+    // target is one source file — keeps the shape fact, the same class
+    // still
+    let file = input_file();
     let (build_code, _, build_err) = ds(&[
         "build",
-        input.to_str().unwrap(),
+        file.to_str().unwrap(),
         "-o",
         out_path().to_str().unwrap(),
     ]);
-    let (run_code, _, run_err) = ds(&["run", input.to_str().unwrap()]);
+    let (run_code, _, run_err) = ds(&["run", file.to_str().unwrap()]);
     assert_eq!(build_code, run_code, "one refusal class per input shape");
+    assert!(
+        build_err.contains("has no extension; ds build compiles .ds sources"),
+        "the build refusal names the one-file convention: {build_err}"
+    );
     assert!(
         run_err.contains("has no extension; ds run executes .ds sources and .dsmod modules"),
         "the sibling's own wording, the diff's anchor: {run_err}"
@@ -99,6 +117,13 @@ fn the_same_input_refuses_through_run_with_the_same_fact() {
         subject(build_fact),
         subject(run_fact),
         "both verbs name the identical input: {build_fact} | {run_fact}"
+    );
+    let dir = input_dir();
+    let (dir_code, _, dir_err) = ds(&["run", dir.to_str().unwrap()]);
+    assert_eq!(dir_code, run_code, "one refusal class per input shape");
+    assert!(
+        dir_err.contains("holds no ds.pkg; a directory target names a package root"),
+        "the run path's directory arm names the package-root fact: {dir_err}"
     );
 }
 

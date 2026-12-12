@@ -252,6 +252,25 @@ fn new_refuses_a_name_outside_the_grammar() {
     );
 }
 
+/// `ds new` refuses a sigil across name segments: the import path's
+/// sigil form reads the first segment as the package stem, so a name
+/// like `@acme/util` would mint a package no import can bind — the
+/// scoped spelling is plain (`acme/util`), the sigil one stem (`@dep`).
+#[test]
+fn new_refuses_a_sigil_across_name_segments() {
+    let work = temp_dir("new-sigil-scope");
+    let (ok, _, err) = ds_in(&work, &["new", "@acme/util"]);
+    assert!(!ok, "new refuses a sigil across segments (stderr: {err})");
+    assert!(
+        err.contains("not a package name") && err.contains("single segment"),
+        "the refusal names the tightened grammar (stderr: {err})"
+    );
+    assert!(
+        !work.join("@acme").exists(),
+        "the refused new creates nothing"
+    );
+}
+
 /// `ds new` refuses the reserved standard-library name.
 #[test]
 fn new_refuses_the_reserved_std_name() {

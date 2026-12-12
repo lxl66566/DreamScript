@@ -204,8 +204,8 @@ pub(crate) fn scaffold_manifest_named(name: &str) -> Result<Manifest> {
     }
     if !valid_name(name) {
         bail!(
-            "`{name}` is not a package name (lowercase `/`-separated segments, optional leading \
-             `@`)"
+            "`{name}` is not a package name (lowercase `/`-separated segments; the leading `@` \
+             sigil names a single segment)"
         );
     }
     Ok(Manifest {

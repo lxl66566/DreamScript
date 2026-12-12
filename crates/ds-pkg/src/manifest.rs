@@ -14,10 +14,13 @@ use ds_mod::Hash128;
 
 use crate::version::{Version, VersionError};
 
-/// The package name grammar: an optional `@` sigil, then `/`-separated
-/// segments of lowercase ASCII letters, digits, `_`, and `-` (`@std`,
-/// `acme/pipeline`). Names are lowercase by design: they are ecosystem
-/// identifiers, not free text.
+/// The package name grammar: `/`-separated segments of lowercase ASCII
+/// letters, digits, `_`, and `-`, with the `@` sigil on a single
+/// segment (`@std`, `acme/pipeline`). The sigil names one package stem:
+/// the import path's sigil form reads the first segment as the package
+/// and the rest as member selectors, so a sigil across segments would
+/// mint a name no import can bind. Names are lowercase by design: they
+/// are ecosystem identifiers, not free text.
 #[must_use]
 pub fn valid_name(name: &str) -> bool {
     fn segment(segment: &str) -> bool {
@@ -26,9 +29,10 @@ pub fn valid_name(name: &str) -> bool {
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
     }
-    let rest = name.strip_prefix('@').unwrap_or(name);
-    let mut segments = rest.split('/');
-    segments.next().is_some_and(segment) && segments.all(segment)
+    match name.strip_prefix('@') {
+        Some(stem) => segment(stem),
+        None => name.split('/').all(segment),
+    }
 }
 
 /// One manifest's model: the package's own identity, its dependency
@@ -1369,6 +1373,24 @@ mod tests {
 
     fn parse(text: &str) -> Result<Manifest, Vec<Diagnostic>> {
         Manifest::parse(text, FileId::new(0))
+    }
+
+    #[test]
+    fn the_name_grammar_keeps_the_sigil_on_one_segment() {
+        for name in ["app", "acme/pipeline", "@std", "@dep", "a-b_c/2d"] {
+            assert!(valid_name(name), "`{name}` is inside the grammar");
+        }
+        for name in [
+            "@acme/util",
+            "@a/b/c",
+            "",
+            "Acme",
+            "acme//util",
+            "/acme",
+            "acme/",
+        ] {
+            assert!(!valid_name(name), "`{name}` is outside the grammar");
+        }
     }
 
     #[test]

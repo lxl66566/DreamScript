@@ -94,10 +94,11 @@ pub fn build(args: &BuildArgs) -> Result<()> {
 /// The input shape gate, `ds run`'s file-shape refusal in the build
 /// verb's own words: a wrong-shaped target refuses naming the one-file
 /// convention before the compile's read turns it into the raw OS error
-/// (a directory carries no extension, so the extension arms refuse it
-/// with the same fact `ds run` states for the identical input; a
-/// `.ds`-named directory slips past the extension arm, so the directory
-/// arm catches it with the fact itself).
+/// (this gate's target is one source file, so a directory is a wrong
+/// shape whatever its name: an extension-less one meets the extension
+/// arms, a `.ds`-named one slips past them and the directory arm
+/// catches it with the fact itself — the run path's directory arm is a
+/// package-root concept this gate holds no piece of).
 fn source_file(path: &std::path::Path) -> Result<()> {
     match path.extension().and_then(|ext| ext.to_str()) {
         Some("ds") if !path.is_dir() => Ok(()),
