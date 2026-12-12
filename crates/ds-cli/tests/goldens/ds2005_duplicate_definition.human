@@ -1,0 +1,8 @@
+error[DS2005]: `seven` is already defined
+ --> tests/fixtures/negative/ds2005_duplicate_definition.ds:8:4
+  |
+8 | fn seven() -> int {
+  |    ^^^^^ redefined here
+  |
+5 | fn seven() -> int {
+  |    ----- first defined here

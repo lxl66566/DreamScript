@@ -1,8 +1,8 @@
 error[DS3006]: `xs` is a `const` binding; a `mut` window needs a `var` receiver
  --> tests/fixtures/negative/ds3006_mut_window_const_receiver.ds:11:3
    |
-10 |   const xs = [1]
-   |         -- bound here
-   |
 11 |   xs.push(2)
    |   ^^ const receiver
+   |
+10 |   const xs = [1]
+   |         -- bound here

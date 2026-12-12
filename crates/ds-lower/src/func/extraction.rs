@@ -736,7 +736,8 @@ impl FnLower<'_, '_, '_> {
                 // fires first removes the word from the ownership map
                 // and the other skips
                 self.rc.read(&mut self.code, &[src.base + path.word]);
-                self.rc.drop_unnamed(&mut self.code, &[src.base + path.word]);
+                self.rc
+                    .drop_unnamed(&mut self.code, &[src.base + path.word]);
             },
             // a bare member renders its own name
             _ => {

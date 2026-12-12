@@ -111,6 +111,19 @@ fn a_test_redefining_main_refuses_with_a_sane_diagnostic() {
     assert!(output.contains("DS2005"), "{output}");
     assert!(output.contains("`main` is already defined"), "{output}");
     assert!(output.contains("main.ds"), "{output}");
+    // The story leads with the refused redefinition: the header's own
+    // excerpt names it `redefined here`, the earlier definition follows
+    // as the labeled secondary.
+    let redefined = output
+        .find("redefined here")
+        .expect("the redefinition label");
+    let first = output
+        .find("first defined here")
+        .expect("the first-definition label");
+    assert!(
+        redefined < first,
+        "the redefinition leads the story: {output}"
+    );
 }
 
 /// Folded statements beside a written `main` in one test file refuse

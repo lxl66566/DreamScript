@@ -127,7 +127,8 @@ pub struct Diagnostic {
     pub code: ErrorCode,
     /// One-line summary.
     pub message: String,
-    /// Labeled source spans, rendered in order.
+    /// Labeled source spans in emission order; the human renderer draws
+    /// primary labels first, the JSON renderer keeps this order.
     pub labels: Vec<LabeledSpan>,
     /// Prose remarks after the excerpts.
     pub notes: Vec<String>,

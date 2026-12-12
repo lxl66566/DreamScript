@@ -1,0 +1,10 @@
+// One duplicate-definition refusal: two declarations claim one name in
+// the same namespace, the second the refused redefinition.
+
+tag int
+fn seven() -> int {
+  7
+}
+fn seven() -> int {
+  8
+}

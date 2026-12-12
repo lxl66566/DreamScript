@@ -404,11 +404,11 @@ error[DS2006]: instance head `int | bool` intersects the `int` instance; witness
 error[DS3001]: value `c` is no longer usable
  --> tests/fixtures/moved_overlap.ds:26:8
    |
-25 |   send(c)
-   |        - moved here
-   |
 26 |   send(c)
    |        ^ used again here after move
+   |
+25 |   send(c)
+   |        - moved here
    |
    = note: `c` is `~Copyable` and was consumed
 "

@@ -73,11 +73,11 @@ fn moved_then_used_renders_the_two_span_golden() {
     let expected = "error[DS3001]: value `h` is no longer usable
  --> t.ds:17:15
    |
-16 |   take_handle(h)
-   |               - moved here
-   |
 17 |   take_handle(h)
    |               ^ used again here after move
+   |
+16 |   take_handle(h)
+   |               - moved here
    |
    = note: `h` is `~Copyable` and was consumed
 ";
@@ -531,11 +531,11 @@ fn consume_mode_parameter_double_consume_renders_the_two_span_golden() {
     let expected = "error[DS3001]: value `h` is no longer usable
  --> t.ds:16:15
    |
-15 |   take_handle(h)
-   |               - moved here
-   |
 16 |   take_handle(h)
    |               ^ used again here after move
+   |
+15 |   take_handle(h)
+   |               - moved here
    |
    = note: `h` is `~Copyable` and was consumed
 ";

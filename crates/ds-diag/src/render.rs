@@ -7,11 +7,11 @@
 //! error[DS3001]: value `h` is no longer usable
 //!  --> main.ds:2:5
 //!   |
-//! 1 | const rows = read(h)
-//!   |                    - moved here
-//!   |
 //! 2 | log(h.path)
 //!   |     ^ used again here after move
+//!   |
+//! 1 | const rows = read(h)
+//!   |                    - moved here
 //!   |
 //!   = note: `h` is `~Copyable` and was consumed
 //!   = help: replace with `h2` at main.ds:2:5
@@ -27,7 +27,7 @@ pub use json::{JsonDiagnostic, JsonLoc, JsonSpan, JsonSuggestion, to_json};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::{
-    diagnostic::{Diagnostic, LabelStyle, Suggestion},
+    diagnostic::{Diagnostic, LabelStyle, LabeledSpan, Suggestion},
     files::{FileId, Files, Span},
 };
 
@@ -81,7 +81,10 @@ fn focus_index(files: &Files, diagnostic: &Diagnostic) -> Option<usize> {
 ///
 /// The header points at the first primary label (the first label when
 /// none is primary; a label in an unregistered file is skipped, naming no
-/// position). Each label gets one excerpt block; a label spanning
+/// position). Excerpt blocks render primary labels first (each group in
+/// its insertion order): the excerpt directly under the header is always
+/// the location the header names, so the offense leads and the context
+/// follows. Each label gets one excerpt block; a label spanning
 /// multiple lines gets one caret line per line, with the label text on
 /// the first, up to `MAX_EXCERPT_LINES_PER_LABEL` shown lines: a longer
 /// span shows its first and last lines around a gutter-aligned ellipsis
@@ -125,7 +128,18 @@ pub fn human(diagnostic: &Diagnostic, files: &Files) -> String {
     }
 
     let width = gutter_width(diagnostic, files);
-    for label in &diagnostic.labels {
+    let ordered: Vec<&LabeledSpan> = diagnostic
+        .labels
+        .iter()
+        .filter(|label| label.style == LabelStyle::Primary)
+        .chain(
+            diagnostic
+                .labels
+                .iter()
+                .filter(|label| label.style == LabelStyle::Secondary),
+        )
+        .collect();
+    for label in ordered {
         emit!(out, "{:>width$} |\n", "");
         let Some(span) = resolved(files, label.span) else {
             // No source to draw. The location line alone names the gap, and
@@ -323,11 +337,11 @@ mod tests {
 error[DS3001]: value `h` is no longer usable
  --> main.ds:2:5
   |
-1 | const rows = read(h)
-  |                   - moved here
-  |
 2 | log(h.path)
   |     ^ used again here after move
+  |
+1 | const rows = read(h)
+  |                   - moved here
   |
   = note: `h` is `~Copyable` and was consumed
   = help: replace with `h2` at main.ds:2:5
@@ -464,10 +478,10 @@ error[DS3001]: value `h` is no longer usable
  --> main.ds:1:6
   |
 1 | short
-  |      - moved here
+  |      ^ used again here after move
   |
 1 | short
-  |      ^ used again here after move
+  |      - moved here
 ";
         assert_eq!(human(&diag, &files), expected);
         #[cfg(feature = "json")]
@@ -527,15 +541,13 @@ error[DS3001]: value `h` is no longer usable
 error[DS3001]: value `h` is no longer usable
  --> main.ds:1:5
   |
+1 | log(h.path)
+  |     ^ used again here after move
+  |
   --> handle.ds:1:19
 1 | const rows = read(h)
   |                   - moved here
   |
-  --> main.ds:1:5
-1 | log(h.path)
-  |     ^ used again here after move
-  |
-  --> handle.ds:2:12
 2 | fn take(x: file)
   |            - taken here
 ";

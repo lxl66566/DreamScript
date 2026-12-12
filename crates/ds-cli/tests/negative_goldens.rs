@@ -115,6 +115,14 @@ const CASES: &[Case] = &[
         json: include_str!("goldens/ds2004_unresolved_dot_callee.json"),
     },
     Case {
+        // The duplicate-definition shape pin: the refused redefinition
+        // leads as the labeled primary (the header's own excerpt), the
+        // earlier definition follows as the labeled secondary.
+        stem: "ds2005_duplicate_definition",
+        human: include_str!("goldens/ds2005_duplicate_definition.human"),
+        json: include_str!("goldens/ds2005_duplicate_definition.json"),
+    },
+    Case {
         stem: "ds2006_instance_overlap",
         human: include_str!("goldens/ds2006_instance_overlap.human"),
         json: include_str!("goldens/ds2006_instance_overlap.json"),

@@ -599,7 +599,8 @@ fn the_admitted_generic_families_meet_their_runtime_doors() {
         "  fn dec_int(self) -> int | parse_err\n",
         "}\n",
         "impl decoder for json {\n",
-        "  fn dec_object(self) -> map[string, json] | parse_err { parse_err(pos: 0, path: \"\") }\n",
+        "  fn dec_object(self) -> map[string, json] | parse_err { parse_err(pos: 0, path: \"\") \
+         }\n",
         "  fn dec_member(self, key: string) -> json | none { none }\n",
         "  fn dec_int(self) -> int | parse_err { 0 }\n",
         "}\n",
