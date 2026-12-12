@@ -1,5 +1,5 @@
 //! The pin-bake harness: a nextest-runnable bake of the gungraun pins.
-//! The nine pinned kernels live in four `benches/` files and run
+//! The thirteen pinned kernels live in five `benches/` files and run
 //! under `cargo bench` (the runner's model has no test target); this
 //! companion compiles their fixtures into the test binary via
 //! `#[path]` and measures the same `drive()` kernels under a raw
@@ -33,8 +33,21 @@
 //! 0.1% band sits an order below the smallest real signal and orders
 //! above the noise floor. The children run one
 //! per core at most ([`JOBS_ENV`] overrides), so a two-core runner
-//! pays the kernels in waves instead of nine simulated processes
+//! pays the kernels in waves instead of thirteen simulated processes
 //! contending for its cores.
+//!
+//! The kernel list carries the tier seam's row: the child's env names
+//! the tier ([`ds_pins::TIER_ENV`], the same selector every gungraun
+//! kernel reads at its `Vm::new` site), and the row's fixture rides the
+//! dsmod install door so the load path builds the lowering and the
+//! word-1 writer compiles what it covers. The fixture is the seam's own
+//! shape — the Lehmer loop in a leaf, entered through an interpreted
+//! root's call site, because the root frame a `run` drives always
+//! interprets — so the row pins the compiled dispatch's committed count
+//! beside the interpreted tier's. A build without the stencil target
+//! keeps every descriptor interpreted, so that row's child would
+//! measure the tier-1 shape twice: off the target the row is skipped
+//! with a note, and the required leg refuses instead.
 //!
 //! The counts are only meaningful under an optimized profile (debug
 //! codegen measures a different program): the gate runs
@@ -77,6 +90,11 @@ mod strcat_temp_bench;
 // fns below are the harness's entry
 #[allow(dead_code)]
 mod string_temp_bench;
+#[path = "../benches/wallclock_kernels.rs"]
+// the gungraun registration mains are dead in this binary; the drive
+// fns below are the harness's entry
+#[allow(dead_code)]
+mod wallclock_kernels_bench;
 
 use std::{
     hint::black_box,
@@ -90,7 +108,7 @@ use std::{
     thread,
 };
 
-use ds_pins::{ForcedTier, open_vm_forced};
+use ds_pins::{ForcedTier, TIER_ENV, open_vm_forced};
 use ds_vm::{Value, abi::Tier};
 
 /// The child-mode selector: the harness parent sets this to a kernel
@@ -151,9 +169,9 @@ const TOLERANCE: f64 = 0.008;
 /// recorded — 2026-12-08 measured the azure class -0.58%..-1.91%
 /// against a same-tree local bake over five string-heavy kernels
 /// while the local box sat +0.37%..+0.89% over them under valgrind
-/// 3.26, so the five carry 2.2% and the two strcat ids 1.2%. A band
-/// still sits below the real signal: the season's genuine codegen
-/// shifts moved whole percents and never under two.
+/// 3.26, so the string-heavy rows carry 2.2% and the two strcat ids 1.2% (the wallclock kernels'
+/// string-heavy combinators and records ride the same class). A band still sits below the real
+/// signal: the season's genuine codegen shifts moved whole percents and never under two.
 const WIDE_BANDS: &[(&str, f64)] = &[
     ("strcat_temp::strcat_temp::claiming_cats", 0.012),
     ("strcat_temp::strcat_temp::serving_cats", 0.012),
@@ -161,51 +179,90 @@ const WIDE_BANDS: &[(&str, f64)] = &[
     ("loop_claims::loop_claims::reset_released_at_use", 0.022),
     ("loop_claims::loop_claims::rebuild_held_to_overwrite", 0.022),
     ("loop_claims::loop_claims::rebuild_released_at_use", 0.022),
+    (
+        "wallclock_kernels::wallclock_kernels::combinators::combinators",
+        0.022,
+    ),
+    (
+        "wallclock_kernels::wallclock_kernels::records::records",
+        0.022,
+    ),
 ];
 
-/// One kernel: its pin-table name (the gungraun bench path it mirrors)
-/// and the drive function the child executes.
+/// One kernel: its pin-table name (the gungraun bench path it mirrors),
+/// the tier its child measures, and the drive function the child
+/// executes.
 struct Kernel {
     name: &'static str,
+    tier: ForcedTier,
     drive: fn() -> Value,
 }
 
 const KERNELS: &[Kernel] = &[
     Kernel {
         name: "scalar_loop::scalar_loop::scalar_dispatch",
+        tier: ForcedTier::One,
         drive: || scalar_loop_bench::drive(),
     },
     Kernel {
+        name: "kernel_vm::seam::seam_dispatch_tier2",
+        tier: ForcedTier::Two,
+        drive: ds_pins::drive_seam,
+    },
+    Kernel {
         name: "strcat_temp::strcat_temp::serving_cats",
+        tier: ForcedTier::One,
         drive: || strcat_temp_bench::drive(true),
     },
     Kernel {
         name: "strcat_temp::strcat_temp::claiming_cats",
+        tier: ForcedTier::One,
         drive: || strcat_temp_bench::drive(false),
     },
     Kernel {
         name: "string_temp::string_temp::borrowing_loads",
+        tier: ForcedTier::One,
         drive: || string_temp_bench::drive(true),
     },
     Kernel {
         name: "string_temp::string_temp::claiming_loads",
+        tier: ForcedTier::One,
         drive: || string_temp_bench::drive(false),
     },
     Kernel {
         name: "loop_claims::loop_claims::reset_held_to_overwrite",
+        tier: ForcedTier::One,
         drive: || loop_claims_bench::drive(false, false),
     },
     Kernel {
         name: "loop_claims::loop_claims::reset_released_at_use",
+        tier: ForcedTier::One,
         drive: || loop_claims_bench::drive(false, true),
     },
     Kernel {
         name: "loop_claims::loop_claims::rebuild_held_to_overwrite",
+        tier: ForcedTier::One,
         drive: || loop_claims_bench::drive(true, false),
     },
     Kernel {
         name: "loop_claims::loop_claims::rebuild_released_at_use",
+        tier: ForcedTier::One,
         drive: || loop_claims_bench::drive(true, true),
+    },
+    Kernel {
+        name: "wallclock_kernels::wallclock_kernels::fib::fib",
+        tier: ForcedTier::One,
+        drive: || wallclock_kernels_bench::drive("fib"),
+    },
+    Kernel {
+        name: "wallclock_kernels::wallclock_kernels::combinators::combinators",
+        tier: ForcedTier::One,
+        drive: || wallclock_kernels_bench::drive("combinators"),
+    },
+    Kernel {
+        name: "wallclock_kernels::wallclock_kernels::records::records",
+        tier: ForcedTier::One,
+        drive: || wallclock_kernels_bench::drive("records"),
     },
 ];
 
@@ -236,6 +293,19 @@ const PINS: &[(&str, u64)] = &[
         "loop_claims::loop_claims::rebuild_released_at_use",
         10_581_489_927,
     ),
+    (
+        "wallclock_kernels::wallclock_kernels::fib::fib",
+        16_152_472_466,
+    ),
+    (
+        "wallclock_kernels::wallclock_kernels::combinators::combinators",
+        6_504_824_218,
+    ),
+    (
+        "wallclock_kernels::wallclock_kernels::records::records",
+        4_881_735_883,
+    ),
+    ("kernel_vm::seam::seam_dispatch_tier2", 736_525_263),
 ];
 
 /// The child half: run the named kernel once on a full-size stack (the
@@ -299,14 +369,21 @@ fn report_path(tmp: &Path, name: &str) -> PathBuf {
     tmp.join(format!("{}.out", name.rsplit("::").next().unwrap_or(name)))
 }
 
-/// One measured kernel: Callgrind's summary Ir of the child run.
-fn measure(name: &str, out_file: &Path) -> Result<u64, String> {
+/// One measured kernel: Callgrind's summary Ir of the child run, the
+/// child's env naming the kernel and the tier it measures.
+fn measure(kernel: &Kernel, out_file: &Path) -> Result<u64, String> {
+    let name = kernel.name;
+    let tier = match kernel.tier {
+        ForcedTier::One => "1",
+        ForcedTier::Two => "2",
+    };
     let exe = std::env::current_exe().expect("the test binary knows its own path");
     let output = Command::new("valgrind")
         .arg("--tool=callgrind")
         .arg("--cache-sim=no")
         .arg(format!("--callgrind-out-file={}", out_file.display()))
         .env(CHILD_ENV, name)
+        .env(TIER_ENV, tier)
         .arg(&exe)
         .output()
         .map_err(|err| format!("valgrind did not run: {err}"))?;
@@ -457,6 +534,68 @@ fn the_forced_tier_promotes_the_compilable_kernel_and_tier_1_keeps_it_interprete
         "the tier-2 drive answers the pinned sum"
     );
 }
+/// The seam fixture's own pin: the dsmod door flips the called leaf and
+/// the root's call site rides the seam, on both tiers' answers to the
+/// pinned sum — the pairing the baked tier-2 row records. A target
+/// without a verified stencil build keeps both functions interpreted
+/// and answers the same.
+#[test]
+fn the_seam_fixture_flips_through_the_dsmod_door() {
+    // a Callgrind child measures its kernel's whole process, so this
+    // pin answers without building any VM there
+    if std::env::var_os(CHILD_ENV).is_some() {
+        return;
+    }
+    let compiled = ds_jit::word1::available();
+
+    let mut off =
+        ds_pins::open_vm_module_forced(ds_pins::kernel_vm::seam_fixture(), ForcedTier::One);
+    off.set_cycle_collection(false);
+    let off_version = off
+        .registry()
+        .current_version(ds_pins::SEAM_MODULE)
+        .expect("the tier-1 install lands");
+    assert!(
+        off_version.lowering().is_none(),
+        "tier 1 builds no lowering"
+    );
+    assert_eq!(
+        off.run(ds_pins::SEAM_MODULE, "main", &[])
+            .expect("the tier-1 drive answers")
+            .as_slice(),
+        [Value::I64(ds_pins::SEAM_SUM)],
+        "the tier-1 drive answers the pinned sum"
+    );
+
+    let mut on =
+        ds_pins::open_vm_module_forced(ds_pins::kernel_vm::seam_fixture(), ForcedTier::Two);
+    on.set_cycle_collection(false);
+    let on_version = on
+        .registry()
+        .current_version(ds_pins::SEAM_MODULE)
+        .expect("the tier-2 install lands");
+    assert!(
+        on_version.lowering().is_some(),
+        "the tier-2 load builds the lowering"
+    );
+    for function in on_version.functions() {
+        let want = compiled && function.name == "hot";
+        assert_eq!(
+            function.entry.tier(),
+            if want { Tier::Compiled } else { Tier::Interpreted },
+            "{}: the descriptor's flip disagrees with the writer's coverage",
+            function.name
+        );
+    }
+    assert_eq!(
+        on.run(ds_pins::SEAM_MODULE, "main", &[])
+            .expect("the tier-2 drive answers")
+            .as_slice(),
+        [Value::I64(ds_pins::SEAM_SUM)],
+        "the tier-2 drive answers the pinned sum"
+    );
+}
+
 /// The wide band answers exactly its listed rows and leaves every other
 /// kernel on the shared band.
 #[test]
@@ -516,6 +655,25 @@ fn bakes_the_gungraun_pins_against_the_committed_table() {
     let record = std::env::var_os(RECORD_ENV).is_some();
     let tmp = std::env::temp_dir().join(format!("pin_bake-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).expect("the measurement dir creates");
+    // the tier-2 row needs the stencil target: a build without it keeps
+    // every descriptor interpreted, so the child would measure the
+    // tier-1 shape twice
+    let stencil = ds_jit::word1::available();
+    if !stencil {
+        assert!(
+            !require,
+            "pin_bake: the required measurement needs the stencil target for the tier-2 row"
+        );
+        eprintln!(
+            "pin_bake: note, the word-1 writer is unavailable here; the tier-2 row is skipped"
+        );
+    }
+    let dispatch = Arc::new(
+        KERNELS
+            .iter()
+            .filter(|kernel| stencil || kernel.tier == ForcedTier::One)
+            .collect::<Vec<&Kernel>>(),
+    );
     let jobs = jobs();
     // one child per job, each taking the next unclaimed kernel: the runner's
     // cores bound the simulations in flight instead of nine contending for
@@ -526,6 +684,7 @@ fn bakes_the_gungraun_pins_against_the_committed_table() {
     let mut workers = Vec::with_capacity(jobs);
     for _ in 0..jobs {
         let next = Arc::clone(&next);
+        let dispatch = Arc::clone(&dispatch);
         let tx = tx.clone();
         let tmp = tmp.clone();
         workers.push(
@@ -534,11 +693,11 @@ fn bakes_the_gungraun_pins_against_the_committed_table() {
                 .spawn(move || {
                     loop {
                         let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(kernel) = KERNELS.get(index) else {
+                        let Some(kernel) = dispatch.get(index) else {
                             break;
                         };
                         let name = kernel.name;
-                        let count = measure(name, &report_path(&tmp, name));
+                        let count = measure(kernel, &report_path(&tmp, name));
                         tx.send((index, name, count))
                             .expect("the result channel stays open");
                     }
@@ -553,13 +712,30 @@ fn bakes_the_gungraun_pins_against_the_committed_table() {
     }
     results.sort_by_key(|(index, ..)| *index);
     assert!(
-        results.len() == KERNELS.len(),
+        results.len() == dispatch.len(),
         "pin_bake: {} of {} kernels answered",
         results.len(),
-        KERNELS.len()
+        dispatch.len()
     );
     for (_, name, _) in &results {
         let _ = std::fs::remove_file(report_path(&tmp, name));
+    }
+    // the tier-2 row's sanity: the compiled page must engage — a child
+    // that measured at or above the interpreted tier's count measured
+    // the degradation, not the compiled dispatch
+    let summary = |name: &str| {
+        results.iter().find_map(|(_, n, count)| {
+            (*n == name).then(|| *count.as_ref().expect("the kernel answered"))
+        })
+    };
+    if let (Some(compiled), Some(interpreted)) = (
+        summary("kernel_vm::seam::seam_dispatch_tier2"),
+        summary("scalar_loop::scalar_loop::scalar_dispatch"),
+    ) {
+        assert!(
+            compiled < interpreted,
+            "the tier-2 row measured {compiled} Ir at or above the interpreted tier's              {interpreted} Ir: the compiled page did not engage"
+        );
     }
     let _ = std::fs::remove_dir(&tmp);
     if record {

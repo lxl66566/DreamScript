@@ -20,6 +20,8 @@ Each kernel sits in `kernels/` as `<name>.ds`, `.py`, `.lua`, `.mjs`, `.c`, plus
 | `records` | 20001 four-field records staged at the element stride, 45 checked-read passes with field projection: the record span channel |
 | `nursery` | 200k spawn/join cycles of two children each, 1% cross-level joins: the fiber path |
 
+Tier: the suite's ds numbers measure tier 1, the interpreted dispatch — the CLI cannot arm tier 2 yet, so a `ds` column silently means tier 1 until that exposure lands and a tier-2 column can split off; the committed Ir pins beside this suite (`crates/ds-pins`) already carry the tier-2 face.
+
 The kernels mirror each other operation for operation. Every integer intermediate stays below 2^47 so ds i64, f64-only JS, and bignum Python agree; division and modulo see only non-negative operands (truncating equals floored there); the float kernel prints an odd fourth so every language's shortest representation renders the same digits; captures stay immutable (ds copies at CLOSURE_NEW while the peers share); the combinator lambdas stay non-capturing so closure traffic stays out of the CALLG measurement.
 
 The C column is a hand-written C11 baseline per kernel, the ground the charter's "3-10x of C" tier-1 target is measured against: the same operation sequence in native code — heap-allocated closures where the peers build closure objects, fresh arrays per list concat, a hand-rolled open-addressing table behind the maps reads, and pthread create/join per spawn/join cycle in nursery (the closest C shape to the fiber path; the peers use coroutines or microtasks).
@@ -54,9 +56,9 @@ The C column compiles `kernels/<name>.c` once per invocation into a private temp
 
 Committed tables are dated single-sample snapshots; refresh one with `bench --json > results/<date>-kernels.jsonl`, `startup.sh bench --json > results/<date>-startup.jsonl`, and rewrite the tables here from that run.
 
-Flavor: the release workflow passes `relaxed-slots` to the shipped binaries, so a released ds runs the elided slot-check profile while this suite's `cargo build -p ds-cli --release` stays at the default checked build — the standing tables below describe the checked build until the next refresh re-measures the elided build.
+Flavor: the release workflow passes `relaxed-slots` to the shipped binaries, so a released ds runs the elided slot-check profile while this suite's `cargo build -p ds-cli --release` stays at the default checked build — the standing tables below describe the checked build until the next refresh re-measures the elided build. The same tables describe tier 1: the CLI cannot arm tier 2 yet, so no column here measures the compiled dispatch, and a refresh that splits a tier-2 column in waits on that exposure.
 
-2026-12-09, Linux x64 (32 cores), exclusive flock, ds 0.4.0, gcc (GCC) 16.2.0 (-O2 -std=c11 -Wall), Python 3.14.8, node v24.21.0, lua absent. Milliseconds, one run per cell.
+2026-12-09, Linux x64 (32 cores), exclusive flock, ds 0.4.0 tier 1 (the interpreted dispatch; the CLI has no tier switch yet), gcc (GCC) 16.2.0 (-O2 -std=c11 -Wall), Python 3.14.8, node v24.21.0, lua absent. Milliseconds, one run per cell.
 
 | Kernel | ds | c | python | node |
 |---|---:|---:|---:|---:|

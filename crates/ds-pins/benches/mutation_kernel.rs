@@ -22,11 +22,8 @@
 
 use std::hint::black_box;
 
-use ds_diag::Files;
-use ds_lower::lower_with_comptime;
-use ds_mod::{Hash128, Module};
-use ds_parse::{parse, parse_script};
-use ds_stdlib::{AMBIENT_FILE, AMBIENT_SOURCE, world_caps};
+use ds_mod::Module;
+use ds_pins::kernel_chain;
 use ds_vm::{ModuleRegistry, Platform, Value, Vm};
 use gungraun::prelude::*;
 
@@ -68,55 +65,9 @@ fn main() -> int {
 }
 ";
 
-/// Compiles the kernel through the `ds run` chain over the real
-/// ambient: the fresh analyze, the platform check, the affine walk, the
-/// comptime fence, and the comptime lowering (the fresh cold-compile
-/// shape, no serve tier, so the artifact cache plays no part). The
-/// compile sits in the bench ids' setup arguments, which Callgrind does
-/// not count.
-fn compiled(name: &str, source: &str) -> Module {
-    let mut files = Files::new();
-    let ambient = files.add_source(AMBIENT_FILE, AMBIENT_SOURCE);
-    let mut asts = vec![parse(&files, ambient).expect("the ambient parses")];
-    let id = files.add_source(format!("{name}.ds"), source);
-    asts.push(
-        parse_script(&files, id)
-            .unwrap_or_else(|diags| panic!("{name} has syntax errors: {diags:?}")),
-    );
-    let analyzed = ds_check::analyze(&files, &asts);
-    assert!(
-        analyzed.checked.diags.is_empty(),
-        "{name} does not check clean: {:?}",
-        analyzed.checked.diags
-    );
-    let effects = ds_check::effects_of(&asts, ds_stdlib::declared_rows(), world_caps());
-    assert!(
-        ds_check::check_platform(&asts, &effects).is_empty(),
-        "{name} fails the platform check"
-    );
-    let linear = ds_check::linearity_check(
-        &asts,
-        &analyzed.package,
-        &analyzed.resolutions,
-        &analyzed.decls,
-        &analyzed.checked,
-    );
-    assert!(
-        linear.diags.is_empty(),
-        "{name} fails the linearity check: {:?}",
-        linear.diags
-    );
-    let hash = Hash128::compute(source.as_bytes());
-    let values = ds_comptime::evaluate(name, hash, &asts, &analyzed, &effects)
-        .unwrap_or_else(|diags| panic!("{name} fails the comptime fence: {diags:?}"));
-    lower_with_comptime(name, hash, &asts, &analyzed, Some(&linear), &values)
-        .unwrap_or_else(|error| panic!("{name} does not lower: {error}"))
-        .into_module()
-}
-
 /// The uncounted setup half: one compile.
 fn kernel_module() -> Module {
-    compiled("mutation_kernel", SOURCE)
+    kernel_chain::compiled("mutation_kernel", SOURCE)
 }
 
 /// The measured half: install, run to the pinned checksum, and require

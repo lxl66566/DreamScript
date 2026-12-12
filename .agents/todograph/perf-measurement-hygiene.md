@@ -1,21 +1,25 @@
 ---
 id: perf-measurement-hygiene
 description: "Measurement holes: no tier-2 baked pin, no Ir pin over any wallclock kernel, tierless bench tables, and no differential leg over a real merged module"
-status: open
+status: done
 priority: 3
 type: task
 tags: [perf, benchmarks]
+assignee: lane-meashyg
 created_at: 2026-12-08T21:00:18.338566412Z
-updated_at: 2026-12-08T21:00:18.338566412Z
+updated_at: 2026-12-08T21:50:21.755698225Z
+done_at: 2026-12-08T21:50:21.755698225Z
 ---
-## Evidence (lane/perf-survey, 2026-12-09, beside the committed gates)
+## Closure (lane-meashyg, 2026-12-09, lane/meas-hygiene)
 
-Three measurement holes found while surveying. (a) The gungraun bake asserts tier 1 only: `pin_bake.rs` PINS carries nine synthetic-fixture rows and the tier seam (`crates/ds-pins/src/kernel_vm.rs`, `PIN_BAKE_TIER=2`) is never exercised by a baked row, so a word-1 codegen regression moves no gate; the tier-pair differential pins answers, not speed. (b) No Ir pin covers any wallclock kernel: fib, records, combinators, closures and the rest have no gungraun kernel, so the suite's biggest C-gap kernels are guarded only by the informational wallclock gate whose thresholds sit at 3x the recorded medians. (c) The wallclock README table states the relaxed-slots flavor but no tier flavor, and the CLI cannot arm tier 2 today, so the standing table silently means tier 1 — once the CLI exposure lands, un-tiered tables become wrong by default. (d) The differential harness never exercises a real merged module: every tier-pair fixture is hand-minted, which is exactly why the whole-module std-face refusal (`decoder#json#dec_object` refusing all 179 functions) stayed invisible through word1-calls' five landed remainders — one differential leg over a real kernel module would have caught it.
+All four holes closed. Commits: 9d2062dd (d), 29866626 (b), 64dc8804 (a), 93688f85 (c).
 
-## Suggested slices
+(d) closed: a real-module differential leg over benchmarks/kernels/fib.ds through the real ds run chain, installed through the dsmod door in both tier states (crates/ds-pins/tests/real_module_diff.rs, on the new shared kernel_chain helper — the pins host already carries the front-end graph and ds-jit's test graph stays front-end-free). The leg asserts word-for-word answer equality over a fib matrix, identical main answers, identical captured bytes against the committed golden, and equal leftover liveness. Route taken: the degraded-identity version, by evidence — the tier-2 install answers no lowering today (main's println is a platform-face pool callee the SSA build refuses; one refused pool entry degrades the whole module), and both functions refuse the word-1 writer on their own merits (fib's plain-call cycle, main's uncovered row), so every assertion holds unchanged when the per-function fallback lands; no TODO required.
 
-One tier-2 baked pin row (the cheapest covered fixture through `kernel_vm`'s tier door, recorded with `PIN_BAKE_RECORD=1` in its own commit), one real-module tier-pair differential leg over a benchmark kernel's merged module, and a tier-flavor line in the benchmarks README.
+(b) closed: the three biggest-C-gap kernels carry bake-asserted Ir rows over their real sources — fib 16,152,472,466, combinators 6,504,824,218, records 4,881,735,883 (the 103x/46x/44x rows of the cross-language table, previously guarded only by the informational wallclock gate at 3x medians). Combinators and records ride the measured 2.2% string-heavy band class, fib the shared band.
 
-## Acceptance
+(a) closed, with a design correction the survey's slice missed: the root frame a run drives always interprets (push_entry_frame never consults the compiled entry), so the surveyed "existing fixture through the tier door" row would have measured the interpreted shape twice and gated nothing. The row's fixture is the seam's own shape — scalar_loop's Lehmer loop in a called leaf, entered through an interpreted root's plain call site (kernel_vm::seam_fixture through the dsmod door behind PIN_BAKE_TIER=2) — pinning the compiled dispatch at 736,525,263 Ir against the interpreted tier's 4,778,952,397 (~6.5x fewer). The bake asserts the compiled page engages (a tier-2 child at or above the interpreted count fails), skips off the stencil target with a note, refuses there in the required leg, and a unit pin covers the leaf's flip and both tiers' answers.
 
-The pin-bake job asserts the tier-2 row; the differential suite carries the real-module leg; the README names the tier each table measures.
+(c) closed: wallclock.sh's header, the README flavor paragraph, and the standing table's dateline name tier 1 and the missing CLI exposure.
+
+Measurement discipline: five valgrind passes on the dev host — three aborted early (two child panics the new drives' asserts caught: main answers a completion word rather than nothing, and the print's string stays live past the drive with the collector off, so the string kernels carry no clean-store assert; one record pass swallowed by libtest output capture, hence --nocapture), then the recorded pass and one assert pass. Residual: on this host (valgrind 3.27.1 against the table's recorded 3.26) the pre-existing loop_claims::reset_held_to_overwrite row answers -0.84% against its 0.8% shared band — a host-release spread on a band question that predates this card; nobody re-banded the row here, and the CI gate's own environment stays authoritative.

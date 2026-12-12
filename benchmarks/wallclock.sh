@@ -31,6 +31,12 @@
 # floor alone can sit near the startup bands, which is exactly why a
 # breach annotates instead of failing today.
 #
+# Tier: every stage here measures tier 1, the interpreted dispatch. The
+# CLI cannot arm tier 2 yet, so the gate lines and the CSV rows carry no
+# tier flavor and silently mean tier 1; when the CLI exposure lands, the
+# tier moves into the stage names and the CSV columns rather than these
+# rows re-meaning themselves.
+#
 # Timing discipline: one invocation is one gate sample. Run it under the
 # machine-wide exclusive flock with the machine otherwise idle, exactly
 # like startup.sh and run.sh; the CI wallclock job does the same.
