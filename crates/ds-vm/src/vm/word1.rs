@@ -203,6 +203,7 @@ pub(super) fn call(
     func: u32,
     caller: &FrameLayout,
     fp: usize,
+    extra: &[Value],
 ) -> Result<Option<Value>, SeamRefusal> {
     let Some(facts) = registry.pinned(version).word1(func) else {
         return Ok(None);
@@ -232,6 +233,24 @@ pub(super) fn call(
             .map_err(|trap| seam(trap, None))?;
         scratch[TRAP_WORDS + index] =
             raw_of(index, word, kinds[index]).map_err(|trap| seam(trap, None))?;
+    }
+    // the staged words past the parameters: a closure call's capture block
+    // and the reserved closure word, the same slots the interpreted push's
+    // copy-in writes. Each checks against the callee slot's declared kind,
+    // the same discipline the parameter loop runs
+    for (at, word) in extra.iter().enumerate() {
+        let index = target.layout.params_len() + at;
+        let Some(want) = kinds.get(index).copied() else {
+            return Err(seam(
+                Trap::SlotOutOfRange {
+                    slot: u8::try_from(index).unwrap_or(u8::MAX),
+                    frame_slots: kinds.len(),
+                },
+                None,
+            ));
+        };
+        scratch[TRAP_WORDS + index] =
+            raw_of(index, *word, want).map_err(|trap| seam(trap, None))?;
     }
     let mut answer: u64 = 0;
     // the entered frame's elision count: the page clears it at its entry, a
@@ -286,6 +305,9 @@ pub(super) fn call(
             // evidence word — each payload one word, the narrowing the
             // payload's own spelling
             TrapKind::ClaimCopy => Trap::ClaimCopy { obj: answer as u32 },
+            // the capture block's corrupted-stamp tripwire: the strip
+            // answered none, so no payload rides
+            TrapKind::MalformedHookStamp => Trap::MalformedHookStamp,
             TrapKind::UnknownInstance => Trap::UnknownInstance {
                 evidence: answer.cast_signed(),
             },
@@ -1238,6 +1260,165 @@ unsafe extern "C" fn shim_strcat_domain(ctx: *const Ctx, out: *mut u64, a: u64, 
     }
 }
 
+/// The closure construction's shim body: the fresh closure object off the
+/// parked window — the header word, the capture block, the trailing kinds
+/// word naming each capture's domain. The object adopts the block with
+/// one edge count per `Ref` capture (the store-acquires rule: the staged
+/// sources keep their own counts and die their ordinary deaths), the
+/// walk rolling back when an adopt refuses, and the fresh `Ref` answers
+/// with its birth claim on the running fiber's ledger — the interpreted
+/// op's whole shape, the stamp strip and the refusal queue included. A
+/// corrupted capture word traps `UnknownObject` (its id the payload); a
+/// capture whose trailing stamp the strip cannot decode traps
+/// `MalformedHookStamp`, no payload.
+///
+/// # Safety
+///
+/// [`intern_borrow_body`]'s contract.
+#[inline(never)]
+unsafe extern "C" fn closure_new_body(
+    ctx: *const Ctx,
+    out: *mut u64,
+    window: u64,
+    count: u64,
+) -> u64 {
+    let Ok(count) = usize::try_from(count) else {
+        // SAFETY: the calling stencil owns the window
+        return unsafe { native_tripwire(out) };
+    };
+    if count + 2 > word1::span::MAX_WORDS {
+        // SAFETY: the calling stencil owns the window
+        return unsafe { native_tripwire(out) };
+    }
+    // SAFETY: the window is the page's own scratch, bounded by the
+    // writer's budget check
+    let words: &[u64] = unsafe { std::slice::from_raw_parts(window as *const u64, count + 2) };
+    let packed = words[count + 1];
+    // an empty capture block builds a bare wrapper: the header alone
+    // rides, the block adopts nothing
+    let mut captures = Vec::with_capacity(count);
+    for (at, &raw) in words[1..=count].iter().enumerate() {
+        let code = (packed >> word1::span::nibble(at)) & 0xf;
+        match word1::span::kind_of(code) {
+            Some(kind) => captures.push(native_staged_word(kind, raw)),
+            None => {
+                // SAFETY: the calling stencil owns the window
+                return unsafe { native_tripwire(out) };
+            },
+        }
+    }
+    let faces = unsafe { Faces::of(ctx) };
+    let Ok(version) = u32::try_from(faces.word(word1::ctx::VERSION)) else {
+        // SAFETY: the calling stencil owns the window
+        return unsafe { native_tripwire(out) };
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    let module = faces.word(word1::ctx::MODULE) as u32;
+    // the header: the minted callable word's own spelling, the bits the
+    // `LoadFunc` paste baked
+    #[allow(clippy::cast_possible_truncation)]
+    let funcref = FuncRef::new((words[0] >> 32) as u32, words[0] as u32);
+    // the stamp strip and the refusal queue run over the driving VM's
+    // faces, the same helpers the interpreted construction calls; the
+    // seam's live field borrows across this call (the registry, the
+    // stack) name fields the store family never writes
+    let vm = unsafe { &mut *(faces.word(word1::ctx::VM) as *mut Vm) };
+    let Ok(hooks) =
+        cell::take_hook_stamps(&vm.registry, &mut captures, VersionIdx(version), module)
+    else {
+        return TrapKind::MalformedHookStamp as u64;
+    };
+    {
+        // the adopt walk over the reconstructed routing faces, the
+        // rollback releasing every earlier edge the walk took
+        let current = unsafe { &mut *(faces.word(word1::ctx::OBJECTS) as *mut Objects) };
+        let fibers = unsafe {
+            std::slice::from_raw_parts_mut(
+                faces.word(word1::ctx::FIBERS) as *mut Fiber,
+                faces.pool_len(),
+            )
+        };
+        let claims = unsafe {
+            std::slice::from_raw_parts_mut(
+                faces.word(word1::ctx::CLAIMS) as *mut ClaimTable,
+                faces.pool_len(),
+            )
+        };
+        let mut heaps = Heaps::new(faces.current(), current, fibers, claims, faces.ctx_live());
+        for (at, word) in captures.iter().enumerate() {
+            let Value::Ref(obj) = *word else { continue };
+            if let Err(trap) = heaps.inc_edge(obj) {
+                for hook in &hooks {
+                    vm.queue_refused_fire(Some(hook), &captures);
+                }
+                for earlier in captures[..at].iter().rev() {
+                    let Value::Ref(obj) = *earlier else { continue };
+                    if heaps.dec_edge(obj).is_err() {
+                        break;
+                    }
+                }
+                let Trap::UnknownObject { obj } = trap else {
+                    // SAFETY: the calling stencil owns the window
+                    return unsafe { native_tripwire(out) };
+                };
+                // SAFETY: the calling stencil owns the answer word
+                unsafe { *out = u64::from(obj) };
+                return TrapKind::UnknownObject as u64;
+            }
+        }
+    }
+    // the allocation and the birth claim, the count faces free of the
+    // adopt walk's borrows
+    let current = unsafe { &mut *(faces.word(word1::ctx::OBJECTS) as *mut Objects) };
+    let claims = unsafe {
+        std::slice::from_raw_parts_mut(
+            faces.word(word1::ctx::CLAIMS) as *mut ClaimTable,
+            faces.pool_len(),
+        )
+    };
+    let id = current.alloc_closure_hooked(funcref, captures, hooks);
+    claims[faces.current().index()].acquire(RefId::new(faces.current(), id));
+    // SAFETY: the calling stencil owns the answer word
+    unsafe { *out = ref_word(faces.current(), id) };
+    0
+}
+
+/// `CLOSURE_NEW`'s shim pointer: the wrapper preserving the paste's
+/// persistent registers around [`closure_new_body`], one call at the SysV
+/// alignment.
+///
+/// # Safety
+///
+/// [`closure_new_body`]'s contract.
+unsafe extern "C" fn shim_closure_new(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    {
+        let code;
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym closure_new_body,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                out("rax") code,
+            );
+        }
+        code
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    unsafe {
+        closure_new_body(ctx, out, a, b)
+    }
+}
+
 /// `ARENA_MARK`'s shim body: the running fiber's arena cursor packed into
 /// the mark word's i64 spelling — the bits the paired restore reads, on
 /// either tier. A packed field at its limit answers the field's code.
@@ -1440,6 +1621,7 @@ pub(super) fn word1_ctx(
         .with_shim(word1::ctx::STRCAT_ARENA, shim_strcat_arena)
         .with_shim(word1::ctx::STRCAT_DOMAIN, shim_strcat_domain)
         .with_shim(word1::ctx::REC_TRIP, shim_rec_trip)
+        .with_shim(word1::ctx::CLOSURE_NEW, shim_closure_new)
         .with_word(word1::ctx::POOL, pool.as_ptr() as u64)
         .with_word(word1::ctx::POOL_LEN, pool.len() as u64)
         .with_word(word1::ctx::FIBERS, fibers.as_ptr() as u64)

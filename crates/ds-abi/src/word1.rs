@@ -129,12 +129,19 @@ pub mod ctx {
     /// call seam and answers the raw answer word, a hosted-trap kind
     /// code naming the kept reentry rows on refusal.
     pub const REC_TRIP: usize = ARENA + 5;
+    /// The closure-construction shim (`CLOSURE_NEW`'s op): allocates the
+    /// fresh closure object off the parked window (the header word, the
+    /// capture block, the trailing kinds word naming each capture's
+    /// domain), adopts the block with one count per `Ref` capture, and
+    /// answers the fresh Ref. The same parked-window calling shape as
+    /// [`STRCAT_ARENA`].
+    pub const CLOSURE_NEW: usize = ARENA + 6;
     /// The context's word count: the faces, the two call-out faces, the
     /// covered rows' shim slots, the mint faces, the generic rows'
     /// slots, the arena face with its bracket pair and the domain
-    /// concat shims, and the guarded self-call's trip shim appended
-    /// past them.
-    pub const WORDS: usize = ARENA + 6;
+    /// concat shims, the guarded self-call's trip shim, and the
+    /// closure construction appended past them.
+    pub const WORDS: usize = ARENA + 7;
 }
 
 /// The builtin rows a compiled page calls out to, and the context slots
@@ -696,7 +703,12 @@ mod tests {
         assert_eq!(ctx::STRCAT_ARENA, ctx::ARENA + 3);
         assert_eq!(ctx::STRCAT_DOMAIN, ctx::ARENA + 4);
         assert_eq!(ctx::REC_TRIP, ctx::STRCAT_DOMAIN + 1);
-        assert_eq!(ctx::WORDS, ctx::REC_TRIP + 1);
+        assert_eq!(
+            ctx::CLOSURE_NEW,
+            ctx::REC_TRIP + 1,
+            "the closure construction appends past the guarded trip, the baked offsets stable"
+        );
+        assert_eq!(ctx::WORDS, ctx::CLOSURE_NEW + 1);
     }
 
     /// The window rows' classification: the hooked stores and the str

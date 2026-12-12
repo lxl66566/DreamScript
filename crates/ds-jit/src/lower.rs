@@ -387,13 +387,15 @@ pub fn lower_partial(module: &Module) -> LoweredModule {
     // pass 2: lower each body whose pass 1 stood; a body's own refusal
     // (an uncovered form, a call naming an unlowered callee) is the face
     // the slot records, and the fold's first pass-2 error is the earliest
-    // in table order
+    // in table order. The construction sites' capture facts ride in: a
+    // named body binds its capture block as incoming words
+    let captures = capture_facts(records);
     let mut functions: Vec<Option<SsaFunction>> = Vec::with_capacity(len);
     let mut first_pass2: Option<LowerError> = None;
     for (index, record) in records.iter().enumerate() {
         let lowered = decoded[index]
             .as_ref()
-            .map(|body| lower_function(record, body, &shapes, &layouts));
+            .map(|body| lower_function(record, body, &shapes, &layouts, captures[index]));
         match lowered {
             Some(Ok(func)) => functions.push(Some(func)),
             Some(Err(error)) => {
@@ -1233,7 +1235,31 @@ impl Lowerer<'_> {
                 self.write(env, pc, dst, v)?;
                 Ok(None)
             },
-            Uop::ClosureNew { .. } | Uop::CaptureStore { .. } => Err(LowerError::Unsupported {
+            // the closure construction: the header is the minted callable
+            // word (tier 1 demands the Fn word and traps the mismatch, the
+            // read's own kind demand), the capture block the overlay words
+            // 0..n. The object acquires one count per Ref capture as it
+            // adopts the block — the acquire lives in the op, the shim
+            // runs it, and the staged sources keep their own counts
+            Uop::ClosureNew { dst, func, n } => {
+                let func = self.read(env, pc, func, Some(SlotType::Fn))?;
+                let mut caps = Vec::with_capacity(usize::from(n));
+                for offset in 0..usize::from(n) {
+                    let slot =
+                        u8::try_from(self.facts.body_len + offset).expect("overlay words fit u8");
+                    caps.push(self.read(env, pc, slot, None)?);
+                }
+                let v = self.vreg(SlotType::Ref);
+                insts.push(Ins::ClosureNew {
+                    dst: v,
+                    func,
+                    caps,
+                    pc,
+                });
+                self.write(env, pc, dst, v)?;
+                Ok(None)
+            },
+            Uop::CaptureStore { .. } => Err(LowerError::Unsupported {
                 pc,
                 op: uop_name(uop),
             }),
@@ -1447,16 +1473,104 @@ fn zeroable(ty: SlotType) -> bool {
     )
 }
 
+/// The capture-block fact the module's construction sites prove about a
+/// body: the record carries no capture count, but every `CLOSURE_NEW`
+/// names its callee body through the minted callable word it stages and
+/// blocks exactly the words the body's frame receives past its parameters
+/// (the CALLS copy-in writes the block, then the reserved closure word
+/// the mut window reads). The entry model reads the same fact statically:
+/// a named body binds those slots as incoming words, never as the
+/// frame-entry zero word a plain local starts at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Captures {
+    /// No construction site names the body: a plain function, its locals
+    /// starting at the frame-entry zero word.
+    Unnamed,
+    /// Every naming site stages this many capture words.
+    Counted(usize),
+    /// The naming sites disagree: the body's incoming shape is ambiguous,
+    /// and the body stays interpreted.
+    Contested,
+}
+
+/// Walks every record's body — the refused ones included, their
+/// construction sites still proving their callees' capture facts —
+/// tracking each slot's minted callable word the way the SSA walk carries
+/// its mints, and records every construction site's block width against
+/// the body it names. A site whose mint the linear walk lost attributes
+/// nothing: honest constructors mint the word immediately before the
+/// site.
+fn capture_facts(records: &[Function]) -> Vec<Captures> {
+    let mut facts: Vec<Captures> = records.iter().map(|_| Captures::Unnamed).collect();
+    for record in records {
+        let mut mint_of: Vec<Option<u32>> = vec![None; record.layout().slots().len()];
+        for (pc, &word) in record.code().iter().enumerate() {
+            let Ok(Inst::Uop(uop)) = Inst::decode(u32::try_from(pc).unwrap_or(u32::MAX), word)
+            else {
+                continue;
+            };
+            match uop {
+                Uop::Kconst { dst, kidx } => {
+                    mint_of[usize::from(dst)] = match record.constants().get(usize::from(kidx.0)) {
+                        Some(Constant::FuncRef {
+                            key: FuncRefKey::Dep(0),
+                            func,
+                        }) => Some(*func),
+                        _ => None,
+                    };
+                },
+                Uop::Mov { dst, src } => {
+                    let src = usize::from(src);
+                    let dst = usize::from(dst);
+                    if dst < mint_of.len() {
+                        mint_of[dst] = mint_of.get(src).copied().flatten();
+                    }
+                },
+                Uop::ClosureNew { func, n, .. } => {
+                    let Some(at) = mint_of.get(usize::from(func)).copied().flatten() else {
+                        continue;
+                    };
+                    let Some(slot) = facts.get_mut(usize::try_from(at).unwrap_or(usize::MAX))
+                    else {
+                        continue;
+                    };
+                    let width = usize::from(n);
+                    *slot = match *slot {
+                        Captures::Unnamed => Captures::Counted(width),
+                        Captures::Counted(same) if same == width => Captures::Counted(same),
+                        _ => Captures::Contested,
+                    };
+                },
+                _ => {},
+            }
+        }
+    }
+    facts
+}
+
 fn lower_function(
     record: &Function,
     body: &[Inst],
     shapes: &[Option<AnswerShape>],
     layouts: &[&FrameLayout],
+    captures: Captures,
 ) -> Result<SsaFunction, LowerError> {
     let facts = facts_of(record);
     let slot_tys = facts.slot_tys.clone();
     let body_len = facts.body_len;
     let pool = lower_pool(record, shapes.len())?;
+    // an ambiguous incoming shape keeps the body interpreted: the
+    // construction sites prove one block width, never two
+    if matches!(captures, Captures::Contested) {
+        return Err(LowerError::Unsupported {
+            pc: 0,
+            op: "CAPTURES",
+        });
+    }
+    let block_width = match captures {
+        Captures::Counted(width) => Some(width),
+        _ => None,
+    };
 
     // leaders: the body's first word, every jump target, every word after a
     // terminator
@@ -1532,12 +1646,22 @@ fn lower_function(
             // zero word (the value stack's grow default — its own
             // LoadZero word), and a never-written reference local plus
             // every overlay word keep their parameter unbound — reads
-            // refuse statically, edges transfer the anchor
+            // refuse statically, edges transfer the anchor. A body a
+            // construction site names receives its capture block past the
+            // parameters (and the reserved closure word past the block,
+            // the mut window's address): those slots are incoming words
+            // the copy-in stages before the body runs, never zero words —
+            // binding them as locals would zero the staged captures
+            let incoming = lowerer
+                .facts
+                .params_len
+                .saturating_add(block_width.unwrap_or(0))
+                .saturating_add(usize::from(block_width.is_some_and(|w| w > 0)));
             for slot in 0..lowerer.facts.slots {
                 let ty = slot_tys[slot];
                 let v = lowerer.vreg(ty);
                 params.push(v);
-                if slot < lowerer.facts.params_len {
+                if slot < lowerer.facts.params_len || slot < incoming.min(body_len) {
                     env[slot] = Some(v);
                 } else if slot < body_len && zeroable(ty) {
                     insts.push(Ins::LoadZero { dst: v });

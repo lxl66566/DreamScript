@@ -250,6 +250,7 @@ fn ins_name(ins: &Ins) -> &'static str {
         Ins::ArenaMark { .. } => "ArenaMark",
         Ins::ArenaRestore { .. } => "ArenaRestore",
         Ins::ArenaConcat { .. } => "ArenaConcat",
+        Ins::ClosureNew { .. } => "ClosureNew",
     }
 }
 
@@ -733,7 +734,11 @@ fn cases(uop: Uop) -> Vec<Case> {
         // bracket fact stamped
         Uop::ArenaMark { .. } | Uop::ArenaRestore { .. } => arena_bracket(false),
         Uop::StrCatArena { .. } => arena_bracket(true),
-        Uop::ClosureNew { dst, .. } => Case::refuses(
+        // the construction lowers: the minted header word rides the site,
+        // the capture block reads the overlay words its count names (the
+        // row's fixture stages none), and the fresh Ref writes the Ref
+        // slot
+        Uop::ClosureNew { dst, .. } => Case::accepts(
             vec![FnFix::new(
                 "entry",
                 &[SlotType::Fn, SlotType::Ref],
@@ -742,9 +747,7 @@ fn cases(uop: Uop) -> Vec<Case> {
                 vec![],
                 &[uop, Uop::Ret { src: dst }],
             )],
-            "Unsupported",
-            Some(1),
-            Some("CLOSURE_NEW"),
+            &["ClosureNew->Ret"],
         ),
         Uop::CaptureStore { .. } => Case::refuses(
             vec![FnFix::new(

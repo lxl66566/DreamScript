@@ -2988,7 +2988,10 @@ fn tier_pair_callable_word_answers_identically() {
         "entry",
         &[Value::I64(-2), Value::I64(9)],
         Some(&[NWord::I(91)]),
-        &["leaf"],
+        // the entry compiles beside the leaf: the minted callable word
+        // transits its Fn slot as raw bits and the CALLS resolves the
+        // mint onto a pasted call
+        &["leaf", "entry"],
     );
 }
 
@@ -8508,6 +8511,394 @@ fn tier_pair_the_map_rows_build_and_store_through_the_page() {
     assert_tier_pair(MODULE, &defs, "map_rows", &[], Some(&[NWord::I(43)]), &[
         "map_rows",
     ]);
+}
+
+// ---- the closure pair (lane/t2-closure) ----
+//
+// CLOSURE_NEW's covered face: the construction parks its header and
+// capture block into the window and the shim allocates the object (the
+// interpreted arm's store-acquires walk whole, hooks and refusal queue
+// included), the interpreted CALLS over the built word enters the
+// callee's page through the staged copy-in, an empty block dispatches
+// like its own FuncRef, and the capture block lands past the callee's
+// parameters exactly where the push's copy-in writes it. The fixtures
+// keep the kernels' shapes — the factories build, the lambdas answer
+// scalars over their captures, the string factory captures a Ref word,
+// and the corrupted capture traps the same UnknownObject both tiers
+// raise.
+
+/// The int-capture factory pair: the maker builds the closure over its
+/// parameter (CLOSURE_NEW, the minted header word beside the staged
+/// capture), the entry CALLs the maker's page and CALLS the built word,
+/// and the lambda answers its parameter plus the capture — the capture
+/// slot's staged word, never a zero word, is the answer's other half.
+#[test]
+fn tier_pair_the_int_capture_factory_answers_over_the_page() {
+    let adder = fix(
+        "adder",
+        &[
+            SlotType::I64, // 0: y
+            SlotType::I64, // 1: k — the capture block's word
+            SlotType::Ref, // 2: the reserved closure word
+            SlotType::I64, // 3: r
+            SlotType::Raw, // 4: overlay head
+        ],
+        1,
+        1,
+        vec![],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            Uop::AddI64 {
+                dst: 3,
+                lhs: 0,
+                rhs: 1,
+            }, // 1: r = y + k
+            ret(3),                        // 2
+        ],
+    );
+    let mk = fix(
+        "mk",
+        &[
+            SlotType::I64, // 0: k
+            SlotType::Fn,  // 1: f — the minted header word
+            SlotType::Ref, // 2: c
+            SlotType::Raw, // 3: overlay head, stages the capture
+        ],
+        1,
+        1,
+        vec![Pool::Callee("adder")],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            mov(3, 0),                     // 1: stage the capture
+            kconst(1, 0),                  // 2: f = fn adder
+            Uop::ClosureNew {
+                dst: 2,
+                func: 1,
+                n: 1,
+            }, // 3: c = the closure over k
+            ret(2),                        // 4
+        ],
+    );
+    let entry = fix(
+        "entry",
+        &[
+            SlotType::I64, // 0: x
+            SlotType::I64, // 1: r
+            SlotType::Ref, // 2: c
+            SlotType::Raw, // 3: overlay head
+        ],
+        1,
+        1,
+        vec![Pool::Callee("mk")],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            mov(3, 0),                     // 1: stage x
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 2: c = mk(x)
+            mov(2, 3),                     // 3
+            mov(3, 0),                     // 4: stage x again
+            Uop::Calls {
+                callee_slot: 2,
+                nargs: 1,
+            }, // 5: r = c(x)
+            mov(1, 3),                     // 6
+            ret(1),                        // 7
+        ],
+    );
+    // the entry stays interpreted by design (the CALLS over the built
+    // word refuses the lowering), so the pair leg alone carries it: the
+    // switch states answer the same, and the golden is the capture's own
+    // value read back — a zeroed capture could not spell 14
+    let defs = vec![adder, mk, entry];
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "entry",
+        &[Value::I64(7)],
+        Some(&[NWord::I(14)]),
+        &["adder", "mk"],
+    );
+}
+
+/// The string-capture pair: the maker's page builds the closure over a
+/// Ref word (the shim's store-acquire takes the edge), the lambda's page
+/// reads both capture and parameter, and the placed decs the lambda's
+/// exit carries balance the copy-in's counts on either tier — the answer
+/// is the joined length, a scalar both comparisons can name.
+#[test]
+fn tier_pair_a_string_capture_moves_its_count_through_the_page() {
+    let suf = fix_insts(
+        "suf",
+        &[
+            SlotType::Ref, // 0: w
+            SlotType::Ref, // 1: s — the capture block's word
+            SlotType::Ref, // 2: the reserved closure word
+            SlotType::I64, // 3: n
+            SlotType::Raw, // 4: overlay head
+            SlotType::Raw, // 5
+        ],
+        1,
+        2,
+        vec![
+            Pool::Builtin(rows::STR_CONCAT),
+            Pool::Builtin(rows::STR_BYTE_LEN),
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 6 }.into(), // 0
+            mov(4, 0).into(),                     // 1: stage w
+            mov(5, 1).into(),                     // 2: stage s
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }
+            .into(), // 3: concat(w, s) answers the overlay head
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }
+            .into(), // 4: its byte length
+            mov(3, 4).into(),                     // 5: n
+            Inst::Rc(RcOp::Dec { src: 0 }),       // 6
+            Inst::Rc(RcOp::Dec { src: 1 }),       // 7
+            ret(3).into(),                        // 8
+        ],
+    );
+    let mks = fix_insts(
+        "mks",
+        &[
+            SlotType::Ref, // 0: s
+            SlotType::Fn,  // 1: f — the minted header word
+            SlotType::Ref, // 2: c
+            SlotType::Ref, /* 3: overlay head, stages the capture — the
+                            * answer kinds the caller stages read here too */
+        ],
+        1,
+        1,
+        vec![Pool::Callee("suf")],
+        vec![
+            Uop::Funcf { frame_slots: 4 }.into(), // 0
+            mov(3, 0).into(),                     // 1: stage the capture
+            kconst(1, 0).into(),                  // 2: f = fn suf
+            Uop::ClosureNew {
+                dst: 2,
+                func: 1,
+                n: 1,
+            }
+            .into(), // 3: c = the closure over s
+            Inst::Rc(RcOp::Dec { src: 0 }),       // 4: the maker's own claim dies
+            ret(2).into(),                        // 5
+        ],
+    );
+    let entry = fix(
+        "entry",
+        &[
+            SlotType::Ref, // 0: w
+            SlotType::Ref, // 1: c
+            SlotType::Ref, // 2: s
+            SlotType::I64, // 3: n
+            SlotType::Raw, // 4: overlay head
+            SlotType::Raw, // 5
+        ],
+        0,
+        2,
+        vec![Pool::Callee("mks"), Pool::Str("-end"), Pool::Str("ab")],
+        vec![
+            Uop::Funcf { frame_slots: 6 }, // 0
+            Uop::KstrBorrow {
+                dst: 2,
+                kidx: ConstIdx(2),
+            }, // 1: s = "ab"
+            mov(4, 2),                     // 2: stage s
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 3: c = mks(s)
+            mov(1, 4),                     // 4
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(1),
+            }, // 5: w = "xy"
+            mov(4, 0),                     // 6: stage w
+            Uop::Calls {
+                callee_slot: 1,
+                nargs: 1,
+            }, // 7: n = c(w)
+            mov(3, 4),                     // 8
+            ret(3),                        // 9
+        ],
+    );
+    let defs = vec![suf, mks, entry];
+    assert_tier_pair(MODULE, &defs, "entry", &[], Some(&[NWord::I(6)]), &[
+        "suf", "mks",
+    ]);
+}
+
+/// The empty capture block: the wrapper over a minted fn word dispatches
+/// like its own FuncRef — no copy-in, no closure word, the callee's page
+/// entered with its parameters alone. The `.ok`/`.err` lambdas' shape.
+#[test]
+fn tier_pair_an_empty_capture_dispatches_like_its_own_fn_word() {
+    let id = fix(
+        "id",
+        &[SlotType::I64, SlotType::Raw], // 0: x, 1: overlay head
+        1,
+        1,
+        vec![],
+        vec![
+            Uop::Funcf { frame_slots: 2 }, // 0
+            ret(0),                        // 1
+        ],
+    );
+    let mki = fix(
+        "mki",
+        &[
+            SlotType::Fn,  // 0: f — the minted header word
+            SlotType::Ref, // 1: c
+            SlotType::Ref, /* 2: overlay head — the answer kinds the
+                            * caller stages read here too */
+        ],
+        0,
+        1,
+        vec![Pool::Callee("id")],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            kconst(0, 0),                  // 1: f = fn id
+            Uop::ClosureNew {
+                dst: 1,
+                func: 0,
+                n: 0,
+            }, // 2: c = the bare wrapper
+            ret(1),                        // 3
+        ],
+    );
+    let entry = fix(
+        "entry",
+        &[
+            SlotType::I64, // 0: x
+            SlotType::Ref, // 1: c
+            SlotType::Raw, // 2: overlay head
+        ],
+        1,
+        1,
+        vec![Pool::Callee("mki")],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            mov(2, 0),                     // 1: (overlay alive for the call)
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 2: c = mki()
+            mov(1, 2),                     // 3
+            mov(2, 0),                     // 4: stage x
+            Uop::Calls {
+                callee_slot: 1,
+                nargs: 1,
+            }, // 5
+            ret(2),                        // 6
+        ],
+    );
+    let defs = vec![id, mki, entry];
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "entry",
+        &[Value::I64(41)],
+        Some(&[NWord::I(41)]),
+        &["id", "mki"],
+    );
+}
+
+/// The corrupted capture: a Ref word naming no object refuses its edge
+/// at the adopt walk — the interpreted arm's trap and the shim's page
+/// report carry the same kind and the same object id, and the tier
+/// states raise it identically at the entry.
+#[test]
+fn tier_pair_a_corrupted_capture_traps_identically_through_the_shim() {
+    let mkb = fix(
+        "mkb",
+        &[
+            SlotType::Ref, // 0: s — the capture staged from the parameter
+            SlotType::Fn,  // 1: f — the minted header word
+            SlotType::Ref, // 2: c
+            SlotType::Raw, // 3: overlay head
+        ],
+        1,
+        1,
+        vec![Pool::Callee("mkb")],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            mov(3, 0),                     // 1: stage the capture
+            kconst(1, 0),                  // 2: f = the minted header word
+            Uop::ClosureNew {
+                dst: 2,
+                func: 1,
+                n: 1,
+            }, // 3: the adopt walks the block and refuses
+            ret(2),                        // 4
+        ],
+    );
+    let defs = vec![mkb];
+    let bogus = Value::Ref(RefId::new(FiberId(u32::MAX - 1), 123));
+    let mut off = Vm::new(ModuleRegistry::new());
+    off.install_dsmod(record_module(MODULE, &defs))
+        .expect("the fixture installs");
+    let off_answer = off.run(MODULE, "mkb", &[bogus]);
+    let mut on = Vm::new(ModuleRegistry::new());
+    on.enable_tier2();
+    on.install_dsmod(record_module(MODULE, &defs))
+        .expect("the fixture installs behind the switch");
+    let on_answer = on.run(MODULE, "mkb", &[bogus]);
+    assert_eq!(
+        off_answer.err(),
+        Some(Trap::UnknownObject { obj: 123 }),
+        "tier 1's adopt names the bogus object"
+    );
+    assert_eq!(
+        on_answer.err(),
+        Some(Trap::UnknownObject { obj: 123 }),
+        "the shim's page report names the same object"
+    );
+}
+
+/// The construction's header face: a callable word no mint names (the
+/// callable-defaulted parameter's word, whose runtime shape may be a
+/// closure Ref the raw bits cannot carry) keeps the site interpreted.
+#[test]
+fn the_construction_header_demands_the_minted_word() {
+    if !ds_jit::word1::available() {
+        return;
+    }
+    let mk = fix(
+        "mk",
+        &[
+            SlotType::Fn,  // 0: f — the parameter's word
+            SlotType::Ref, // 1: c
+            SlotType::Raw, // 2: overlay head
+        ],
+        1,
+        1,
+        vec![],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            Uop::ClosureNew {
+                dst: 1,
+                func: 0,
+                n: 0,
+            }, // 1: the header is the parameter's word
+            ret(1),                        // 2
+        ],
+    );
+    let defs = vec![mk];
+    let lowered = lower(&record_module(MODULE, &defs)).expect("the fixture lowers");
+    let error =
+        ds_jit::word1::compile(lowered.function(0).expect("the function lowered"), 0, 0).err();
+    assert_eq!(
+        error,
+        Some(ds_jit::word1::Refused::SlotKind),
+        "the parameter's word refuses the construction"
+    );
 }
 // ---------------------------------------------------------------------------
 // The guarded self-recursion pair. The plain self cycle the writer once

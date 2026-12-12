@@ -872,6 +872,34 @@ void s_strcat_domain(void) {
     goto *(void *)M(strcat_domain, ALT);
 }
 
+// The closure construction: one checked calling stencil over CLOSURE_NEW.
+// The header word and the capture block were parked beforehand into
+// consecutive scratch words with a trailing kinds word the writer packed
+// from the captures' static kinds; this stencil passes the window's base
+// address and the capture count through the shim class's two registers,
+// and the fresh closure's Ref lands in the destination word the shim
+// writes through. A nonzero code writes the record (the payload riding
+// the destination word, the same spelling the other shims answer) and
+// takes the trap exit; the clean arm falls through. The calling class:
+// one indirect call, the persistent registers preserved by the wrapper
+// the other shims share.
+void s_closure_new(void) {
+    const void *ctx = (const void *)slots[TRAP_CTX_SLOT];
+    shim_t shim = SHIM_OF(ctx, closure_new);
+    uint64_t code;
+    SHIM_CALL(code, shim, ctx, &slots[M(closure_new, DST)],
+              (uint64_t)(slots + M(closure_new, SPAN_BASE)),
+              M(closure_new, IMM));
+    if (code != 0) {
+        *ans = slots[M(closure_new, PAYLOAD)];
+        slots[TRAP_KIND_SLOT] = code;
+        slots[TRAP_PC_SLOT] = M(closure_new, PC);
+        slots[TRAP_FN_SLOT] = M(closure_new, FN);
+        goto *(void *)M(closure_new, EXIT);
+    }
+    goto *(void *)M(closure_new, ALT);
+}
+
 // ---------------------------------------------------------------------------
 // The guarded self-call's pair. The recursion card's slice compiles a plain
 // self-call cycle with a depth guard: `rec_gate` reads the frame's hop

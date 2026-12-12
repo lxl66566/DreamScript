@@ -296,6 +296,18 @@ fn check_inst(func: &SsaFunction, inst: &Ins) {
             expect_read_ty(func, *lhs, SlotType::Ref);
             expect_read_ty(func, *rhs, SlotType::Ref);
         },
+        Ins::ClosureNew {
+            dst,
+            func: header,
+            caps,
+            ..
+        } => {
+            expect_ty(func, *dst, SlotType::Ref);
+            expect_read_ty(func, *header, SlotType::Fn);
+            for &cap in caps {
+                ty_of(func, cap);
+            }
+        },
         Ins::Rc { .. } | Ins::ErrMark => {},
     }
 }

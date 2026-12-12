@@ -2597,10 +2597,13 @@ fn a_callable_mint_compiles_and_the_parameter_word_refuses() {
                 3,
             )
             .expect("fixture layout"),
-            vec![Constant::FuncRef {
-                key: FuncRefKey::Native("builtin".to_owned()),
-                func: BUILTIN_MAX,
-            }],
+            vec![
+                Constant::FuncRef {
+                    key: FuncRefKey::Native("builtin".to_owned()),
+                    func: BUILTIN_MAX,
+                },
+                Constant::I64(0),
+            ],
             vec![
                 Uop::Funcf { frame_slots: 7 }, // 0
                 Uop::Mov { dst: 4, src: 0 },   // 1: stage a
@@ -2611,7 +2614,11 @@ fn a_callable_mint_compiles_and_the_parameter_word_refuses() {
                     nargs: 3,
                 }, // 4: the site the body cannot spell
                 Uop::Mov { dst: 3, src: 4 },   // 5
-                Uop::Ret { src: 3 },           // 6
+                Uop::Kimm {
+                    dst: 3,
+                    kidx: ConstIdx(1),
+                }, // 6: the answer's own kind
+                Uop::Ret { src: 3 },           // 7
             ],
         )
         .expect("fixture function");
@@ -2637,7 +2644,8 @@ fn a_callable_mint_compiles_and_the_parameter_word_refuses() {
             TEST_MODULE_ID
         )
         .err(),
-        Some(word1::Refused::SlotKind),
-        "the parameter's callable word refuses at the slot kinds"
+        Some(word1::Refused::Instruction),
+        "the parameter's callable word refuses at the staging face: its runtime shape may be a \
+         closure Ref, a shape the kinds word cannot spell"
     );
 }

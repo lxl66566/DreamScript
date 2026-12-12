@@ -365,6 +365,21 @@ pub enum Ins {
         pc: u32,
         bracketed: bool,
     },
+    /// `dst =` a fresh heap closure object: the header the minted callable
+    /// word at `func` (the raw bits ride the object verbatim), the capture
+    /// block the words at `caps` in order. Allocating, so it keeps its
+    /// place in the block, and the object acquires one count per `Ref`
+    /// capture as it adopts the block (the store-acquires rule — the
+    /// staged sources keep their own counts and die their ordinary
+    /// deaths), the acquire living inside the op exactly as tier 1 spells
+    /// it. `pc` is the word index in the tier-1 stream, the position a
+    /// shim failure's trap edge reports.
+    ClosureNew {
+        dst: Vreg,
+        func: Vreg,
+        caps: Vec<Vreg>,
+        pc: u32,
+    },
 }
 
 /// A block's terminator: the only control flow there is. Every edge names

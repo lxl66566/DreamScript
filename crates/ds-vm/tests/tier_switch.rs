@@ -177,9 +177,9 @@ fn the_switch_builds_the_ssa_for_a_covered_body() {
     );
 }
 
-/// Switch on, refused body: the CLOSURE_NEW word is outside the
-/// lowering's boundary, so the function's slot in the version's map
-/// stays empty with its face recorded — the refusal is storage absence,
+/// Switch on, refused body: the overlay word no path writes reads as
+/// the lowering's own refusal, so the function's slot in the version's
+/// map stays empty with its face recorded — the refusal is storage absence,
 /// never a load refusal or a behavior change, and the same body answers
 /// identically in both switch states.
 #[test]
@@ -199,11 +199,7 @@ fn a_refused_body_stores_an_empty_slot_and_answers_tier1() {
             vec![
                 Uop::Funcf { frame_slots: 3 },
                 Uop::Kconst { dst: 0, kidx: k(1) },
-                Uop::ClosureNew {
-                    dst: 1,
-                    func: 0,
-                    n: 0,
-                },
+                Uop::Mov { dst: 2, src: 2 }, // the overlay read: the face
                 Uop::Kimm { dst: 2, kidx: k(0) },
                 Uop::Halt { slot: 2 },
             ],
@@ -230,10 +226,7 @@ fn a_refused_body_stores_an_empty_slot_and_answers_tier1() {
     assert!(lowered.function(0).is_none(), "a refused body lowers not");
     assert_eq!(
         lowered.refusals[0],
-        Some(ds_jit::LowerError::Unsupported {
-            pc: 2,
-            op: "CLOSURE_NEW",
-        }),
+        Some(ds_jit::LowerError::UndefSlotRead { pc: 2, slot: 2 }),
         "the slot records the refusal's face"
     );
     let answer = Ok(FrameAnswer::one(Value::I64(42)));
@@ -999,11 +992,7 @@ fn mixed_module() -> Module {
         vec![
             Uop::Funcf { frame_slots: 4 },      // 0
             Uop::Kconst { dst: 1, kidx: k(1) }, // 1: the Fn word
-            Uop::ClosureNew {
-                dst: 2,
-                func: 1,
-                n: 0,
-            }, // 2: the lowering's face
+            Uop::Mov { dst: 0, src: 3 },        // 2: the overlay read, the face
             Uop::Kimm { dst: 3, kidx: k(0) },   // 3
             Uop::Ret { src: 3 },                // 4
         ],
@@ -1095,7 +1084,7 @@ fn a_mixed_module_flips_its_covered_function_and_answers_tier1() {
     assert!(lowered.function(0).is_some(), "the covered leaf lowers");
     assert!(
         lowered.function(1).is_none(),
-        "the CLOSURE_NEW body lowers not"
+        "the overlay-read body lowers not"
     );
     assert!(lowered.function(2).is_none(), "the pass-1 face lowers not");
     assert!(
@@ -1104,10 +1093,7 @@ fn a_mixed_module_flips_its_covered_function_and_answers_tier1() {
     );
     assert_eq!(
         lowered.refusals[1],
-        Some(ds_jit::LowerError::Unsupported {
-            pc: 2,
-            op: "CLOSURE_NEW",
-        }),
+        Some(ds_jit::LowerError::UndefSlotRead { pc: 2, slot: 3 }),
         "the refused body's own face"
     );
     assert_eq!(

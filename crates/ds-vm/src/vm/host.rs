@@ -449,6 +449,20 @@ impl Vm {
         Heaps::new(running, objects, pool, claims, live).inc_for(claimant, word)
     }
 
+    /// A routed release for a count a seam's staged copy-in took: the
+    /// dec the pushed frame's drain would run for the word — the count
+    /// and its ledger row released on the claimant's own axis.
+    pub(super) fn dec_ref_routed(
+        objects: &mut Objects,
+        pool: &mut [Fiber],
+        claims: &mut [ClaimTable],
+        running: FiberId,
+        live: bool,
+        word: RefId,
+    ) -> Result<(), Trap> {
+        Heaps::new(running, objects, pool, claims, live).dec(word)
+    }
+
     /// An object-graph edge's count (a closure's capture adoption): routed
     /// by the word's owner, owned by the object — its free cascade
     /// releases it, no frame claim.

@@ -524,6 +524,10 @@ impl Machine {
                 self.arena.extend_from_slice(&yb);
                 frame.vals[dst.index()] = Some(Value::Arena { at, len: total });
             },
+            // the closure construction stays off the SSA leg: its
+            // fixtures answer scalars only, the construction riding the
+            // real-VM pair legs
+            Ins::ClosureNew { .. } => return Err(Trap::Type),
             // ordered effects the walk skips: a placed RC word (the
             // dup/drop balance) and the error trace mark (the ring record
             // is tier-1 state)

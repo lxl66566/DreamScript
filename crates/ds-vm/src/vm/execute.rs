@@ -1754,6 +1754,7 @@ impl Vm {
                                     *func,
                                     &f.layout,
                                     fp,
+                                    &[],
                                 ) {
                                     Ok(Some(value)) => {
                                         self.stack[fp + 2 + body_len] = Word::Slot(value);
@@ -1834,6 +1835,7 @@ impl Vm {
                                         func,
                                         &f.layout,
                                         fp,
+                                        &[],
                                     ) {
                                         Ok(Some(value)) => {
                                             self.stack[fp + 2 + body_len] = Word::Slot(value);
@@ -2074,6 +2076,7 @@ impl Vm {
                                     func,
                                     &f.layout,
                                     fp,
+                                    &[],
                                 ) {
                                     Ok(Some(value)) => word1_tail_return!(value),
                                     Ok(None) => {},
@@ -2152,6 +2155,7 @@ impl Vm {
                                         func,
                                         &f.layout,
                                         fp,
+                                        &[],
                                     ) {
                                         Ok(Some(value)) => word1_tail_return!(value),
                                         Ok(None) => {},
@@ -2540,37 +2544,108 @@ impl Vm {
                         .map_err(|e| (e, pc))?;
                         // a plain scalar word's callee may hold a compiled
                         // entry, which answers without a push; a closure
-                        // word rides the ordinary path whatever the callee,
-                        // its capture block landing in the frame
-                        if self.tier2 && captures.is_none() {
-                            let ctx = word1::word1_ctx(
-                                &self.registry,
-                                &self.objects,
-                                &self.pool,
-                                &self.claims,
-                                self.current,
-                                self.ctx_live,
-                                version,
-                                func_id,
-                                vm,
-                                &mut self.out,
-                            );
-                            match word1::call(
-                                &self.registry,
-                                &self.stack,
-                                &ctx,
-                                version,
-                                func_id,
-                                &f.layout,
-                                fp,
-                            ) {
+                        // word holds one too when the seam stages the
+                        // block the push's copy-in would: an empty block
+                        // dispatches like its own FuncRef (no copy-in, no
+                        // closure word), a non-empty one rides the same
+                        // count discipline the push runs
+                        let block_words: Option<&[Value]> =
+                            captures.filter(|block| !block.is_empty());
+                        // the seam enters the resolved body's page only where
+                        // the flip stands; the plain-seam check reads the same
+                        // facts row, so the copy-in never doubles behind a
+                        // fall-through
+                        let compiled =
+                            self.tier2 && self.registry.pinned(version).word1(func_id).is_some();
+                        if compiled {
+                            // the copy-in runs before the block stages: one
+                            // routed count per Ref capture, the claim on the
+                            // running fiber's ledger the push's copy-in
+                            // registers; a trapped page releases them the
+                            // way the pushed frame's drain would
+                            let claimed: Vec<Value> = block_words
+                                .unwrap_or(&[])
+                                .iter()
+                                .filter(|word| matches!(word, Value::Ref(_)))
+                                .copied()
+                                .collect();
+                            for word in &claimed {
+                                let Value::Ref(obj) = *word else { continue };
+                                Self::inc_ref_split(
+                                    &mut self.objects,
+                                    &mut self.pool,
+                                    &mut self.claims,
+                                    self.current,
+                                    self.ctx_live,
+                                    self.current,
+                                    obj,
+                                )
+                                .map_err(|e| (e, pc))?;
+                            }
+                            let entered = {
+                                // the block and the reserved closure word, the
+                                // slots the copy-in writes past the parameters
+                                let mut extra: Vec<Value> = block_words.unwrap_or(&[]).to_vec();
+                                // the reserved closure word rides only
+                                // behind a block: an empty wrapper
+                                // dispatches like its own FuncRef, no
+                                // mutation window staged
+                                if let (Some(id), true) = (closure_id, block_words.is_some()) {
+                                    extra.push(Value::Ref(id));
+                                }
+                                let ctx = word1::word1_ctx(
+                                    &self.registry,
+                                    &self.objects,
+                                    &self.pool,
+                                    &self.claims,
+                                    self.current,
+                                    self.ctx_live,
+                                    version,
+                                    func_id,
+                                    vm,
+                                    &mut self.out,
+                                );
+                                word1::call(
+                                    &self.registry,
+                                    &self.stack,
+                                    &ctx,
+                                    version,
+                                    func_id,
+                                    &f.layout,
+                                    fp,
+                                    &extra,
+                                )
+                            };
+                            match entered {
                                 Ok(Some(value)) => {
                                     self.stack[fp + 2 + body_len] = Word::Slot(value);
                                     pc.0 += 1;
                                     continue;
                                 },
-                                Ok(None) => {},
-                                Err(e) => return Err(word1_trap!(e, version)),
+                                // unreachable past the facts read above: the
+                                // flip stood when the copy-in ran, so the
+                                // page answers
+                                Ok(None) => unreachable!(
+                                    "the flip stood when the copy-in ran, so the page answers"
+                                ),
+                                // the page trapped: the routed release burns
+                                // the ledger rows the copy-in took, the same
+                                // words the pushed frame's drain frees
+                                Err(e) => {
+                                    for word in &claimed {
+                                        let Value::Ref(obj) = *word else { continue };
+                                        Self::dec_ref_routed(
+                                            &mut self.objects,
+                                            &mut self.pool,
+                                            &mut self.claims,
+                                            self.current,
+                                            self.ctx_live,
+                                            obj,
+                                        )
+                                        .map_err(|t| (t, pc))?;
+                                    }
+                                    return Err(word1_trap!(e, version));
+                                },
                             }
                         }
                         let target = &self.registry.pinned(version).functions()[func_id as usize];

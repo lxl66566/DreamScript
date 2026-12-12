@@ -622,6 +622,13 @@ struct CallSites {
     /// The generic sites' packed kinds words, in site order; the emitter
     /// consumes one per generic call-out paste.
     generic_kinds: Vec<u64>,
+    /// The widest closure site's parked window: the header word, the
+    /// capture words, and the kinds word trailing them, past every vreg
+    /// word.
+    closure_words: usize,
+    /// The closure sites' packed capture kinds words, in site order; the
+    /// emitter consumes one per construction paste.
+    closure_kinds: Vec<u64>,
 }
 
 /// Walks the call sites: a plain call demands a compiled callee and its
@@ -646,6 +653,8 @@ fn call_sites(
         generic_words: 0,
         generic_kinds: Vec::new(),
         rec_args: 0,
+        closure_words: 0,
+        closure_kinds: Vec::new(),
     };
     // the callable words this body mints (`LoadFunc`), the staged
     // callable word's one honest spelling: a staged `Fn`-kind word the
@@ -675,6 +684,34 @@ fn call_sites(
                     evidence,
                     ..
                 } => (*callee, *tail, &args[..], &evidence[..]),
+                // the construction site parks its whole block: the
+                // header word, the capture words, and the trailing kinds
+                // word the shim decodes the Ref captures by. A capture
+                // word whose static kind the convention does not spell
+                // (the Raw wildcard — the runtime kind is the object's
+                // own check) refuses; the site carries no dispatch
+                Ins::ClosureNew { func, caps, .. } => {
+                    // the header word rides the object verbatim, and a
+                    // callable-defaulted word's runtime shape may be a
+                    // closure `Ref` (tier 1 traps the read, a shape the
+                    // raw bits cannot carry) — only a word the body
+                    // minted proves the Fn spelling
+                    if !minted[func.0 as usize] {
+                        return Err(Refused::SlotKind);
+                    }
+                    let mut kinds = 0u64;
+                    for (at, v) in caps.iter().enumerate() {
+                        let Some(code) = ds_abi::word1::span::kind_code(f.ty(*v)) else {
+                            return Err(Refused::SlotKind);
+                        };
+                        kinds |= code << ds_abi::word1::span::nibble(at);
+                    }
+                    // the header word rides the window's first word, the
+                    // kinds word packs the captures alone
+                    sites.closure_words = sites.closure_words.max(caps.len() + 2);
+                    sites.closure_kinds.push(kinds);
+                    continue;
+                },
                 _ => continue,
             };
             match callee {
@@ -954,6 +991,73 @@ fn strict_word_gate(f: &SsaFunction) -> Result<(), Refused> {
     Ok(())
 }
 
+/// The parked windows past every vreg word, laid out in the function's
+/// own order: each site family parks into its own run, one call
+/// completing before the next, so one window per family serves every
+/// site at its widest. A family without sites takes no words.
+#[cfg(ds_jit_stencil_target)]
+struct Windows {
+    /// The domain sites' window: the operand words and the trailing
+    /// domain byte.
+    win: usize,
+    /// The tail sites' staging window: a tail copy's destination words
+    /// anchor the block parameters, so an argument source can sit at a
+    /// destination word and the copy parks each argument before moving
+    /// it down.
+    staging: usize,
+    /// The plain call's answer word, its neighbor spill (the paste
+    /// reaches it through the answer word's address, so it stands one
+    /// slot past it), and the callee's region.
+    answer: usize,
+    spill: usize,
+    region: usize,
+    /// The span sites' window: the widest staged span plus its kinds
+    /// word.
+    span: usize,
+    /// The generic sites' window: the widest staged run plus its kinds
+    /// word.
+    generic: usize,
+    /// The closure sites' window: the header, the capture block, the
+    /// trailing kinds word.
+    closure: usize,
+    /// The guarded self-call's window: the widest site's arguments.
+    rec: usize,
+}
+
+#[cfg(ds_jit_stencil_target)]
+impl Windows {
+    fn layout(sites: &CallSites, scratch: &mut usize) -> Self {
+        let take = |width: usize, scratch: &mut usize| {
+            let at = *scratch;
+            *scratch += width;
+            at
+        };
+        let win = if sites.domain_sites { take(3, scratch) } else { 0 };
+        let staging = if sites.tail_args > 0 { take(sites.tail_args, scratch) } else { 0 };
+        let (answer, spill, region) = if sites.plain {
+            let answer = take(2 + sites.region_width, scratch);
+            (answer, answer + 1, answer + 2)
+        } else {
+            (0, 0, 0)
+        };
+        let span = if sites.span_words > 0 { take(sites.span_words, scratch) } else { 0 };
+        let generic = if sites.generic_words > 0 { take(sites.generic_words, scratch) } else { 0 };
+        let closure = if sites.closure_words > 0 { take(sites.closure_words, scratch) } else { 0 };
+        let rec = if sites.rec_args > 0 { take(sites.rec_args, scratch) } else { 0 };
+        Self {
+            win,
+            staging,
+            answer,
+            spill,
+            region,
+            span,
+            generic,
+            closure,
+            rec,
+        }
+    }
+}
+
 #[cfg(ds_jit_stencil_target)]
 /// The answer kind: every return path agrees, or the function refuses;
 /// and the seam spells a compiled answer by this one derivation, so a
@@ -994,18 +1098,19 @@ fn compile_x64(
         return Err(Refused::NoStencils);
     }
     // the frame's slot kinds: the body span admits the compiled kinds,
-    // while the outgoing-argument area past it is the call ABI's own
-    // staging — raw by the lowering's discipline (a native site stages a
-    // `Ref` word and answers other kinds over the same overlay word) and
-    // never a slot-anchored read (the call's own results ride registers),
-    // so its words gate on nothing
-    for (at, &ty) in f.slot_tys.iter().enumerate() {
-        if at >= f.body_len {
-            continue;
-        }
+    // the outgoing-argument area past it gating on nothing (the call ABI's
+    // own staging, raw by the lowering's discipline). The callable slot
+    // joins the set beside the `Ref` pairing: a minted word transits the
+    // page raw
+    for &ty in f.slot_tys.iter().take(f.body_len) {
         if !matches!(
             ty,
-            SlotType::I64 | SlotType::F64 | SlotType::Bool | SlotType::Tag | SlotType::Ref
+            SlotType::I64
+                | SlotType::F64
+                | SlotType::Bool
+                | SlotType::Tag
+                | SlotType::Ref
+                | SlotType::Fn
         ) {
             return Err(Refused::SlotKind);
         }
@@ -1073,68 +1178,7 @@ fn compile_x64(
             scratch += 1;
         }
     }
-    // the domain sites' parked window, past every vreg word: the operand
-    // words and the trailing domain byte, one window serving every site
-    let win_at = if sites.domain_sites {
-        let at = scratch;
-        scratch += 3;
-        at
-    } else {
-        0
-    };
-    // the tail sites' staging window, past every vreg word: a tail
-    // copy's destination words anchor the block parameters, so an
-    // argument source can sit at a destination word and the copy
-    // parks each argument there before moving it down
-    let staging_at = if sites.tail_args > 0 {
-        let at = scratch;
-        scratch += sites.tail_args;
-        at
-    } else {
-        0
-    };
-    // the call window, past every vreg word: the answer word, its
-    // neighbor spill (the paste reaches it through the answer word's
-    // address, so it stands one slot past it), and the callee's region
-    let (answer_at, spill_at, region_at) = if sites.plain {
-        let answer_at = scratch;
-        let spill_at = scratch + 1;
-        let region_at = scratch + 2;
-        scratch += 2 + sites.region_width;
-        (answer_at, spill_at, region_at)
-    } else {
-        (0, 0, 0)
-    };
-    // the span sites' parked window, past every vreg word: one window
-    // serves every site (one call completes before the next), its width
-    // the widest staged span plus its kinds word
-    let span_at = if sites.span_words > 0 {
-        let at = scratch;
-        scratch += sites.span_words;
-        at
-    } else {
-        0
-    };
-    // the generic sites' parked window, past every vreg word: one window
-    // serves every site (one call completes before the next), its width
-    // the widest staged run plus its kinds word
-    let generic_at = if sites.generic_words > 0 {
-        let at = scratch;
-        scratch += sites.generic_words;
-        at
-    } else {
-        0
-    };
-    // the guarded self-call's parked window, past every vreg word: one
-    // window serves every site (one call completes before the next),
-    // its width the widest site's arguments
-    let rec_at = if sites.rec_args > 0 {
-        let at = scratch;
-        scratch += sites.rec_args;
-        at
-    } else {
-        0
-    };
+    let windows = Windows::layout(&sites, &mut scratch);
     if TRAP_WORDS + scratch > SCRATCH_SLOTS {
         return Err(Refused::ScratchOverflow);
     }
@@ -1146,20 +1190,23 @@ fn compile_x64(
         func,
         module_id,
         links,
-        answer: answer_at,
-        spill: spill_at,
-        region: region_at,
-        staging: staging_at,
-        span: span_at,
+        answer: windows.answer,
+        spill: windows.spill,
+        region: windows.region,
+        staging: windows.staging,
+        span: windows.span,
         span_kinds: sites.span_kinds,
         span_kinds_at: 0,
-        generic: generic_at,
+        generic: windows.generic,
         generic_kinds: sites.generic_kinds,
         generic_kinds_at: 0,
         guarded,
-        rec: rec_at,
+        rec: windows.rec,
+        closure: windows.closure,
+        closure_kinds: sites.closure_kinds,
+        closure_kinds_at: 0,
         arena: &arena,
-        win: win_at,
+        win: windows.win,
         out: Vec::new(),
         values: Vec::new(),
         targets: Vec::new(),
@@ -1361,6 +1408,12 @@ struct Emitter<'a> {
     /// The resolved skips: `(hole offset, the pasted offset past the
     /// hop)`.
     overs: Vec<(usize, usize)>,
+    /// The closure sites' parked window base, past every vreg word.
+    closure: usize,
+    /// The closure sites' packed capture kinds words, in site order, with
+    /// the cursor the pastes consume them by.
+    closure_kinds: Vec<u64>,
+    closure_kinds_at: usize,
     /// The arena words: the registers the arena concat defines, the
     /// operand-domain bits' source. The writer's own pre-pass refused
     /// every use outside the two concats, so the paste reads the set as
@@ -2284,6 +2337,49 @@ impl Emitter<'_> {
                 let word = (u64::from(self.module_id) << 32) | u64::from(func);
                 self.paste_imm(LOAD_I64, self.scratch_of[dst.0 as usize], word);
             },
+            // the construction: the header and the capture block park
+            // into the window's consecutive words (the sources are vreg
+            // words, the window past every vreg word, so the copies
+            // cannot interfere), the kinds word the site passes packed
+            // trails them, and the shim allocates the object off the
+            // window — the answer word the fresh closure's Ref, the trap
+            // arm carrying a payload the shim left in the destination
+            // word
+            Ins::ClosureNew {
+                dst,
+                func,
+                ref caps,
+                pc,
+            } => {
+                let dst = self.scratch_of[dst.0 as usize];
+                self.paste_slots(MOVE, &[
+                    (Role::Dst, self.closure),
+                    (Role::Lhs, self.scratch_of[func.0 as usize]),
+                ]);
+                for (at, v) in caps.iter().enumerate() {
+                    self.paste_slots(MOVE, &[
+                        (Role::Dst, self.closure + 1 + at),
+                        (Role::Lhs, self.scratch_of[v.0 as usize]),
+                    ]);
+                }
+                let kinds = self.closure_kinds[self.closure_kinds_at];
+                self.closure_kinds_at += 1;
+                self.paste_imm(LOAD_I64, self.closure + 1 + caps.len(), kinds);
+                self.paste_trap(
+                    CLOSURE_NEW,
+                    &[
+                        (Role::Dst, dst),
+                        (Role::SpanBase, self.closure),
+                        (Role::Payload, dst),
+                    ],
+                    &[
+                        (Role::Shim, shim_offset(ds_abi::word1::ctx::CLOSURE_NEW)),
+                        (Role::Imm, caps.len() as u64),
+                        (Role::Pc, u64::from(pc)),
+                        (Role::Fn, u64::from(self.func)),
+                    ],
+                );
+            },
             // a CALLTG site answers through a boundary return and a
             // callable-word callee (a user dispatch site) transfers like a
             // CALL — both shapes stay the interpreter's
@@ -2458,6 +2554,7 @@ mod pins {
             stencil::STRCAT_DOMAIN,
             stencil::REC_GATE,
             stencil::REC_HOP,
+            stencil::CLOSURE_NEW,
         ] {
             reached[id] = true;
         }

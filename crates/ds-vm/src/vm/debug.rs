@@ -566,6 +566,7 @@ impl Vm {
             func_id,
             &layout,
             0,
+            &[],
         ) {
             // the page answered the root: the death boundary runs the
             // same drain and delivery the interpreted drive's did

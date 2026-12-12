@@ -318,6 +318,10 @@ const TRAP_KINDS: &[(&str, u64)] = &[
     // string source is UTF-8 by construction, so only hand-corrupted
     // bytes can reach it. Zero payload.
     ("Utf8Content", 18),
+    // The closure construction's capture-block tripwire: a staged
+    // deinit-carrying capture whose trailing stamp the strip cannot
+    // decode. Zero payload — the strip answers none.
+    ("MalformedHookStamp", 19),
 ];
 
 /// The hole immediate a magic occupies: distinct high bits per stencil so
@@ -891,6 +895,34 @@ const STENCILS: &[StencilSpec] = &[
         ops: &[
             "DST",
             "SPAN_BASE",
+            "PAYLOAD",
+            "SHIM",
+            "PC",
+            "FN",
+            "EXIT",
+            "ALT",
+        ],
+        checked: true,
+        calls: true,
+    },
+    // The closure construction: one checked calling stencil over the
+    // CLOSURE_NEW form. The header word and the capture block were parked
+    // beforehand into consecutive scratch words with a trailing kinds word
+    // the writer packed from the captures' static kinds; this stencil
+    // passes the window's base address and the capture count through the
+    // shim class's two registers, and the fresh closure's Ref lands in
+    // the destination word the shim writes through. A nonzero code writes
+    // the record (the payload riding the destination word, the same
+    // spelling the other shims answer) and takes the trap exit; the clean
+    // arm falls through. Appended past the domain concat, so every baked
+    // table offset stays stable.
+    StencilSpec {
+        name: "closure_new",
+        end: End::Goto,
+        ops: &[
+            "DST",
+            "SPAN_BASE",
+            "IMM",
             "PAYLOAD",
             "SHIM",
             "PC",
