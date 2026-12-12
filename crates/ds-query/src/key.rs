@@ -187,6 +187,11 @@ pub enum QueryKey {
     /// members over the [`QueryKey::Analyzed`] value's own bundle. The
     /// `PackageId` is the package grain, like [`QueryKey::Resolve`].
     PooledCheck(PackageId),
+    /// The cancel placement check of one package: every `cancel` call
+    /// the script entry reaches with no nursery frame above it, walked
+    /// over the [`QueryKey::Analyzed`] value's own bundle. The
+    /// `PackageId` is the package grain, like [`QueryKey::Resolve`].
+    CancelCheck(PackageId),
     /// The whole-package bidirectional check: collection and
     /// resolution, then the declaration and body pass over the
     /// [`QueryKey::Expanded`] value's trees. The substrate every
@@ -240,6 +245,7 @@ impl QueryKey {
             Self::LinearityCheck(_) => QueryKind::LinearityCheck,
             Self::PlatformCheck(_) => QueryKind::PlatformCheck,
             Self::PooledCheck(_) => QueryKind::PooledCheck,
+            Self::CancelCheck(_) => QueryKind::CancelCheck,
             Self::CheckedPackage(_) => QueryKind::CheckedPackage,
             Self::Analyzed(_) => QueryKind::Analyzed,
             Self::PackageLinearity(_) => QueryKind::PackageLinearity,
@@ -276,6 +282,8 @@ pub enum QueryKind {
     PlatformCheck,
     /// Kind of [`QueryKey::PooledCheck`].
     PooledCheck,
+    /// Kind of [`QueryKey::CancelCheck`].
+    CancelCheck,
     /// Kind of [`QueryKey::CheckedPackage`].
     CheckedPackage,
     /// Kind of [`QueryKey::Analyzed`].

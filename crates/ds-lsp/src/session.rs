@@ -10,8 +10,8 @@ use std::{
 
 use ds_diag::FileId;
 use ds_query::{
-    CheckedPackage, Db, PackageEffects, PackageId, PackageLinearity, ParseFile, PlatformCheck,
-    PooledCheck, QueryError, ResolveOutput, Revision,
+    CancelCheck, CheckedPackage, Db, PackageEffects, PackageId, PackageLinearity, ParseFile,
+    PlatformCheck, PooledCheck, QueryError, ResolveOutput, Revision,
 };
 use rustc_hash::FxHashMap;
 use tower_lsp::lsp_types as lsp;
@@ -40,9 +40,10 @@ pub(super) struct Linking {
     /// The import surfaces the link pass bound, empty on a graphless
     /// session.
     pub(super) imports: ds_check::ImportGraph,
-    /// The affine, platform, and pooled classes over the same trees and
-    /// resolution the resolve and check classes answer: one resolution
-    /// per publish. The graphless session fills them from the query
+    /// The affine, platform, pooled, and cancel placement classes over
+    /// the same trees and resolution the resolve and check classes
+    /// answer: one resolution per publish. The graphless session fills
+    /// them from the query
     /// values (its one resolution); the linked session computes them
     /// over the linked bundle, never the query values' second one.
     pub(super) linear: Arc<[ds_diag::Diagnostic]>,
@@ -50,6 +51,10 @@ pub(super) struct Linking {
     pub(super) platform: Arc<[ds_diag::Diagnostic]>,
     /// The pooled class over the session's resolution.
     pub(super) pooled: Arc<[ds_diag::Diagnostic]>,
+    /// The cancel placement class over the session's resolution: the
+    /// script-entry refusals the check verb and compile seam report, so
+    /// a publish answers the same gate.
+    pub(super) cancel: Arc<[ds_diag::Diagnostic]>,
     /// The effects pass over the session's resolution: the per-span and
     /// per-definition rows the hover tier reads, the same resolution the
     /// classes above and the checked expressions answer. The graphless
@@ -430,9 +435,10 @@ impl Session {
     }
 
     /// The document's diagnostics: the parse, resolve-and-link, check,
-    /// affine, platform, and pooled classes out of the document's own
-    /// root's linked package (the query values of the root's package id
-    /// on a graphless session, the same resolution), each class's set
+    /// affine, platform, pooled, and cancel placement classes out of the
+    /// document's own root's linked package (the query values of the
+    /// root's package id on a graphless session, the same resolution),
+    /// each class's set
     /// filtered to this file's labels (a linked member's own labels
     /// answer no document and drop out), sorted by range.
     pub(super) fn diagnostics(&mut self, file: FileId) -> Result<Vec<lsp::Diagnostic>, QueryError> {
@@ -471,6 +477,7 @@ impl Session {
             .chain(linking.linear.iter())
             .chain(linking.platform.iter())
             .chain(linking.pooled.iter())
+            .chain(linking.cancel.iter())
             .chain(module_refusals.iter())
         {
             if let Some(mapped) = convert::diagnostic(db.files(), *encoding, &uri_of, diag, file) {
@@ -523,6 +530,7 @@ impl Session {
                 linear: self.db.get::<PackageLinearity>(package)?.diags.clone(),
                 platform: self.db.get::<PlatformCheck>(package)?.diags.clone(),
                 pooled: self.db.get::<PooledCheck>(package)?.diags.clone(),
+                cancel: self.db.get::<CancelCheck>(package)?.diags.clone(),
                 effects: self.db.get::<PackageEffects>(package)?.effects.clone(),
                 imports,
             }
@@ -600,6 +608,7 @@ impl Session {
             linear: linked_linearity(&analyzed, self.db.files()).diags.into(),
             platform: ds_check::check_platform(&expanded.asts[..], &effects).into(),
             pooled: ds_check::check_pooled_bodies(&analyzed, self.db.declared_rows()).into(),
+            cancel: ds_check::check_cancel_placement(&analyzed).into(),
             check_diags: analyzed.check_diags().to_vec(),
             resolved,
             analyzed,

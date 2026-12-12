@@ -69,6 +69,10 @@
 //! * `pooled_check` reads the analyzed bundle and the fixed declared-row table, and runs
 //!   `ds_check::check_pooled_bodies`: the pooled-body refusal the CLI compile seam and the editor's
 //!   diagnostics publish alike. Package grain like `platform_check`.
+//! * `cancel_check` reads the analyzed bundle and runs `ds_check::check_cancel_placement`: the
+//!   script-entry cancel placement refusal the CLI check verb and compile seam, the editor's
+//!   diagnostics, and the REPL's per-submission gate publish alike. Package grain like
+//!   `platform_check`.
 //!
 //! [`Ctx::file_content`]: crate::Ctx::file_content
 //! [`Ctx::members`]: crate::Ctx::members
@@ -86,10 +90,10 @@ use crate::{
     key::{BlockId, DefId, PackageId, QueryKey},
     query::{BlockIndex, ParseFile},
     value::{
-        AnalyzedOutput, BlockIndexOutput, BlockInfo, CheckedPackageOutput, ExpandedOutput,
-        LinearityFacts, LinearityOutput, PackageEffectsOutput, PackageLinearityOutput, ParseOutput,
-        PlatformCheckOutput, PooledCheckOutput, QueryValue, ResolveOutput, ScopeIndexOutput,
-        TypeOfOutput,
+        AnalyzedOutput, BlockIndexOutput, BlockInfo, CancelCheckOutput, CheckedPackageOutput,
+        ExpandedOutput, LinearityFacts, LinearityOutput, PackageEffectsOutput,
+        PackageLinearityOutput, ParseOutput, PlatformCheckOutput, PooledCheckOutput, QueryValue,
+        ResolveOutput, ScopeIndexOutput, TypeOfOutput,
     },
 };
 
@@ -610,6 +614,23 @@ pub(crate) fn pooled_check(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValu
     let analyzed = ctx.get::<crate::query::Analyzed>(package)?;
     let diags = ds_check::check_pooled_bodies(&analyzed.analyzed, ctx.declared_rows());
     Ok(QueryValue::PooledCheck(PooledCheckOutput {
+        diags: diags.into(),
+    }))
+}
+
+/// The package's cancel placement refusal: every `cancel` call the
+/// script entry reaches with no nursery frame above it, walked over the
+/// analyzed bundle (the entry's own path plus every plain callee it
+/// reaches). Package grain like `resolve` — the dependency is the
+/// analyzed value alone.
+pub(crate) fn cancel_check(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, QueryError> {
+    let QueryKey::CancelCheck(package) = key else {
+        return Err(QueryError::KindMismatch(key));
+    };
+    open_package(ctx, package)?;
+    let analyzed = ctx.get::<crate::query::Analyzed>(package)?;
+    let diags = ds_check::check_cancel_placement(&analyzed.analyzed);
+    Ok(QueryValue::CancelCheck(CancelCheckOutput {
         diags: diags.into(),
     }))
 }

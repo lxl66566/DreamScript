@@ -172,8 +172,9 @@ impl Db {
     /// [`QueryKey::CheckedPackage`], [`QueryKey::Analyzed`],
     /// [`QueryKey::PackageLinearity`], [`QueryKey::PackageEffects`],
     /// [`QueryKey::TypeOf`], [`QueryKey::LinearityCheck`],
-    /// [`QueryKey::EffectsOf`], [`QueryKey::PlatformCheck`], and
-    /// [`QueryKey::PooledCheck`] registered: `ds-parse` for the tree and
+    /// [`QueryKey::EffectsOf`], [`QueryKey::PlatformCheck`],
+    /// [`QueryKey::PooledCheck`], and [`QueryKey::CancelCheck`]
+    /// registered: `ds-parse` for the tree and
     /// diagnostics, the tree's block spans for the index, the block-text
     /// seam for sources, the ds-check scope walk for the local frames, the
     /// ds-check derive expansion of every parse, the ds-check
@@ -181,8 +182,9 @@ impl Db {
     /// bidirectional check once, in the checked package whose bundle
     /// the analyzed query slices — the value the run path lowers from —
     /// the affine pass over the expanded trees, the ds-check
-    /// effects pass over the expanded trees, the platform and
-    /// pooled-body checks over the same trees, and the per-definition
+    /// effects pass over the expanded trees, the platform,
+    /// pooled-body, and cancel placement checks over the same trees,
+    /// and the per-definition
     /// slices of the check and linearity passes (see the crate docs).
     #[must_use]
     pub fn new() -> Self {
@@ -205,6 +207,7 @@ impl Db {
         db.set_compute(QueryKind::EffectsOf, crate::queries::effects_of);
         db.set_compute(QueryKind::PlatformCheck, crate::queries::platform_check);
         db.set_compute(QueryKind::PooledCheck, crate::queries::pooled_check);
+        db.set_compute(QueryKind::CancelCheck, crate::queries::cancel_check);
         db
     }
 

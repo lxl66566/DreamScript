@@ -587,3 +587,92 @@ fn a_nested_member_composes_its_siblings() {
     assert_eq!(locations[0].range.start.character, 7);
     assert_eq!(locations[1].range.start.line, 0);
 }
+
+/// A cancel on the script entry's chain publishes in the member whose
+/// own span carries it: the entry `main` in one document follows a
+/// plain same-package callee into the member document, and the
+/// placement refusal's primary label answers that document's publish —
+/// the same gate the check verb reports (the DS2064 class).
+#[test]
+fn an_entry_chain_cancel_publishes_in_the_declaring_member() {
+    let mut session = Session::new();
+    open(&mut session, "main.ds", "fn main() {\n  helper()\n}\n");
+    let member = open(
+        &mut session,
+        "helper.ds",
+        "pub fn helper() {\n  cancel(net_err::timeout)\n}\n",
+    );
+    let diags = session.diagnostics(member).expect("the pass runs");
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert!(
+        diags[0]
+            .message
+            .contains("runs on the script entry's own fiber"),
+        "{}",
+        diags[0].message
+    );
+    assert_eq!(diags[0].range.start.line, 1, "{diags:?}");
+    // the entry document publishes the same refusal: the reach's
+    // secondary label names the entry itself
+    let entry = session.file(&doc_path("main.ds")).expect("the doc holds");
+    let entry_diags = session.diagnostics(entry).expect("the pass runs");
+    assert_eq!(entry_diags.len(), 1, "{entry_diags:?}");
+    assert!(
+        entry_diags[0]
+            .message
+            .contains("runs on the script entry's own fiber"),
+        "{}",
+        entry_diags[0].message
+    );
+}
+
+/// A cancel inside a nursery's spawned body answers its own boundary in
+/// the linked member too: the entry reaches the plain callee, the site
+/// sits under a `spawn` inside a `nursery` block, and neither document
+/// publishes the placement refusal.
+#[test]
+fn a_nursery_spawned_cancel_publishes_nothing() {
+    let mut session = Session::new();
+    let entry = open(&mut session, "main.ds", "fn main() {\n  run_child()\n}\n");
+    let member = open(
+        &mut session,
+        "child.ds",
+        "pub fn run_child() -> net_err | none {\n  nursery {\n    spawn { child() }\n  }\n  \
+         none\n}\n\nfn child() -> net_err | none {\n  cancel(net_err::timeout)\n  none\n}\n",
+    );
+    let entry_diags = session.diagnostics(entry).expect("the pass runs");
+    assert!(
+        entry_diags.is_empty(),
+        "the entry publishes nothing: {entry_diags:?}"
+    );
+    let member_diags = session.diagnostics(member).expect("the pass runs");
+    assert!(
+        member_diags.is_empty(),
+        "the spawned site's member publishes nothing: {member_diags:?}"
+    );
+}
+
+/// The linked pass answers the placement gate over its own bundle: the
+/// import row keys the link pass, the entry chain crosses the held
+/// documents' plain callee, and the refusal publishes at the site's own
+/// document — never from the query values' second resolution.
+#[test]
+fn the_linked_pass_publishes_the_entry_chain_cancel() {
+    let mut session = member_import_session("fn pick(n: int) -> int\n", ds_check::EffectRow::PURE);
+    let file = open(
+        &mut session,
+        "main.ds",
+        "import @lib (pick)\n\nfn helper() {\n  cancel(net_err::timeout)\n}\n\nfn main() {\n  \
+         helper()\n}\n",
+    );
+    let diags = session.diagnostics(file).expect("the pass runs");
+    assert_eq!(session.link_passes, 1, "the import row keys the link pass");
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert!(
+        diags[0]
+            .message
+            .contains("runs on the script entry's own fiber"),
+        "{}",
+        diags[0].message
+    );
+}

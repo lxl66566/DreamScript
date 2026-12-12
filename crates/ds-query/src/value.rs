@@ -555,6 +555,16 @@ pub struct PooledCheckOutput {
     pub diags: Arc<[Diagnostic]>,
 }
 
+/// Result of the [`CancelCheck`](crate::QueryKey::CancelCheck) query: the
+/// cancel placement refusal diagnostics of one package, shared like the
+/// resolve payload so memo hits clone the arc, not the diagnostics.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct CancelCheckOutput {
+    /// The package's cancel placement refusal diagnostics, source order
+    /// not guaranteed (the caller sorts).
+    pub diags: Arc<[Diagnostic]>,
+}
+
 /// Computed value of one query, stored in the memo table.
 ///
 /// `non_exhaustive` so a new payload variant breaks no consumer.
@@ -598,6 +608,10 @@ pub enum QueryValue {
     /// the package's pooled-body refusal diagnostics, shared like the
     /// resolve payload.
     PooledCheck(PooledCheckOutput),
+    /// Value of [`QueryKey::CancelCheck`](crate::QueryKey::CancelCheck):
+    /// the package's cancel placement refusal diagnostics, shared like
+    /// the resolve payload.
+    CancelCheck(CancelCheckOutput),
 }
 
 #[cfg(test)]

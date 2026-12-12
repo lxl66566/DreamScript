@@ -128,7 +128,7 @@ use ds_lower::{LowerMode, lower_in_mode};
 use ds_mod::Hash128;
 use ds_parse::{Ast, ItemKind, LocalDecl, Pattern, StmtKind};
 use ds_query::{
-    Analyzed, BlockIndex, BlockInfo, Db, DefId, DefIndex, EffectsOf, LinearityCheck,
+    Analyzed, BlockIndex, BlockInfo, CancelCheck, Db, DefId, DefIndex, EffectsOf, LinearityCheck,
     PackageEffects, PackageId, PackageLinearity, ParseFile, PlatformCheck, PooledCheck, QueryError,
     Resolve, TypeOf,
 };
@@ -505,8 +505,9 @@ impl Session {
 
     /// The memoized query pass over the session text (the same surface
     /// `ds check` drives): parse, resolve, the per-block typed and
-    /// linearity stories, and the platform check, printing every
-    /// diagnostic that addresses the session file. Clean answers true.
+    /// linearity stories, and the platform, pooled, and cancel placement
+    /// checks, printing every diagnostic that addresses the session
+    /// file. Clean answers true.
     fn check_clean(&mut self) -> Result<bool> {
         let mut reports = Vec::new();
         let parse = query(self.db.get::<ParseFile>(self.file), "parse")?;
@@ -553,6 +554,20 @@ impl Session {
         )?;
         reports.extend(
             pooled
+                .diags
+                .iter()
+                .filter(|diag| touches(diag, self.file))
+                .cloned(),
+        );
+        // The cancel placement refusal rides its query like every other
+        // pass: a `cancel` the session's `main` reaches with no nursery
+        // frame above it traps at run.
+        let cancel = query(
+            self.db.get::<CancelCheck>(PackageId::new(0)),
+            "cancel_check",
+        )?;
+        reports.extend(
+            cancel
                 .diags
                 .iter()
                 .filter(|diag| touches(diag, self.file))
@@ -2274,6 +2289,52 @@ mod read_tests {
 
         let _ = std::fs::remove_file(&path);
     }
+
+    /// The cancel placement gate rides the submission gate like every
+    /// other pass: a `cancel` the session's `main` reaches with no
+    /// nursery frame above it refuses the round (the DS2064 class), the
+    /// submission never commits, and the session stays usable; a cancel
+    /// under a spawned nursery child answers its own boundary and
+    /// commits.
+    #[test]
+    fn an_entry_chain_cancel_refuses_and_a_spawned_one_commits() {
+        let mut reader = scripted(vec![
+            LineEvent::Line("cancel(net_err::timeout)".into()),
+            LineEvent::Line("1 + 1".into()),
+            LineEvent::Eof,
+        ]);
+        let mut session = Session::new(SchedulerArgs::default());
+        let failed = drive(&mut session, &mut reader).expect("the session ends cleanly");
+        assert!(failed, "the refused round reports in the status");
+        assert_eq!(
+            session.stmts,
+            ["1 + 1"],
+            "the refused submission never commits; the next one does"
+        );
+
+        // the spawned chain's legal shape: the nursery-owning fn
+        // returns the union the boundary unions the payload through,
+        // and the spawned body carries no cancel of the entry's own
+        // fiber
+        let mut reader = scripted(vec![
+            LineEvent::Line("fn raced() -> net_err | none {".into()),
+            LineEvent::Line("  nursery {".into()),
+            LineEvent::Line("    spawn { cancel(net_err::timeout) }".into()),
+            LineEvent::Line("  }".into()),
+            LineEvent::Line("  none".into()),
+            LineEvent::Line("}".into()),
+            LineEvent::Line("raced()".into()),
+            LineEvent::Eof,
+        ]);
+        let mut session = Session::new(SchedulerArgs::default());
+        let failed = drive(&mut session, &mut reader).expect("the session ends cleanly");
+        assert!(
+            !failed,
+            "the spawned child's cancel answers its own boundary"
+        );
+        assert_eq!(session.decls.len(), 1, "the fn commits");
+        assert_eq!(session.stmts.len(), 1, "the clean submission commits");
+    }
 }
 
 #[cfg(test)]
@@ -2498,6 +2559,7 @@ mod query_riding_tests {
             ("package effects", QueryKey::PackageEffects(pkg)),
             ("platform check", QueryKey::PlatformCheck(pkg)),
             ("pooled check", QueryKey::PooledCheck(pkg)),
+            ("cancel check", QueryKey::CancelCheck(pkg)),
         ] {
             assert_eq!(
                 db.compute_count(&key),

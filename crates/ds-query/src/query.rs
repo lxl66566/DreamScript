@@ -14,9 +14,10 @@ use ds_diag::FileId;
 use crate::{
     key::{BlockId, DefId, DefIndex, PackageId, QueryKey},
     value::{
-        AnalyzedOutput, BlockIndexOutput, CheckedPackageOutput, ExpandedOutput, LinearityOutput,
-        PackageEffectsOutput, PackageLinearityOutput, ParseOutput, PlatformCheckOutput,
-        PooledCheckOutput, QueryValue, ResolveOutput, ScopeIndexOutput, TypeOfOutput,
+        AnalyzedOutput, BlockIndexOutput, CancelCheckOutput, CheckedPackageOutput, ExpandedOutput,
+        LinearityOutput, PackageEffectsOutput, PackageLinearityOutput, ParseOutput,
+        PlatformCheckOutput, PooledCheckOutput, QueryValue, ResolveOutput, ScopeIndexOutput,
+        TypeOfOutput,
     },
 };
 
@@ -253,6 +254,28 @@ impl Query for PooledCheck {
     fn extract(value: QueryValue) -> Option<Self::Value> {
         match value {
             QueryValue::PooledCheck(out) => Some(out),
+            _ => None,
+        }
+    }
+}
+
+/// Marker for the cancel placement check query:
+/// [`QueryKey::CancelCheck`]. The key is the package id; the value is
+/// the script-entry cancel placement refusal the editor's diagnostics
+/// and the REPL's per-submission gate both publish.
+pub struct CancelCheck;
+
+impl Query for CancelCheck {
+    type Key = PackageId;
+    type Value = CancelCheckOutput;
+
+    fn make_key(key: Self::Key) -> QueryKey {
+        QueryKey::CancelCheck(key)
+    }
+
+    fn extract(value: QueryValue) -> Option<Self::Value> {
+        match value {
+            QueryValue::CancelCheck(out) => Some(out),
             _ => None,
         }
     }

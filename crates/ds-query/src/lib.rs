@@ -128,13 +128,13 @@ pub use ds_check::{Effect, EffectRow};
 pub use error::{Grain, QueryError};
 pub use key::{BlockId, DefId, DefIndex, Dependency, InputKey, PackageId, QueryKey, QueryKind};
 pub use query::{
-    Analyzed, BlockIndex, BlockSource, CheckedPackage, EffectsOf, Expanded, LinearityCheck,
-    PackageEffects, PackageLinearity, ParseFile, PlatformCheck, PooledCheck, Query, Resolve,
-    ScopeIndex, TypeOf,
+    Analyzed, BlockIndex, BlockSource, CancelCheck, CheckedPackage, EffectsOf, Expanded,
+    LinearityCheck, PackageEffects, PackageLinearity, ParseFile, PlatformCheck, PooledCheck, Query,
+    Resolve, ScopeIndex, TypeOf,
 };
 pub use value::{
-    AnalyzedOutput, BlockIndexOutput, BlockInfo, CheckedPackageOutput, ExpandedOutput, FileReading,
-    LinearityOutput, PackageEffectsOutput, PackageLinearityOutput, ParseOutput,
-    PlatformCheckOutput, PooledCheckOutput, QueryValue, ResolveOutput, ScopeIndexOutput,
-    TypeOfOutput,
+    AnalyzedOutput, BlockIndexOutput, BlockInfo, CancelCheckOutput, CheckedPackageOutput,
+    ExpandedOutput, FileReading, LinearityOutput, PackageEffectsOutput, PackageLinearityOutput,
+    ParseOutput, PlatformCheckOutput, PooledCheckOutput, QueryValue, ResolveOutput,
+    ScopeIndexOutput, TypeOfOutput,
 };
