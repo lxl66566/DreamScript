@@ -11,7 +11,7 @@ use ds_vm::{
     FrameAnswer, ModuleRegistry, Value, Vm,
     abi::{
         ConstIdx, FrameLayout, SlotType,
-        SlotType::{Bool, I64, Ref},
+        SlotType::{Bool, I64, Raw, Ref},
         Tier,
         uop::Uop,
     },
@@ -780,5 +780,148 @@ fn the_compiled_concat_claims_the_row_the_interpreted_arm_claims() {
         on.objects().is_empty(),
         "the shim's claim released at the owner's death door: {} live",
         on.objects().len()
+    );
+}
+
+/// The callable rows' module: the ord pair's page carries the staged
+/// comparator as a baked mint and re-enters it through the hosted seam —
+/// the whole covered chain (the comparator leaf, the ord caller, and the
+/// driver over it) flips at install, and the run answers the tier-1
+/// answer through the seam. The comparator answers a constant negative
+/// ordering, so `max` selects the second span and `min` the first:
+/// `2 * max + min = 2 * 5 + 7 = 17`.
+#[test]
+fn the_callable_row_flip_answers_tier1() {
+    fn callable_module() -> Module {
+        let ord = Function::new(
+            "ord",
+            layout(&[I64, I64, I64], 2, 1),
+            vec![Constant::I64(-1)],
+            vec![
+                Uop::Funcf { frame_slots: 3 },
+                Uop::Kimm { dst: 2, kidx: k(0) },
+                Uop::Ret { src: 2 },
+            ],
+        )
+        .expect("valid function");
+        let pick = Function::new(
+            "pick",
+            layout(&[I64, I64, I64, Raw, Raw, Raw], 2, 3),
+            vec![
+                Constant::FuncRef {
+                    key: FuncRefKey::Native("builtin".to_owned()),
+                    func: ds_abi::native::BUILTIN_MAX,
+                },
+                Constant::FuncRef {
+                    key: FuncRefKey::Native("builtin".to_owned()),
+                    func: ds_abi::native::BUILTIN_MIN,
+                },
+                Constant::FuncRef {
+                    key: FuncRefKey::Dep(0),
+                    func: 0,
+                },
+            ],
+            vec![
+                Uop::Funcf { frame_slots: 6 },
+                Uop::Mov { dst: 3, src: 0 },
+                Uop::Mov { dst: 4, src: 1 },
+                Uop::Kconst { dst: 5, kidx: k(2) },
+                Uop::Callg {
+                    callee: k(0),
+                    nargs: 3,
+                },
+                Uop::AddI64 {
+                    dst: 2,
+                    lhs: 3,
+                    rhs: 3,
+                },
+                Uop::Mov { dst: 3, src: 0 },
+                Uop::Mov { dst: 4, src: 1 },
+                Uop::Kconst { dst: 5, kidx: k(2) },
+                Uop::Callg {
+                    callee: k(1),
+                    nargs: 3,
+                },
+                Uop::AddI64 {
+                    dst: 2,
+                    lhs: 2,
+                    rhs: 3,
+                },
+                Uop::Ret { src: 2 },
+            ],
+        )
+        .expect("valid function");
+        let entry = Function::new(
+            "entry",
+            layout(&[I64, I64, I64, Raw, Raw], 2, 2),
+            vec![Constant::FuncRef {
+                key: FuncRefKey::Dep(0),
+                func: 1,
+            }],
+            vec![
+                Uop::Funcf { frame_slots: 5 },
+                Uop::Mov { dst: 3, src: 0 },
+                Uop::Mov { dst: 4, src: 1 },
+                Uop::Call {
+                    callee: k(0),
+                    nargs: 2,
+                },
+                Uop::Mov { dst: 2, src: 3 },
+                Uop::AddI64 {
+                    dst: 2,
+                    lhs: 2,
+                    rhs: 2,
+                },
+                Uop::Ret { src: 2 },
+            ],
+        )
+        .expect("valid function");
+        Module::new(
+            "callable",
+            TargetClass::Bytecode,
+            Hash128::compute(b"callable"),
+        )
+        .with_function(ord)
+        .with_function(pick)
+        .with_function(entry)
+    }
+    let mut off = Vm::new(ModuleRegistry::new());
+    let _row_off = off
+        .install_dsmod(callable_module())
+        .expect("module installs");
+    let mut on = Vm::new(ModuleRegistry::new());
+    on.enable_tier2();
+    let row = on
+        .install_dsmod(callable_module())
+        .expect("module installs");
+    let version = on.registry().version(row).expect("the row is live");
+    if ds_jit::word1::available() {
+        for (index, name) in [(0usize, "ord"), (1, "pick"), (2, "entry")] {
+            let f = &version.functions()[index];
+            assert_eq!(
+                f.entry.tier(),
+                Tier::Compiled,
+                "{name}: the covered chain's body flips"
+            );
+        }
+    } else {
+        for index in 0..3 {
+            assert_eq!(
+                version.functions()[index].entry.tier(),
+                Tier::Interpreted,
+                "no stencils, no flip"
+            );
+        }
+    }
+    // the comparator's ordering is a constant, so the selections are
+    // positional: `max` always takes the second span and `min` the
+    // first — pick(a, b) answers 2 * b + a, the entry's fold doubling it
+    assert_eq!(
+        on.run("callable", "entry", &[Value::I64(7), Value::I64(5)]),
+        Ok(FrameAnswer::one(Value::I64(34)))
+    );
+    assert_eq!(
+        on.run("callable", "entry", &[Value::I64(5), Value::I64(7)]),
+        Ok(FrameAnswer::one(Value::I64(38)))
     );
 }

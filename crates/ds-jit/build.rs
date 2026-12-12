@@ -293,6 +293,11 @@ const TRAP_KINDS: &[(&str, u64)] = &[
     // Each payload is one word riding the record the seam maps.
     ("ClaimCopy", 13),
     ("UnknownInstance", 14),
+    // The callable generic rows' honest trap: the hosted drive refused or
+    // the user body trapped. Zero payload on the record — the full trap
+    // and the kept reentry rows ride the VM slot the shim stashed, which
+    // the seam reads and clears.
+    ("HostedTrap", 15),
 ];
 
 /// The hole immediate a magic occupies: distinct high bits per stencil so

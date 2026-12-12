@@ -377,9 +377,9 @@ impl Vm {
                             word1::SeamRefusal::Trap { trap: e_trap, page } => match page {
                                 None => (e_trap, pc),
                                 Some(page) => {
-                                    let frames = word1::report_frames(&page, pc.0 + 1);
+                                    let frames = word1::report_frames($version, &page, pc.0 + 1);
                                     let mut st = stack_state!();
-                                    match st.push_report_chain($version, &frames, fp, body_len) {
+                                    match st.push_report_chain(&frames, fp, body_len) {
                                         Ok(()) => (e_trap, CodePc(page.at)),
                                         Err(_) => (e_trap, pc),
                                     }
@@ -421,14 +421,9 @@ impl Vm {
                             word1::SeamRefusal::Trap { trap: e_trap, page } => match page {
                                 None => return Err((e_trap, pc)),
                                 Some(page) => {
-                                    let frames = word1::report_frames(&page, pc.0 + 1);
+                                    let frames = word1::report_frames($version, &page, pc.0 + 1);
                                     let mut st = stack_state!();
-                                    match st.enter_report_tail(
-                                        $version,
-                                        frames[0],
-                                        &frames[1..],
-                                        fp,
-                                    ) {
+                                    match st.enter_report_tail(frames[0], &frames[1..], fp) {
                                         Ok(()) => return Err((e_trap, CodePc(page.at))),
                                         Err(_) => return Err((e_trap, pc)),
                                     }

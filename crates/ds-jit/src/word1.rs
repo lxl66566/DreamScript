@@ -366,26 +366,31 @@ pub fn available() -> bool {
 
 /// Compiles one lowered function into an executable body, or names the
 /// refusal. `func` is the function's table index, the identity a trap
-/// report names. The single-function entry links no callees: every call
-/// site naming another function refuses with [`Refused::Callee`], and only
-/// `compile_module` reaches a callee's page; a self tail call needs
-/// nothing but the page being laid out. The caller flips the function's
-/// entry descriptor from the answered pointer; a refusal answers no
-/// pointer, so the descriptor stays null and the function stays
-/// interpreted.
+/// report names; `module_id` is the owning module's install id, the
+/// baked callable-word mint's module half. The single-function entry
+/// links no callees: every call site naming another function refuses
+/// with [`Refused::Callee`], and only `compile_module` reaches a
+/// callee's page; a self tail call needs nothing but the page being laid
+/// out. The caller flips the function's entry descriptor from the
+/// answered pointer; a refusal answers no pointer, so the descriptor
+/// stays null and the function stays interpreted.
 ///
 /// # Errors
 ///
 /// [`Refused`] names the fact that kept the function interpreted; the
 /// refusal changes no observable state.
-pub fn compile(f: &SsaFunction, func: u32) -> Result<(CompiledBody, Facts), Refused> {
+pub fn compile(
+    f: &SsaFunction,
+    func: u32,
+    module_id: u32,
+) -> Result<(CompiledBody, Facts), Refused> {
     #[cfg(ds_jit_stencil_target)]
     {
-        compile_x64(f, &[], func)
+        compile_x64(f, &[], func, module_id)
     }
     #[cfg(not(ds_jit_stencil_target))]
     {
-        let _ = (f, func);
+        let _ = (f, func, module_id);
         Err(Refused::NoStencils)
     }
 }
@@ -406,13 +411,14 @@ pub fn compile(f: &SsaFunction, func: u32) -> Result<(CompiledBody, Facts), Refu
 /// the traversal walks the function table in order, so the same module
 /// compiles the same set whatever the load order.
 #[must_use]
-pub fn compile_module(m: &LoweredModule) -> Vec<Option<(CompiledBody, Facts)>> {
+pub fn compile_module(m: &LoweredModule, module_id: u32) -> Vec<Option<(CompiledBody, Facts)>> {
     #[cfg(ds_jit_stencil_target)]
     {
-        compile_module_x64(m)
+        compile_module_x64(m, module_id)
     }
     #[cfg(not(ds_jit_stencil_target))]
     {
+        let _ = module_id;
         m.functions.iter().map(|_| None).collect()
     }
 }
@@ -427,7 +433,7 @@ struct Link {
 }
 
 #[cfg(ds_jit_stencil_target)]
-fn compile_module_x64(m: &LoweredModule) -> Vec<Option<(CompiledBody, Facts)>> {
+fn compile_module_x64(m: &LoweredModule, module_id: u32) -> Vec<Option<(CompiledBody, Facts)>> {
     use stencil::AVAILABLE;
 
     let n = m.functions.len();
@@ -527,7 +533,7 @@ fn compile_module_x64(m: &LoweredModule) -> Vec<Option<(CompiledBody, Facts)>> {
     let mut links: Vec<Option<Link>> = vec![None; n];
     for f in order {
         let index = u32::try_from(f).expect("the function table fits u32");
-        if let Ok((body, facts)) = compile_x64(&m.functions[f], &links, index) {
+        if let Ok((body, facts)) = compile_x64(&m.functions[f], &links, index, module_id) {
             links[f] = Some(Link {
                 code: body.code_ptr(),
                 scratch: facts.scratch,
@@ -581,8 +587,20 @@ fn call_sites(f: &SsaFunction, links: &[Option<Link>], func: u32) -> Result<Call
         generic_words: 0,
         generic_kinds: Vec::new(),
     };
+    // the callable words this body mints (`LoadFunc`), the staged
+    // callable word's one honest spelling: a staged `Fn`-kind word the
+    // body did not mint — a callable-defaulted parameter's word, whose
+    // runtime shape may be a closure `Ref` the kinds word cannot spell —
+    // keeps the site the interpreter's. A mint flows whole blocks only
+    // through a block parameter, a fresh register the walk never marks,
+    // so the gate is conservative by the emission order (a use always
+    // follows its def in it).
+    let mut minted = vec![false; f.vregs.len()];
     for block in &f.blocks {
         for ins in &block.insts {
+            if let Ins::LoadFunc { dst, .. } = ins {
+                minted[dst.0 as usize] = true;
+            }
             let (callee, tail, args, evidence) = match ins {
                 Ins::Call {
                     callee, tail, args, ..
@@ -690,7 +708,13 @@ fn call_sites(f: &SsaFunction, links: &[Option<Link>], func: u32) -> Result<Call
                     }
                     let mut kinds = 0u64;
                     for (at, v) in staged.iter().enumerate() {
-                        let Some(code) = ds_abi::word1::span::kind_code(f.ty(*v)) else {
+                        // a callable word stages by the mint alone: a
+                        // parameter's word may be a closure `Ref` at
+                        // runtime, a shape the kinds word cannot spell
+                        if f.ty(*v) == ds_abi::SlotType::Fn && !minted[v.0 as usize] {
+                            return Err(Refused::Instruction);
+                        }
+                        let Some(code) = ds_abi::word1::generic_call::kind_code(f.ty(*v)) else {
                             return Err(Refused::SlotKind);
                         };
                         kinds |= code << ds_abi::word1::span::nibble(at);
@@ -729,6 +753,7 @@ fn compile_x64(
     f: &SsaFunction,
     links: &[Option<Link>],
     func: u32,
+    module_id: u32,
 ) -> Result<(CompiledBody, Facts), Refused> {
     use ds_abi::SlotType;
     use stencil::AVAILABLE;
@@ -884,6 +909,7 @@ fn compile_x64(
     let mut e = Emitter {
         scratch_of: &scratch_of,
         func,
+        module_id,
         links,
         answer: answer_at,
         spill: spill_at,
@@ -1053,6 +1079,12 @@ struct Emitter<'a> {
     scratch_of: &'a [usize],
     /// The function's table index, the identity a trap report names.
     func: u32,
+    /// The module's install id, the mint's module half: a callable word
+    /// the page bakes (`LoadFunc`) packs it beside the table index, the
+    /// word tier 1's own mint answers while this row stands current. A
+    /// registry identity, not a fiber, object, or heap address — the
+    /// sealed-page invariant stays intact.
+    module_id: u32,
     /// The compiled callees, indexed by the module's function table; a
     /// call site names a callee through this table or refuses.
     links: &'a [Option<Link>],
@@ -1437,6 +1469,9 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    // the body is the instruction set's own arms, one to one — the size
+    // is the set's, not a refactor smell
+    #[allow(clippy::too_many_lines)]
     fn ins(&mut self, ins: &Ins) -> Result<(), Refused> {
         use stencil::*;
         match *ins {
@@ -1687,6 +1722,18 @@ impl Emitter<'_> {
             } => {
                 self.generic_call_site(index, dsts, args, evidence, pc)?;
             },
+            // an evidence-free generic row (the ord pair) answers one word,
+            // so the lowering spells it `Ins::Call` — the same site shape,
+            // the row's staging and kinds the pre-pass already checked
+            Ins::Call {
+                dst,
+                callee: Callee::GenericNative(index),
+                ref args,
+                pc,
+                tail: false,
+            } => {
+                self.generic_call_site(index, &[dst], args, &[], pc)?;
+            },
             Ins::LoadStr {
                 dst,
                 pool,
@@ -1736,6 +1783,16 @@ impl Emitter<'_> {
                     (Role::Fn, u64::from(self.func)),
                 ]);
             },
+            Ins::LoadFunc { dst, func } => {
+                // the callable word's baked mint: the module install id in
+                // the high half, the function-table index in the low half
+                // — the word tier 1's own mint answers while this row
+                // stands current, and the callable-word resolver's owner
+                // path reads it in this row's table
+                #[allow(clippy::cast_possible_truncation)]
+                let word = (u64::from(self.module_id) << 32) | u64::from(func);
+                self.paste_imm(LOAD_I64, self.scratch_of[dst.0 as usize], word);
+            },
             // a CALLTG site answers through a boundary return and a
             // callable-word callee (a user dispatch site) transfers like a
             // CALL — both shapes stay the interpreter's
@@ -1744,7 +1801,6 @@ impl Emitter<'_> {
                 ..
             }
             | Ins::CallGeneric { .. }
-            | Ins::LoadFunc { .. }
             | Ins::CallSpan { .. }
             | Ins::ErrMark => return Err(Refused::Instruction),
         }

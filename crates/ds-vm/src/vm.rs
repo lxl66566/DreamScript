@@ -457,6 +457,12 @@ pub struct Vm {
     /// per entry and releases at its exit, so the bound below the
     /// charge answers before the host's Rust stack runs out.
     reentry_depth: u32,
+    /// A callable generic body's hosted trap, stashed by the page's
+    /// call-out shim: the full trap plus the kept reentry rows, the
+    /// frames popped so the report can rebuild the chain below them.
+    /// The seam reads and clears it at the record's `HostedTrap` kind;
+    /// it never survives a drive.
+    pub(crate) page_hosted: Option<word1::PageHostedTrap>,
     /// The KSTR pool-const intern cache: per-(pool, fiber) object-id
     /// rows, keyed by the pool's address (stable for its version's
     /// lifetime) and the loading fiber. No claim is held — a hit
@@ -880,6 +886,7 @@ impl Vm {
             word_cache: vec![None; WORD_CACHE_SLOTS],
             reentry: None,
             reentry_depth: 0,
+            page_hosted: None,
             kstr_cache: KstrRows::default(),
             hook_dirs: HookDirIndex::default(),
             hook_dirs_stamp: u64::MAX,

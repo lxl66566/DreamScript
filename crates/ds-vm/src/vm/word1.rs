@@ -45,10 +45,12 @@
 use ds_abi::{
     native::{
         BUILTIN_ABS, BUILTIN_ATAN2, BUILTIN_BOX_EQ, BUILTIN_BOX_READ, BUILTIN_CELL_EQ,
-        BUILTIN_COLLECT, BUILTIN_CONCAT, BUILTIN_CONS, BUILTIN_FIRST, BUILTIN_FLOOR, BUILTIN_LEN,
-        BUILTIN_LIST_CONCAT, BUILTIN_LIST_EQ, BUILTIN_LIST_GET, BUILTIN_LIST_LEN, BUILTIN_LIST_NEW,
-        BUILTIN_LIST_PUSH, BUILTIN_LIST_PUSH_UNIQUE, BUILTIN_MAP_GET, BUILTIN_MAP_KEYS,
-        BUILTIN_MAP_LEN, BUILTIN_SQRT, BUILTIN_STR_BYTE_LEN, BUILTIN_STR_ENDS_WITH,
+        BUILTIN_COLLECT, BUILTIN_CONCAT, BUILTIN_CONS, BUILTIN_FILTER, BUILTIN_FIRST,
+        BUILTIN_FLOOR, BUILTIN_LEN, BUILTIN_LIST_CONCAT, BUILTIN_LIST_COUNT, BUILTIN_LIST_EQ,
+        BUILTIN_LIST_GET, BUILTIN_LIST_LEN, BUILTIN_LIST_NEW, BUILTIN_LIST_PUSH,
+        BUILTIN_LIST_PUSH_UNIQUE, BUILTIN_MAP, BUILTIN_MAP_COUNT, BUILTIN_MAP_GET,
+        BUILTIN_MAP_KEYS, BUILTIN_MAP_LEN, BUILTIN_MAX, BUILTIN_MIN, BUILTIN_PARTITION,
+        BUILTIN_SORT, BUILTIN_SORT_BY, BUILTIN_SQRT, BUILTIN_STR_BYTE_LEN, BUILTIN_STR_ENDS_WITH,
         BUILTIN_STR_STARTS_WITH, BUILTIN_TAIL, BUILTIN_TO_FLOAT,
     },
     word1::{self, Ctx},
@@ -86,6 +88,37 @@ pub(super) struct PageTrap {
     /// outermost first: one row per page, its own function index, call
     /// site, and reused tail hops.
     pub rows: Vec<CallRow>,
+    /// The kept reentry rows a hosted trap's callable body left, in
+    /// callinfo order (outermost first): one synthetic report frame per
+    /// row, its own version row and function, a sentinel return pc. The
+    /// plain page traps carry none — their chains ride the record's
+    /// links alone.
+    pub hosted: Vec<PageHostedRow>,
+}
+
+/// One kept reentry row of a hosted trap: the frame's own version and
+/// function, the tail transfers it reused.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PageHostedRow {
+    /// The reentry frame's version row.
+    pub version: VersionIdx,
+    /// The reentry frame's function-table index.
+    pub func: u32,
+    /// The tail transfers the frame reused.
+    pub elided: u32,
+}
+
+/// The stash a callable body's hosted trap leaves on the driving VM: the
+/// full trap plus the kept reentry rows. The shim pops the frames and
+/// answers the record's `HostedTrap` kind; the seam reads the stash,
+/// clears it, and raises the trap through the page report.
+#[derive(Debug)]
+pub(crate) struct PageHostedTrap {
+    /// The trap itself, spelled whole — the shim carries no payload
+    /// through the record for it.
+    pub trap: Trap,
+    /// The kept reentry rows, outermost first.
+    pub rows: Vec<PageHostedRow>,
 }
 
 /// Why a compiled call refused at the seam: the trap plus where the
@@ -118,18 +151,32 @@ pub(super) enum SeamRefusal {
 }
 
 /// The report frames a page trap renders, outermost first: one frame per
-/// plain hop, each carrying the function the frame ended as, the return pc
-/// its row shows — the call site's word in its own caller, `entry` for the
-/// seam's entered page — and the tail hops it reused. Tier 1 pushes
-/// exactly these frames for the same chain, so the report's frames agree.
-pub(super) fn report_frames(page: &PageTrap, entry: u32) -> Vec<(u32, u32, u32)> {
-    let mut frames = Vec::with_capacity(page.rows.len() + 1);
+/// plain hop, each carrying the version the frame ended as (the
+/// uniform-version chain's own, a hosted row its own), the function the
+/// frame ended as, the return pc its row shows — the call site's word in
+/// its own caller, `entry` for the seam's entered page, the sentinel for
+/// a hosted row — and the tail hops it reused. Tier 1 pushes exactly
+/// these frames for the same chain, so the report's frames agree: a
+/// hosted trap's kept rows sit innermost with the sentinel metadata, so
+/// the frames behind them render hosted, tier 1's own rendering of a
+/// reentry chain.
+pub(super) fn report_frames(
+    version: VersionIdx,
+    page: &PageTrap,
+    entry: u32,
+) -> Vec<(VersionIdx, u32, u32, u32)> {
+    let mut frames = Vec::with_capacity(page.rows.len() + page.hosted.len() + 1);
     for (index, row) in page.rows.iter().enumerate() {
         let return_pc = if index == 0 { entry } else { page.rows[index - 1].pc + 1 };
-        frames.push((row.func, return_pc, row.elided));
+        frames.push((version, row.func, return_pc, row.elided));
     }
     let return_pc = page.rows.last().map_or(entry, |row| row.pc + 1);
-    frames.push((page.func, return_pc, page.elided));
+    frames.push((version, page.func, return_pc, page.elided));
+    for row in &page.hosted {
+        // the sentinel return pc: the metadata word tier 1's reentry
+        // frames carry, rendering the frames behind them hosted
+        frames.push((row.version, row.func, u32::MAX, row.elided));
+    }
     frames
 }
 
@@ -206,6 +253,11 @@ pub(super) fn call(
         // writer's own stencils wrote
         let kind = TrapKind::from_code(scratch[TRAP_KIND_SLOT])
             .expect("the trap record's kind comes from this build's own stencils");
+        let func =
+            u32::try_from(scratch[TRAP_FN_SLOT]).expect("the writer's own table index fits u32");
+        let at =
+            u32::try_from(scratch[TRAP_PC_SLOT]).expect("the writer's own word index fits u32");
+        let rows = chain_rows(registry, version, &scratch);
         // exhaustive over the generated kinds: a manifest row added without
         // its trap here fails this seam's build. A shim kind's payload
         // rides the answer word the trap arm forwarded; the narrowing is
@@ -233,6 +285,39 @@ pub(super) fn call(
             TrapKind::ClaimCopy => Trap::ClaimCopy { obj: answer as u32 },
             TrapKind::UnknownInstance => Trap::UnknownInstance {
                 evidence: answer.cast_signed(),
+            },
+            // the callable rows' hosted trap: the shim stashed the whole
+            // trap plus the kept reentry rows and popped the frames, so
+            // the report can rebuild the chain below them. An empty stash
+            // behind the kind is the corrupted-record class, answered
+            // loud — the bogus-object arm names no live object.
+            TrapKind::HostedTrap => {
+                // SAFETY: the context is the stamping this call built; the
+                // VM pointer is its last face
+                let vm = unsafe { &mut *(ctx.word(word1::ctx::VM) as *mut Vm) };
+                let Some(hosted) = vm.page_hosted.take() else {
+                    return Err(seam(
+                        Trap::UnknownObject { obj: 0 },
+                        Some(PageTrap {
+                            func,
+                            at,
+                            elided: 0,
+                            rows,
+                            hosted: Vec::new(),
+                        }),
+                    ));
+                };
+                let elided = u32::try_from(elided).unwrap_or(u32::MAX);
+                return Err(seam(
+                    hosted.trap,
+                    Some(PageTrap {
+                        func,
+                        at,
+                        elided,
+                        rows,
+                        hosted: hosted.rows,
+                    }),
+                ));
             },
             // the stop door's trap class rides the ordinary trap path, the
             // report naming the door's own position
@@ -262,11 +347,6 @@ pub(super) fn call(
             TrapKind::StopCargoPark => return Err(SeamRefusal::Cargo),
             TrapKind::StopCancelCut => return Err(SeamRefusal::Cancel),
         };
-        let func =
-            u32::try_from(scratch[TRAP_FN_SLOT]).expect("the writer's own table index fits u32");
-        let at =
-            u32::try_from(scratch[TRAP_PC_SLOT]).expect("the writer's own word index fits u32");
-        let rows = chain_rows(registry, version, &scratch);
         // tier 1's counter saturates, so an outgrown count answers the same
         // honest lower bound
         let elided = u32::try_from(elided).unwrap_or(u32::MAX);
@@ -277,6 +357,7 @@ pub(super) fn call(
                 at,
                 elided,
                 rows,
+                hosted: Vec::new(),
             }),
         ));
     }
@@ -1014,7 +1095,16 @@ pub(super) fn word1_ctx(
         BUILTIN_ABS,
         BUILTIN_LIST_GET,
         BUILTIN_FIRST,
-        BUILTIN_MAP_GET
+        BUILTIN_MAP_GET,
+        BUILTIN_MAX,
+        BUILTIN_MIN,
+        BUILTIN_MAP,
+        BUILTIN_FILTER,
+        BUILTIN_LIST_COUNT,
+        BUILTIN_MAP_COUNT,
+        BUILTIN_PARTITION,
+        BUILTIN_SORT,
+        BUILTIN_SORT_BY
     );
     ctx
 }
@@ -1092,7 +1182,12 @@ fn native_staged_word(kind: SlotType, word: u64) -> Value {
         SlotType::Bool => Value::Bool(word != 0),
         SlotType::Tag => Value::Tag(word as u8),
         SlotType::Ref => Value::Ref(RefId::new(FiberId((word >> 32) as u32), word as u32)),
-        _ => unreachable!("the covered rows stage fixed scalar or Ref kinds alone"),
+        // the callable rows' staged mint: the module id in the high half,
+        // the function-table index in the low half — the word the writer's
+        // `LoadFunc` paste baked, the callable-word resolver's owner path
+        // reading it in the owning row's table
+        SlotType::Fn => Value::Fn(FuncRef::new((word >> 32) as u32, word as u32)),
+        _ => unreachable!("the covered rows stage fixed scalar, Ref, or minted kinds alone"),
     }
 }
 
@@ -1536,7 +1631,7 @@ unsafe extern "C" fn generic_call_body<const ROW: u32>(
     let mut staged = Vec::with_capacity(count);
     for (at, &raw) in words[..count].iter().enumerate() {
         let code = (packed_kinds >> word1::span::nibble(at)) & 0xf;
-        match word1::span::kind_of(code) {
+        match word1::generic_call::kind_of(code) {
             Some(kind) => staged.push(native_staged_word(kind, raw)),
             None => {
                 // SAFETY: the calling stencil owns the span base
@@ -1569,12 +1664,42 @@ unsafe extern "C" fn generic_call_body<const ROW: u32>(
     // the driving VM is the store faces' owner: the pure body splits the
     // heap and sink off itself, the same face the store and observation
     // shims run, and the seam's live field borrows across this call (the
-    // registry, the stack) name fields the pure bodies never write
+    // registry, the stack) name fields the pure bodies never write. A
+    // callable body drives the hosted seam over the same face — it
+    // writes the value stack, the callinfo chain, and the resolution
+    // caches exactly as the store family's hook drive does.
     let vm = unsafe { &mut *(faces.word(word1::ctx::VM) as *mut Vm) };
     let end = faces.word(word1::ctx::SCRATCH_END) as *mut u64;
+    // the callable body's hosted-trap face: the snapshot the shim pops
+    // the kept reentry frames against, the frames' counts staying with
+    // the trapped fiber's claim ledgers
+    let callable = g.takes_callable();
+    let (stack_floor, call_floor) =
+        if callable { (vm.stack.len(), vm.callinfo.len()) } else { (0, 0) };
     let driven = match (g.func)(vm, evidence, args) {
         Ok(result) => result,
         Err(trap) => {
+            if callable {
+                // the kept reentry frames' report rows, outermost first,
+                // each carrying the tail transfers its frame reused; the
+                // frames pop so the report can rebuild the chain below
+                // them, the sentinel metadata riding the rebuilt rows
+                let rows = vm.callinfo[call_floor..]
+                    .iter()
+                    .map(|ci| PageHostedRow {
+                        version: ci.module,
+                        func: ci.func,
+                        elided: match vm.stack[ci.fp] {
+                            Word::Meta(meta) => meta.tail.elided,
+                            Word::Slot(_) => 0,
+                        },
+                    })
+                    .collect();
+                vm.stack.truncate(stack_floor);
+                vm.callinfo.truncate(call_floor);
+                vm.page_hosted = Some(PageHostedTrap { trap, rows });
+                return TrapKind::HostedTrap as u64;
+            }
             // SAFETY: the calling stencil owns the span base
             return unsafe { generic_trap(&trap, out) };
         },
@@ -1739,9 +1864,14 @@ mod native_call_pins {
             assert_ne!(ctx.word(slot), 0, "row {covered}'s shim rides slot {slot}");
         }
         assert_eq!(
-            word1::generic_call::slot(ds_abi::native::BUILTIN_MAP),
+            word1::generic_call::slot(BUILTIN_MAP),
+            Some(word1::ctx::GENERIC_BASE + 14),
+            "the callable combinator stamps past the ord pair"
+        );
+        assert_eq!(
+            word1::generic_call::slot(ds_abi::native::BUILTIN_PAR_MAP),
             None,
-            "the callable combinator is not page-covered"
+            "the fork-join pair stays unstamped"
         );
     }
 

@@ -59,6 +59,15 @@ mod rows {
     /// The generic re-entry legs' rows: the producers, the map face, and
     /// the callable combinator that stays the interpreter's.
     pub const MAP_KEYS: u32 = ds_abi::native::BUILTIN_MAP_KEYS;
+    /// The ord pair: the first callable rows, the hosted-drive face.
+    pub const MAX_ROW: u32 = ds_abi::native::BUILTIN_MAX;
+    pub const MIN_ROW: u32 = ds_abi::native::BUILTIN_MIN;
+    /// The combinators and the sorts: the callable rows' pages.
+    pub const FILTER_ROW: u32 = ds_abi::native::BUILTIN_FILTER;
+    pub const COUNT_ROW: u32 = ds_abi::native::BUILTIN_LIST_COUNT;
+    pub const MAP_COUNT_ROW: u32 = ds_abi::native::BUILTIN_MAP_COUNT;
+    pub const PARTITION_ROW: u32 = ds_abi::native::BUILTIN_PARTITION;
+    pub const SORT_ROW: u32 = ds_abi::native::BUILTIN_SORT;
     pub const LIST_TAIL: u32 = ds_abi::native::BUILTIN_TAIL;
     pub const LIST_CONS: u32 = ds_abi::native::BUILTIN_CONS;
     pub const LIST_COLLECT: u32 = ds_abi::native::BUILTIN_COLLECT;
@@ -6933,5 +6942,737 @@ fn tier_pair_the_unspelled_answer_stays_interpreted() {
         &[],
         Some(&[NWord::I(21)]),
         &["absfold"],
+    );
+}
+
+/// The callable rows' first face: the ord pair's page re-enters the
+/// staged comparator through the hosted seam, both selections riding one
+/// page. The comparator answers a constant negative ordering, so `max`
+/// must select the second span and `min` the first — the fold pins the
+/// selections, not a symmetric sum: `2 * min + max = 2 * 7 + 5 = 19`
+/// where an identity selection would answer 17.
+#[test]
+fn tier_pair_max_min_answers_identically() {
+    let defs = vec![
+        fix(
+            "ord",
+            &[SlotType::I64, SlotType::I64, SlotType::I64],
+            2,
+            1,
+            vec![Pool::Int(-1)],
+            vec![
+                Uop::Funcf { frame_slots: 3 }, // 0
+                kimm(2, 0),                    // 1: the ordering word
+                ret(2),                        // 2
+            ],
+        ),
+        fix(
+            "pick",
+            &[
+                SlotType::I64, // 0: a
+                SlotType::I64, // 1: b
+                SlotType::I64, // 2: r
+                SlotType::Raw, // 3: overlay head, answers
+                SlotType::Raw, // 4
+                SlotType::Raw, // 5
+            ],
+            2,
+            3,
+            vec![
+                Pool::Builtin(rows::MAX_ROW), // 0
+                Pool::Builtin(rows::MIN_ROW), // 1
+                Pool::Callee("ord"),          // 2
+            ],
+            vec![
+                Uop::Funcf { frame_slots: 6 }, // 0
+                mov(3, 0),                     // 1: stage a
+                mov(4, 1),                     // 2: stage b
+                kconst(5, 2),                  // 3: the minted comparator
+                Uop::Callg {
+                    callee: ConstIdx(0),
+                    nargs: 3,
+                }, // 4: max(a, b) overlays the head
+                Uop::AddI64 {
+                    dst: 2,
+                    lhs: 3,
+                    rhs: 3,
+                }, // 5: r = max + max = 10
+                mov(3, 0),                     // 6: stage a
+                mov(4, 1),                     // 7: stage b
+                kconst(5, 2),                  // 8: re-mint
+                Uop::Callg {
+                    callee: ConstIdx(1),
+                    nargs: 3,
+                }, // 9: min(a, b) overlays the head
+                Uop::AddI64 {
+                    dst: 2,
+                    lhs: 2,
+                    rhs: 3,
+                }, // 10: r = 10 + min = 17
+                ret(2),                        // 11
+            ],
+        ),
+    ];
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "pick",
+        &[Value::I64(7), Value::I64(5)],
+        Some(&[NWord::I(17)]),
+        &["ord", "pick"],
+    );
+}
+
+/// The callable body's honest trap through the hosted-trap face: the
+/// comparator divides by zero inside the hosted drive, the shim stashes
+/// the trap and pops the kept reentry frame, and the report rebuilds the
+/// chain — the lambda row innermost at the CALLG word, the calling frame
+/// hosted behind the sentinel, the caller at its call site. Whole
+/// backtrace equality, the trap faithful.
+#[test]
+fn tier_pair_a_callable_trap_rides_the_hosted_report() {
+    let boom = fix(
+        "boom",
+        &[SlotType::I64, SlotType::I64, SlotType::I64],
+        2,
+        1,
+        vec![],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            Uop::DivI64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 1: the zero divisor
+            ret(2),                        // 2
+        ],
+    );
+    let pick = fix(
+        "pick",
+        &[
+            SlotType::I64, // 0: a
+            SlotType::I64, // 1: b
+            SlotType::I64, // 2: r (dead)
+            SlotType::Raw, // 3: overlay head, answers
+            SlotType::Raw, // 4
+            SlotType::Raw, // 5
+        ],
+        2,
+        3,
+        vec![Pool::Builtin(rows::MAX_ROW), Pool::Callee("boom")],
+        vec![
+            Uop::Funcf { frame_slots: 6 }, // 0
+            mov(3, 0),                     // 1: stage a
+            mov(4, 1),                     // 2: stage b
+            kconst(5, 1),                  // 3: the minted comparator
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 3,
+            }, // 4: the comparator traps
+            ret(2),                        // 5 (dead: the frame traps)
+        ],
+    );
+    let driver = fix(
+        "driver",
+        &[
+            SlotType::I64, // 0: a
+            SlotType::I64, // 1: b
+            SlotType::I64, // 2: r
+            SlotType::Raw, // 3: overlay head, answers
+            SlotType::Raw, // 4
+        ],
+        2,
+        2,
+        vec![Pool::Callee("pick")],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            mov(3, 0),                     // 1: stage a
+            mov(4, 1),                     // 2: stage b
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 3: the page's CALLG traps inside the drive
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 0,
+            }, // 4 (dead: the raw register folds typed)
+            ret(2),                        // 5 (dead)
+        ],
+    );
+    assert_tier_trap_pair(
+        MODULE,
+        &[boom, pick, driver],
+        "driver",
+        &[Value::I64(10), Value::I64(0)],
+        &["boom", "pick", "driver"],
+    );
+}
+
+/// The staged callable word the body did not mint stays the
+/// interpreter's: a `Fn`-kind parameter slot refuses the body at the
+/// slot kinds, both tiers running it interpreted, the answer identical.
+#[test]
+fn tier_pair_the_parameter_lambda_stays_interpreted() {
+    let ord = fix(
+        "ord",
+        &[SlotType::I64, SlotType::I64, SlotType::I64],
+        2,
+        1,
+        vec![Pool::Int(-1)],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            kimm(2, 0),                    // 1
+            ret(2),                        // 2
+        ],
+    );
+    let holder = fix(
+        "holder",
+        &[
+            SlotType::I64, // 0: a
+            SlotType::I64, // 1: b
+            SlotType::Fn,  // 2: f — the parameter the body never mints
+            SlotType::I64, // 3: r
+            SlotType::Raw, // 4: overlay head, answers
+            SlotType::Raw, // 5
+            SlotType::Raw, // 6
+        ],
+        3,
+        3,
+        vec![Pool::Builtin(rows::MAX_ROW)],
+        vec![
+            Uop::Funcf { frame_slots: 7 }, // 0
+            mov(4, 0),                     // 1: stage a
+            mov(5, 1),                     // 2: stage b
+            mov(6, 2),                     // 3: stage the parameter's word
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 3,
+            }, // 4: the row answers, the body stays interpreted
+            mov(3, 4),                     // 5
+            ret(3),                        // 6
+        ],
+    );
+    let driver = fix(
+        "driver",
+        &[
+            SlotType::I64, // 0: a
+            SlotType::I64, // 1: b
+            SlotType::I64, // 2: r
+            SlotType::Raw, // 3: overlay head
+            SlotType::Raw, // 4
+            SlotType::Raw, // 5
+            SlotType::Raw, // 6
+        ],
+        2,
+        4,
+        vec![Pool::Callee("holder"), Pool::Callee("ord")],
+        vec![
+            Uop::Funcf { frame_slots: 7 }, // 0
+            mov(3, 0),                     // 1: stage a
+            mov(4, 1),                     // 2: stage b
+            kconst(5, 1),                  // 3: the comparator word for f's slot
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 3,
+            }, // 4: the refused body answers interpreted
+            mov(2, 3),                     // 5
+            ret(2),                        // 6
+        ],
+    );
+    assert_tier_pair(
+        MODULE,
+        &[ord, holder, driver],
+        "driver",
+        &[Value::I64(7), Value::I64(5)],
+        Some(&[NWord::I(5)]),
+        &["ord"],
+    );
+}
+
+/// The combinators' page: one covered function runs `map`, `filter`,
+/// `count`, `partition`, and `map_count` over a real list and a real
+/// map, every lambda a baked mint, every answer folding into the scalar
+/// (3 + 1 + 3 + 1 + 0 + 3, the positional weights in between). Both
+/// tiers answer the same through the hosted seam.
+// the body is the instruction set's own arms, one to one — the size is
+// the fixture's five sites and their stagings, not a refactor smell
+#[allow(clippy::too_many_lines)]
+#[test]
+fn tier_pair_the_combinator_pages_answer_identically() {
+    let inc = fix(
+        "inc",
+        &[SlotType::I64, SlotType::I64, SlotType::I64],
+        1,
+        0,
+        vec![Pool::Int(1)],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            kimm(1, 0),                    // 1: one
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 2: x + 1
+            ret(2),                        // 3
+        ],
+    );
+    let is_two = fix(
+        "is_two",
+        &[SlotType::I64, SlotType::I64, SlotType::Bool],
+        1,
+        0,
+        vec![Pool::Int(2)],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            kimm(1, 0),                    // 1: two
+            Uop::EqI64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 2: x == 2
+            ret(2),                        // 3
+        ],
+    );
+    let yes_fn = fix(
+        "yes_fn",
+        &[SlotType::I64, SlotType::Bool],
+        1,
+        0,
+        vec![Pool::Bool(true)],
+        vec![
+            Uop::Funcf { frame_slots: 2 }, // 0
+            kconst(1, 0),                  // 1
+            ret(1),                        // 2
+        ],
+    );
+    let yes_kv = fix(
+        "yes_kv",
+        &[SlotType::I64, SlotType::I64, SlotType::Bool],
+        2,
+        0,
+        vec![Pool::Bool(true)],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            kconst(2, 0),                  // 1
+            ret(2),                        // 2
+        ],
+    );
+    let no_fn = fix(
+        "no_fn",
+        &[SlotType::I64, SlotType::Bool],
+        1,
+        0,
+        vec![Pool::Bool(false)],
+        vec![
+            Uop::Funcf { frame_slots: 2 }, // 0
+            kconst(1, 0),                  // 1
+            ret(1),                        // 2
+        ],
+    );
+    let comb = fix(
+        "comb",
+        &[
+            SlotType::Ref, // 0: xs
+            SlotType::Ref, // 1: m
+            SlotType::I64, // 2: r
+            SlotType::Ref, // 3: mapped
+            SlotType::Ref, // 4: kept
+            SlotType::Ref, // 5: yes
+            SlotType::Ref, // 6: no
+            SlotType::I64, // 7: t
+            SlotType::Raw, // 8: overlay head
+            SlotType::Raw, // 9
+            SlotType::Raw, // 10
+            SlotType::Raw, // 11
+        ],
+        2,
+        4,
+        vec![
+            Pool::NativeCallBuiltin(rows::PARTITION_ROW, &[SlotType::Ref, SlotType::Ref]), // 0
+            Pool::Builtin(rows::COLL_LEN),                                                 // 1
+            Pool::Builtin(rows::LIST_MAP),                                                 // 2
+            Pool::Builtin(rows::FILTER_ROW),                                               // 3
+            Pool::Builtin(rows::COUNT_ROW),                                                // 4
+            Pool::NativeCallBuiltin(rows::MAP_COUNT_ROW, &[SlotType::I64]),                // 5
+            Pool::Callee("inc"),                                                           // 6
+            Pool::Callee("is_two"),                                                        // 7
+            Pool::Callee("yes_fn"),                                                        // 8
+            Pool::Callee("no_fn"),                                                         // 9
+            Pool::Callee("yes_kv"),                                                        // 10
+            Pool::Int(LIST_INSTANCE),                                                      // 11
+            Pool::Int(MAP_INSTANCE),                                                       // 12
+            Pool::Int(10),                                                                 // 13
+            Pool::Int(100),                                                                // 14
+            Pool::Int(1000),                                                               // 15
+            Pool::Int(10),                                                                 // 12
+            Pool::Int(100),                                                                // 13
+            Pool::Int(1000),                                                               // 14
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 12 }, // 0
+            kimm(10, 11),                   // 1: evidence = list
+            kimm(11, 12),                   // 2: evidence = the element type
+            mov(8, 0),                      // 3: stage xs
+            kconst(9, 6),                   // 4: the inc mint
+            Uop::Callg {
+                callee: ConstIdx(2),
+                nargs: 2,
+            }, // 5: mapped = [4, 2, 3]
+            mov(3, 8),                      // 4
+            mov(8, 3),                      // 5: stage mapped
+            kconst(9, 7),                   // 6: the is_two mint
+            Uop::Callg {
+                callee: ConstIdx(3),
+                nargs: 2,
+            }, // 7: kept = [2]
+            mov(4, 8),                      // 8
+            mov(8, 0),                      // 9: stage xs
+            kconst(9, 8),                   // 10: the yes mint
+            Uop::Callg {
+                callee: ConstIdx(4),
+                nargs: 2,
+            }, // 11: count(xs) = 3
+            mov(2, 8),                      // 12: r = 3
+            mov(8, 0),                      // 13: stage xs
+            kconst(9, 9),                   // 14: the no mint
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 15: partition(xs) = ([], xs)
+            mov(5, 8),                      // 16: yes
+            mov(6, 9),                      // 17: no
+            mov(8, 1),                      // 18: stage m
+            kconst(9, 10),                  // 19: the key-and-value mint
+            kimm(10, 11),                   // 20: evidence = map
+            kimm(11, 11),                   // 21
+            Uop::Callg {
+                callee: ConstIdx(5),
+                nargs: 2,
+            }, // 22: map_count(m) = 1
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 8,
+            }, // 23: r = 4
+            mov(8, 3),                      // 24: stage mapped
+            kimm(9, 11),                    // 25: evidence = list
+            Uop::Callg {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }, // 26: len(mapped) = 3
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 8,
+            }, // 27: r = 7
+            mov(8, 4),                      // 28: stage kept
+            kimm(9, 11),                    // 29
+            Uop::Callg {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }, // 30: len(kept) = 1
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 8,
+            }, // 31: r = 8
+            kimm(8, 13),                    // 32: t = 10
+            Uop::MulI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 8,
+            }, // 33: r = 80
+            mov(8, 5),                      // 34: stage yes
+            kimm(9, 11),                    // 35
+            Uop::Callg {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }, // 36: len(yes) = 0
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 8,
+            }, // 37: r = 80
+            kimm(8, 14),                    // 38: t = 100
+            Uop::MulI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 8,
+            }, // 39: r = 8000
+            mov(8, 6),                      // 40: stage no
+            kimm(9, 11),                    // 41
+            Uop::Callg {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }, // 42: len(no) = 3
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 8,
+            }, // 43: r = 8003
+            kimm(8, 15),                    // 44: t = 1000
+            Uop::MulI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 8,
+            }, // 45: r = 8003000
+            ret(2),                         // 46
+        ],
+    );
+    let drive = fix(
+        "drive",
+        &[
+            SlotType::Ref, // 0: xs
+            SlotType::Ref, // 1: m
+            SlotType::Raw, // 2: overlay head, answers
+            SlotType::Raw, // 3
+            SlotType::Raw, // 4
+            SlotType::Raw, // 5
+        ],
+        0,
+        4,
+        vec![
+            Pool::Builtin(rows::LIST_NEW),  // 0
+            Pool::Builtin(rows::LIST_PUSH), // 1
+            Pool::Builtin(rows::MAP_NEW),   // 2
+            Pool::Builtin(rows::MAP_SET),   // 3
+            Pool::Int(3),                   // 4
+            Pool::Int(1),                   // 5
+            Pool::Int(2),                   // 6
+            Pool::Int(100),                 // 7
+            Pool::Int(41),                  // 8
+            Pool::Callee("comb"),           // 9
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 6 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1: []
+            mov(0, 2),                     // 2: xs
+            mov(2, 0),                     // 3: stage xs
+            kimm(3, 4),                    // 4: 3
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 5: [3]
+            mov(0, 2),                     // 6
+            mov(2, 0),                     // 7
+            kimm(3, 5),                    // 8: 1
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 9: [3, 1]
+            mov(0, 2),                     // 10
+            mov(2, 0),                     // 11
+            kimm(3, 6),                    // 12: 2
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 13: [3, 1, 2]
+            mov(0, 2),                     // 14: xs = the answer
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 0,
+            }, // 15: {}
+            mov(1, 2),                     // 16: m
+            mov(2, 1),                     // 17: stage m
+            kimm(3, 7),                    // 18: key 100
+            kimm(4, 8),                    // 19: value 41
+            Uop::Call {
+                callee: ConstIdx(3),
+                nargs: 3,
+            }, // 20: {100: 41}
+            mov(1, 2),                     // 21: m = the answer
+            mov(2, 0),                     // 22: stage xs
+            mov(3, 1),                     // 23: stage m
+            Uop::Call {
+                callee: ConstIdx(9),
+                nargs: 2,
+            }, // 24: the combinator page answers 8003000
+            ret(2),                        // 25
+        ],
+    );
+    let defs = vec![inc, is_two, yes_fn, yes_kv, no_fn, comb, drive];
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "drive",
+        &[],
+        Some(&[NWord::I(8_003_000)]),
+        &["inc", "is_two", "yes_fn", "yes_kv", "no_fn", "comb"],
+    );
+}
+
+/// The sort's page: the ord-routed sort re-enters its comparator per
+/// merge step through the hosted seam, and the sorted order reads back
+/// through the covered checked read — `sort([3, 1, 2])` answers
+/// `1 * 100 + 2 * 10 + 3 = 123`, both tiers identical.
+#[test]
+fn tier_pair_the_sort_page_answers_identically() {
+    let ord = fix(
+        "ord",
+        &[SlotType::I64, SlotType::I64, SlotType::I64],
+        2,
+        1,
+        vec![],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            Uop::SubI64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 1: a - b, ascending
+            ret(2),                        // 2
+        ],
+    );
+    let sortp = fix(
+        "sortp",
+        &[
+            SlotType::Ref, // 0: xs
+            SlotType::I64, // 1: r
+            SlotType::Ref, // 2: sorted
+            SlotType::I64, // 3: t
+            SlotType::Raw, // 4: overlay head
+            SlotType::Raw, // 5
+            SlotType::Raw, // 6
+        ],
+        1,
+        3,
+        vec![
+            Pool::NativeCallBuiltin(rows::SORT_ROW, &[SlotType::Ref]), // 0
+            Pool::NativeCallBuiltin(rows::LIST_GET, &[SlotType::Tag, SlotType::I64]), // 1
+            Pool::Callee("ord"),                                       // 2
+            Pool::Int(LIST_INSTANCE),                                  // 3
+            Pool::Int(0),                                              // 4
+            Pool::Int(1),                                              // 5
+            Pool::Int(2),                                              // 6
+            Pool::Int(10),                                             // 7
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 7 }, // 0
+            mov(4, 0),                     // 1: stage xs
+            kconst(5, 2),                  // 2: the comparator mint
+            kimm(6, 3),                    // 3: evidence = list
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 4: sorted = [1, 2, 3]
+            mov(2, 4),                     // 5
+            mov(4, 2),                     // 6: stage sorted
+            kimm(5, 4),                    // 7: index 0
+            kimm(6, 3),                    // 8: evidence = list
+            Uop::Callg {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 9: get(0) = 1
+            mov(1, 5),                     // 10: r = 1
+            mov(4, 2),                     // 11
+            kimm(5, 5),                    // 12: index 1
+            kimm(6, 3),                    // 13
+            Uop::Callg {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 14: get(1) = 2
+            kimm(3, 7),                    // 15: t = 10
+            Uop::MulI64 {
+                dst: 1,
+                lhs: 1,
+                rhs: 3,
+            }, // 16: r = 10
+            Uop::AddI64 {
+                dst: 1,
+                lhs: 1,
+                rhs: 5,
+            }, // 17: r = 12
+            mov(4, 2),                     // 18
+            kimm(5, 6),                    // 19: index 2
+            kimm(6, 3),                    // 20
+            Uop::Callg {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 21: get(2) = 3
+            Uop::MulI64 {
+                dst: 1,
+                lhs: 1,
+                rhs: 3,
+            }, // 22: r = 120
+            Uop::AddI64 {
+                dst: 1,
+                lhs: 1,
+                rhs: 5,
+            }, // 23: r = 123
+            ret(1),                        // 24
+        ],
+    );
+    let drive = fix(
+        "drive",
+        &[
+            SlotType::Ref, // 0: xs
+            SlotType::I64, // 1: r
+            SlotType::Raw, // 2: overlay head, answers
+            SlotType::Raw, // 3
+            SlotType::Raw, // 4
+        ],
+        0,
+        3,
+        vec![
+            Pool::Builtin(rows::LIST_NEW),  // 0
+            Pool::Builtin(rows::LIST_PUSH), // 1
+            Pool::Int(3),                   // 2
+            Pool::Int(1),                   // 3
+            Pool::Int(2),                   // 4
+            Pool::Callee("sortp"),          // 5
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1: []
+            mov(0, 2),                     // 2: xs
+            mov(2, 0),                     // 3: stage xs
+            kimm(3, 2),                    // 4: 3
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 5: [3]
+            mov(0, 2),                     // 6
+            mov(2, 0),                     // 7
+            kimm(3, 3),                    // 8: 1
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 9: [3, 1]
+            mov(0, 2),                     // 10
+            mov(2, 0),                     // 11
+            kimm(3, 4),                    // 12: 2
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 13: [3, 1, 2]
+            mov(0, 2),                     // 14: xs = the answer
+            mov(2, 0),                     // 15: stage xs
+            Uop::Call {
+                callee: ConstIdx(5),
+                nargs: 1,
+            }, // 16: the sort page answers its fold: 123
+            mov(1, 2),                     // 17: r takes the raw word
+            Uop::AddI64 {
+                dst: 1,
+                lhs: 1,
+                rhs: 1,
+            }, // 18: the fold re-types: 246
+            ret(1),                        // 19
+        ],
+    );
+    assert_tier_pair(
+        MODULE,
+        &[ord, sortp, drive],
+        "drive",
+        &[],
+        Some(&[NWord::I(246)]),
+        &["ord", "sortp", "drive"],
     );
 }

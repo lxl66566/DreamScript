@@ -454,7 +454,7 @@ pub fn build(
     let word1 = lowering
         .as_ref()
         .map(|lowered| {
-            ds_jit::word1::compile_module(lowered)
+            ds_jit::word1::compile_module(lowered, own_id)
                 .into_iter()
                 .enumerate()
                 .filter_map(|(index, compiled)| {

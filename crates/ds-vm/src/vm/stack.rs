@@ -312,15 +312,14 @@ impl StackState<'_> {
     /// pushed so far, and the caller reports its own position.
     pub(super) fn push_report_chain(
         &mut self,
-        version: VersionIdx,
-        frames: &[(u32, u32, u32)],
+        frames: &[(VersionIdx, u32, u32, u32)],
         fp: usize,
         body_len: usize,
     ) -> Result<(), Trap> {
         let floor = (self.stack.len(), self.callinfo.len());
         let mut at = fp;
         let mut len = body_len;
-        for &(func, return_pc, elided) in frames {
+        for &(version, func, return_pc, elided) in frames {
             let layout = &self.versions.pinned(version).functions()[func as usize].layout;
             let next = at + 1 + len;
             if let Err(trap) =
@@ -355,12 +354,11 @@ impl StackState<'_> {
     /// the frame's metadata untouched.
     pub(super) fn enter_report_tail(
         &mut self,
-        version: VersionIdx,
-        frame: (u32, u32, u32),
-        frames: &[(u32, u32, u32)],
+        frame: (VersionIdx, u32, u32, u32),
+        frames: &[(VersionIdx, u32, u32, u32)],
         fp: usize,
     ) -> Result<(), Trap> {
-        let (func, _, elided) = frame;
+        let (version, func, _, elided) = frame;
         let layout = &self.versions.pinned(version).functions()[func as usize].layout;
         let (body_len, frame_size) = (layout.body_len(), layout.frame_size());
         if !matches!(self.stack[fp], Word::Meta(_)) {
@@ -369,7 +367,7 @@ impl StackState<'_> {
         // the reused frame's entry stands before the pushed hops: the tail
         // rewrite renames it, never the frame the trap itself names
         let at = self.callinfo.len() - 1;
-        self.push_report_chain(version, frames, fp, body_len)?;
+        self.push_report_chain(frames, fp, body_len)?;
         let Word::Meta(meta) = &mut self.stack[fp] else {
             return Err(Trap::MetaWordCorrupt { fp });
         };

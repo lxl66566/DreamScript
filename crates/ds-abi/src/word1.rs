@@ -230,17 +230,29 @@ pub mod native_call {
 /// boundary — while a function whose answer register is that wildcard
 /// refuses at the writer (the boundary answers raw bits and no static kind
 /// spells them), and its honest trap surface adds the zero-payload
-/// `IntegerOverflow` beside the audit's three. The callable rows (`max`,
-/// `min`, every combinator and sort) stay off until a hosted-drive face
-/// exists, and the fork-join pair parks its site — those classes refuse
-/// before their call shape matters.
+/// `IntegerOverflow` beside the audit's three. The callable rows run
+/// their bodies through the hosted seam (`Vm::call_hosted`, the guarded
+/// reentry frame the dispatch loop drives to its return): the covered
+/// callable staging is a scalar mint the body baked (`LoadFunc`), a
+/// staged callable word a body did not mint — a callable-defaulted
+/// parameter slot, whose runtime word may be a closure `Ref` — refuses
+/// the function; the fork-join pair (`fork_map`, `fork_reduce`) parks
+/// its site and stays off the list, and `Interior` staging (the two
+/// folds) refuses as before. A callable body's
+/// trap rides the hosted-trap face: the shim stashes the full trap plus
+/// the kept reentry rows and answers the record's `HostedTrap` kind, the
+/// seam raising the stash through the page report so the backtrace
+/// renders tier 1's rows.
 pub mod generic_call {
-    use crate::native;
+    use crate::{SlotType, native};
 
     /// The covered rows, builtin-table order. The VM's shim stamping and
     /// the writer's slot lookup read the same list; a row added here needs
     /// its ds-vm audit pin and its differential leg together. Appends
-    /// only: a row's slot is its position, and pages bake it.
+    /// only: a row's slot is its position, and pages bake it. The ord
+    /// pair (`max`, `min`) joins the covered list as the first callable
+    /// rows: their bodies drive the staged comparator through the hosted
+    /// seam, the callable-word face the hosted-drive ruling owns.
     const ROW_IDS: &[u32] = &[
         native::BUILTIN_LEN,
         native::BUILTIN_LIST_LEN,
@@ -254,6 +266,15 @@ pub mod generic_call {
         native::BUILTIN_LIST_GET,
         native::BUILTIN_FIRST,
         native::BUILTIN_MAP_GET,
+        native::BUILTIN_MAX,
+        native::BUILTIN_MIN,
+        native::BUILTIN_MAP,
+        native::BUILTIN_FILTER,
+        native::BUILTIN_LIST_COUNT,
+        native::BUILTIN_MAP_COUNT,
+        native::BUILTIN_PARTITION,
+        native::BUILTIN_SORT,
+        native::BUILTIN_SORT_BY,
     ];
 
     /// The covered rows' builtin-table indices, the list the VM's shim
@@ -278,6 +299,29 @@ pub mod generic_call {
             at += 1;
         }
         None
+    }
+
+    /// One staged word's kind nibble for the generic rows' window: the
+    /// span coding's five kinds plus the callable word (code 5), whose
+    /// raw spelling is the baked mint — the module id in the high half,
+    /// the function-table index in the low half. The span rows' coding
+    /// stays closed: a callable or raw word stages no element span.
+    #[must_use]
+    pub const fn kind_code(ty: SlotType) -> Option<u64> {
+        match ty {
+            SlotType::Fn => Some(5),
+            other => crate::word1::span::kind_code(other),
+        }
+    }
+
+    /// The kind a nibble names, or `None` for a code no staged word
+    /// carries — the shim's decode tripwire.
+    #[must_use]
+    pub const fn kind_of(code: u64) -> Option<SlotType> {
+        match code {
+            5 => Some(SlotType::Fn),
+            other => crate::word1::span::kind_of(other),
+        }
     }
 }
 
@@ -514,8 +558,18 @@ mod tests {
         }
         assert_eq!(
             generic_call::slot(native::BUILTIN_MAP),
+            Some(ctx::GENERIC_BASE + 14),
+            "the callable combinator re-enters through the hosted seam"
+        );
+        assert_eq!(
+            generic_call::slot(native::BUILTIN_PAR_MAP),
             None,
-            "a callable combinator is not page-covered"
+            "the fork-join pair is not page-covered"
+        );
+        assert_eq!(
+            generic_call::slot(native::BUILTIN_REDUCE),
+            None,
+            "the interior fold is not page-covered"
         );
         let last = generic_call::ROWS[generic_call::ROWS.len() - 1];
         assert_eq!(
