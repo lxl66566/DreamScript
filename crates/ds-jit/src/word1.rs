@@ -569,6 +569,9 @@ struct CallSites {
     /// its arguments down into the parameter slots, so it stages them
     /// first through a window that wide, past every vreg word.
     tail_args: usize,
+    /// Whether any concat site carries an arena operand: the parked
+    /// window's own scratch words ride the budget only then.
+    domain_sites: bool,
     /// The widest span site's parked window: the staged words plus the
     /// kinds word trailing them, past every vreg word.
     span_words: usize,
@@ -592,6 +595,7 @@ struct CallSites {
 #[cfg(ds_jit_stencil_target)]
 fn call_sites(f: &SsaFunction, links: &[Option<Link>], func: u32) -> Result<CallSites, Refused> {
     let mut sites = CallSites {
+        domain_sites: false,
         region_width: 0,
         plain: false,
         tail_args: 0,
@@ -762,6 +766,102 @@ fn stop_door_pc(term: &Term, block_id: u32) -> Option<u32> {
 }
 
 #[cfg(ds_jit_stencil_target)]
+/// The arena words: the registers the arena concat defines, one flag per
+/// vreg.
+fn arena_vregs(f: &SsaFunction) -> Vec<bool> {
+    let mut arena = vec![false; f.vregs.len()];
+    for block in &f.blocks {
+        for ins in &block.insts {
+            if let Ins::ArenaConcat { dst, .. } = ins {
+                arena[dst.0 as usize] = true;
+            }
+        }
+    }
+    arena
+}
+
+#[cfg(ds_jit_stencil_target)]
+/// The arena vreg closure gate: the placement proves a designated word
+/// dies inside its own loop iteration or frame and never transits a
+/// count, so the set is closed over the single definitions — no edge,
+/// call, return, RC word, or string comparison may carry one, and a use
+/// outside the two concats names the face that keeps the function
+/// interpreted.
+fn arena_closure_gate(f: &SsaFunction, arena: &[bool]) -> Result<(), Refused> {
+    for block in &f.blocks {
+        let carried: Vec<Vreg> = match &block.term {
+            Term::Jmp { args, .. } => args.clone(),
+            Term::Jmpif { targs, oargs, .. } => targs.iter().chain(oargs.iter()).copied().collect(),
+            Term::Ret { word } | Term::Halt { word } => vec![*word],
+            Term::RetSpan { words } => words.clone(),
+        };
+        if carried.iter().any(|v| arena[v.0 as usize]) {
+            return Err(Refused::Instruction);
+        }
+    }
+    for block in &f.blocks {
+        for ins in &block.insts {
+            match ins {
+                Ins::Rc { src, .. } if arena[src.0 as usize] => return Err(Refused::Instruction),
+                Ins::Binary {
+                    op: Bin::EqStr | Bin::NeqStr,
+                    lhs,
+                    rhs,
+                    ..
+                } if arena[lhs.0 as usize] || arena[rhs.0 as usize] => {
+                    return Err(Refused::Instruction)
+                },
+                Ins::Call { args, .. } | Ins::CallSpan { args, .. }
+                    if args.iter().any(|v| arena[v.0 as usize]) =>
+                {
+                    return Err(Refused::Instruction)
+                },
+                Ins::CallGeneric { args, evidence, .. }
+                    if args
+                        .iter()
+                        .chain(evidence.iter())
+                        .any(|v| arena[v.0 as usize]) =>
+                {
+                    return Err(Refused::Instruction)
+                },
+                _ => {},
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(ds_jit_stencil_target)]
+/// The strict-word gate: tier 1's strict reads — a count move and a
+/// concatenation — serve `Ref`-kind registers, and a compiled page carries
+/// no slot kinds to check the words against (a `Raw` vreg slips the
+/// lowering's read — it admits every kind — so the writer re-checks, the
+/// same face the runtime runs).
+fn strict_word_gate(f: &SsaFunction) -> Result<(), Refused> {
+    use ds_abi::SlotType;
+
+    for block in &f.blocks {
+        for ins in &block.insts {
+            let strict: &[Vreg] = match ins {
+                Ins::Rc { src, .. } => std::slice::from_ref(src),
+                Ins::Binary {
+                    op: Bin::StrCat,
+                    lhs,
+                    rhs,
+                    ..
+                }
+                | Ins::ArenaConcat { lhs, rhs, .. } => &[*lhs, *rhs],
+                _ => continue,
+            };
+            if strict.iter().any(|v| f.ty(*v) != SlotType::Ref) {
+                return Err(Refused::SlotKind);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(ds_jit_stencil_target)]
 fn compile_x64(
     f: &SsaFunction,
     links: &[Option<Link>],
@@ -807,23 +907,15 @@ fn compile_x64(
     // carries no slot kinds to check the words against (a `Raw` vreg
     // slips the lowering's read — it admits every kind — so the writer
     // re-checks, the same face the runtime runs)
-    for block in &f.blocks {
-        for ins in &block.insts {
-            let strict: &[Vreg] = match ins {
-                Ins::Rc { src, .. } => std::slice::from_ref(src),
-                Ins::Binary {
-                    op: Bin::StrCat,
-                    lhs,
-                    rhs,
-                    ..
-                } => &[*lhs, *rhs],
-                _ => continue,
-            };
-            if strict.iter().any(|v| f.ty(*v) != SlotType::Ref) {
-                return Err(Refused::SlotKind);
-            }
-        }
-    }
+    // the arena words: the registers the arena concat defines. The
+    // placement proves a designated word dies inside its own loop
+    // iteration or frame and never transits a count, so the set is closed
+    // over the single definitions: no edge, call, return, RC word, or
+    // string comparison may carry one, and a use outside the two concats
+    // names the face that keeps the function interpreted
+    let arena = arena_vregs(f);
+    arena_closure_gate(f, &arena)?;
+    strict_word_gate(f)?;
     // the answer kind: every return path agrees, or the function refuses;
     // and the seam spells a compiled answer by this one derivation, so a
     // register whose kind the seam cannot decode refuses here — the page
@@ -851,8 +943,22 @@ fn compile_x64(
     // the call sites: the plain window sizes to the widest callee the
     // sites share, one call completing before the next; a tail call
     // stages into this page's own array, so it demands only an entry to
-    // jump into, and the self transfer already stands in this page
-    let sites = call_sites(f, links, func)?;
+    // jump into, and the self transfer already stands in this page. The
+    // domain sites' window rides the budget only where a concat carries
+    // an arena operand.
+    let mut sites = call_sites(f, links, func)?;
+    sites.domain_sites = f.blocks.iter().any(|b| {
+        b.insts.iter().any(|ins| match ins {
+            Ins::ArenaConcat { .. } => true,
+            Ins::Binary {
+                op: Bin::StrCat,
+                lhs,
+                rhs,
+                ..
+            } => arena[lhs.0 as usize] || arena[rhs.0 as usize],
+            _ => false,
+        })
+    });
 
     // the scratch map: block parameters anchor at their slot position,
     // every other vreg takes a fresh word past the body span
@@ -870,6 +976,15 @@ fn compile_x64(
             scratch += 1;
         }
     }
+    // the domain sites' parked window, past every vreg word: the operand
+    // words and the trailing domain byte, one window serving every site
+    let win_at = if sites.domain_sites {
+        let at = scratch;
+        scratch += 3;
+        at
+    } else {
+        0
+    };
     // the tail sites' staging window, past every vreg word: a tail
     // copy's destination words anchor the block parameters, so an
     // argument source can sit at a destination word and the copy
@@ -934,6 +1049,8 @@ fn compile_x64(
         generic: generic_at,
         generic_kinds: sites.generic_kinds,
         generic_kinds_at: 0,
+        arena: &arena,
+        win: win_at,
         out: Vec::new(),
         values: Vec::new(),
         targets: Vec::new(),
@@ -1120,6 +1237,16 @@ struct Emitter<'a> {
     /// cursor the pastes consume them by.
     generic_kinds: Vec<u64>,
     generic_kinds_at: usize,
+    /// The arena words: the registers the arena concat defines, the
+    /// operand-domain bits' source. The writer's own pre-pass refused
+    /// every use outside the two concats, so the paste reads the set as
+    /// the exact domain face.
+    arena: &'a [bool],
+    /// The domain sites' parked window base, past every vreg word: the
+    /// operand words and the trailing domain byte the window shims read.
+    /// One window serves every site (one call completes before the
+    /// next), dead without a domain site.
+    win: usize,
     out: Vec<u8>,
     /// Value holes: `(byte offset, word)`.
     values: Vec<(usize, u64)>,
@@ -1427,6 +1554,40 @@ impl Emitter<'_> {
         );
     }
 
+    /// A domain-carrying concat's paste: the two operand words and the
+    /// site's domain byte park into the window's consecutive words (the
+    /// sources are vreg words, the window past every vreg word, so the
+    /// copies cannot interfere; the byte is the immediate the load paste
+    /// writes), and the stencil passes the window's base address where
+    /// the other shims take an operand word, the answer landing in the
+    /// destination slot the shim writes through.
+    fn domain_window(&mut self, lhs: Vreg, rhs: Vreg, dst: usize, pc: u32, shim_at: usize) {
+        use stencil::{LOAD_I64, MOVE, STRCAT_DOMAIN};
+        let lhs_slot = self.scratch_of[lhs.0 as usize];
+        let rhs_slot = self.scratch_of[rhs.0 as usize];
+        self.paste_slots(MOVE, &[(Role::Dst, self.win), (Role::Lhs, lhs_slot)]);
+        self.paste_slots(MOVE, &[(Role::Dst, self.win + 1), (Role::Lhs, rhs_slot)]);
+        let domains =
+            u64::from(self.arena[lhs.0 as usize]) | (u64::from(self.arena[rhs.0 as usize]) << 1);
+        self.paste_imm(LOAD_I64, self.win + 2, domains);
+        self.paste_trap(
+            STRCAT_DOMAIN,
+            &[
+                (Role::Dst, dst),
+                (Role::SpanBase, self.win),
+                (Role::Payload, dst),
+            ],
+            &[
+                (
+                    Role::Shim,
+                    u64::try_from(shim_at * 8).expect("a byte offset fits u64"),
+                ),
+                (Role::Pc, u64::from(pc)),
+                (Role::Fn, u64::from(self.func)),
+            ],
+        );
+    }
+
     /// One covered generic call site: the answer overlay's words must sit
     /// in one run — the shim marshals the answer's words contiguously from
     /// the run's base, and the check names the drift instead of trusting
@@ -1511,6 +1672,16 @@ impl Emitter<'_> {
                 rhs,
                 pc,
             } => {
+                // a mixed-domain concat parks its operands and the site's
+                // domain byte into the window and rides the domain shim:
+                // the lowered-proved counted pair keeps STRCAT's own paste
+                if matches!(op, Bin::StrCat)
+                    && (self.arena[lhs.0 as usize] || self.arena[rhs.0 as usize])
+                {
+                    let dst = self.scratch_of[dst.0 as usize];
+                    self.domain_window(lhs, rhs, dst, pc, ds_abi::word1::ctx::STRCAT_DOMAIN);
+                    return Ok(());
+                }
                 let (dst, lhs, rhs) = (
                     self.scratch_of[dst.0 as usize],
                     self.scratch_of[lhs.0 as usize],
@@ -1521,9 +1692,8 @@ impl Emitter<'_> {
                     // the manifest's checked rows carry the trap report
                     // words — the trapping word's stream pc and the
                     // owning function's index — and exit the page through
-                    // their own trap arms; the string comparisons also
-                    // name the one shim their op reaches through the
-                    // context's table
+                    // their own trap arms; the string trio also names the
+                    // one shim its op reaches through the context's table
                     let mut imms =
                         Vec::from([(Role::Pc, u64::from(pc)), (Role::Fn, u64::from(self.func))]);
                     if matches!(op, Bin::EqStr | Bin::NeqStr | Bin::StrCat) {
@@ -1796,6 +1966,53 @@ impl Emitter<'_> {
                     (Role::Fn, u64::from(self.func)),
                 ]);
             },
+            // the loop-head mark: the shim answers the packed cursor and
+            // the mark word keeps the bits the paired restore reads. The
+            // cursor read and the pack ride the shim, so the paste is the
+            // checked calling shape alone
+            Ins::ArenaMark { dst, pc } => {
+                self.paste_trap(
+                    ARENA_MARK,
+                    &[(Role::Dst, self.scratch_of[dst.0 as usize])],
+                    &[
+                        (Role::Shim, shim_offset(ds_abi::word1::ctx::ARENA_MARK)),
+                        (Role::Pc, u64::from(pc)),
+                        (Role::Fn, u64::from(self.func)),
+                    ],
+                );
+            },
+            // the back-edge restore: the cursor word rides the shim, the
+            // reclamation the whole op, the trap arm carrying a misuse
+            // class the shim left in the answer word
+            Ins::ArenaRestore { src, pc } => {
+                self.paste_trap(
+                    ARENA_RESTORE,
+                    &[(Role::Lhs, self.scratch_of[src.0 as usize])],
+                    &[
+                        (Role::Shim, shim_offset(ds_abi::word1::ctx::ARENA_RESTORE)),
+                        (Role::Pc, u64::from(pc)),
+                        (Role::Fn, u64::from(self.func)),
+                    ],
+                );
+            },
+            // the designated temporary: the shim joins the operands'
+            // bytes into the running fiber's arena and answers the packed
+            // handle. The domain bits name each operand's home, riding
+            // the parked window's trailing word; an unbracketed site
+            // keeps the frame-close face interpreter-only
+            Ins::ArenaConcat {
+                dst,
+                lhs,
+                rhs,
+                pc,
+                bracketed,
+            } => {
+                if !bracketed {
+                    return Err(Refused::Instruction);
+                }
+                let dst = self.scratch_of[dst.0 as usize];
+                self.domain_window(lhs, rhs, dst, pc, ds_abi::word1::ctx::STRCAT_ARENA);
+            },
             Ins::LoadFunc { dst, func } => {
                 // the callable word's baked mint: the module install id in
                 // the high half, the function-table index in the low half
@@ -1975,6 +2192,9 @@ mod pins {
             stencil::GENERIC_CALL,
             stencil::TRAP_TAKE,
             stencil::TRAP_EXIT,
+            stencil::ARENA_MARK,
+            stencil::ARENA_RESTORE,
+            stencil::STRCAT_DOMAIN,
         ] {
             reached[id] = true;
         }

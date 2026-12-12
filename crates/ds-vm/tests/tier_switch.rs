@@ -11,7 +11,7 @@ use ds_vm::{
     FrameAnswer, ModuleRegistry, Trap, Value, Vm,
     abi::{
         ConstIdx, FrameLayout, SlotType,
-        SlotType::{Bool, I64, Raw, Ref},
+        SlotType::{Bool, Fn, I64, Raw, Ref},
         Tier,
         uop::Uop,
     },
@@ -177,7 +177,7 @@ fn the_switch_builds_the_ssa_for_a_covered_body() {
     );
 }
 
-/// Switch on, refused body: the ARENA_MARK word is outside the
+/// Switch on, refused body: the CLOSURE_NEW word is outside the
 /// lowering's boundary, so the function's slot in the version's map
 /// stays empty with its face recorded — the refusal is storage absence,
 /// never a load refusal or a behavior change, and the same body answers
@@ -187,13 +187,25 @@ fn a_refused_body_stores_an_empty_slot_and_answers_tier1() {
     let refused = || {
         let main = Function::new(
             "main",
-            layout(&[I64, I64], 0, 1),
-            vec![Constant::I64(42)],
+            layout(&[Fn, Ref, I64], 0, 1),
             vec![
-                Uop::Funcf { frame_slots: 2 },
-                Uop::ArenaMark { dst: 1 },
-                Uop::Kimm { dst: 0, kidx: k(0) },
-                Uop::Halt { slot: 0 },
+                Constant::I64(42),
+                // the mint the closure new reads: the module's own entry
+                Constant::FuncRef {
+                    key: FuncRefKey::Dep(0),
+                    func: 0,
+                },
+            ],
+            vec![
+                Uop::Funcf { frame_slots: 3 },
+                Uop::Kconst { dst: 0, kidx: k(1) },
+                Uop::ClosureNew {
+                    dst: 1,
+                    func: 0,
+                    n: 0,
+                },
+                Uop::Kimm { dst: 2, kidx: k(0) },
+                Uop::Halt { slot: 2 },
             ],
         )
         .expect("valid function");
@@ -219,8 +231,8 @@ fn a_refused_body_stores_an_empty_slot_and_answers_tier1() {
     assert_eq!(
         lowered.refusals[0],
         Some(ds_jit::LowerError::Unsupported {
-            pc: 1,
-            op: "ARENA_MARK",
+            pc: 2,
+            op: "CLOSURE_NEW",
         }),
         "the slot records the refusal's face"
     );
@@ -945,7 +957,7 @@ fn the_callable_row_flip_answers_tier1() {
 // mixed frame chain (one page row, one interpreted frame) tier 1 renders.
 
 /// The mixed module: `leaf(x) = x * 3 + 1` lowers and compiles,
-/// `refused(_)` carries the ARENA_MARK face and lowers not at pass 2,
+/// `refused(_)` carries the CLOSURE_NEW face and lowers not at pass 2,
 /// `opaque` carries the NoAnswerPath face and lowers not at pass 1, and
 /// `main` names all three — its call to the pass-1-refused one has no
 /// answer kinds to stage from, so the caller's own lowering refuses with
@@ -975,13 +987,25 @@ fn mixed_module() -> Module {
     .expect("valid function");
     let refused = Function::new(
         "refused",
-        layout(&[I64, I64], 1, 1),
-        vec![Constant::I64(7)],
+        layout(&[I64, Fn, Ref, I64], 1, 1),
         vec![
-            Uop::Funcf { frame_slots: 2 },    // 0
-            Uop::ArenaMark { dst: 1 },        // 1: the lowering's face
-            Uop::Kimm { dst: 0, kidx: k(0) }, // 2
-            Uop::Ret { src: 0 },              // 3
+            Constant::I64(7),
+            // the mint the closure new reads: the refused body itself
+            Constant::FuncRef {
+                key: FuncRefKey::Dep(0),
+                func: 1,
+            },
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 4 },      // 0
+            Uop::Kconst { dst: 1, kidx: k(1) }, // 1: the Fn word
+            Uop::ClosureNew {
+                dst: 2,
+                func: 1,
+                n: 0,
+            }, // 2: the lowering's face
+            Uop::Kimm { dst: 3, kidx: k(0) },   // 3
+            Uop::Ret { src: 3 },                // 4
         ],
     )
     .expect("valid function");
@@ -1071,7 +1095,7 @@ fn a_mixed_module_flips_its_covered_function_and_answers_tier1() {
     assert!(lowered.function(0).is_some(), "the covered leaf lowers");
     assert!(
         lowered.function(1).is_none(),
-        "the ARENA_MARK body lowers not"
+        "the CLOSURE_NEW body lowers not"
     );
     assert!(lowered.function(2).is_none(), "the pass-1 face lowers not");
     assert!(
@@ -1081,8 +1105,8 @@ fn a_mixed_module_flips_its_covered_function_and_answers_tier1() {
     assert_eq!(
         lowered.refusals[1],
         Some(ds_jit::LowerError::Unsupported {
-            pc: 1,
-            op: "ARENA_MARK",
+            pc: 2,
+            op: "CLOSURE_NEW",
         }),
         "the refused body's own face"
     );

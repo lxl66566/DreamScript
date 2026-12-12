@@ -99,10 +99,36 @@ pub mod ctx {
     /// the generic call-out appends one slot per [`super::generic_call::ROWS`]
     /// row, in the same order.
     pub const GENERIC_BASE: usize = MODULE + 1;
+    /// The running fiber's frame arena, the bracket trio's receiver: the
+    /// mark reads the cursor off it, the restore rewinds it, and the arena
+    /// concat allocates its bytes from it. The same `ds_rt::Arena` the
+    /// interpreted arena ops run, so a mark taken on either tier restores
+    /// on the other with no translation.
+    pub const ARENA: usize = super::generic_call::WORDS;
+    /// The loop-head mark shim (`ARENA_MARK`'s op): answers the packed
+    /// cursor raw bits, a pack-field code as the trap kind on refusal.
+    pub const ARENA_MARK: usize = ARENA + 1;
+    /// The back-edge restore shim (`ARENA_RESTORE`'s op): rewinds the
+    /// arena to the cursor word; a misuse class code rides the answer
+    /// word on refusal.
+    pub const ARENA_RESTORE: usize = ARENA + 2;
+    /// The arena-concat shim (`STRCAT_ARENA`'s op): joins the operands'
+    /// bytes into the running fiber's frame arena and answers the packed
+    /// handle. The calling stencil parks lhs, rhs, and the site's domain
+    /// byte into consecutive scratch words and passes the window's base
+    /// address, the same shape the span call-outs ride.
+    pub const STRCAT_ARENA: usize = ARENA + 3;
+    /// The mixed-domain concat shim (`STRCAT` over an arena operand): the
+    /// interpreter's mixed arm whole — contents read through both string
+    /// domains, the joined text allocated on the running fiber's store,
+    /// the fresh row's claim entered on its ledger. The same parked-window
+    /// calling shape as [`STRCAT_ARENA`].
+    pub const STRCAT_DOMAIN: usize = ARENA + 4;
     /// The context's word count: the faces, the two call-out faces, the
-    /// covered rows' shim slots, the mint faces, and the generic rows'
-    /// slots appended past them.
-    pub const WORDS: usize = super::generic_call::WORDS;
+    /// covered rows' shim slots, the mint faces, the generic rows'
+    /// slots, and the arena face with its bracket pair and the domain
+    /// concat shims appended past them.
+    pub const WORDS: usize = ARENA + 5;
 }
 
 /// The builtin rows a compiled page calls out to, and the context slots
@@ -537,14 +563,14 @@ mod tests {
     }
 
     /// The generic rows' slots: the face appends past the mint faces, every
-    /// covered generic row answers its own slot, and the context's word
-    /// count closes at the rows' run — the appends-only discipline keeping
-    /// every baked offset stable.
+    /// covered generic row answers its own slot, and the arena face closes
+    /// past the rows' run — the appends-only discipline keeping every
+    /// baked offset stable.
     #[test]
     fn the_generic_slots_follow_the_mint_faces() {
         assert_eq!(ctx::GENERIC_BASE, ctx::MODULE + 1);
         assert_eq!(generic_call::BASE, ctx::GENERIC_BASE);
-        assert_eq!(ctx::WORDS, generic_call::WORDS);
+        assert_eq!(ctx::ARENA, generic_call::WORDS);
         assert_eq!(
             generic_call::slot(native::BUILTIN_LEN),
             Some(ctx::GENERIC_BASE)
@@ -577,6 +603,11 @@ mod tests {
             Some(ctx::GENERIC_BASE + generic_call::ROWS.len() - 1),
             "the checked reads close the rows' run"
         );
+        assert_eq!(ctx::ARENA_MARK, ctx::ARENA + 1);
+        assert_eq!(ctx::ARENA_RESTORE, ctx::ARENA + 2);
+        assert_eq!(ctx::STRCAT_ARENA, ctx::ARENA + 3);
+        assert_eq!(ctx::STRCAT_DOMAIN, ctx::ARENA + 4);
+        assert_eq!(ctx::WORDS, ctx::STRCAT_DOMAIN + 1);
     }
 
     /// The span rows' classification: the list store's hooked pushes ride

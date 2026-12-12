@@ -247,6 +247,9 @@ fn ins_name(ins: &Ins) -> &'static str {
         Ins::LoadZero { .. } => "LoadZero",
         Ins::Rc { .. } => "Rc",
         Ins::ErrMark => "ErrMark",
+        Ins::ArenaMark { .. } => "ArenaMark",
+        Ins::ArenaRestore { .. } => "ArenaRestore",
+        Ins::ArenaConcat { .. } => "ArenaConcat",
     }
 }
 
@@ -725,10 +728,11 @@ fn cases(uop: Uop) -> Vec<Case> {
         Uop::StrCat { dst, .. } => {
             binary(&[uop, Uop::Ret { src: dst }], SlotType::Ref, SlotType::Ref)
         },
-        // ---- the constructs this slice refuses whole
-        Uop::StrCatArena { dst, .. } => refuse_arena(uop, "STRCAT_ARENA", dst),
-        Uop::ArenaMark { dst } => refuse_arena(uop, "ARENA_MARK", dst),
-        Uop::ArenaRestore { src: dst } => refuse_arena(uop, "ARENA_RESTORE", dst),
+        // ---- the arena bracket trio: the mark opens the bracket, the
+        // restore closes it, and a concat between them lowers with the
+        // bracket fact stamped
+        Uop::ArenaMark { .. } | Uop::ArenaRestore { .. } => arena_bracket(false),
+        Uop::StrCatArena { .. } => arena_bracket(true),
         Uop::ClosureNew { dst, .. } => Case::refuses(
             vec![FnFix::new(
                 "entry",
@@ -995,20 +999,47 @@ fn binary(ops: &[Uop], operand: SlotType, result: SlotType) -> Vec<Case> {
     )
 }
 
-/// An arena-family construct: a reference pair and the refusal that names it.
-fn refuse_arena(op: Uop, name: &'static str, dst: u8) -> Vec<Case> {
-    Case::refuses(
+/// An arena bracket fixture: the mark word, two borrowed operands, the
+/// construct, the restore, and the borrowed word read back — every row
+/// inside one bracket, so the depth the walk keeps is exercised on each.
+/// The mark's slot carries the row's own spelling: the mark word is an
+/// i64 frame slot, the concat's the Ref pair the row names.
+fn arena_bracket(concat: bool) -> Vec<Case> {
+    let mut body: Vec<Uop> = vec![
+        Uop::ArenaMark { dst: 3 },
+        Uop::KstrBorrow {
+            dst: 0,
+            kidx: ConstIdx(0),
+        },
+        Uop::KstrBorrow {
+            dst: 1,
+            kidx: ConstIdx(0),
+        },
+    ];
+    if concat {
+        body.push(Uop::StrCatArena {
+            dst: 2,
+            lhs: 0,
+            rhs: 1,
+        });
+    }
+    body.push(Uop::ArenaRestore { src: 3 });
+    body.push(Uop::Ret { src: 0 });
+    let shape = if concat {
+        "ArenaMark LoadStr LoadStr ArenaConcat ArenaRestore->Ret"
+    } else {
+        "ArenaMark LoadStr LoadStr ArenaRestore->Ret"
+    };
+    Case::accepts(
         vec![FnFix::new(
             "entry",
-            &[SlotType::Ref, SlotType::Ref],
-            2,
+            &[SlotType::Ref, SlotType::Ref, SlotType::Ref, SlotType::I64],
+            4,
             0,
-            vec![],
-            &[op, Uop::Ret { src: dst }],
+            vec![Pool::Str("a")],
+            &body,
         )],
-        "Unsupported",
-        Some(1),
-        Some(name),
+        &[shape],
     )
 }
 

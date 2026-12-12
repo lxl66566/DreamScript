@@ -519,6 +519,7 @@ typedef uint64_t (*shim_t)(const void *ctx, uint64_t *out, uint64_t a, uint64_t 
                          : "r9", "cc", "memory"); \
     } while (0)
 
+
 // The borrowing string load: the shim interns the pool text at the baked
 // constant index into the running fiber's store and answers the intern
 // map's pinned canonical word, claiming no count. The answer lands in the
@@ -614,10 +615,13 @@ void s_rc_dec(void) {
 // The concatenation: the shim reads both operands' words, joins their
 // bytes on the running fiber's store, and spends the produced row's
 // claim through the claims face — the produced row's count is the
-// producer's own, exactly the interpreted arm's placement. The same
-// checked shape as the string pair: a nonzero code writes the record
-// (the payload riding the answer word) and exits, the clean arm stores
-// the fresh row's word and falls through.
+// producer's own, exactly the interpreted arm's placement. The mixed
+// operand domains (an arena word beside a counted one) ride the domain
+// concat stencil pasted below, not this one: every site this stencil
+// serves is the lowering-proved counted pair. The same checked shape as
+// the string pair: a nonzero code writes the record (the payload riding
+// the answer word) and exits, the clean arm stores the fresh row's word
+// and falls through.
 void s_str_cat(void) {
     const void *ctx = (const void *)slots[TRAP_CTX_SLOT];
     shim_t shim = SHIM_OF(ctx, str_cat);
@@ -799,4 +803,71 @@ void s_trap_take(void) {
 
 // The page's trap exit: one bare return every gate and take jumps to.
 void s_trap_exit(void) {
+}
+
+// The arena bracket trio. All three read the running fiber's arena
+// through the context's arena face — the same arena the interpreted ops
+// run — and carry the checked calling shape: a nonzero code writes the
+// record (the payload riding the answer word) and takes the trap exit;
+// the clean arm falls through.
+
+// The loop-head mark: the shim answers the packed cursor, the word the
+// paired restore reads at the back edge.
+void s_arena_mark(void) {
+    const void *ctx = (const void *)slots[TRAP_CTX_SLOT];
+    shim_t shim = SHIM_OF(ctx, arena_mark);
+    uint64_t code;
+    SHIM_CALL(code, shim, ctx, ans, 0, 0);
+    if (code != 0) {
+        slots[TRAP_KIND_SLOT] = code;
+        slots[TRAP_PC_SLOT] = M(arena_mark, PC);
+        slots[TRAP_FN_SLOT] = M(arena_mark, FN);
+        goto *(void *)M(arena_mark, EXIT);
+    }
+    slots[M(arena_mark, DST)] = *ans;
+    goto *(void *)M(arena_mark, ALT);
+}
+
+// The back-edge restore: the shim rewinds the arena to the cursor word
+// the paired mark answered and answers no result word — the reclamation
+// is the whole op.
+void s_arena_restore(void) {
+    const void *ctx = (const void *)slots[TRAP_CTX_SLOT];
+    shim_t shim = SHIM_OF(ctx, arena_restore);
+    uint64_t code;
+    SHIM_CALL(code, shim, ctx, ans, slots[M(arena_restore, LHS)], 0);
+    if (code != 0) {
+        slots[TRAP_KIND_SLOT] = code;
+        slots[TRAP_PC_SLOT] = M(arena_restore, PC);
+        slots[TRAP_FN_SLOT] = M(arena_restore, FN);
+        goto *(void *)M(arena_restore, EXIT);
+    }
+    goto *(void *)M(arena_restore, ALT);
+}
+
+// The domain-carrying concatenation: one checked calling stencil over
+// the arena bracket's concat and the mixed-domain STRCAT sites. The two
+// operand words and the site's domain byte were parked beforehand into
+// consecutive scratch words (the window the writer packs: lhs, rhs,
+// domains trailing); this stencil passes the window's base address
+// where the other shims take an operand word, and the shim reads the
+// three words from it — the destination answer lands in the word the
+// out pointer names (the arena handle or the fresh claimed row, per
+// shim). A nonzero code writes the record (the payload riding the
+// destination word) and takes the trap exit; the clean arm falls
+// through.
+void s_strcat_domain(void) {
+    const void *ctx = (const void *)slots[TRAP_CTX_SLOT];
+    shim_t shim = SHIM_OF(ctx, strcat_domain);
+    uint64_t code;
+    SHIM_CALL(code, shim, ctx, &slots[M(strcat_domain, DST)],
+              (uint64_t)(slots + M(strcat_domain, SPAN_BASE)), 0);
+    if (code != 0) {
+        *ans = slots[M(strcat_domain, PAYLOAD)];
+        slots[TRAP_KIND_SLOT] = code;
+        slots[TRAP_PC_SLOT] = M(strcat_domain, PC);
+        slots[TRAP_FN_SLOT] = M(strcat_domain, FN);
+        goto *(void *)M(strcat_domain, EXIT);
+    }
+    goto *(void *)M(strcat_domain, ALT);
 }

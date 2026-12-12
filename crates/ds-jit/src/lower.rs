@@ -535,6 +535,11 @@ struct Lowerer<'a> {
     /// parameter starts a fresh register, so a mint is flow-local to a
     /// block.
     mints: Vec<Option<u32>>,
+    /// The open mark/restore brackets at the walk's current stream
+    /// position. The blocks sit in stream order and the walk follows
+    /// them, so the depth carries across block boundaries exactly as the
+    /// stream nests; an arena concat reads it as the site's bracket fact.
+    brackets: u32,
 }
 
 impl Lowerer<'_> {
@@ -1192,11 +1197,43 @@ impl Lowerer<'_> {
                 insts.push(Ins::ErrMark);
                 Ok(None)
             },
-            Uop::ArenaMark { .. }
-            | Uop::ArenaRestore { .. }
-            | Uop::StrCatArena { .. }
-            | Uop::ClosureNew { .. }
-            | Uop::CaptureStore { .. } => Err(LowerError::Unsupported {
+            // the loop-head mark: the packed cursor lands in the frame's
+            // mark word (an i64 spelling), the paired restore reading the
+            // same bits. The bracket depth the walk keeps (the blocks sit
+            // in stream order) stamps each arena concat between the pair
+            Uop::ArenaMark { dst } => {
+                let v = self.vreg(SlotType::I64);
+                insts.push(Ins::ArenaMark { dst: v, pc });
+                self.write(env, pc, dst, v)?;
+                self.brackets += 1;
+                Ok(None)
+            },
+            Uop::ArenaRestore { src } => {
+                let v = self.read(env, pc, src, Some(SlotType::I64))?;
+                insts.push(Ins::ArenaRestore { src: v, pc });
+                self.brackets = self.brackets.saturating_sub(1);
+                Ok(None)
+            },
+            // the designated temporary: the same byte join as STRCAT over
+            // both string domains, the bytes landing in the running
+            // fiber's frame arena. The bracket fact rides the
+            // instruction: a site no mark/restore pair encloses keeps the
+            // frame-close face interpreter-only, and the writer refuses it
+            Uop::StrCatArena { dst, lhs, rhs } => {
+                let lhs = self.read(env, pc, lhs, Some(SlotType::Ref))?;
+                let rhs = self.read(env, pc, rhs, Some(SlotType::Ref))?;
+                let v = self.vreg(SlotType::Ref);
+                insts.push(Ins::ArenaConcat {
+                    dst: v,
+                    lhs,
+                    rhs,
+                    pc,
+                    bracketed: self.brackets > 0,
+                });
+                self.write(env, pc, dst, v)?;
+                Ok(None)
+            },
+            Uop::ClosureNew { .. } | Uop::CaptureStore { .. } => Err(LowerError::Unsupported {
                 pc,
                 op: uop_name(uop),
             }),
@@ -1470,6 +1507,7 @@ fn lower_function(
         pool,
         vregs: Vec::new(),
         mints: Vec::new(),
+        brackets: 0,
     };
     let overlay_defs = OverlayMustDefs::analyze(
         body,

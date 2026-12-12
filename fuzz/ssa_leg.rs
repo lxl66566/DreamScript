@@ -221,7 +221,9 @@ fn check_term(func: &SsaFunction, term: &Term) {
 /// op's operand kind.
 fn check_inst(func: &SsaFunction, inst: &Ins) {
     match inst {
-        Ins::LoadI64 { dst, .. } => expect_ty(func, *dst, SlotType::I64),
+        Ins::LoadI64 { dst, .. } | Ins::ArenaMark { dst, .. } => {
+            expect_ty(func, *dst, SlotType::I64);
+        },
         Ins::LoadF64 { dst, .. } => expect_ty(func, *dst, SlotType::F64),
         Ins::LoadBool { dst, .. } => expect_ty(func, *dst, SlotType::Bool),
         Ins::LoadStr { dst, .. } => expect_ty(func, *dst, SlotType::Ref),
@@ -287,6 +289,12 @@ fn check_inst(func: &SsaFunction, inst: &Ins) {
                 ),
                 "a frame-entry zero word is defined for a zeroable kind, found {kind:?}"
             );
+        },
+        Ins::ArenaRestore { src, .. } => expect_read_ty(func, *src, SlotType::I64),
+        Ins::ArenaConcat { dst, lhs, rhs, .. } => {
+            expect_ty(func, *dst, SlotType::Ref);
+            expect_read_ty(func, *lhs, SlotType::Ref);
+            expect_read_ty(func, *rhs, SlotType::Ref);
         },
         Ins::Rc { .. } | Ins::ErrMark => {},
     }

@@ -215,7 +215,7 @@ fn of_vm(v: &Value) -> NWord {
         Value::F64(x) => NWord::F(x.to_bits()),
         Value::Bool(b) => NWord::B(b),
         Value::Tag(t) => NWord::T(t),
-        Value::Ref(_) | Value::Fn(_) | Value::Arena(_) => {
+        Value::Ref(_) | Value::Fn(_) | Value::Arena { .. } => {
             panic!("fixture answers stay comparable: got {v:?}")
         },
     }
@@ -227,7 +227,9 @@ fn of_word(v: &Word) -> NWord {
         Word::F64(x) => NWord::F(x.to_bits()),
         Word::Bool(b) => NWord::B(b),
         Word::Tag(t) => NWord::T(t),
-        Word::Ref(_) | Word::Fn(_) => panic!("fixture answers stay comparable: got {v:?}"),
+        Word::Ref(_) | Word::Fn(_) | Word::Arena { .. } => {
+            panic!("fixture answers stay comparable: got {v:?}")
+        },
     }
 }
 
@@ -298,7 +300,7 @@ fn assert_same(
             Value::F64(x) => Word::F64(x),
             Value::Bool(b) => Word::Bool(b),
             Value::Tag(t) => Word::Tag(t),
-            Value::Ref(_) | Value::Fn(_) | Value::Arena(_) => {
+            Value::Ref(_) | Value::Fn(_) | Value::Arena { .. } => {
                 panic!("entry args stay comparable")
             },
         })
@@ -4354,6 +4356,274 @@ fn tier_pair_a_concat_failure_traps_identically_across_the_hop() {
     // both pages flip: the shim failure rides the page-to-page hop, the
     // take forwarding the kind and payload out of the callee's record
     assert_tier_trap_pair(MODULE, &defs, "entry", &[], &["catboom", "entry"]);
+}
+
+// ---- the arena bracket legs ----
+//
+// The mark/restore pair and the designated concat ride the page through
+// the ctx face's arena word: the mark and the restore paste as checked
+// calling stencils, the arena concat and the mixed-domain join call out
+// through the parked window, and the interpreter's own arms answer the
+// same per-value semantics — the differential's bump buffer the fiber
+// arena's model, every answer compared as raw bits.
+
+/// The bracket's lifecycle across the hop: the mark answers the bump
+/// cursor, the designated concat grows past it, the paired restore
+/// rewinds, and the mark's own cursor word crosses the page boundary as
+/// an i64 raw word. Two hops in a row answer the same cursor — the
+/// first leaf's bracket closed the arena byte-identical, so the second
+/// hop's mark names the same position — and the entry compares the two
+/// answers over the page-to-page window.
+#[test]
+fn tier_pair_the_bracket_returns_the_bump_cursor_across_the_hop() {
+    let leaf = fix(
+        "cursor_of",
+        &[
+            SlotType::Ref, // 0: ab
+            SlotType::Ref, // 1: cd
+            SlotType::Ref, // 2: the arena word
+            SlotType::I64, // 3: the mark
+        ],
+        0,
+        0,
+        vec![Pool::Str("ab"), Pool::Str("cd")],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }, // 1
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(1),
+            }, // 2
+            Uop::ArenaMark { dst: 3 },     // 3: the cursor word, i64 raw bits
+            Uop::StrCatArena {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 4: "abcd" at the bump position
+            Uop::ArenaRestore { src: 3 },  // 5: the rewind reclaims it
+            ret(3),                        // 6: the mark's cursor
+        ],
+    );
+    let entry = fix(
+        "hop",
+        &[
+            SlotType::I64,  // 0: the first cursor
+            SlotType::I64,  // 1: the second cursor
+            SlotType::Bool, // 2: eq
+            SlotType::Raw,  // 3: the overlay head
+        ],
+        0,
+        1,
+        vec![Pool::Callee("cursor_of")],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1
+            mov(0, 3),                     // 2
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 3
+            mov(1, 3),                     // 4
+            Uop::EqI64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 5: the bracket closed byte-identical
+            ret(2),                        // 6
+        ],
+    );
+    let defs = vec![leaf, entry];
+    assert_same(MODULE, &defs, "hop", &[], Some(&[NWord::B(true)]), false);
+    assert_tier_pair(MODULE, &defs, "hop", &[], Some(&[NWord::B(true)]), &[
+        "cursor_of",
+        "hop",
+    ]);
+}
+
+/// The mixed-domain join over the bracket word: the arena concat's
+/// handle feeds a plain STRCAT operand, the site's window carrying its
+/// domain bit, and the interpreter's mixed arm runs on both tiers —
+/// the contents read through both string domains, the joined text a
+/// counted store row that survives the bracket's restore.
+#[test]
+fn tier_pair_the_mixed_domain_join_rides_the_bracket_word() {
+    let leaf = fix(
+        "mixed_join",
+        &[
+            SlotType::Ref,  // 0: ab
+            SlotType::Ref,  // 1: cd
+            SlotType::Ref,  // 2: the arena word
+            SlotType::Ref,  // 3: the joined store row
+            SlotType::Ref,  // 4: ef
+            SlotType::Ref,  // 5: abcdef borrowed whole
+            SlotType::Bool, // 6: eq
+            SlotType::I64,  // 7: the mark
+        ],
+        0,
+        0,
+        vec![
+            Pool::Str("ab"),
+            Pool::Str("cd"),
+            Pool::Str("ef"),
+            Pool::Str("abcdef"),
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 8 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }, // 1
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(1),
+            }, // 2
+            Uop::ArenaMark { dst: 7 },     // 3
+            Uop::StrCatArena {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 4: "abcd" in the arena
+            Uop::KstrBorrow {
+                dst: 4,
+                kidx: ConstIdx(2),
+            }, // 5
+            Uop::StrCat {
+                dst: 3,
+                lhs: 2,
+                rhs: 4,
+            }, // 6: the mixed join, a counted store row
+            Uop::ArenaRestore { src: 7 },  // 7: the rewind, the row survives
+            Uop::KstrBorrow {
+                dst: 5,
+                kidx: ConstIdx(3),
+            }, // 8
+            Uop::EqStr {
+                dst: 6,
+                lhs: 3,
+                rhs: 5,
+            }, // 9: the join's content
+            ret(6),                        // 10
+        ],
+    );
+    let entry = fix(
+        "entry",
+        &[
+            SlotType::Bool, // 0: the leaf's answer
+            SlotType::Bool, // 1: the borrowed true
+            SlotType::Bool, // 2: eq
+            SlotType::Raw,  // 3: the overlay head
+        ],
+        0,
+        1,
+        vec![Pool::Callee("mixed_join"), Pool::Bool(true)],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1
+            mov(0, 3),                     // 2
+            kconst(1, 1),                  // 3: the true the answer names
+            Uop::EqBool {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 4: the join's own verdict, retyped
+            ret(2),                        // 5
+        ],
+    );
+    let defs = vec![leaf, entry];
+    assert_same(MODULE, &defs, "entry", &[], Some(&[NWord::B(true)]), false);
+    assert_tier_pair(MODULE, &defs, "entry", &[], Some(&[NWord::B(true)]), &[
+        "mixed_join",
+        "entry",
+    ]);
+}
+
+/// The bracket's trap arm across the hop: the restore truncates the
+/// designated word's bytes back out of the arena, and the next read of
+/// that dangling handle — a mixed join's operand read — traps the same
+/// `ArenaHandle` misuse, same payload, frame for frame, the interpreted
+/// entry riding the compiled leaf's report.
+#[test]
+fn tier_pair_a_truncated_arena_word_traps_identically_across_the_hop() {
+    let leaf = fix(
+        "stale_read",
+        &[
+            SlotType::Ref, // 0: ab
+            SlotType::Ref, // 1: cd
+            SlotType::Ref, // 2: the arena word, truncated by the restore
+            SlotType::Ref, // 3: ef
+            SlotType::Ref, // 4: the join's answer, never reached
+            SlotType::I64, // 5: the mark
+        ],
+        0,
+        0,
+        vec![Pool::Str("ab"), Pool::Str("cd"), Pool::Str("ef")],
+        vec![
+            Uop::Funcf { frame_slots: 6 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }, // 1
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(1),
+            }, // 2
+            Uop::ArenaMark { dst: 5 },     // 3
+            Uop::StrCatArena {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 4: "abcd" at the bump position
+            Uop::ArenaRestore { src: 5 },  // 5: the rewind truncates the range
+            Uop::KstrBorrow {
+                dst: 3,
+                kidx: ConstIdx(2),
+            }, // 6
+            Uop::StrCat {
+                dst: 4,
+                lhs: 2,
+                rhs: 3,
+            }, // 7: the dangling read: ArenaHandle
+            ret(4),                        // 8: never reached
+        ],
+    );
+    let entry = fix(
+        "entry",
+        &[SlotType::I64, SlotType::I64],
+        0,
+        1,
+        vec![Pool::Callee("stale_read")],
+        vec![
+            Uop::Funcf { frame_slots: 2 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1: the callee's empty overlay floors its
+            // answer kind to Raw
+            mov(0, 1), // 2
+            // the dead fold retypes the answer register: a return naming
+            // the raw word refuses at the writer (the answer-kind gate),
+            // and the trap fires inside the call, so tier 1 never runs it
+            Uop::AddI64 {
+                dst: 0,
+                lhs: 0,
+                rhs: 0,
+            }, // 3
+            ret(0), // 4
+        ],
+    );
+    let defs = vec![leaf, entry];
+    // both pages flip: the shim's operand read rides the page-to-page
+    // hop, the take forwarding the kind and payload out of the record
+    assert_tier_trap_pair(MODULE, &defs, "entry", &[], &["stale_read", "entry"]);
 }
 
 // ---- the native call-out legs ----

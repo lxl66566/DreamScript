@@ -47,6 +47,15 @@ pub enum Value {
     /// A frame word only — the comparable-answer guards refuse it at any
     /// answer.
     Fn(u32),
+    /// An arena temporary: the byte range `[at, at + len)` of the
+    /// machine's one bump buffer, the model of the fiber arena's packed
+    /// handle. Countless, so no RC traffic touches it.
+    Arena {
+        /// The range's first byte.
+        at: usize,
+        /// The range's byte count.
+        len: usize,
+    },
 }
 
 /// One heap object.
@@ -76,6 +85,12 @@ pub enum Trap {
     Arity,
     /// A builtin row the interpreter does not model.
     UnknownNative,
+    /// An arena cursor or handle named memory the buffer cannot serve or
+    /// rewind to: a negative cursor, a range past the bump position, a
+    /// restore below zero. The tier-1 dispatch's own arena classes.
+    ArenaHandle,
+    /// An arena position hit the packed handle's field limit.
+    ArenaExhausted,
 }
 
 /// A run's answer: one word or a whole span.
@@ -91,6 +106,10 @@ pub enum Answer {
 pub struct Machine {
     heap: Vec<Obj>,
     interns: HashMap<String, usize>,
+    /// The bump buffer behind every arena word: appends allocate,
+    /// restores truncate, and a handle naming a truncated range traps —
+    /// the fiber arena's cursor discipline at model scale.
+    arena: Vec<u8>,
 }
 
 /// One activation: the function, the walk position, the register values.
@@ -160,6 +179,7 @@ impl Machine {
         Self {
             heap: Vec::new(),
             interns: HashMap::new(),
+            arena: Vec::new(),
         }
     }
 
@@ -292,6 +312,27 @@ impl Machine {
             frame.vals[dst.index()] = Some(value.clone());
         }
         Ok(())
+    }
+
+    /// The string bytes behind one operand word by its domain: a heap
+    /// reference reads its own store object, an arena word reads the bump
+    /// buffer's range — a truncated range is the tier-1 dispatch's
+    /// handle-misuse face.
+    fn string_bytes(&self, v: &Value) -> Result<Vec<u8>, Trap> {
+        match v {
+            Value::Ref(id) => match self.heap.get(*id) {
+                Some(Obj::Str(text)) => Ok(text.as_bytes().to_vec()),
+                _ => Err(Trap::Type),
+            },
+            Value::Arena { at, len } => {
+                let end = at.checked_add(*len).ok_or(Trap::ArenaHandle)?;
+                if end > self.arena.len() {
+                    return Err(Trap::ArenaHandle);
+                }
+                Ok(self.arena[*at..end].to_vec())
+            },
+            _ => Err(Trap::Type),
+        }
     }
 
     /// Executes one non-effect instruction.
@@ -438,6 +479,43 @@ impl Machine {
                     frame.vals[dst.index()] = Some(v);
                 }
             },
+            // the loop-head mark: the cursor is the bump position, the
+            // i64 spelling tier 1's mark word carries
+            Ins::ArenaMark { dst, .. } => {
+                let cursor = Value::I64(
+                    i64::try_from(self.arena.len()).expect("the bump buffer fits an i64"),
+                );
+                frame.vals[dst.index()] = Some(cursor);
+            },
+            // the back-edge restore: the buffer rewinds to the cursor, and
+            // every handle naming a truncated range traps at its read —
+            // the reclamation is the whole op
+            Ins::ArenaRestore { src, .. } => {
+                let Value::I64(cursor) = frame.reg(*src) else {
+                    return Err(Trap::Type);
+                };
+                let Ok(at) = usize::try_from(cursor) else {
+                    return Err(Trap::ArenaHandle);
+                };
+                if at > self.arena.len() {
+                    return Err(Trap::ArenaHandle);
+                }
+                self.arena.truncate(at);
+            },
+            // the designated temporary: the operands' bytes joined into
+            // the bump buffer across both string domains, the range
+            // handle the answer — countless, so no claim work
+            Ins::ArenaConcat { dst, lhs, rhs, .. } => {
+                let x = frame.reg(*lhs);
+                let y = frame.reg(*rhs);
+                let xb = self.string_bytes(&x)?;
+                let yb = self.string_bytes(&y)?;
+                let total = xb.len().checked_add(yb.len()).ok_or(Trap::ArenaExhausted)?;
+                let at = self.arena.len();
+                self.arena.extend_from_slice(&xb);
+                self.arena.extend_from_slice(&yb);
+                frame.vals[dst.index()] = Some(Value::Arena { at, len: total });
+            },
             // ordered effects the walk skips: a placed RC word (the
             // dup/drop balance) and the error trace mark (the ring record
             // is tier-1 state)
@@ -504,23 +582,14 @@ impl Machine {
             Bin::EqBool => Ok(Value::Bool(x == y)),
             Bin::NeqBool => Ok(Value::Bool(x != y)),
             Bin::StrCat => {
-                let (Value::Ref(a), Value::Ref(b)) = (x, y) else {
-                    return Err(Trap::Type);
-                };
-                let joined = match (&self.heap[a], &self.heap[b]) {
-                    (Obj::Str(sa), Obj::Str(sb)) => format!("{sa}{sb}"),
-                    _ => return Err(Trap::Type),
-                };
+                let xb = self.string_bytes(&x)?;
+                let yb = self.string_bytes(&y)?;
+                let joined = String::from_utf8([xb, yb].concat()).map_err(|_| Trap::Type)?;
                 Ok(self.alloc(Obj::Str(joined)))
             },
             Bin::EqStr | Bin::NeqStr => {
-                let (Value::Ref(a), Value::Ref(b)) = (x, y) else {
-                    return Err(Trap::Type);
-                };
-                let hit = match (&self.heap[a], &self.heap[b]) {
-                    (Obj::Str(sa), Obj::Str(sb)) => sa == sb,
-                    _ => return Err(Trap::Type),
-                };
+                let (xb, yb) = (self.string_bytes(&x)?, self.string_bytes(&y)?);
+                let hit = x == y || xb == yb;
                 Ok(Value::Bool(if op == Bin::EqStr { hit } else { !hit }))
             },
         }

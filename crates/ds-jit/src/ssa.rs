@@ -335,6 +335,36 @@ pub enum Ins {
     /// impure and never movable, so it keeps its place in the block, and
     /// an interpreting reader skips it.
     ErrMark,
+    /// The loop-head arena mark: `dst` takes the packed cursor word (an
+    /// i64 spelling, the bits the paired restore reads). An ordered
+    /// effect over the running fiber's arena — the cursor is global arena
+    /// state, so the instruction cannot move. `pc` is the word index in
+    /// the tier-1 stream, the position a shim failure's trap edge
+    /// reports.
+    ArenaMark { dst: Vreg, pc: u32 },
+    /// The back-edge arena restore: rewinds the arena to the packed
+    /// cursor at `src`. No result and no dataflow, and an ordered effect
+    /// for the same reason as the mark. `pc` is the word index in the
+    /// tier-1 stream, the position a shim failure's trap edge reports.
+    ArenaRestore { src: Vreg, pc: u32 },
+    /// `dst =` the arena temporary `concat(lhs, rhs)`: the same byte
+    /// concatenation as `Bin::StrCat` over the operands' string contents,
+    /// each an arena word or a counted store word, with the bytes landing
+    /// in the running fiber's frame arena and the result carrying no
+    /// count. Allocating, so it keeps its place in the block. `bracketed`
+    /// is the placement's stream fact the lowering carries: a mark/restore
+    /// pair encloses the site, so the word dies at the back-edge restore.
+    /// An unbracketed site keeps the frame-close face (tier 1's lazy
+    /// frame-entry mark) interpreter-only, and the writer refuses it.
+    /// `pc` is the word index in the tier-1 stream, the position a shim
+    /// failure's trap edge reports.
+    ArenaConcat {
+        dst: Vreg,
+        lhs: Vreg,
+        rhs: Vreg,
+        pc: u32,
+        bracketed: bool,
+    },
 }
 
 /// A block's terminator: the only control flow there is. Every edge names

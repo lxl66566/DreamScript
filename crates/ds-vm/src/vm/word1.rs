@@ -59,6 +59,7 @@ use ds_jit::word1::{
     TRAP_CALLER_FN_SLOT, TRAP_CALLER_PC_SLOT, TRAP_CTX_SLOT, TRAP_FN_SLOT, TRAP_KIND_SLOT,
     TRAP_LINK_SLOT, TRAP_PC_SLOT, TRAP_WORDS, TrapKind,
 };
+use ds_rt::{Arena, ArenaMisuse, Mark};
 
 use super::*;
 
@@ -343,6 +344,15 @@ pub(super) fn call(
             TrapKind::StopTeardownRefused => Trap::ReentrancyRefused {
                 door: ReentrancyDoor::TeardownCancel,
             },
+            // the arena bracket trio's honest surfaces: the packed-field
+            // code and the misuse class code, each payload one word
+            TrapKind::ArenaExhausted => Trap::ArenaExhausted {
+                field: arena_field_of(answer),
+            },
+            TrapKind::ArenaHandle => Trap::ArenaHandle {
+                class: arena_misuse_of(answer),
+            },
+            TrapKind::Utf8Content => Trap::Utf8Content,
             // the ride-end class returns the arm's own door shape
             TrapKind::StopCargoPark => return Err(SeamRefusal::Cargo),
             TrapKind::StopCancelCut => return Err(SeamRefusal::Cancel),
@@ -469,6 +479,46 @@ fn pool_kind_payload(kidx: u16, found: ConstKind) -> u64 {
     (u64::from(found.code()) << POOL_KIND_FOUND_SHIFT) | u64::from(kidx)
 }
 
+/// The arena shims' payload spellings, shim side and this seam's mapping
+/// sharing them: the packed-handle field's code, and the misuse class's.
+/// The codes are the variants' own order, spelled through matches so an
+/// enum reorder cannot drift the two sides silently.
+fn arena_field_payload(field: ArenaPackError) -> u64 {
+    match field {
+        ArenaPackError::Length => 0,
+        ArenaPackError::Offset => 1,
+        ArenaPackError::Chunk => 2,
+    }
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn arena_field_of(code: u64) -> ArenaPackError {
+    match code {
+        0 => ArenaPackError::Length,
+        1 => ArenaPackError::Offset,
+        2 => ArenaPackError::Chunk,
+        _ => unreachable!("the shim's payload spells a pack field"),
+    }
+}
+
+fn arena_misuse_payload(class: ArenaMisuse) -> u64 {
+    match class {
+        ArenaMisuse::Chunk => 0,
+        ArenaMisuse::Range => 1,
+        ArenaMisuse::BelowFrame => 2,
+    }
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn arena_misuse_of(code: u64) -> ArenaMisuse {
+    match code {
+        0 => ArenaMisuse::Chunk,
+        1 => ArenaMisuse::Range,
+        2 => ArenaMisuse::BelowFrame,
+        _ => unreachable!("the shim's payload spells a misuse class"),
+    }
+}
+
 /// The faces one context carries, read back out of the word array. Every
 /// slice answers with an unbounded lifetime: the context is built on the
 /// seam's frame, the version is pinned for the call, and the fiber pool
@@ -543,6 +593,42 @@ impl Faces {
                 .map(|slot| &slot.objects)
                 .ok_or(fiber.0)
         }
+    }
+
+    /// The running fiber's frame arena, the bracket trio's receiver: the
+    /// same `Arena` the interpreted arena ops run, so a cursor taken on
+    /// either tier restores on the other with no translation.
+    ///
+    /// # Safety
+    ///
+    /// The context is the seam's stamping and the faces outlive the call.
+    unsafe fn arena(&self) -> &Arena {
+        unsafe { &*(self.word(word1::ctx::ARENA) as *const Arena) }
+    }
+
+    /// The string bytes behind one operand word by its domain bit: a set
+    /// bit reads the running fiber's frame arena at the packed handle, a
+    /// clear bit routes the counted word by owner. The failure carries
+    /// the payload and the kind the calling stencil writes into the
+    /// record, never a trap.
+    ///
+    /// # Safety
+    ///
+    /// The context is the seam's stamping and the faces outlive the call.
+    /// The bytes are live until a restore reclaims their range; the claim
+    /// ledger owns that discipline for arena words.
+    #[allow(clippy::cast_possible_truncation)]
+    unsafe fn operand_bytes(&self, word: u64, arena_domain: u64) -> Result<&[u8], (TrapKind, u64)> {
+        if arena_domain != 0 {
+            let (chunk, offset, len) = ArenaStr::unpack_raw(word);
+            let bytes = unsafe { self.arena() }
+                .bytes_at(Mark::at(chunk, offset), len)
+                .map_err(|class| (TrapKind::ArenaHandle, arena_misuse_payload(class)))?;
+            // SAFETY: the raw slice is live (the handle names granted
+            // bytes) and no restore runs inside this read
+            return Ok(unsafe { &*bytes });
+        }
+        unsafe { self.str_bytes(word) }.map_err(|obj| (TrapKind::UnknownObject, u64::from(obj)))
     }
 
     /// The string bytes behind one raw `Ref` word, routed. The failure
@@ -962,6 +1048,311 @@ unsafe extern "C" fn shim_str_cat(ctx: *const Ctx, out: *mut u64, a: u64, b: u64
     }
 }
 
+/// The two domain-carrying concats' shared decode: the window's operand
+/// words and the trailing domain byte, each operand routed to its string
+/// bytes by its bit. The failure carries the kind and the payload the
+/// calling stencil writes into the record.
+///
+/// # Safety
+///
+/// [`intern_borrow_body`]'s contract. `window` names three live words of
+/// the calling page's own scratch array (the seam's buffer, bounded by
+/// the facts the entry checked).
+#[inline(never)]
+unsafe fn window_operands(
+    ctx: *const Ctx,
+    window: u64,
+) -> Result<(Vec<u8>, Vec<u8>), (TrapKind, u64)> {
+    let words = window as *const u64;
+    let (a, b, domains) = unsafe { (*words, *words.add(1), *words.add(2)) };
+    let faces = unsafe { Faces::of(ctx) };
+    let (x, y) = (unsafe { faces.operand_bytes(a, domains & 1) }, unsafe {
+        faces.operand_bytes(b, (domains >> 1) & 1)
+    });
+    match (x, y) {
+        (Ok(x), Ok(y)) => {
+            let mut xb = Vec::with_capacity(x.len());
+            xb.extend_from_slice(x);
+            let mut yb = Vec::with_capacity(y.len());
+            yb.extend_from_slice(y);
+            Ok((xb, yb))
+        },
+        (Err(fail), _) | (_, Err(fail)) => Err(fail),
+    }
+}
+
+/// `STRCAT_ARENA`'s shim body: the window's operand bytes joined into
+/// the running fiber's frame arena, the packed handle the answer — no
+/// store row, no claim, the count the placement proved away.
+///
+/// # Safety
+///
+/// [`intern_borrow_body`]'s contract.
+#[inline(never)]
+unsafe extern "C" fn strcat_arena_body(
+    ctx: *const Ctx,
+    out: *mut u64,
+    window: u64,
+    _b: u64,
+) -> u64 {
+    let (x, y) = match unsafe { window_operands(ctx, window) } {
+        Ok(pair) => pair,
+        Err((kind, payload)) => {
+            unsafe { *out = payload };
+            return kind as u64;
+        },
+    };
+    let faces = unsafe { Faces::of(ctx) };
+    let total = x.len() + y.len();
+    if total >= ARENA_LEN_LIMIT {
+        unsafe { *out = arena_field_payload(ArenaPackError::Length) };
+        return TrapKind::ArenaExhausted as u64;
+    }
+    let at = unsafe { faces.arena() }.alloc_concat(&x, &y);
+    match ArenaStr::pack(at.chunk(), at.offset(), total) {
+        Ok(handle) => {
+            unsafe { *out = handle.raw() };
+            0
+        },
+        Err(field) => {
+            unsafe { *out = arena_field_payload(field) };
+            TrapKind::ArenaExhausted as u64
+        },
+    }
+}
+
+/// `STRCAT_ARENA`'s shim pointer.
+///
+/// # Safety
+///
+/// [`strcat_arena_body`]'s contract.
+unsafe extern "C" fn shim_strcat_arena(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    {
+        let code;
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym strcat_arena_body,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                out("rax") code,
+            );
+        }
+        code
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    unsafe {
+        strcat_arena_body(ctx, out, a, b)
+    }
+}
+
+/// `STRCAT_DOMAIN`'s shim body: the interpreter's mixed concatenation
+/// whole — the contents read through both string domains, the joined
+/// bytes validated as text, the fresh row born on the running fiber's
+/// store, the claim entered on its ledger. The joined bytes are owned
+/// before the store mutates, the slices' last uses the extends.
+///
+/// # Safety
+///
+/// [`intern_borrow_body`]'s contract.
+#[inline(never)]
+unsafe extern "C" fn strcat_domain_body(
+    ctx: *const Ctx,
+    out: *mut u64,
+    window: u64,
+    _b: u64,
+) -> u64 {
+    let (x, y) = match unsafe { window_operands(ctx, window) } {
+        Ok(pair) => pair,
+        Err((kind, payload)) => {
+            unsafe { *out = payload };
+            return kind as u64;
+        },
+    };
+    let faces = unsafe { Faces::of(ctx) };
+    let mut joined = Vec::with_capacity(x.len() + y.len());
+    joined.extend_from_slice(&x);
+    joined.extend_from_slice(&y);
+    let Ok(text) = String::from_utf8(joined) else {
+        unsafe { *out = 0 };
+        return TrapKind::Utf8Content as u64;
+    };
+    // the faces are the seam's stamping, read back through raw casts: the
+    // fiber confinement makes this router the only mutator of the store
+    // and ledger it names for the shim's duration
+    let current = unsafe { &mut *(faces.word(word1::ctx::OBJECTS) as *mut Objects) };
+    let claims = unsafe {
+        std::slice::from_raw_parts_mut(
+            faces.word(word1::ctx::CLAIMS) as *mut ClaimTable,
+            faces.pool_len(),
+        )
+    };
+    let id = current.alloc_str(text);
+    claims[faces.current().index()].acquire(RefId::new(faces.current(), id));
+    unsafe { *out = ref_word(faces.current(), id) };
+    0
+}
+
+/// `STRCAT_DOMAIN`'s shim pointer.
+///
+/// # Safety
+///
+/// [`strcat_domain_body`]'s contract.
+unsafe extern "C" fn shim_strcat_domain(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    {
+        let code;
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym strcat_domain_body,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                out("rax") code,
+            );
+        }
+        code
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    unsafe {
+        strcat_domain_body(ctx, out, a, b)
+    }
+}
+
+/// `ARENA_MARK`'s shim body: the running fiber's arena cursor packed into
+/// the mark word's i64 spelling — the bits the paired restore reads, on
+/// either tier. A packed field at its limit answers the field's code.
+///
+/// # Safety
+///
+/// [`intern_borrow_body`]'s contract.
+#[inline(never)]
+unsafe extern "C" fn arena_mark_body(ctx: *const Ctx, out: *mut u64, _a: u64, _b: u64) -> u64 {
+    let faces = unsafe { Faces::of(ctx) };
+    let at = unsafe { faces.arena() }.mark();
+    match ArenaStr::pack(at.chunk(), at.offset(), 0) {
+        Ok(handle) => {
+            unsafe { *out = handle.raw() };
+            0
+        },
+        Err(field) => {
+            unsafe { *out = arena_field_payload(field) };
+            TrapKind::ArenaExhausted as u64
+        },
+    }
+}
+
+/// `ARENA_MARK`'s shim pointer.
+///
+/// # Safety
+///
+/// [`arena_mark_body`]'s contract.
+unsafe extern "C" fn shim_arena_mark(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    {
+        let code;
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym arena_mark_body,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                out("rax") code,
+            );
+        }
+        code
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    unsafe {
+        arena_mark_body(ctx, out, a, b)
+    }
+}
+
+/// `ARENA_RESTORE`'s shim body: the arena rewinds to the cursor word the
+/// paired mark answered and answers no result word — the reclamation is
+/// the whole op. A negative cursor names the Range class, the same face
+/// tier 1's own `try_from` answers; a cursor the arena cannot serve
+/// names its misuse class.
+///
+/// # Safety
+///
+/// [`intern_borrow_body`]'s contract.
+#[inline(never)]
+unsafe extern "C" fn arena_restore_body(ctx: *const Ctx, out: *mut u64, a: u64, _b: u64) -> u64 {
+    let faces = unsafe { Faces::of(ctx) };
+    let Ok(raw) = u64::try_from(a.cast_signed()) else {
+        unsafe { *out = arena_misuse_payload(ArenaMisuse::Range) };
+        return TrapKind::ArenaHandle as u64;
+    };
+    let (chunk, offset, _len) = ArenaStr::unpack_raw(raw);
+    match unsafe { faces.arena() }.try_restore(Mark::at(chunk, offset)) {
+        Ok(()) => 0,
+        Err(class) => {
+            unsafe { *out = arena_misuse_payload(class) };
+            TrapKind::ArenaHandle as u64
+        },
+    }
+}
+
+/// `ARENA_RESTORE`'s shim pointer.
+///
+/// # Safety
+///
+/// [`arena_restore_body`]'s contract.
+unsafe extern "C" fn shim_arena_restore(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    {
+        let code;
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym arena_restore_body,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                out("rax") code,
+            );
+        }
+        code
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    unsafe {
+        arena_restore_body(ctx, out, a, b)
+    }
+}
+
 /// Stamps the covered builtin rows' call-out pointers into the context's
 /// slots. The rows spell the same list `ds_abi::word1::native_call::ROWS`
 /// names: a row the abi list gains without its instantiation here answers
@@ -1024,6 +1415,12 @@ pub(super) fn word1_ctx(
     out: &mut OutputSink,
 ) -> Ctx {
     let pool = &registry.pinned(version).functions()[func as usize].pool;
+    // the running fiber's frame arena, the bracket trio's receiver: the
+    // slot lives in the pool and the pool outlives the call, the same
+    // confinement every pool-routed face rides
+    let arena: *const Arena = fibers
+        .get(current.index())
+        .map_or(std::ptr::null(), |slot| std::ptr::from_ref(&slot.arena));
     // the intern face is the running fiber's own store; the cast is the
     // confinement's spelling — the store is never concurrently touched
     // while a shim holds it
@@ -1036,6 +1433,10 @@ pub(super) fn word1_ctx(
         .with_shim(word1::ctx::RC_DEC, shim_rc_dec)
         .with_shim(word1::ctx::STR_CAT, shim_str_cat)
         .with_shim(word1::ctx::STOP_DOOR, shim_stop_door)
+        .with_shim(word1::ctx::ARENA_MARK, shim_arena_mark)
+        .with_shim(word1::ctx::ARENA_RESTORE, shim_arena_restore)
+        .with_shim(word1::ctx::STRCAT_ARENA, shim_strcat_arena)
+        .with_shim(word1::ctx::STRCAT_DOMAIN, shim_strcat_domain)
         .with_word(word1::ctx::POOL, pool.as_ptr() as u64)
         .with_word(word1::ctx::POOL_LEN, pool.len() as u64)
         .with_word(word1::ctx::FIBERS, fibers.as_ptr() as u64)
@@ -1063,7 +1464,8 @@ pub(super) fn word1_ctx(
                     .module_id(registry.pinned(version).name())
                     .unwrap_or(u32::MAX),
             ),
-        );
+        )
+        .with_word(word1::ctx::ARENA, arena as u64);
     stamp_native_shims!(
         ctx,
         BUILTIN_CONCAT,

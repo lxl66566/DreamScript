@@ -298,6 +298,16 @@ const TRAP_KINDS: &[(&str, u64)] = &[
     // and the kept reentry rows ride the VM slot the shim stashed, which
     // the seam reads and clears.
     ("HostedTrap", 15),
+    // The arena bracket trio's honest surfaces: a packed-handle field
+    // filling at the mark, the concat, or the restore's pack, and a
+    // cursor naming memory the arena cannot serve or rewind to. Each
+    // payload one word: the field's code, the misuse class's code.
+    ("ArenaExhausted", 16),
+    ("ArenaHandle", 17),
+    // The mixed-domain concatenation's corrupted-content tripwire: every
+    // string source is UTF-8 by construction, so only hand-corrupted
+    // bytes can reach it. Zero payload.
+    ("Utf8Content", 18),
 ];
 
 /// The hole immediate a magic occupies: distinct high bits per stencil so
@@ -835,6 +845,51 @@ const STENCILS: &[StencilSpec] = &[
         ops: &[],
         checked: false,
         calls: false,
+    },
+    // The arena bracket trio, appended past the trap exit so every baked
+    // table offset stays stable. The mark reads the running fiber's arena
+    // cursor through the context's arena face and answers the packed
+    // position; the restore takes the cursor word back. Both carry the
+    // same checked calling shape as the other heap shims: a nonzero code
+    // writes the record (the payload riding the answer word) and takes
+    // the trap exit; the clean arm falls through.
+    StencilSpec {
+        name: "arena_mark",
+        end: End::Goto,
+        ops: &["DST", "SHIM", "PC", "FN", "EXIT", "ALT"],
+        checked: true,
+        calls: true,
+    },
+    StencilSpec {
+        name: "arena_restore",
+        end: End::Goto,
+        ops: &["LHS", "SHIM", "PC", "FN", "EXIT", "ALT"],
+        checked: true,
+        calls: true,
+    },
+    // The domain-carrying concatenation, appended past the pair: the
+    // operand words and the site's domain byte were parked beforehand
+    // into consecutive scratch words (lhs, rhs, domains trailing), the
+    // window's base address passes where the other shims take an operand
+    // word, and the answer lands in the destination word the shim writes
+    // through. The same checked shape as the span call-out; the shim
+    // slot names the answer's domain (the arena handle or the fresh
+    // claimed row).
+    StencilSpec {
+        name: "strcat_domain",
+        end: End::Goto,
+        ops: &[
+            "DST",
+            "SPAN_BASE",
+            "PAYLOAD",
+            "SHIM",
+            "PC",
+            "FN",
+            "EXIT",
+            "ALT",
+        ],
+        checked: true,
+        calls: true,
     },
 ];
 
