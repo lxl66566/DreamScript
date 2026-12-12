@@ -221,8 +221,11 @@ impl FnLower<'_, '_, '_> {
         // nothing, a guard emits the test and the jump.
         let guard_scratch = if self.code.iter().any(|op| matches!(op, Op::TagGuard { .. })) {
             let word = u8::try_from(self.slots.len()).map_err(|_| LowerError::FrameTooWide {
+                span: self.cur_span,
                 name: self.name.clone(),
                 need: self.slots.len() + 1,
+                body: self.slots.len(),
+                staging: 1,
             })?;
             self.slots.push(SlotType::Bool);
             Some(word)
@@ -268,18 +271,25 @@ impl FnLower<'_, '_, '_> {
         }
         if body_len + overlay_words.len() > usize::from(MAX_FRAME_SLOTS) {
             return Err(LowerError::FrameTooWide {
+                span: self.cur_span,
                 name: self.name.clone(),
                 need: body_len + overlay_words.len(),
+                body: body_len,
+                staging: overlay_words.len(),
             });
         }
         let total = body_len + overlay_words.len();
+        let staging = overlay_words.len();
         let mut slots = self.slots.clone();
         slots.extend(overlay_words);
         let layout =
             ds_abi::FrameLayout::new(slots, self.params_len, self.overlay_len).map_err(|_| {
                 LowerError::FrameTooWide {
+                    span: self.cur_span,
                     name: self.name.clone(),
                     need: total,
+                    body: body_len,
+                    staging,
                 }
             })?;
         let len = self.code.len();

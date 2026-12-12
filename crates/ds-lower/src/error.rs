@@ -69,13 +69,27 @@ pub enum LowerError {
     /// A function record was rejected by the ds-mod builder.
     #[error("the function record was rejected: {0}")]
     Build(String),
-    /// A frame needs more than the 256-slot cap.
-    #[error("the frame of `{name}` needs {need} slots, past the 256-slot cap")]
+    /// A frame needs more words than the ISA's slot operands address:
+    /// the widest frame the uop format's u8 slot operands name. The
+    /// budget line decomposes the words the frame's two areas hold.
+    #[error(
+        "the frame of `{name}` needs {need} slots against the {}-slot cap ({body} body + \
+         {staging} staging); split the body into helpers",
+        usize::from(ds_abi::uop::MAX_FRAME_SLOTS)
+    )]
     FrameTooWide {
+        /// The site whose allocation crossed the cap: the expression the
+        /// walk was lowering, or the body block when finalization
+        /// refuses.
+        span: Span,
         /// The function's name.
         name: String,
         /// Words the frame would need.
         need: usize,
+        /// Body words the frame holds.
+        body: usize,
+        /// Outgoing staging (overlay) words beside the body.
+        staging: usize,
     },
     /// The served ambient bodies disagree with the plan: the artifact's
     /// function-table prefix is not what planning produced, so the
@@ -167,6 +181,7 @@ impl LowerError {
             },
             Self::ReplayAtomUnresolved { .. } => Some(ds_diag::ErrorCode::ReplayAtomUnresolved),
             Self::LinkedTagRow { .. } => Some(ds_diag::ErrorCode::LinkedTagRowRefused),
+            Self::FrameTooWide { .. } => Some(ds_diag::ErrorCode::FrameSlotsExhausted),
             Self::Internal { .. } => Some(ds_diag::ErrorCode::InternalLowerError),
             _ => None,
         }
@@ -178,7 +193,9 @@ impl LowerError {
     #[must_use]
     pub fn span(&self) -> Option<Span> {
         match self {
-            Self::Unsupported { span, .. } | Self::ForeignBind { span, .. } => Some(*span),
+            Self::Unsupported { span, .. }
+            | Self::ForeignBind { span, .. }
+            | Self::FrameTooWide { span, .. } => Some(*span),
             Self::ReplayDeclarationUnbound { import, .. }
             | Self::ReplayComptimeExpansion { import, .. }
             | Self::ReplayAtomUnresolved { import, .. }

@@ -1042,6 +1042,9 @@ fn slice_refusal(error: &ds_lower::LowerError, sites: &[ConstSite]) -> Diagnosti
         ),
     );
     match error.span() {
+        Some(span) if matches!(error, ds_lower::LowerError::FrameTooWide { .. }) => {
+            diagnostic.with_primary(span, "the frame that crossed the cap")
+        },
         Some(span) => diagnostic.with_primary(span, "outside the evaluation slice's contract"),
         None => diagnostic.with_primary(sites[0].span, "the const's initializer"),
     }

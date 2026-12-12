@@ -1425,6 +1425,7 @@ fn reject(
 pub(crate) fn lower_diagnostic(error: &LowerError) -> Option<Diagnostic> {
     let label = match error {
         LowerError::LinkedTagRow { .. } => "the import serving this row",
+        LowerError::FrameTooWide { .. } => "the frame that crossed the cap",
         _ => "the import replaying this body",
     };
     match (error.code(), error.span()) {

@@ -1527,7 +1527,14 @@ fn a_decode_walk_past_the_frame_cap_refuses_at_lowering() {
     ) else {
         panic!("the decode walk past the frame cap must refuse at lowering")
     };
-    let LowerError::FrameTooWide { name, need } = err else {
+    let LowerError::FrameTooWide {
+        span,
+        name,
+        need,
+        body,
+        staging,
+    } = err
+    else {
         panic!("the standard frame-cap diagnostic owns the refusal: {err}")
     };
     assert!(
@@ -1535,6 +1542,15 @@ fn a_decode_walk_past_the_frame_cap_refuses_at_lowering() {
         "the refusing frame is the synthesized decode member: {name}"
     );
     assert_eq!(need, 259, "the measured walk's slot count");
+    assert_eq!(
+        (body, staging),
+        (259, 0),
+        "the budget line decomposes the frame's areas"
+    );
+    assert!(
+        span.end > span.start,
+        "the refusal points at the site whose allocation crossed the cap"
+    );
 }
 
 /// The encode walk's own frame ceiling, the decode pin's mirror: a
@@ -1620,7 +1636,10 @@ fn an_encode_walk_past_the_frame_cap_refuses_at_lowering() {
     ) else {
         panic!("the encode walk past the frame cap must refuse at lowering")
     };
-    let LowerError::FrameTooWide { name, need } = err else {
+    let LowerError::FrameTooWide {
+        span, name, need, ..
+    } = err
+    else {
         panic!("the standard frame-cap diagnostic owns the refusal: {err}")
     };
     assert!(
@@ -1628,6 +1647,10 @@ fn an_encode_walk_past_the_frame_cap_refuses_at_lowering() {
         "the refusing frame is the synthesized encode member: {name}"
     );
     assert_eq!(need, 259, "the measured walk's slot count");
+    assert!(
+        span.end > span.start,
+        "the refusal points at the site whose allocation crossed the cap"
+    );
 }
 
 /// The to_json family refuses from_json's mirror classes at the

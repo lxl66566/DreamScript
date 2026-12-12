@@ -205,8 +205,11 @@ impl<'a> FnLower<'a, '_, '_> {
     pub(in crate::func) fn guard_staged_count(&self, count: usize) -> Result<(), LowerError> {
         if count > usize::from(u8::MAX) {
             return Err(LowerError::FrameTooWide {
+                span: self.cur_span,
                 name: self.name.clone(),
                 need: self.slots.len() + count,
+                body: self.slots.len(),
+                staging: count,
             });
         }
         Ok(())

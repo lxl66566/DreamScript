@@ -348,6 +348,8 @@ error_codes! {
     InternalLowerError => "DS4030", Module,
     /// A loaded artifact's target class is not the class the loading tier expects. The file loader takes the tier's expected class and refuses the mismatch naming both classes; the bytes themselves are a valid dsmod file of the other class.
     ModuleTargetClassMismatch => "DS4031", Module,
+    /// A function's frame needs more words than the ISA's slot operands address: the 256-slot cap is the widest frame the uop format's u8 slot operands name. The refusal points at the site whose allocation crossed the cap and reports the frame's own budget (body and staging words); split the body into helpers.
+    FrameSlotsExhausted => "DS4032", Module,
 }
 
 #[cfg(test)]
@@ -493,6 +495,7 @@ mod tests {
             ("LinkedTagRowRefused", "DS4029", ErrorClass::Module),
             ("InternalLowerError", "DS4030", ErrorClass::Module),
             ("ModuleTargetClassMismatch", "DS4031", ErrorClass::Module),
+            ("FrameSlotsExhausted", "DS4032", ErrorClass::Module),
         ];
         assert_eq!(
             ErrorCode::ALL.len(),
@@ -509,7 +512,7 @@ mod tests {
     /// Machine checks the snapshot cannot express alone: every code string is
     /// a well-formed `DSnnnn`, its number sits inside its class's thousands
     /// range, strings are unique, `ALL` is strictly ascending, and the table
-    /// is terminal at DS4031.
+    /// is terminal at DS4032.
     #[test]
     fn all_codes_well_formed_in_range_unique_and_ascending() {
         let mut prev = 0;
@@ -530,6 +533,6 @@ mod tests {
             assert!(n > prev, "{code} ({n}) breaks ascending order after {prev}");
             prev = n;
         }
-        assert_eq!(prev, 4031, "the table's highest code is DS4031");
+        assert_eq!(prev, 4032, "the table's highest code is DS4032");
     }
 }

@@ -11,8 +11,11 @@ impl FnLower<'_, '_, '_> {
         self.slots.extend_from_slice(words);
         if self.slots.len() > usize::from(MAX_FRAME_SLOTS) {
             return Err(LowerError::FrameTooWide {
+                span: self.cur_span,
                 name: self.name.clone(),
                 need: self.slots.len(),
+                body: self.slots.len(),
+                staging: 0,
             });
         }
         // A zero-word span has no addressable slot, and a full frame's

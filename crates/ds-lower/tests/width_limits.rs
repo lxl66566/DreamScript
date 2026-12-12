@@ -191,21 +191,45 @@ fn a_frame_needing_the_full_256_slots_lowers_and_runs() {
 }
 
 /// The frame cap's refusing edge: one word past the cap keeps the typed
-/// refusal, and the diagnostic reports the true need instead of the
-/// count where the check first fired.
+/// refusal under its own registered code (DS4032), the diagnostic
+/// reports the true need instead of the count where the check first
+/// fired, and the budget line decomposes the frame's two areas beside
+/// the span of the expression whose allocation crossed the cap.
 #[test]
 fn a_frame_needing_257_words_refuses_with_the_true_need() {
     let Err(err) = lower_clean("frame_over", &bound_frame_source(257)) else {
         panic!("a 257-word frame must refuse")
     };
-    let LowerError::FrameTooWide { ref name, need } = err else {
+    let LowerError::FrameTooWide {
+        span,
+        ref name,
+        need,
+        body,
+        staging,
+    } = err
+    else {
         panic!("the frame cap owns the refusal: {err}")
     };
     assert_eq!(name, "wide", "the refusing frame is the wide probe");
     assert_eq!(need, 257, "the diagnostic names the true need");
     assert_eq!(
+        (body, staging),
+        (257, 0),
+        "the budget line decomposes the body and staging areas"
+    );
+    assert!(
+        span.end > span.start,
+        "the span covers the binding whose allocation crossed the cap"
+    );
+    assert_eq!(
+        err.code(),
+        Some(ds_diag::ErrorCode::FrameSlotsExhausted),
+        "DS4032 owns the budget refusal"
+    );
+    assert_eq!(
         err.to_string(),
-        "the frame of `wide` needs 257 slots, past the 256-slot cap"
+        "the frame of `wide` needs 257 slots against the 256-slot cap (257 body + 0 staging); \
+         split the body into helpers"
     );
 }
 
