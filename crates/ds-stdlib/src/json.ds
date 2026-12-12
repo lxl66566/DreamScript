@@ -458,7 +458,8 @@ pub fn to_json (v: json) -> string {
 // case, a wrong shape answering parse_err (the face's own failure
 // member) at the zero position and the empty path — a wrong shape
 // over an already-decoded value names no member, and the decode
-// walks' member-path sites are a queued round — and the object member
+// walks thread the composed member path from their own failure
+// sites — and the object member
 // answering the optional so a walk
 // none-tests the missing key into the same parse_err. The number
 // split is kept here as the reader keeps it: json_as_int reads

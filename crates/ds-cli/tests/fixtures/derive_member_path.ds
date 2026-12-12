@@ -1,0 +1,55 @@
+// purpose: the from_json walk's composed member-path reporting through
+// the `ds` binary: a nested decode failure carries the member path it
+// gave up under (the object keys, the array indices, and the derived
+// targets the walk descends through, `a.b[2].c`), readable as the
+// failure's payload fields in source, while a top-level shape failure
+// keeps the plain position line and a missing key names its own key.
+#[derive(from_json)]
+struct leaf { c: int }
+#[derive(from_json)]
+struct mid { b: list[leaf] }
+#[derive(from_json)]
+struct top { a: mid, kind: string }
+
+#[derive(from_json)]
+struct wide { f0: int, f1: int, f2: int, f3: int, f4: int, f5: int, f6: int, f7: int, f8: int, f9: int, f10: int, f11: int, f12: int, f13: int, f14: int, f15: int, f16: int, f17: int, f18: int, f19: int }
+
+fn top_row (text: string) -> () {
+  const doc = parse_json(text)
+  if doc is parse_err {
+    println("json err")
+    return
+  }
+  const w = top.from_json(doc)
+  match w {
+    parse_err { pos, path } => println("top err [${path}] at ${pos}")
+    v => println("top ok ${v.kind} ${v.a.b.len()}")
+  }
+}
+
+fn wide_row (text: string) -> () {
+  const doc = parse_json(text)
+  if doc is parse_err {
+    println("json err")
+    return
+  }
+  const w = wide.from_json(doc)
+  match w {
+    parse_err { pos, path } => println("wide err [${path}] at ${pos}")
+    _ => println("wide ok")
+  }
+}
+
+fn main() -> () {
+  top_row("{\"a\": {\"b\": [{\"c\": 1}, {\"c\": 2}, {\"c\": 3}]}, \"kind\": \"t\"}")
+  top_row("{\"a\": {\"b\": [{\"c\": 1}, {\"c\": 2}, {\"c\": \"x\"}]}, \"kind\": \"t\"}")
+  top_row("{\"a\": {\"b\": [{\"c\": 1}, {}, {\"c\": 3}]}, \"kind\": \"t\"}")
+  top_row("{\"a\": {\"b\": [1]}, \"kind\": \"t\"}")
+  top_row("{\"a\": {}, \"kind\": \"t\"}")
+  top_row("{\"kind\": \"t\"}")
+  top_row("[1, 2]")
+  wide_row("{\"f0\": 0, \"f1\": 1, \"f2\": 2, \"f3\": 3, \"f4\": 4, \"f5\": 5, \"f6\": 6, \"f7\": 7, \"f8\": 8, \"f9\": 9, \"f10\": 10, \"f11\": 11, \"f12\": 12, \"f13\": 13, \"f14\": 14, \"f15\": 15, \"f16\": 16, \"f17\": 17, \"f18\": 18, \"f19\": 19}")
+  wide_row("{\"f0\": 0, \"f1\": \"x\", \"f2\": 2, \"f3\": 3, \"f4\": 4, \"f5\": 5, \"f6\": 6, \"f7\": 7, \"f8\": 8, \"f9\": 9, \"f10\": 10, \"f11\": 11, \"f12\": 12, \"f13\": 13, \"f14\": 14, \"f15\": 15, \"f16\": 16, \"f17\": 17, \"f18\": 18, \"f19\": 19}")
+  wide_row("{\"f0\": 0, \"f1\": 1, \"f2\": 2, \"f3\": 3, \"f4\": 4, \"f5\": 5, \"f6\": 6, \"f7\": 7, \"f8\": 8, \"f9\": 9, \"f10\": 10, \"f11\": 11, \"f12\": 12, \"f13\": 13, \"f14\": 14, \"f15\": 15, \"f16\": 16, \"f17\": 17, \"f18\": 18, \"f19\": \"x\"}")
+  wide_row("{\"f5\": 5}")
+}

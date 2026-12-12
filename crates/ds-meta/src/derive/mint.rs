@@ -493,6 +493,129 @@ pub(super) fn key_literal(mint: &mut Mint<'_>, key: &str) -> Expr {
     str_expr(mint.span(), vec![text(mint.span(), key)])
 }
 
+/// A `parse_err` construction at the zero position carrying one composed
+/// member path: the decode walk's keyed failure sites (a missing member
+/// naming its key, a route naming the member or index it sat under).
+pub(super) fn parse_err_at(mint: &mut Mint<'_>, path: &str) -> Expr {
+    let span = mint.span();
+    let args = vec![
+        CallArg {
+            span,
+            name: Some(Ident {
+                span,
+                name: "pos".to_owned(),
+            }),
+            value: int_answer(mint, "0"),
+        },
+        CallArg {
+            span,
+            name: Some(Ident {
+                span,
+                name: "path".to_owned(),
+            }),
+            value: key_literal(mint, path),
+        },
+    ];
+    parse_err_call(mint, args)
+}
+
+/// One `parse_err` construction over prebuilt arguments.
+pub(super) fn parse_err_call(mint: &mut Mint<'_>, args: Vec<CallArg>) -> Expr {
+    Expr::Call {
+        span: mint.span(),
+        callee: Box::new(path_expr("parse_err", mint.span())),
+        args,
+        trailing: None,
+        selection: None,
+    }
+}
+
+/// One field read `<recv>.<field>` off a narrowed failure binder.
+pub(super) fn member_read(mint: &mut Mint<'_>, recv: &str, field: &str) -> Expr {
+    Expr::Field {
+        span: mint.span(),
+        recv: Box::new(path_expr(recv, mint.span())),
+        name: Ident {
+            span: mint.span(),
+            name: field.to_owned(),
+        },
+    }
+}
+
+/// `left + right` at minted spans: the walk's runtime path composition
+/// (a loop index segment joining the path so far).
+pub(super) fn add_expr(mint: &mut Mint<'_>, left: Expr, right: Expr) -> Expr {
+    Expr::Binary {
+        span: mint.span(),
+        op: BinaryOp::Add,
+        left: Box::new(left),
+        right: Box::new(right),
+    }
+}
+
+/// The element path inside a list route: `<prefix>[" + str(<index>) + "]"`
+/// — the index attaching directly, the grammar the parser's own walk
+/// composes.
+pub(super) fn index_path(mint: &mut Mint<'_>, prefix: &Expr, index: &str) -> Expr {
+    let open_bracket = key_literal(mint, "[");
+    let open = add_expr(mint, prefix.clone(), open_bracket);
+    let index_read = path_expr(index, mint.span());
+    let rendered_call = path_call(mint, "str", vec![index_read]);
+    let rendered = add_expr(mint, open, rendered_call);
+    let close_bracket = key_literal(mint, "]");
+    add_expr(mint, rendered, close_bracket)
+}
+
+/// One bare path call `name(args)` — the `str` rendering the list
+/// routes compose with.
+pub(super) fn path_call(mint: &mut Mint<'_>, name: &str, args: Vec<Expr>) -> Expr {
+    Expr::Call {
+        span: mint.span(),
+        callee: Box::new(path_expr(name, mint.span())),
+        args: args
+            .into_iter()
+            .map(|value| CallArg {
+                span: value.span(),
+                name: None,
+                value,
+            })
+            .collect(),
+        trailing: None,
+        selection: None,
+    }
+}
+
+/// The decode entry's failure-transfer pattern: `parse_err { pos: p,
+/// path: h }` over a group answer union — the sound peel the group
+/// tuples already ride, binding the failure's words for the entry's
+/// var fail to carry.
+pub(super) fn err_peel_pattern(mint: &mut Mint<'_>, pos: &str, path: &str) -> Pattern {
+    let span = mint.span();
+    let field = |tag: &str, tag_span: Span, binder: &str| {
+        (
+            Ident {
+                span: tag_span,
+                name: tag.to_owned(),
+            },
+            Some(Pattern::Binding {
+                span: tag_span,
+                name: Ident {
+                    span: tag_span,
+                    name: binder.to_owned(),
+                },
+            }),
+        )
+    };
+    let pos_span = mint.span();
+    let path_span = mint.span();
+    let err_path = minted_path("parse_err", mint);
+    Pattern::Struct {
+        span,
+        path: err_path,
+        fields: vec![field("pos", pos_span, pos), field("path", path_span, path)],
+    }
+}
+
 /// The written spans of one attributed declaration that the resolver
 /// records name uses at: the declaration's identifiers and its types'
 /// own nodes. No mint allocates a span equal to one of these — they

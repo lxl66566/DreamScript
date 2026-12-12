@@ -322,6 +322,7 @@ pub(super) fn driver_decode(
                         driver,
                         &fail,
                         &mut Vec::new(),
+                        "",
                     ) {
                         Some((rows, _)) => rows.len() > WALK_SPLIT_ROWS,
                         None => true,
@@ -341,7 +342,7 @@ pub(super) fn driver_decode(
                         guard_stmt(mint),
                     ];
                     let Some((rows, literal)) =
-                        field_rows(&fields, "v", mint, &mut 0, driver, &fail, diags)
+                        field_rows(&fields, "v", mint, &mut 0, driver, &fail, diags, "")
                     else {
                         return Vec::new();
                     };
@@ -721,6 +722,7 @@ fn member_row(
 /// no deinit claims: the codec families refuse a `~Copyable` part at
 /// the attribute, so every decoded value is copyable data moving
 /// through the construction exactly once.
+#[allow(clippy::too_many_lines)] // every row mints in presentation order; extraction would reorder the minted spans
 fn split_decode_struct(
     name: &Ident,
     fields: &[&FieldDecl],
@@ -745,6 +747,7 @@ fn split_decode_struct(
                     fail,
                     false,
                     &mut Vec::new(),
+                    "",
                 )
                 .map_or(usize::MAX, |(rows, _)| {
                     rows.len() + usize::from(is_optional_field(field))
@@ -764,7 +767,16 @@ fn split_decode_struct(
         })
         .collect();
     let (groups, fallbacks) = decode_groups(&groupable, &widths, fields);
-    let mut stmts = vec![fail_local(mint, fail), guard_stmt(mint)];
+    // The failure carrier is a var: the peel arms below store the
+    // group's or fallback's own composed parse_err into it (the first
+    // failure winning, the reads running in declaration order), and
+    // the single exit answers its final value.
+    let fail_ty = name_type(mint, "parse_err");
+    let fail_seed = parse_err_expr(mint);
+    let mut stmts = vec![
+        local_typed(mint, fail, fail_ty, fail_seed),
+        guard_stmt(mint),
+    ];
     // The groups' shared presence flag: every catchall sets it, and the
     // exit tests it beside the fallback checks — the entry's single
     // early return keeps its one exit's widening.
@@ -828,37 +840,95 @@ fn split_decode_struct(
                 sets.push(assign(mint, &into_val, read));
             }
         }
-        let arms = vec![
-            MatchArm {
+        // The failure side: the entry's single exit answers the var
+        // fail, so one group's peel arm transfers its composed failure
+        // into it (the reconstruction prices a branch a group, and the
+        // wide flat entries the split serves sit against the cap — the
+        // first group carries the transfer, the later groups keep the
+        // shared flag-only catchall, their fields' failures answering
+        // position-only at the entry). The tuple arm is the one sound
+        // peel's success side; the arms exhaust the answer union.
+        let mut arms = vec![MatchArm {
+            span: mint.span(),
+            pat: Pattern::Tuple {
                 span: mint.span(),
-                pat: Pattern::Tuple {
+                pats,
+                trailing_comma: false,
+            },
+            ann: None,
+            guard: None,
+            body: Expr::Block(BlockExpr {
+                span: mint.span(),
+                stmts: sets,
+                trailing_trivia: Vec::new(),
+            }),
+        }];
+        if group_index == 0 {
+            let peel_pos = format!("p{group_index}");
+            let peel_path = format!("h{group_index}");
+            let kept_args = vec![
+                CallArg {
                     span: mint.span(),
-                    pats,
-                    trailing_comma: false,
+                    name: Some(Ident {
+                        span: mint.span(),
+                        name: "pos".to_owned(),
+                    }),
+                    value: path_expr(&peel_pos, mint.span()),
                 },
+                CallArg {
+                    span: mint.span(),
+                    name: Some(Ident {
+                        span: mint.span(),
+                        name: "path".to_owned(),
+                    }),
+                    value: path_expr(&peel_path, mint.span()),
+                },
+            ];
+            let kept = parse_err_call(mint, kept_args);
+            let one = int_answer(mint, "1");
+            let mut fail_arms_stmts = Vec::new();
+            let cond = Expr::Binary {
+                span: mint.span(),
+                op: BinaryOp::Eq,
+                left: Box::new(path_expr(&bad, mint.span())),
+                right: Box::new(int_answer(mint, "0")),
+            };
+            fail_arms_stmts.push(expr_stmt(Expr::If {
+                span: mint.span(),
+                cond: Box::new(cond),
+                then: BlockExpr {
+                    span: mint.span(),
+                    stmts: vec![assign(mint, fail, kept)],
+                    trailing_trivia: Vec::new(),
+                },
+                else_: None,
+            }));
+            fail_arms_stmts.push(assign(mint, &bad, one));
+            arms.push(MatchArm {
+                span: mint.span(),
+                pat: err_peel_pattern(mint, &peel_pos, &peel_path),
                 ann: None,
                 guard: None,
                 body: Expr::Block(BlockExpr {
                     span: mint.span(),
-                    stmts: sets,
+                    stmts: fail_arms_stmts,
                     trailing_trivia: Vec::new(),
                 }),
-            },
-            MatchArm {
+            });
+        } else {
+            let one = int_answer(mint, "1");
+            arms.push(MatchArm {
                 span: mint.span(),
                 pat: Pattern::Wildcard(mint.span()),
                 ann: None,
                 guard: None,
-                body: {
-                    let one = int_answer(mint, "1");
-                    Expr::Block(BlockExpr {
-                        span: mint.span(),
-                        stmts: vec![assign(mint, &bad, one)],
-                        trailing_trivia: Vec::new(),
-                    })
-                },
-            },
-        ];
+                body: Expr::Block(BlockExpr {
+                    span: mint.span(),
+                    stmts: vec![assign(mint, &bad, one)],
+                    trailing_trivia: Vec::new(),
+                }),
+            });
+        }
         stmts.push(expr_stmt(Expr::Match {
             span: mint.span(),
             scrutinee: Box::new(path_expr(&binder, mint.span())),
@@ -887,6 +957,65 @@ fn split_decode_struct(
             }));
         } else {
             stmts.push(local(mint, &binder, call, false));
+            // The helper's own composed member path transfers into the
+            // var fail at statement position (the first failure
+            // winning); the membership check stays in the exit
+            // condition, its narrow the construction's reads need.
+            let transfer_cond = Expr::Is {
+                span: mint.span(),
+                expr: Box::new(path_expr(&binder, mint.span())),
+                ty: Box::new(name_type(mint, "parse_err")),
+            };
+            let kept_pos = member_read(mint, &binder, "pos");
+            let kept_path = member_read(mint, &binder, "path");
+            let kept_args = vec![
+                CallArg {
+                    span: mint.span(),
+                    name: Some(Ident {
+                        span: mint.span(),
+                        name: "pos".to_owned(),
+                    }),
+                    value: kept_pos,
+                },
+                CallArg {
+                    span: mint.span(),
+                    name: Some(Ident {
+                        span: mint.span(),
+                        name: "path".to_owned(),
+                    }),
+                    value: kept_path,
+                },
+            ];
+            let kept = parse_err_call(mint, kept_args);
+            let inner_cond = Expr::Binary {
+                span: mint.span(),
+                op: BinaryOp::Eq,
+                left: Box::new(path_expr(&bad, mint.span())),
+                right: Box::new(int_answer(mint, "0")),
+            };
+            let one = int_answer(mint, "1");
+            stmts.push(expr_stmt(Expr::If {
+                span: mint.span(),
+                cond: Box::new(transfer_cond),
+                then: BlockExpr {
+                    span: mint.span(),
+                    stmts: vec![
+                        expr_stmt(Expr::If {
+                            span: mint.span(),
+                            cond: Box::new(inner_cond),
+                            then: BlockExpr {
+                                span: mint.span(),
+                                stmts: vec![assign(mint, fail, kept)],
+                                trailing_trivia: Vec::new(),
+                            },
+                            else_: None,
+                        }),
+                        assign(mint, &bad, one),
+                    ],
+                    trailing_trivia: Vec::new(),
+                },
+                else_: None,
+            }));
             checks.push(is_test(mint, &binder, answer));
         }
     }
@@ -1131,7 +1260,7 @@ fn decode_group_helper(
         // field's own scalar, so the routes keep the mono body's `?`
         // spellings (staged=false): a `?` only self-peels where every
         // member already propagates into the enclosing return union
-        let (rows, value) = field_row(field, "v", mint, fresh, driver, &fail, false, diags)?;
+        let (rows, value) = field_row(field, "v", mint, fresh, driver, &fail, false, diags, "")?;
         body.extend(rows);
         if let Type::Optional { inner, .. } = paren_free(&field.ty) {
             let carrier = fresh_binder(fresh, "o");
@@ -1295,7 +1424,7 @@ fn decode_field_helper(
     // reads unwrap against it, the single body's own discipline
     let seed = doc_seed_local(mint, driver);
     let mut body = vec![fail_local(mint, &fail), seed];
-    let (rows, value) = field_row(field, "v", mint, fresh, driver, &fail, true, diags)?;
+    let (rows, value) = field_row(field, "v", mint, fresh, driver, &fail, true, diags, "")?;
     body.extend(rows);
     body.push(expr_stmt(value));
     let params = vec![borrowed_param(mint, "v", driver)];
@@ -1839,6 +1968,34 @@ type FieldRow = (Ident, Option<Expr>);
 /// field's type. A field whose type spells no read refuses at the
 /// attribute, naming the field.
 #[allow(clippy::too_many_arguments)]
+/// The member path a decode route composes its failures under: a
+/// mint-time literal (cloning shares no name use) or a runtime
+/// composition (the list routes' index segments riding a loop's const
+/// copy) whose nodes mint fresh per embed site — a shared node would
+/// key two resolutions into one span.
+#[derive(Clone)]
+enum WalkPath {
+    Key(String),
+    Runtime {
+        prefix: Box<WalkPath>,
+        index: String,
+    },
+}
+
+impl WalkPath {
+    /// Fresh nodes per embed: the runtime composition re-mints its
+    /// `str` call and concat chain at every site it answers under.
+    fn expr(&self, mint: &mut Mint<'_>) -> Expr {
+        match self {
+            WalkPath::Key(key) => key_literal(mint, key),
+            WalkPath::Runtime { prefix, index } => {
+                let head = prefix.expr(mint);
+                index_path(mint, &head, index)
+            },
+        }
+    }
+}
+
 fn field_rows(
     fields: &[&FieldDecl],
     source: &str,
@@ -1847,11 +2004,14 @@ fn field_rows(
     driver: &str,
     fail: &str,
     diags: &mut Vec<Diagnostic>,
+    prefix: &str,
 ) -> Option<(Vec<Stmt>, Vec<FieldRow>)> {
     let mut stmts = Vec::with_capacity(fields.len() * 2);
     let mut literal = Vec::with_capacity(fields.len());
     for field in fields {
-        let (rows, value) = field_row(field, source, mint, fresh, driver, fail, false, diags)?;
+        let (rows, value) = field_row(
+            field, source, mint, fresh, driver, fail, false, diags, prefix,
+        )?;
         stmts.extend(rows);
         literal.push((
             Ident {
@@ -1864,12 +2024,19 @@ fn field_rows(
     Some((stmts, literal))
 }
 
+/// The member segment joining the path so far: the parent's own path,
+/// or the key alone at the walk's root.
+fn join_key(prefix: &str, key: &str) -> String {
+    if prefix.is_empty() { key.to_owned() } else { format!("{prefix}.{key}") }
+}
+
 /// One field's decode rows and its decoded value: the member read off
-/// the document named `source`, the required member's none-test into
-/// the shared fail seed, the value route keyed by the field's type.
-/// The single-body walk and the split walk's per-field helper share
-/// it, so a field's rows mint the same nodes whichever form carries
-/// them.
+/// the document named `source`, the required member's none-test naming
+/// the field's own composed member path, the value route keyed by the
+/// field's type over the same path. `prefix` is the path the field
+/// sits under (an enum case key, empty at a struct walk's root). The
+/// single-body walk and the split walk's per-field helper share it, so
+/// a field's rows mint the same nodes whichever form carries them.
 #[allow(clippy::too_many_arguments)]
 fn field_row(
     field: &FieldDecl,
@@ -1880,16 +2047,15 @@ fn field_row(
     fail: &str,
     staged: bool,
     diags: &mut Vec<Diagnostic>,
+    prefix: &str,
 ) -> Option<(Vec<Stmt>, Expr)> {
     let member = fresh_binder(fresh, "m");
     let source_read = path_expr(source, mint.span());
     let key = key_literal(mint, &field.name.name);
     let present = presenting_span(field.span, field.span, mint);
     let read = member_call_at(source_read, "dec_member", present, vec![key], mint);
-    let mut stmts = vec![local(mint, &member, read, false)];
-    if !matches!(field.ty, Type::Optional { .. }) {
-        stmts.push(none_test(mint, &member, fail));
-    }
+    let key_path = join_key(prefix, &field.name.name);
+    let path = WalkPath::Key(key_path.clone());
     let value = route_read(
         &field.ty,
         &member,
@@ -1902,8 +2068,21 @@ fn field_row(
         fail,
         staged,
         diags,
+        &path,
     )?;
-    stmts.extend(value.0);
+    // The none-test mints after the route so the route's own
+    // presenting claims scan the field's extent before the narrow's
+    // extra spans walk the allocator past the member's name bytes; the
+    // statement order is unchanged (the narrow sits between the member
+    // binding and the route rows).
+    let mut stmts = vec![local(mint, &member, read, false)];
+    if matches!(field.ty, Type::Optional { .. }) {
+        stmts.extend(value.0);
+    } else {
+        let narrow = keyed_none_test(mint, &member, &key_path);
+        stmts.push(narrow);
+        stmts.extend(value.0);
+    }
     Some((stmts, value.1))
 }
 
@@ -1945,18 +2124,20 @@ fn scalar_reader(scalar: &str) -> &'static str {
 }
 
 /// The value route keyed by one written type over the document named
-/// `source`: a scalar reads through its reader inline, a bare-name or
-/// application type dispatches its own
-/// `from_<driver>` member (the `is parse_err` narrow, since the `?`
-/// kept-set assumes word payloads); a list reads the array then walks
-/// one element per position into a fresh accumulator, a `t?` element
-/// narrowing at its push (the presence narrow over the per-element
-/// binder, absence contributing nothing — to_json's mirror); an
-/// optional reads absence as `none` and presence through its inner
-/// route — a list inner through the statement-position member row
-/// (to_json's mirror, since the array walk's statements spell no
-/// value-position else that carries them). Every other shape refuses
-/// at the attribute.
+/// `source`, every failure naming the member or index it sat under
+/// (`path`, the composed member path so far): a scalar reads through
+/// its reader bound behind the keyed narrow, a bare-name or
+/// application type dispatches its own `from_<driver>` member (the
+/// `is parse_err` narrow joining the inner walk's own path under
+/// `path`, since the `?` kept-set assumes word payloads); a list reads
+/// the array then walks one element per position into a fresh
+/// accumulator, a `t?` element narrowing at its push (the presence
+/// narrow over the per-element binder, absence contributing nothing —
+/// to_json's mirror); an optional reads absence as `none` and presence
+/// through its inner route — a list inner through the
+/// statement-position member row (to_json's mirror, since the array
+/// walk's statements spell no value-position else that carries them).
+/// Every other shape refuses at the attribute.
 #[allow(clippy::too_many_arguments)]
 fn route_read(
     ty: &Type,
@@ -1970,19 +2151,24 @@ fn route_read(
     fail: &str,
     staged: bool,
     diags: &mut Vec<Diagnostic>,
+    path: &WalkPath,
 ) -> Option<(Vec<Stmt>, Expr)> {
     match ty {
         Type::Paren { inner, .. } => route_read(
-            inner, source, mint, fresh, span, part, what, driver, fail, staged, diags,
+            inner, source, mint, fresh, span, part, what, driver, fail, staged, diags, path,
         ),
         Type::Optional { inner, .. } => {
-            if let Type::Path { path, args, .. } = paren_free(inner)
-                && path.segments.len() == 1
-                && path.segments[0].name == "list"
+            if let Type::Path {
+                path: inner_path,
+                args,
+                ..
+            } = paren_free(inner)
+                && inner_path.segments.len() == 1
+                && inner_path.segments[0].name == "list"
                 && let [element] = args.as_slice()
             {
                 return optional_list_row(
-                    element, ty, source, mint, fresh, span, part, what, driver, fail, diags,
+                    element, ty, source, mint, fresh, span, part, what, driver, fail, diags, path,
                 );
             }
             let binder = fresh_binder(fresh, "o");
@@ -2006,13 +2192,18 @@ fn route_read(
             if staged_narrow {
                 // The recursive call answers its own error union into
                 // the if's union, so the wrong-shape narrow runs at
-                // statement position over the bound optional.
-                stmts.push(err_test(mint, &binder, fail));
+                // statement position over the bound optional, joining
+                // the inner failure's own path under this route's.
+                stmts.push(join_err_test(mint, &binder, path, fresh));
             }
             Some((stmts, path_expr(&binder, mint.span())))
         },
-        Type::Path { path, args, .. } => {
-            let [only] = path.segments.as_slice() else {
+        Type::Path {
+            path: ty_path,
+            args,
+            ..
+        } => {
+            let [only] = ty_path.segments.as_slice() else {
                 diags.push(part_refused(
                     span,
                     &format!("from_{driver}"),
@@ -2024,12 +2215,16 @@ fn route_read(
             };
             if args.is_empty() {
                 if let Some(scalar) = SCALARS.iter().find(|s| **s == only.name.as_str()) {
+                    // The reader's own failure names no member, so the
+                    // keyed narrow answers this route's composed path
+                    // whole; the bound value answering the construction
+                    // keeps the statement-narrow discipline.
                     let source_read = path_expr(source, mint.span());
                     let read = member_call(source_read, scalar_reader(scalar), Vec::new(), mint);
-                    return Some((Vec::new(), Expr::Try {
-                        span: mint.span(),
-                        expr: Box::new(read),
-                    }));
+                    let binder = fresh_binder(fresh, "r");
+                    let narrow = keyed_err_test(mint, &binder, path);
+                    let stmts = vec![local(mint, &binder, read, false), narrow];
+                    return Some((stmts, path_expr(&binder, mint.span())));
                 }
                 // The recursive composition: the field's own type
                 // decodes through its own `from_<driver>` member, a type
@@ -2038,13 +2233,13 @@ fn route_read(
                 let recv = path_expr(&only.name, mint.span());
                 let present = presenting_span(span, span, mint);
                 let call = type_keyed_decode(mint, &recv, source, driver, present);
-                return Some(member_decode(mint, fresh, call, fail));
+                return Some(member_decode(mint, fresh, call, path));
             }
             if only.name == "list"
                 && let [element] = args.as_slice()
             {
                 return list_read(
-                    element, source, mint, fresh, span, part, what, driver, fail, diags,
+                    element, source, mint, fresh, span, part, what, driver, fail, diags, path,
                 );
             }
             // Every other application decodes through the applied
@@ -2056,7 +2251,7 @@ fn route_read(
             };
             let present = presenting_span(span, span, mint);
             let call = type_keyed_decode(mint, &recv, source, driver, present);
-            Some(member_decode(mint, fresh, call, fail))
+            Some(member_decode(mint, fresh, call, path))
         },
         _ => {
             diags.push(part_refused(
@@ -2170,11 +2365,12 @@ fn optional_list_row(
     driver: &str,
     fail: &str,
     diags: &mut Vec<Diagnostic>,
+    path: &WalkPath,
 ) -> Option<(Vec<Stmt>, Expr)> {
     let binder = fresh_binder(fresh, "o");
     let inner = fresh_binder(fresh, "j");
     let (rows, value) = list_read(
-        element, &inner, mint, fresh, span, part, what, driver, fail, diags,
+        element, &inner, mint, fresh, span, part, what, driver, fail, diags, path,
     )?;
     let mut arm = rows;
     arm.push(assign(mint, &binder, value));
@@ -2240,6 +2436,7 @@ fn list_read(
     driver: &str,
     fail: &str,
     diags: &mut Vec<Diagnostic>,
+    path: &WalkPath,
 ) -> Option<(Vec<Stmt>, Expr)> {
     let array = fresh_binder(fresh, "a");
     let out = fresh_binder(fresh, "w");
@@ -2258,16 +2455,22 @@ fn list_read(
         return None;
     };
     let array_source = path_expr(source, mint.span());
-    let array_read = member_call_at(
+    let array_call = member_call_at(
         array_source,
         "dec_array",
         presenting_span(span, span, mint),
         Vec::new(),
         mint,
     );
+    // The array read stays a `?` peel: the loop body's reads need the
+    // array's peeled type, and the checker's refinements clear at loop
+    // entry, so a pre-loop narrow could not carry them. The array's own
+    // wrong shape answers the reader's parse_err (position-only, a
+    // failure naming no member of its own); the elements compose their
+    // member paths below.
     let read_array = Expr::Try {
         span: mint.span(),
-        expr: Box::new(array_read),
+        expr: Box::new(array_call),
     };
     let empty = Expr::Call {
         span: mint.span(),
@@ -2316,7 +2519,19 @@ fn list_read(
             selection: None,
         }
     };
-    let mut loop_body = vec![local(mint, &at, elem, false)];
+    // The element's own path: the route's path with the loop index
+    // attached (`key[i]`), composed at runtime off the const copy the
+    // affine discipline lets a loop body capture.
+    let element_index = fresh_binder(fresh, "c");
+    let index_read = path_expr(&index, mint.span());
+    let mut loop_body = vec![
+        local(mint, &at, elem, false),
+        local(mint, &element_index, index_read, false),
+    ];
+    let element_path = WalkPath::Runtime {
+        prefix: Box::new(path.clone()),
+        index: element_index,
+    };
     if let Type::Optional { inner, .. } = paren_free(element) {
         // A `t?` element narrows at its push: the presence narrow
         // over the element binder, presence reading through the
@@ -2337,6 +2552,7 @@ fn list_read(
             fail,
             false,
             diags,
+            &element_path,
         )?;
         let mut arm = rows;
         let out_read = path_expr(&out, mint.span());
@@ -2350,7 +2566,18 @@ fn list_read(
         loop_body.push(presence_narrow(mint, &at, &inner_name, arm));
     } else {
         let (rows, value) = route_read(
-            element, &at, mint, fresh, span, part, what, driver, fail, false, diags,
+            element,
+            &at,
+            mint,
+            fresh,
+            span,
+            part,
+            what,
+            driver,
+            fail,
+            false,
+            diags,
+            &element_path,
         )?;
         loop_body.extend(rows);
         let out_read = path_expr(&out, mint.span());
@@ -2427,7 +2654,7 @@ fn enum_decode_body(
         },
         [only] => {
             let arm = Expr::Block(case_decode_arm(
-                only, "v", mint, &mut fresh, driver, fail, diags,
+                only, "v", mint, &mut fresh, driver, fail, diags, "",
             )?);
             // The sole payloaded case's bare shape names it: the object
             // read for a struct payload, the array read for a tuple
@@ -2505,6 +2732,9 @@ fn shape_probe(mint: &mut Mint<'_>, read: &str, binder: &str, arm: Expr, rest: E
 /// the array and one position per element, constructing through
 /// positional arguments. The bare shape stays the same whatever names
 /// the case — the wrap is the probe chain's, never the payload's.
+/// `prefix` is the member path the payload sits under (the case's own
+/// name keying it among several payloads, empty for the sole payloaded
+/// case's bare shape), composing every payload failure site's path.
 #[allow(clippy::too_many_arguments)]
 fn case_decode_arm(
     case: &EnumCase,
@@ -2514,6 +2744,7 @@ fn case_decode_arm(
     driver: &str,
     fail: &str,
     diags: &mut Vec<Diagnostic>,
+    prefix: &str,
 ) -> Option<BlockExpr> {
     // One minted span shared by the construction's callee path and its
     // identifier: resolution records the case's name use at the
@@ -2550,6 +2781,7 @@ fn case_decode_arm(
                 driver,
                 fail,
                 diags,
+                prefix,
             )?;
             stmts.extend(rows);
             literal
@@ -2613,6 +2845,7 @@ fn case_decode_arm(
                     }
                 };
                 stmts.push(local(mint, &at, elem, false));
+                let item_path = WalkPath::Key(join_key_tuple(prefix, index));
                 let read = route_read(
                     item,
                     &at,
@@ -2625,6 +2858,7 @@ fn case_decode_arm(
                     fail,
                     false,
                     diags,
+                    &item_path,
                 )?;
                 stmts.extend(read.0);
                 values.push(read.1);
@@ -2680,7 +2914,16 @@ fn payload_probe(
             expr: Box::new(path_expr(&member, mint.span())),
             ty: Box::new(name_type(mint, "none")),
         };
-        let decode = case_decode_arm(case, &member, mint, fresh, driver, fail, diags)?;
+        let decode = case_decode_arm(
+            case,
+            &member,
+            mint,
+            fresh,
+            driver,
+            fail,
+            diags,
+            &case.name.name,
+        )?;
         let probe = Expr::If {
             span: mint.span(),
             cond: Box::new(cond),
@@ -2694,6 +2937,13 @@ fn payload_probe(
         });
     }
     Some(chain)
+}
+
+/// The tuple payload item's composed member path: the case's own key
+/// with the position attached (`Case[2]`, bare `[2]` for a sole
+/// payloaded case's bare shape).
+fn join_key_tuple(prefix: &str, index: usize) -> String {
+    if prefix.is_empty() { format!("[{index}]") } else { format!("{prefix}[{index}]") }
 }
 
 /// The unit cases' name chain over the string probe's binder:
@@ -2730,34 +2980,131 @@ fn name_chain(decl: &EnumDecl, binder: &str, mint: &mut Mint<'_>, fail: &str) ->
 }
 
 /// One member's recursive decode staged as statements: the call bound,
-/// the `is parse_err` narrow returning early, the binder answering.
+/// the `is parse_err` narrow joining the inner failure's own member
+/// path under this walk's key, the binder answering.
 fn member_decode(
     mint: &mut Mint<'_>,
     fresh: &mut usize,
     call: Expr,
-    fail: &str,
+    path: &WalkPath,
 ) -> (Vec<Stmt>, Expr) {
     let binder = fresh_binder(fresh, "r");
-    let stmts = vec![
-        local(mint, &binder, call, false),
-        err_test(mint, &binder, fail),
-    ];
+    let narrow = join_err_test(mint, &binder, path, fresh);
+    let stmts = vec![local(mint, &binder, call, false), narrow];
     (stmts, path_expr(&binder, mint.span()))
 }
 
-/// `if <name> is none { return parse_err }` — the missing member's
-/// refusal.
-fn none_test(mint: &mut Mint<'_>, name: &str, fail: &str) -> Stmt {
-    narrow_test(mint, name, "none", fail)
+/// `if <name> is none { return parse_err(pos: 0, path: "<key>") }` —
+/// the missing member's refusal naming the member it sat under.
+fn keyed_none_test(mint: &mut Mint<'_>, name: &str, key_path: &str) -> Stmt {
+    let answer = parse_err_at(mint, key_path);
+    narrow_return(mint, name, "none", answer)
 }
 
-/// `if <name> is parse_err { return parse_err }` — the recursive
-/// decode's wrong-shape refusal.
-fn err_test(mint: &mut Mint<'_>, name: &str, fail: &str) -> Stmt {
-    narrow_test(mint, name, "parse_err", fail)
+/// `if <name> is parse_err { return parse_err(pos: <name>.pos, path:
+/// <path>) }` — the reader-backed route's refusal: the reader's own
+/// failure names no member, so the walk's composed path is the whole
+/// answer.
+fn keyed_err_test(mint: &mut Mint<'_>, name: &str, path: &WalkPath) -> Stmt {
+    let pos_read = member_read(mint, name, "pos");
+    let composed = path.expr(mint);
+    let args = vec![
+        CallArg {
+            span: mint.span(),
+            name: Some(Ident {
+                span: mint.span(),
+                name: "pos".to_owned(),
+            }),
+            value: pos_read,
+        },
+        CallArg {
+            span: mint.span(),
+            name: Some(Ident {
+                span: mint.span(),
+                name: "path".to_owned(),
+            }),
+            value: composed,
+        },
+    ];
+    let answer = parse_err_call(mint, args);
+    narrow_return(mint, name, "parse_err", answer)
 }
 
-fn narrow_test(mint: &mut Mint<'_>, name: &str, member: &str, fail: &str) -> Stmt {
+/// `if <name> is parse_err { const <prefix> = <path>; return
+/// parse_err(pos: <name>.pos, path: if <name>.path == "" { <prefix> }
+/// else { <prefix> + "." + <name>.path }) }` — the inner walk's
+/// composed member path joined under this walk's key; the empty inner
+/// path joining bare (a document-shape failure names no member of its
+/// own). The prefix rides one local so a runtime composition (the
+/// list routes' index segments) mints its `str` call exactly once —
+/// two embeds would clone the use node and key two resolutions into
+/// one span.
+fn join_err_test(mint: &mut Mint<'_>, name: &str, path: &WalkPath, fresh: &mut usize) -> Stmt {
+    let prefix = fresh_binder(fresh, "p");
+    let prefix_composed = path.expr(mint);
+    let prefix_local = local(mint, &prefix, prefix_composed, false);
+    let cond_left = member_read(mint, name, "path");
+    let dotted_right = member_read(mint, name, "path");
+    let dot = key_literal(mint, ".");
+    let prefix_read = path_expr(&prefix, mint.span());
+    let dotted_head = add_expr(mint, prefix_read, dot);
+    let dotted = add_expr(mint, dotted_head, dotted_right);
+    let bare = path_expr(&prefix, mint.span());
+    let empty = key_literal(mint, "");
+    let composed = Expr::If {
+        span: mint.span(),
+        cond: Box::new(Expr::Binary {
+            span: mint.span(),
+            op: BinaryOp::Eq,
+            left: Box::new(cond_left),
+            right: Box::new(empty),
+        }),
+        then: block_of(mint, bare),
+        else_: Some(Box::new(Expr::Block(block_of(mint, dotted)))),
+    };
+    let pos_read = member_read(mint, name, "pos");
+    let args = vec![
+        CallArg {
+            span: mint.span(),
+            name: Some(Ident {
+                span: mint.span(),
+                name: "pos".to_owned(),
+            }),
+            value: pos_read,
+        },
+        CallArg {
+            span: mint.span(),
+            name: Some(Ident {
+                span: mint.span(),
+                name: "path".to_owned(),
+            }),
+            value: composed,
+        },
+    ];
+    let answer = parse_err_call(mint, args);
+    let ret = expr_stmt(Expr::Return {
+        span: mint.span(),
+        expr: Some(Box::new(answer)),
+    });
+    expr_stmt(Expr::If {
+        span: mint.span(),
+        cond: Box::new(Expr::Is {
+            span: mint.span(),
+            expr: Box::new(path_expr(name, mint.span())),
+            ty: Box::new(name_type(mint, "parse_err")),
+        }),
+        then: BlockExpr {
+            span: mint.span(),
+            stmts: vec![prefix_local, ret],
+            trailing_trivia: Vec::new(),
+        },
+        else_: None,
+    })
+}
+
+/// `if <name> is <member> { return <answer> }` — the decode walk's
+/// early-exit narrow, the statement position the value routes need.
+fn narrow_return(mint: &mut Mint<'_>, name: &str, member: &str, answer: Expr) -> Stmt {
     expr_stmt(Expr::If {
         span: mint.span(),
         cond: Box::new(Expr::Is {
@@ -2769,7 +3116,7 @@ fn narrow_test(mint: &mut Mint<'_>, name: &str, member: &str, fail: &str) -> Stm
             span: mint.span(),
             stmts: vec![expr_stmt(Expr::Return {
                 span: mint.span(),
-                expr: Some(Box::new(path_expr(fail, mint.span()))),
+                expr: Some(Box::new(answer)),
             })],
             trailing_trivia: Vec::new(),
         },
