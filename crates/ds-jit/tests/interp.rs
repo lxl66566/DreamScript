@@ -196,9 +196,9 @@ impl Machine {
         args: &[Value],
     ) -> Result<Answer, Trap> {
         let entry = module
-            .functions
-            .get(func as usize)
+            .function(usize::try_from(func).expect("index"))
             .ok_or(Trap::UnknownNative)?;
+
         let mut frame = Frame::entry(entry, args)?;
         let mut stack: Vec<Frame> = Vec::new();
         loop {
@@ -542,7 +542,9 @@ impl Machine {
         }
         match callee {
             Callee::Uop(index) => {
-                let callee_fn = &module.functions[index as usize];
+                let callee_fn = module
+                    .function(usize::try_from(index).expect("index"))
+                    .ok_or(Trap::UnknownNative)?;
                 if evidence.is_empty() {
                     if arg_words.len() != callee_fn.params_len {
                         return Err(Trap::Arity);
@@ -580,7 +582,9 @@ impl Machine {
         index: u32,
         args: &[Value],
     ) -> Result<Answer, Trap> {
-        let callee_fn = &module.functions[index as usize];
+        let callee_fn = module
+            .function(usize::try_from(index).expect("index"))
+            .ok_or(Trap::UnknownNative)?;
         let mut frame = Frame::entry(callee_fn, args)?;
         loop {
             match self.advance(&mut frame, module)? {

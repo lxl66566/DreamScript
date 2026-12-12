@@ -8,11 +8,11 @@
 //!
 //! # Block parameters are the whole frame environment
 //!
-//! Every block except the entry takes one parameter per body slot — slots
-//! `0..body_len` of the function's frame, parameters then locals — in slot
-//! order, and every incoming edge transfers the predecessor's exit versions
-//! of exactly those slots. No edge argument vector is stored anywhere: the
-//! edge is defined by the predecessor's exit environment. Two consequences
+//! Every block takes one parameter per frame slot — parameters, locals,
+//! and the outgoing-argument area alike, in slot order — and every
+//! incoming edge transfers the predecessor's exit versions of exactly
+//! those slots. No edge argument vector is stored anywhere: the edge is
+//! defined by the predecessor's exit environment. Two consequences
 //! a reader should hold onto:
 //!
 //! - SSA construction cannot be wrong about a loop-carried slot: the back edge names the slot's
@@ -22,9 +22,12 @@
 //!   entry replays and a J-variant stencil patches against. Nothing here needs redesign when those
 //!   land.
 //!
-//! Slots past `body_len` (the outgoing-argument area) are staging words:
-//! they carry no parameters, and the lowering refuses any read the current
-//! block did not define (tier 1 leaves call-overlay garbage there).
+//! The overlay words (`body_len..`) are staging words: a block binds its
+//! overlay parameter into the walk only where the overlay must-def
+//! analysis vouches a write on every path (tier 1 reads a defined frame
+//! word there); elsewhere the parameter stays unbound, reads refuse
+//! statically, and the edges transfer the anchor register, which no
+//! admitted read observes.
 
 use ds_abi::{RcOp, SlotType};
 
@@ -461,25 +464,5 @@ impl SsaFunction {
         self.blocks
             .get(block.index())
             .and_then(|b| b.params.get(usize::from(slot)).copied())
-    }
-}
-
-/// One lowered module: the functions in table order, callees indexed within.
-#[derive(Clone, Debug, PartialEq)]
-pub struct LoweredModule {
-    /// The module's name.
-    pub name: String,
-    /// The functions, in the module's table order.
-    pub functions: Vec<SsaFunction>,
-}
-
-impl LoweredModule {
-    /// The function table index of a name, or `None`.
-    #[must_use]
-    pub fn index_of(&self, name: &str) -> Option<u32> {
-        self.functions
-            .iter()
-            .position(|f| f.name == name)
-            .map(|i| u32::try_from(i).expect("function table fits u32"))
     }
 }

@@ -450,18 +450,25 @@ fn compile_module_x64(m: &LoweredModule, module_id: u32) -> Vec<Option<(Compiled
         .functions
         .iter()
         .map(|f| {
-            f.blocks
-                .iter()
-                .flat_map(|b| b.insts.iter())
-                .filter_map(|ins| match ins {
-                    Ins::Call {
-                        callee: Callee::Uop(at),
-                        tail,
-                        ..
-                    } => Some((*at, *tail)),
-                    _ => None,
+            // a refused function holds no body, so it names no edge; a
+            // caller over it still walks the table and refuses at the
+            // missing link
+            f.as_ref()
+                .map(|f| {
+                    f.blocks
+                        .iter()
+                        .flat_map(|b| b.insts.iter())
+                        .filter_map(|ins| match ins {
+                            Ins::Call {
+                                callee: Callee::Uop(at),
+                                tail,
+                                ..
+                            } => Some((*at, *tail)),
+                            _ => None,
+                        })
+                        .collect()
                 })
-                .collect()
+                .unwrap_or_default()
         })
         .collect();
     // depth-first over the edges: a back edge closes a cycle and every
@@ -533,7 +540,13 @@ fn compile_module_x64(m: &LoweredModule, module_id: u32) -> Vec<Option<(Compiled
     let mut links: Vec<Option<Link>> = vec![None; n];
     for f in order {
         let index = u32::try_from(f).expect("the function table fits u32");
-        if let Ok((body, facts)) = compile_x64(&m.functions[f], &links, index, module_id) {
+        // a slot the lowering refused holds no body and no page: the
+        // refusal rides the load's own map, this walk compiles what
+        // lowered
+        let Some(func) = m.functions[f].as_ref() else {
+            continue;
+        };
+        if let Ok((body, facts)) = compile_x64(func, &links, index, module_id) {
             links[f] = Some(Link {
                 code: body.code_ptr(),
                 scratch: facts.scratch,

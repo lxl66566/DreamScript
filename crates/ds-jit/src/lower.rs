@@ -38,8 +38,9 @@ use ds_abi::{
 };
 use ds_mod::{Constant, FuncRefKey, Function, Module};
 
-use crate::ssa::{
-    AnswerShape, Bin, Block, BlockId, Callee, Cvt, Ins, PoolConst, SsaFunction, Term, Vreg,
+use crate::{
+    defs::OverlayMustDefs,
+    ssa::{AnswerShape, Bin, Block, BlockId, Callee, Cvt, Ins, PoolConst, SsaFunction, Term, Vreg},
 };
 
 /// The builtin native surface's reserved name, the one module key whose
@@ -230,6 +231,17 @@ pub enum LowerError {
         /// The function's name.
         name: String,
     },
+    /// A call site names a callee whose own record refused the lowering:
+    /// the call's answer kinds have no source, so the caller refuses too.
+    /// The cascade keeps every transitive caller of a refused body
+    /// interpreted, and a partial install never links a lowered caller
+    /// over an unlowered callee.
+    CalleeUnlowered {
+        /// The call's pc.
+        pc: u32,
+        /// The callee's table index.
+        index: u32,
+    },
 }
 
 /// The pool callee classes this slice does not lower.
@@ -273,13 +285,28 @@ impl PoolKind {
     }
 }
 
-/// One lowered module: the functions in table order, callees indexed within.
+/// One lowered module: the functions in table order, callees indexed
+/// within. The lowering is per function — a slot holds the SSA of the
+/// function that lowered, or `None` where the record refused, its face
+/// recorded beside it. The module lowers whole only when every slot is
+/// full.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LoweredModule {
     /// The module's name.
     pub name: String,
-    /// The functions, in the module's table order.
-    pub functions: Vec<SsaFunction>,
+    /// The functions, in the module's table order; `None` where the
+    /// function record refused the lowering.
+    pub functions: Vec<Option<SsaFunction>>,
+    /// The refusal each slot's record answered, `None` where the function
+    /// lowered. Callee-kind reads see unlowered callees through this map.
+    pub refusals: Vec<Option<LowerError>>,
+    /// The first pass-1 refusal (decode, answer width) in table order: the
+    /// whole-module fold's error before any pass-2 refusal, the precedence
+    /// the module-level `Result` has always answered with.
+    first_pass1: Option<LowerError>,
+    /// The first pass-2 refusal in table order: the whole-module fold's
+    /// error when no pass-1 refusal stands.
+    first_pass2: Option<LowerError>,
 }
 
 impl LoweredModule {
@@ -288,8 +315,15 @@ impl LoweredModule {
     pub fn index_of(&self, name: &str) -> Option<u32> {
         self.functions
             .iter()
-            .position(|f| f.name == name)
+            .position(|f| f.as_ref().is_some_and(|f| f.name == name))
             .and_then(|i| u32::try_from(i).ok())
+    }
+
+    /// The lowered function at a table index, or `None` where the record
+    /// refused or the index escapes the table.
+    #[must_use]
+    pub fn function(&self, index: usize) -> Option<&SsaFunction> {
+        self.functions.get(index).and_then(|f| f.as_ref())
     }
 }
 
@@ -300,29 +334,84 @@ impl LoweredModule {
 ///
 /// [`LowerError`] names the pc and the fact the lowering cannot honor. The
 /// module lowers whole or not at all: one refused function fails the
-/// module.
+/// module, the fold the per-function engine answers with the same
+/// precedence the direct walk always had (a pass-1 refusal anywhere fails
+/// the module before any pass-2 refusal does, each in table order).
 pub fn lower(module: &Module) -> Result<LoweredModule, LowerError> {
+    let lowered = lower_partial(module);
+    match lowered.first_pass1.clone().or(lowered.first_pass2.clone()) {
+        Some(error) => Err(error),
+        None => Ok(lowered),
+    }
+}
+
+/// Lowers a module per function: each record lowers on its own, a refusal
+/// records that function's face and leaves its slot empty, and the callers
+/// that name an unlowered callee refuse with it. The functions that lower
+/// ride the module's table order, so a callee's index answers the same
+/// position a whole-module lowering would have given it; a refused
+/// function stays interpreted and its refusal is invisible except as
+/// speed, the degradation the tier-2 install is built on.
+#[must_use]
+pub fn lower_partial(module: &Module) -> LoweredModule {
     let records = module.functions();
+    let len = records.len();
+    let mut refusals: Vec<Option<LowerError>> = vec![None; len];
     // pass 1: decode every body once, fix each function's answer width, and
     // stage the layouts (callers read a callee's width and answer kinds
-    // while lowering their own bodies)
-    let mut decoded = Vec::with_capacity(records.len());
-    let mut shapes = Vec::with_capacity(records.len());
-    let mut layouts = Vec::with_capacity(records.len());
-    for record in records {
-        decoded.push(decode_body(record)?);
-        shapes.push(answer_shape(record.name(), record)?);
-        layouts.push(record.layout());
-    }
-    // pass 2: lower each body
-    let mut functions = Vec::with_capacity(records.len());
+    // while lowering their own bodies). A refusal here is the function's
+    // own: its slot stays empty and its callers refuse at the call site.
+    let mut decoded: Vec<Option<Vec<Inst>>> = Vec::with_capacity(len);
+    let mut shapes: Vec<Option<AnswerShape>> = Vec::with_capacity(len);
+    let mut layouts = Vec::with_capacity(len);
+    let mut first_pass1: Option<LowerError> = None;
     for (index, record) in records.iter().enumerate() {
-        functions.push(lower_function(record, &decoded[index], &shapes, &layouts)?);
+        layouts.push(record.layout());
+        // decode first, then the answer width: the precedence the direct
+        // walk answers, per record
+        match decode_body(record)
+            .and_then(|body| answer_shape(record.name(), record).map(|shape| (body, shape)))
+        {
+            Ok((body, shape)) => {
+                decoded.push(Some(body));
+                shapes.push(Some(shape));
+            },
+            Err(error) => {
+                refusals[index] = Some(error.clone());
+                first_pass1.get_or_insert(error);
+                decoded.push(None);
+                shapes.push(None);
+            },
+        }
     }
-    Ok(LoweredModule {
+    // pass 2: lower each body whose pass 1 stood; a body's own refusal
+    // (an uncovered form, a call naming an unlowered callee) is the face
+    // the slot records, and the fold's first pass-2 error is the earliest
+    // in table order
+    let mut functions: Vec<Option<SsaFunction>> = Vec::with_capacity(len);
+    let mut first_pass2: Option<LowerError> = None;
+    for (index, record) in records.iter().enumerate() {
+        let lowered = decoded[index]
+            .as_ref()
+            .map(|body| lower_function(record, body, &shapes, &layouts));
+        match lowered {
+            Some(Ok(func)) => functions.push(Some(func)),
+            Some(Err(error)) => {
+                refusals[index] = Some(error.clone());
+                first_pass2.get_or_insert(error);
+                functions.push(None);
+            },
+            // the pass-1 refusal already recorded the face
+            None => functions.push(None),
+        }
+    }
+    LoweredModule {
         name: module.name().to_owned(),
         functions,
-    })
+        refusals,
+        first_pass1,
+        first_pass2,
+    }
 }
 
 fn decode_body(record: &Function) -> Result<Vec<Inst>, LowerError> {
@@ -436,14 +525,10 @@ fn write_admits(declared: SlotType, actual: SlotType) -> bool {
 
 struct Lowerer<'a> {
     facts: FuncFacts,
-    shapes: &'a [AnswerShape],
+    shapes: &'a [Option<AnswerShape>],
     layouts: &'a [&'a FrameLayout],
     pool: Vec<PoolConst>,
     vregs: Vec<SlotType>,
-    /// The entry block's parameter registers, one per body slot: the
-    /// fallback a terminator's edge names when the walk's environment
-    /// carries no version (the never-written reference local).
-    entry_params: Option<Vec<Vreg>>,
     /// The mint each register carries: the module function's table index
     /// for a minted callable word (`LoadFunc`), `None` for everything
     /// else. The CALLS seam resolves a word's target through it; a block
@@ -529,35 +614,17 @@ impl Lowerer<'_> {
     }
 
     /// The edge args a terminator carries: the current version of every
-    /// body slot, in slot order. The one slot that can carry no version is
-    /// the entry's never-written reference local — its own parameter
-    /// register transfers, whose runtime value stays the frame's zero word.
-    fn exit_env(
-        &self,
-        pc: u32,
-        env: &[Option<Vreg>],
-        is_entry: bool,
-    ) -> Result<Vec<Vreg>, LowerError> {
-        let mut args = Vec::with_capacity(self.facts.body_len);
-        for slot in 0..self.facts.body_len {
-            let slot_u8 = u8::try_from(slot).expect("slot fits u8");
-            match env.get(slot).copied().flatten() {
-                Some(v) => args.push(v),
-                // only the entry block's never-written reference local is
-                // unbound; a later block's empty slot is a genuine read bug
-                None if is_entry => {
-                    args.push(
-                        self.entry_params
-                            .as_ref()
-                            .expect("the entry records its params")[slot],
-                    );
-                },
-                None => {
-                    return Err(LowerError::UndefSlotRead { pc, slot: slot_u8 });
-                },
-            }
-        }
-        Ok(args)
+    /// frame slot — body and overlay alike — in slot order. The overlay
+    /// words the block never bound transfer their own parameter register:
+    /// the slot's anchor word, which keeps whatever the run last wrote
+    /// there, exactly the frame word tier 1 reads. No successor reads such
+    /// a transfer (the overlay must-def admission gates the reads), so the
+    /// anchor's carried value never observes a stale word.
+    fn exit_env(env: &[Option<Vreg>], params: &[Vreg]) -> Vec<Vreg> {
+        env.iter()
+            .zip(params)
+            .map(|(bound, &param)| bound.unwrap_or(param))
+            .collect()
     }
 
     fn block_of_pc(block_at: &[Option<BlockId>], pc: u32) -> Result<BlockId, LowerError> {
@@ -580,7 +647,8 @@ impl Lowerer<'_> {
                     .ok()
                     .filter(|&i| i < self.shapes.len())
                     .ok_or(LowerError::PoolIndexOutOfRange { pc, kidx: callee.0 })?;
-                Ok((Callee::Uop(*index), self.answer_kinds(at, self.shapes[at])))
+                let shape = self.callee_shape(pc, at, *index)?;
+                Ok((Callee::Uop(*index), self.answer_kinds(at, shape)))
             },
             PoolConst::Builtin(index) => {
                 let row = NATIVES
@@ -645,11 +713,8 @@ impl Lowerer<'_> {
                         arg_area_len: self.facts.arg_area_len,
                     });
                 }
-                Ok((
-                    Callee::Uop(*index),
-                    ev_count,
-                    self.answer_kinds(at, self.shapes[at]),
-                ))
+                let shape = self.callee_shape(pc, at, *index)?;
+                Ok((Callee::Uop(*index), ev_count, self.answer_kinds(at, shape)))
             },
             PoolConst::Builtin(index) => {
                 let row = GENERIC_NATIVES
@@ -700,6 +765,13 @@ impl Lowerer<'_> {
 
     /// A module function's answer word kinds: its own overlay slots carry
     /// them (the same rule this lowering applies transitively).
+    /// The callee's answer width, or the refusal a missing one answers:
+    /// the callee's own record refused the lowering, so the caller's call
+    /// site has no kinds to stage and refuses too.
+    fn callee_shape(&self, pc: u32, at: usize, index: u32) -> Result<AnswerShape, LowerError> {
+        self.shapes[at].ok_or(LowerError::CalleeUnlowered { pc, index })
+    }
+
     fn answer_kinds(&self, index: usize, shape: AnswerShape) -> Vec<SlotType> {
         let layout = self.layouts[index];
         let base = layout.body_len();
@@ -806,7 +878,7 @@ impl Lowerer<'_> {
         inst: Inst,
         env: &mut [Option<Vreg>],
         insts: &mut Vec<Ins>,
-        is_entry: bool,
+        params: &[Vreg],
     ) -> Result<Option<Term>, LowerError> {
         let uop = match inst {
             Inst::Uop(uop) => uop,
@@ -1046,7 +1118,7 @@ impl Lowerer<'_> {
             },
             Uop::Jmp { target } => Ok(Some(Term::Jmp {
                 target: Self::block_of_pc(block_at, target)?,
-                args: self.exit_env(pc, env, is_entry)?,
+                args: Self::exit_env(env, params),
                 pc,
             })),
             // JMPIF jumps on true; JMPIF_NOT on false — the same predicate,
@@ -1055,7 +1127,7 @@ impl Lowerer<'_> {
                 let cond = self.read(env, pc, cond, Some(SlotType::Bool))?;
                 let target = Self::block_of_pc(block_at, target)?;
                 let otherwise = Self::block_of_pc(block_at, pc + 1)?;
-                let targs = self.exit_env(pc, env, is_entry)?;
+                let targs = Self::exit_env(env, params);
                 let oargs = targs.clone();
                 Ok(Some(Term::Jmpif {
                     cond,
@@ -1070,7 +1142,7 @@ impl Lowerer<'_> {
                 let cond = self.read(env, pc, cond, Some(SlotType::Bool))?;
                 let otherwise = Self::block_of_pc(block_at, target)?;
                 let target = Self::block_of_pc(block_at, pc + 1)?;
-                let targs = self.exit_env(pc, env, is_entry)?;
+                let targs = Self::exit_env(env, params);
                 let oargs = targs.clone();
                 Ok(Some(Term::Jmpif {
                     cond,
@@ -1248,7 +1320,8 @@ impl Lowerer<'_> {
                 given: nargs,
             });
         }
-        let kinds = self.answer_kinds(at, self.shapes[at]);
+        let shape = self.callee_shape(pc, at, func)?;
+        let kinds = self.answer_kinds(at, shape);
         self.emit_call(
             pc,
             Callee::Uop(func),
@@ -1303,7 +1376,7 @@ fn uop_name(uop: Uop) -> &'static str {
 /// read the span their pool entry carries (the checked read's ok payload is the
 /// element's own span, a site fact); an entry without one refuses instead of
 /// describing a span the call's own result type sizes.
-fn answer_width(
+pub(crate) fn answer_width(
     pc: u32,
     index: u32,
     shape: NativeShape,
@@ -1340,7 +1413,7 @@ fn zeroable(ty: SlotType) -> bool {
 fn lower_function(
     record: &Function,
     body: &[Inst],
-    shapes: &[AnswerShape],
+    shapes: &[Option<AnswerShape>],
     layouts: &[&FrameLayout],
 ) -> Result<SsaFunction, LowerError> {
     let facts = facts_of(record);
@@ -1396,9 +1469,16 @@ fn lower_function(
         layouts,
         pool,
         vregs: Vec::new(),
-        entry_params: None,
         mints: Vec::new(),
     };
+    let overlay_defs = OverlayMustDefs::analyze(
+        body,
+        body_len,
+        lowerer.facts.slots,
+        &leaders,
+        &lowerer.pool,
+        shapes,
+    );
     let mut blocks: Vec<Block> = Vec::with_capacity(leaders.len());
     let mut preds: Vec<Vec<BlockId>> = vec![Vec::new(); leaders.len()];
 
@@ -1408,30 +1488,36 @@ fn lower_function(
         let mut env: Vec<Option<Vreg>> = vec![None; lowerer.facts.slots];
         let mut insts = Vec::new();
         if index == 0 {
-            // the entry: the parameters are the frame's leading slots, the
-            // locals start at the frame-entry zero word (the value stack's
-            // grow default — its own LoadZero word), and every body slot
-            // enters the parameter list so the exit environment transfers
-            // uniformly; a never-written reference local keeps its
-            // parameter unbound — reads refuse statically, edges transfer
-            // the zero word
-            for slot in 0..body_len {
+            // the entry: the parameters are the frame's slots, one per
+            // body slot and overlay word alike so the exit environment
+            // transfers uniformly; the locals start at the frame-entry
+            // zero word (the value stack's grow default — its own
+            // LoadZero word), and a never-written reference local plus
+            // every overlay word keep their parameter unbound — reads
+            // refuse statically, edges transfer the anchor
+            for slot in 0..lowerer.facts.slots {
                 let ty = slot_tys[slot];
                 let v = lowerer.vreg(ty);
                 params.push(v);
                 if slot < lowerer.facts.params_len {
                     env[slot] = Some(v);
-                } else if zeroable(ty) {
+                } else if slot < body_len && zeroable(ty) {
                     insts.push(Ins::LoadZero { dst: v });
                     env[slot] = Some(v);
                 }
             }
-            lowerer.entry_params = Some(params.clone());
         } else {
-            for slot in 0..body_len {
+            // the overlay parameters bind only where every path holds a
+            // write (the must-def admission); the rest stay unbound — a
+            // read refuses and the edge transfers the anchor word, whose
+            // value no successor observes
+            let vouched = overlay_defs.at(id);
+            for slot in 0..lowerer.facts.slots {
                 let v = lowerer.vreg(slot_tys[slot]);
                 params.push(v);
-                env[slot] = Some(v);
+                if slot < body_len || vouched.contains(&u8::try_from(slot).expect("slot fits u8")) {
+                    env[slot] = Some(v);
+                }
             }
         }
         // walk the block's words; a block that reaches its successor
@@ -1443,7 +1529,7 @@ fn lower_function(
             let inst = body[pc];
             let pc_u32 = u32::try_from(pc).expect("pc fits u32");
             if let Some(ended) =
-                lowerer.lower_inst(&block_at, pc_u32, inst, &mut env, &mut insts, index == 0)?
+                lowerer.lower_inst(&block_at, pc_u32, inst, &mut env, &mut insts, &params)?
             {
                 term = Some(ended);
                 break;
@@ -1454,9 +1540,7 @@ fn lower_function(
                 let fallthrough_pc = u32::try_from(pc).expect("pc fits u32");
                 term = Some(Term::Jmp {
                     target: block_at[pc].expect("a leader carries its block id"),
-                    args: lowerer
-                        .exit_env(fallthrough_pc, &env, index == 0)
-                        .expect("a fallthrough transfers the walk's own environment"),
+                    args: Lowerer::exit_env(&env, &params),
                     // the fallthrough carries no stream word of its own:
                     // its pc names the landing, and no door ever rides it
                     pc: fallthrough_pc,

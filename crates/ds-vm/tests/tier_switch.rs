@@ -8,7 +8,7 @@
 
 use ds_mod::{Constant, FuncRefKey, Function, Hash128, Module, TargetClass};
 use ds_vm::{
-    FrameAnswer, ModuleRegistry, Value, Vm,
+    FrameAnswer, ModuleRegistry, Trap, Value, Vm,
     abi::{
         ConstIdx, FrameLayout, SlotType,
         SlotType::{Bool, I64, Raw, Ref},
@@ -178,11 +178,12 @@ fn the_switch_builds_the_ssa_for_a_covered_body() {
 }
 
 /// Switch on, refused body: the ARENA_MARK word is outside the
-/// lowering's boundary, so the version carries no lowering — the refusal
-/// is storage absence, never a load refusal or a behavior change, and
-/// the same body answers identically in both switch states.
+/// lowering's boundary, so the function's slot in the version's map
+/// stays empty with its face recorded — the refusal is storage absence,
+/// never a load refusal or a behavior change, and the same body answers
+/// identically in both switch states.
 #[test]
-fn a_refused_body_stores_no_lowering_and_answers_tier1() {
+fn a_refused_body_stores_an_empty_slot_and_answers_tier1() {
     let refused = || {
         let main = Function::new(
             "main",
@@ -211,7 +212,18 @@ fn a_refused_body_stores_no_lowering_and_answers_tier1() {
         .install_dsmod(refused())
         .expect("the refusal is not a load refusal");
     let version = on.registry().version(row).expect("the row is live");
-    assert!(version.lowering().is_none(), "a refused body lowers not");
+    let lowered = version
+        .lowering()
+        .expect("the switch builds the per-function map");
+    assert!(lowered.function(0).is_none(), "a refused body lowers not");
+    assert_eq!(
+        lowered.refusals[0],
+        Some(ds_jit::LowerError::Unsupported {
+            pc: 1,
+            op: "ARENA_MARK",
+        }),
+        "the slot records the refusal's face"
+    );
     let answer = Ok(FrameAnswer::one(Value::I64(42)));
     assert_eq!(off.run("refused", "main", &[]), answer);
     assert_eq!(on.run("refused", "main", &[]), answer);
@@ -923,5 +935,290 @@ fn the_callable_row_flip_answers_tier1() {
     assert_eq!(
         on.run("callable", "entry", &[Value::I64(5), Value::I64(7)]),
         Ok(FrameAnswer::one(Value::I64(38)))
+    );
+}
+// The partial-install pins: a real module shape whose functions split —
+// one covered body, one body the lowering refuses, one caller that names
+// the refused one — rides the per-function map. The covered function
+// flips, the refused pair stays interpreted, the cross-boundary calls
+// answer exactly tier 1's, and a trap under a compiled callee renders the
+// mixed frame chain (one page row, one interpreted frame) tier 1 renders.
+
+/// The mixed module: `leaf(x) = x * 3 + 1` lowers and compiles,
+/// `refused(_)` carries the ARENA_MARK face and lowers not at pass 2,
+/// `opaque` carries the NoAnswerPath face and lowers not at pass 1, and
+/// `main` names all three — its call to the pass-1-refused one has no
+/// answer kinds to stage from, so the caller's own lowering refuses with
+/// the callee cascade.
+fn mixed_module() -> Module {
+    let leaf = Function::new(
+        "leaf",
+        layout(&[I64, I64, I64], 1, 1),
+        vec![Constant::I64(3), Constant::I64(1)],
+        vec![
+            Uop::Funcf { frame_slots: 3 },    // 0
+            Uop::Kimm { dst: 2, kidx: k(0) }, // 1
+            Uop::WrapMulI64 {
+                dst: 1,
+                lhs: 0,
+                rhs: 2,
+            }, // 2
+            Uop::Kimm { dst: 2, kidx: k(1) }, // 3
+            Uop::WrapAddI64 {
+                dst: 2,
+                lhs: 1,
+                rhs: 2,
+            }, // 4
+            Uop::Ret { src: 2 },              // 5
+        ],
+    )
+    .expect("valid function");
+    let refused = Function::new(
+        "refused",
+        layout(&[I64, I64], 1, 1),
+        vec![Constant::I64(7)],
+        vec![
+            Uop::Funcf { frame_slots: 2 },    // 0
+            Uop::ArenaMark { dst: 1 },        // 1: the lowering's face
+            Uop::Kimm { dst: 0, kidx: k(0) }, // 2
+            Uop::Ret { src: 0 },              // 3
+        ],
+    )
+    .expect("valid function");
+    // a pass-1 refusal: the body never answers, so the answer width the
+    // lowering fixes per function has no source
+    let opaque = Function::new(
+        "opaque",
+        layout(&[I64, I64], 1, 1),
+        vec![Constant::I64(0)],
+        vec![Uop::Funcf { frame_slots: 2 }, Uop::Kimm {
+            dst: 0,
+            kidx: k(0),
+        }],
+    )
+    .expect("valid function");
+    let main = Function::new(
+        "main",
+        // the one outgoing-argument slot is the overlay every call stages
+        // into and every answer lands on
+        layout(&[I64, I64, Bool, Raw], 0, 1),
+        vec![
+            Constant::Bool(false),
+            Constant::I64(5),
+            Constant::I64(9),
+            Constant::FuncRef {
+                key: FuncRefKey::Dep(0),
+                func: 0,
+            },
+            Constant::FuncRef {
+                key: FuncRefKey::Dep(0),
+                func: 1,
+            },
+            Constant::FuncRef {
+                key: FuncRefKey::Dep(0),
+                func: 2,
+            },
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 4 },        // 0
+            Uop::Kconst { dst: 2, kidx: k(0) },   // 1: false
+            Uop::JmpifNot { cond: 2, target: 6 }, // 2: never taken
+            Uop::Kimm { dst: 3, kidx: k(1) },     // 3: (skipped) stage
+            Uop::Call {
+                callee: k(5),
+                nargs: 1,
+            }, // 4: (skipped) the unlowered callee
+            Uop::Mov { dst: 1, src: 3 },          // 5: (skipped)
+            Uop::Kimm { dst: 3, kidx: k(1) },     // 6: stage 5
+            Uop::Call {
+                callee: k(3),
+                nargs: 1,
+            }, // 7: the covered leaf
+            Uop::Mov { dst: 0, src: 3 },          // 8: leaf's answer
+            Uop::Kimm { dst: 3, kidx: k(2) },     // 9: stage 9
+            Uop::Call {
+                callee: k(4),
+                nargs: 1,
+            }, // 10: the refused body
+            Uop::Mov { dst: 1, src: 3 },          // 11: refused's answer
+            Uop::AddI64 {
+                dst: 0,
+                lhs: 0,
+                rhs: 1,
+            }, // 12
+            Uop::Halt { slot: 0 },                // 13
+        ],
+    )
+    .expect("valid function");
+    Module::new("mixed", TargetClass::Bytecode, Hash128::compute(b"mixed"))
+        .with_function(leaf)
+        .with_function(refused)
+        .with_function(opaque)
+        .with_function(main)
+}
+
+#[test]
+fn a_mixed_module_flips_its_covered_function_and_answers_tier1() {
+    let mut off = Vm::new(ModuleRegistry::new());
+    off.install_dsmod(mixed_module()).expect("module installs");
+    let mut on = Vm::new(ModuleRegistry::new());
+    on.enable_tier2();
+    let row = on.install_dsmod(mixed_module()).expect("module installs");
+    let version = on.registry().version(row).expect("the row is live");
+    let lowered = version
+        .lowering()
+        .expect("the switch builds the per-function map");
+    assert!(lowered.function(0).is_some(), "the covered leaf lowers");
+    assert!(
+        lowered.function(1).is_none(),
+        "the ARENA_MARK body lowers not"
+    );
+    assert!(lowered.function(2).is_none(), "the pass-1 face lowers not");
+    assert!(
+        lowered.function(3).is_none(),
+        "a caller over an unlowered callee lowers not"
+    );
+    assert_eq!(
+        lowered.refusals[1],
+        Some(ds_jit::LowerError::Unsupported {
+            pc: 1,
+            op: "ARENA_MARK",
+        }),
+        "the refused body's own face"
+    );
+    assert_eq!(
+        lowered.refusals[2],
+        Some(ds_jit::LowerError::NoAnswerPath {
+            name: "opaque".to_owned(),
+        }),
+        "the pass-1 face"
+    );
+    assert!(
+        matches!(
+            lowered.refusals[3],
+            Some(ds_jit::LowerError::CalleeUnlowered { .. })
+        ),
+        "the caller's face names the call site"
+    );
+    if ds_jit::word1::available() {
+        assert_eq!(
+            version.functions()[0].entry.tier(),
+            Tier::Compiled,
+            "the covered leaf flips alone"
+        );
+        assert_eq!(
+            version.functions()[1].entry.tier(),
+            Tier::Interpreted,
+            "the refused body stays interpreted"
+        );
+        assert_eq!(
+            version.functions()[3].entry.tier(),
+            Tier::Interpreted,
+            "the caller stays interpreted"
+        );
+        assert!(version.word1(0).is_some());
+        for index in [1usize, 2, 3] {
+            assert!(
+                version
+                    .word1(u32::try_from(index).expect("index"))
+                    .is_none(),
+                "no row without a flip"
+            );
+        }
+    }
+    // leaf(5) = 16, refused(9) = 7, 16 + 7 = 23 — the interpreted main's
+    // call into the compiled leaf rides the seam, its call into the
+    // refused body rides the interpreted push
+    let answer = Ok(FrameAnswer::one(Value::I64(23)));
+    assert_eq!(off.run("mixed", "main", &[]), answer);
+    assert_eq!(on.run("mixed", "main", &[]), answer);
+}
+
+/// The trap leg over the same mixed shape: `boom(x, y) = x / y` lowers
+/// and compiles (the divide-by-zero edge is a covered trap), the entry
+/// names it and stays interpreted (its HALT is outside the writer's
+/// shapes), and the zero divisor traps under the page. Both tiers raise
+/// the same trap and render the same mixed frame chain — the page's row
+/// above the interpreted entry frame.
+fn mixed_trap_module() -> Module {
+    let boom = Function::new(
+        "boom",
+        layout(&[I64, I64, I64, I64, I64], 2, 2),
+        vec![],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            Uop::DivI64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 1
+            Uop::Ret { src: 2 },           // 2
+        ],
+    )
+    .expect("valid function");
+    let main = Function::new(
+        "main",
+        layout(&[I64, I64, Raw, Raw], 0, 2),
+        vec![Constant::I64(6), Constant::I64(0), Constant::FuncRef {
+            key: FuncRefKey::Dep(0),
+            func: 0,
+        }],
+        vec![
+            Uop::Funcf { frame_slots: 4 },    // 0
+            Uop::Kimm { dst: 2, kidx: k(0) }, // 1: stage x
+            Uop::Kimm { dst: 3, kidx: k(1) }, // 2: stage y
+            Uop::Call {
+                callee: k(2),
+                nargs: 2,
+            }, // 3: the compiled callee
+            Uop::Halt { slot: 2 },            // 4
+        ],
+    )
+    .expect("valid function");
+    Module::new(
+        "mixedtrap",
+        TargetClass::Bytecode,
+        Hash128::compute(b"mixedtrap"),
+    )
+    .with_function(boom)
+    .with_function(main)
+}
+
+#[test]
+fn a_mixed_boundary_trap_renders_the_mixed_frame_chain() {
+    let drive = |tier2: bool| -> (Trap, Vec<(String, String, String)>) {
+        let mut vm = Vm::new(ModuleRegistry::new());
+        if tier2 {
+            vm.enable_tier2();
+        }
+        vm.install_dsmod(mixed_trap_module())
+            .expect("module installs");
+        let trap = vm.run("mixedtrap", "main", &[]).expect_err("zero divisor");
+        let frames = vm
+            .backtrace()
+            .into_iter()
+            .map(|frame| {
+                (
+                    frame.module.clone(),
+                    frame.func.clone(),
+                    format!("{:?}", frame.pc),
+                )
+            })
+            .collect();
+        (trap, frames)
+    };
+    let (off_trap, off_frames) = drive(false);
+    let (on_trap, on_frames) = drive(true);
+    assert_eq!(off_trap, on_trap, "the tiers raise the same trap");
+    assert_eq!(
+        off_trap,
+        Trap::DivideByZero,
+        "the page's checked divide raises the interpreted trap"
+    );
+    assert_eq!(off_frames, on_frames, "the mixed frame chain renders alike");
+    assert_eq!(
+        on_frames.len(),
+        2,
+        "one page row above one interpreted frame"
     );
 }

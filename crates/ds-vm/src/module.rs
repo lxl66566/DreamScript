@@ -268,10 +268,11 @@ pub struct ModuleVersion {
     spans: Option<ds_mod::SpanTable>,
     /// The tier-2 SSA lowering the load path built behind the tier
     /// switch: a read-only pass over the module's own records, stored
-    /// whole for the word-1 writer and consumed by nothing in
-    /// tier 1. `None` for a switch-off load, a direct host build, or a
-    /// module the lowering refused — the tier-2 map simply lacks the
-    /// entry, and no tier-1 behavior reads the absence.
+    /// for the word-1 writer and consumed by nothing in tier 1. The
+    /// lowering is per function — a function whose record refused keeps
+    /// an empty slot in the map and stays interpreted. `None` for a
+    /// switch-off load or a direct host build, and no tier-1 behavior
+    /// reads either absence.
     lowering: Option<ds_jit::LoweredModule>,
     /// The compiled-entry facts of each function, written at load behind
     /// the tier switch exactly when the function's descriptor flipped:

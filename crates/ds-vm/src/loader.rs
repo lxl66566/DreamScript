@@ -443,14 +443,18 @@ pub fn build(
     let spans = module.pc_spans().cloned();
     // the tier-2 read, behind the switch: the SSA lowering consumes the
     // records read-only before the mapping consumes them — bytecode,
-    // pool, and dispatch stay untouched either way; a refused module
-    // stores no lowering, and nothing else about the install changes
-    let lowering = if tier2 { ds_jit::lower::lower(&module).ok() } else { None };
-    // the word-1 writer, behind the same switch: the module compiles as
-    // a whole over the lowering the load just built, callees before
-    // callers. A refusal answers no body, so the function's descriptor
-    // never flips and it stays interpreted; the switch-off path compiles
-    // nothing
+    // pool, and dispatch stay untouched either way. The lowering is per
+    // function: a function whose record refuses keeps its slot empty and
+    // stays interpreted, the callers that name it refuse with it, and the
+    // rest of the module lowers whole — one refused std face no longer
+    // refuses the program. The switch-off path builds no map, and nothing
+    // else about the install changes
+    let lowering = if tier2 { Some(ds_jit::lower::lower_partial(&module)) } else { None };
+    // the word-1 writer, behind the same switch: the module compiles over
+    // the lowering the load just built, callees before callers. A refusal
+    // — the function's own, an unlowered callee, or a call cycle — answers
+    // no body, so the function's descriptor never flips and it stays
+    // interpreted
     let word1 = lowering
         .as_ref()
         .map(|lowered| {

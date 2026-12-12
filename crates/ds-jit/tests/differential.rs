@@ -2511,7 +2511,7 @@ fn implicit_fallthrough_lowers_as_an_edge() {
         .expect("record builds"),
     );
     let lowered = lower(&module).expect("lowers");
-    let func = &lowered.functions[0];
+    let func = lowered.function(0).expect("the function lowered");
     // the taken arm's block falls through: its terminator is the implicit
     // edge, the join block carries the whole environment as parameters
     assert_eq!(func.blocks.len(), 3, "entry, taken arm, join");
@@ -6203,6 +6203,116 @@ fn tier_pair_a_wider_hit_answers_its_solved_span() {
         Some(&[NWord::I(20)]),
         &["wides"],
     );
+}
+
+/// The checked answer's payload re-spanned across a branch: the read
+/// consumes the call's overlay answer words in a block the branch edge
+/// joins, the shape every `.ok`/`.err` chain lowers into. The overlay
+/// words carry block parameters vouched by the must-def analysis, so the
+/// arm's read admits and both tiers fold the same payload word.
+fn rejoin_defs(miss_index: i64) -> Vec<FnFix> {
+    let rejoin = fix(
+        "rejoin",
+        &[
+            SlotType::Ref,  // 0: xs
+            SlotType::I64,  // 1: idx
+            SlotType::I64,  // 2: r
+            SlotType::Bool, // 3: the tag test's answer
+            SlotType::Raw,  // 4: overlay head
+            SlotType::Raw,  // 5
+            SlotType::Raw,  // 6
+        ],
+        2,
+        3,
+        vec![
+            Pool::NativeCallBuiltin(rows::LIST_GET, &[SlotType::Tag, SlotType::I64]), // 0
+            Pool::Int(LIST_INSTANCE),                                                 // 1
+            Pool::Int(100),                                                           // 2
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 7 }, // 0
+            mov(4, 0),                     // 1: stage xs
+            mov(5, 1),                     // 2: stage idx
+            kimm(6, 1),                    // 3: the list evidence word
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 4: the answer rides overlay 4..6
+            Uop::TagTest {
+                dst: 3,
+                src: 4,
+                tag: IO_OK,
+            }, // 5
+            Uop::Jmpif { cond: 3, target: 9 }, // 6: ok jumps to the payload read
+            kimm(2, 2),                    // 7: the miss arm folds its own word
+            Uop::Jmp { target: 10 },       // 8: the miss arm joins at the fold
+            mov(2, 5),                     // 9: the payload word, read across the edge
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 5,
+            }, // 10: the join refolds the payload both arms left
+            ret(2),                        // 11
+        ],
+    );
+    let driver = fix(
+        "drive",
+        &[
+            SlotType::Ref, // 0: xs
+            SlotType::I64, // 1: r
+            SlotType::Raw, // 2: overlay head
+            SlotType::Raw, // 3
+        ],
+        0,
+        2,
+        vec![
+            Pool::Builtin(rows::LIST_NEW),  // 0
+            Pool::Builtin(rows::LIST_PUSH), // 1
+            Pool::Int(7),                   // 2
+            Pool::Int(miss_index),          // 3
+            Pool::Callee("rejoin"),         // 4
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1: []
+            mov(0, 2),                     // 2: xs
+            mov(2, 0),                     // 3
+            kimm(3, 2),                    // 4: the element
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 5: [7]
+            mov(0, 2),                     // 6: xs
+            mov(2, 0),                     // 7
+            kimm(3, 3),                    // 8: the read index
+            Uop::Call {
+                callee: ConstIdx(4),
+                nargs: 2,
+            }, // 9: the covered page answers
+            mov(1, 2),                     // 10
+            ret(1),                        // 11
+        ],
+    );
+    vec![driver, rejoin]
+}
+
+#[test]
+fn tier_pair_a_hit_payload_re_spans_across_a_branch() {
+    let defs = rejoin_defs(0);
+    assert_tier_pair(MODULE, &defs, "drive", &[], Some(&[NWord::I(14)]), &[
+        "rejoin",
+    ]);
+}
+
+#[test]
+fn tier_pair_a_miss_payload_re_spans_across_a_branch() {
+    let defs = rejoin_defs(9);
+    assert_tier_pair(MODULE, &defs, "drive", &[], Some(&[NWord::I(109)]), &[
+        "rejoin",
+    ]);
 }
 
 /// A `Ref` hit word: the count move lives inside the body (`heaps.inc`

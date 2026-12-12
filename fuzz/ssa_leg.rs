@@ -89,7 +89,11 @@ fn check(ir: &LoweredModule, module: &Module) {
         records.len(),
         "the IR holds one function per record"
     );
-    for (record, func) in records.iter().zip(&ir.functions) {
+    for (record, func) in records
+        .iter()
+        .zip(&ir.functions)
+        .filter_map(|(record, func)| func.as_ref().map(|func| (record, func)))
+    {
         let layout = record.layout();
         assert_eq!(
             func.name,
@@ -350,6 +354,9 @@ fn check_refusal(error: &LowerError) {
         | LowerError::UnreachableBlock { .. }
         | LowerError::MissingTerminator { .. }
         | LowerError::FallthroughEscapes { .. }
-        | LowerError::NoAnswerPath { .. } => {},
+        | LowerError::NoAnswerPath { .. }
+        // the callee cascade's face: the pc names the call site, the
+        // index names the callee whose own record refused
+        | LowerError::CalleeUnlowered { .. } => {},
     }
 }

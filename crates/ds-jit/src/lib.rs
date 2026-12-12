@@ -31,6 +31,15 @@
 //!
 //! # What lowers today
 //!
+//! The lowering is per function: each function record lowers on its own,
+//! a refusal leaves that function's slot empty with its typed face
+//! recorded beside it, and a caller naming an unlowered callee refuses
+//! too (the call's answer kinds have no source). [`lower::lower`] keeps
+//! the whole-module `Result` — one refused function fails the module,
+//! the contract the refusal pins pin — while [`lower::lower_partial`]
+//! answers the mixed map the tier-2 install rides: the refused functions
+//! stay interpreted and their refusal is invisible except as speed.
+//!
 //! The pure tier-1 core the entry slice's differential shapes need:
 //! constants (the pool's i64/f64/bool/string entries, and the minted
 //! function words), typed arithmetic and comparisons, conversions, slot
@@ -59,12 +68,13 @@
 //! gets no lowering at all: the body stays interpreted, and a refusal is
 //! invisible except as speed.
 
+mod defs;
 pub mod lower;
 pub mod ssa;
 pub mod stencil_target;
 pub mod word1;
 
-pub use lower::{LowerError, LoweredModule, PoolKind};
+pub use lower::{LowerError, LoweredModule, PoolKind, lower_partial};
 pub use ssa::{
     AnswerShape, Bin, Block, BlockId, Callee, Cvt, Ins, PoolConst, SsaFunction, Term, Vreg,
 };

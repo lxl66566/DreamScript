@@ -121,7 +121,7 @@ fn a_covered_leaf_compiles_and_answers() {
         return;
     }
     let lowered = lower(&leaf_record()).expect("the fixture lowers");
-    let ssa = &lowered.functions[0];
+    let ssa = lowered.function(0).expect("the function lowered");
     let (body, facts) = word1::compile(ssa, 0, TEST_MODULE_ID).expect("the covered leaf compiles");
     assert_eq!(facts.answer, SlotType::I64);
     assert_eq!(ssa.answer, AnswerShape::One);
@@ -175,8 +175,12 @@ fn the_scratch_budget_admits_its_boundary_and_refuses_one_word_past() {
         "the record rides the budget without narrowing the page's own below 64 words"
     );
     let lowered = lower(&own_word_leaf(own)).expect("the boundary leaf lowers");
-    let (body, facts) = word1::compile(&lowered.functions[0], 0, TEST_MODULE_ID)
-        .expect("a page whose own words fill the budget compiles");
+    let (body, facts) = word1::compile(
+        lowered.function(0).expect("the function lowered"),
+        0,
+        TEST_MODULE_ID,
+    )
+    .expect("a page whose own words fill the budget compiles");
     assert_eq!(facts.scratch, word1::SCRATCH_SLOTS);
     let mut scratch = vec![0u64; facts.scratch];
     scratch[TRAP_WORDS] = 7;
@@ -193,7 +197,12 @@ fn the_scratch_budget_admits_its_boundary_and_refuses_one_word_past() {
 
     let lowered = lower(&own_word_leaf(own + 1)).expect("the over-budget leaf lowers");
     assert_eq!(
-        word1::compile(&lowered.functions[0], 0, TEST_MODULE_ID).err(),
+        word1::compile(
+            lowered.function(0).expect("the function lowered"),
+            0,
+            TEST_MODULE_ID
+        )
+        .err(),
         Some(word1::Refused::ScratchOverflow),
         "one word past the budget refuses by name"
     );
@@ -227,8 +236,12 @@ fn a_trapping_leaf_compiles_and_reports() {
         Module::new("w1trap", TargetClass::Bytecode, Hash128::ZERO).with_function(add)
     };
     let lowered = lower(&record()).expect("the trapping body lowers");
-    let (body, facts) = word1::compile(&lowered.functions[0], 0, TEST_MODULE_ID)
-        .expect("the trapping leaf compiles");
+    let (body, facts) = word1::compile(
+        lowered.function(0).expect("the function lowered"),
+        0,
+        TEST_MODULE_ID,
+    )
+    .expect("the trapping leaf compiles");
     assert_eq!(facts.answer, SlotType::I64);
     let enter = |x: i64, y: i64| {
         let mut scratch = vec![0u64; facts.scratch];
@@ -289,7 +302,12 @@ fn an_uncovered_form_refuses() {
     };
     let lowered = lower(&record()).expect("the uncovered body still lowers");
     assert_eq!(
-        word1::compile(&lowered.functions[0], 0, TEST_MODULE_ID).err(),
+        word1::compile(
+            lowered.function(0).expect("the function lowered"),
+            0,
+            TEST_MODULE_ID
+        )
+        .err(),
         Some(word1::Refused::Instruction)
     );
 }
@@ -391,21 +409,36 @@ fn the_slot_kind_boundary_admits_only_the_borrow_shape() {
     let lowered =
         lower(&holder(1, vec![SlotType::I64, SlotType::Ref])).expect("the borrow body lowers");
     assert!(
-        word1::compile(&lowered.functions[0], 0, TEST_MODULE_ID).is_ok(),
+        word1::compile(
+            lowered.function(0).expect("the function lowered"),
+            0,
+            TEST_MODULE_ID
+        )
+        .is_ok(),
         "a Ref local compiles for the borrow shape"
     );
     // a Ref-kind parameter slot compiles: the seam stages the raw word
     let lowered =
         lower(&holder(2, vec![SlotType::Ref, SlotType::I64])).expect("the staged body lowers");
     assert!(
-        word1::compile(&lowered.functions[0], 0, TEST_MODULE_ID).is_ok(),
+        word1::compile(
+            lowered.function(0).expect("the function lowered"),
+            0,
+            TEST_MODULE_ID
+        )
+        .is_ok(),
         "a Ref-kind parameter slot compiles over the staged raw word"
     );
     // a Raw slot refuses
     let lowered = lower(&holder(1, vec![SlotType::I64, SlotType::Raw]))
         .expect("the refusing body still lowers");
     assert_eq!(
-        word1::compile(&lowered.functions[0], 0, TEST_MODULE_ID).err(),
+        word1::compile(
+            lowered.function(0).expect("the function lowered"),
+            0,
+            TEST_MODULE_ID
+        )
+        .err(),
         Some(word1::Refused::SlotKind),
         "a Raw slot refuses"
     );
@@ -462,7 +495,12 @@ fn a_jump_into_the_entry_block_refuses() {
     };
     let lowered = lower(&record()).expect("the fixture lowers");
     assert_eq!(
-        word1::compile(&lowered.functions[0], 0, TEST_MODULE_ID).err(),
+        word1::compile(
+            lowered.function(0).expect("the function lowered"),
+            0,
+            TEST_MODULE_ID
+        )
+        .err(),
         Some(word1::Refused::JumpToEntry),
         "the jump into the entry block refuses by name"
     );
@@ -721,7 +759,7 @@ fn a_self_tail_loop_answers_and_does_not_grow_the_host_stack() {
         return;
     }
     let lowered = lower(&self_tail_record()).expect("the fixture lowers");
-    let record = &lowered.functions[0];
+    let record = lowered.function(0).expect("the function lowered");
     let (body, facts) =
         word1::compile(record, 0, TEST_MODULE_ID).expect("the self tail loop compiles");
     assert_eq!(facts.answer, SlotType::I64);
@@ -817,7 +855,12 @@ fn a_refused_tail_shape_refuses_the_function() {
             "{module}: the refused tail shape flips nothing"
         );
         assert_eq!(
-            word1::compile(&lowered.functions[1], 1, TEST_MODULE_ID).err(),
+            word1::compile(
+                lowered.function(1).expect("the function lowered"),
+                1,
+                TEST_MODULE_ID
+            )
+            .err(),
             Some(want),
             "{module}: the tail site names the refusal"
         );
@@ -1430,8 +1473,12 @@ mod ctx_probe {
         assert_eq!(word1::TRAP_EDGES_SLOT, 7, "the edge counter is the eighth");
         assert_eq!(TRAP_WORDS, 8, "the record grew to eight words");
         let lowered = lower(&leaf_record()).expect("the fixture lowers");
-        let (body, facts) =
-            word1::compile(&lowered.functions[0], 0, TEST_MODULE_ID).expect("the leaf compiles");
+        let (body, facts) = word1::compile(
+            lowered.function(0).expect("the function lowered"),
+            0,
+            TEST_MODULE_ID,
+        )
+        .expect("the leaf compiles");
         let mut scratch = vec![0u64; facts.scratch];
         scratch[TRAP_WORDS] = 5;
         scratch[word1::TRAP_CTX_SLOT] = 0x7fee_eedd_1234;
@@ -1472,8 +1519,12 @@ mod ctx_probe {
         }
         reset_probe();
         let lowered = lower(&borrow_leaf()).expect("the fixture lowers");
-        let (body, facts) =
-            word1::compile(&lowered.functions[0], 0, TEST_MODULE_ID).expect("the leaf compiles");
+        let (body, facts) = word1::compile(
+            lowered.function(0).expect("the function lowered"),
+            0,
+            TEST_MODULE_ID,
+        )
+        .expect("the leaf compiles");
         assert_eq!(
             facts.answer,
             SlotType::Ref,
@@ -1516,8 +1567,12 @@ mod ctx_probe {
         }
         reset_probe();
         let lowered = lower(&compare_leaf()).expect("the fixture lowers");
-        let (body, facts) =
-            word1::compile(&lowered.functions[0], 0, TEST_MODULE_ID).expect("the leaf compiles");
+        let (body, facts) = word1::compile(
+            lowered.function(0).expect("the function lowered"),
+            0,
+            TEST_MODULE_ID,
+        )
+        .expect("the leaf compiles");
         assert_eq!(facts.answer, SlotType::Bool);
         let ctx = toy_ctx();
         let mut scratch = vec![0u64; facts.scratch];
@@ -1646,7 +1701,12 @@ mod ctx_probe {
             Module::new("w1claim", TargetClass::Bytecode, Hash128::ZERO).with_function(claiming);
         let lowered = lower(&module).expect("the claim body lowers");
         assert_eq!(
-            word1::compile(&lowered.functions[0], 0, TEST_MODULE_ID).err(),
+            word1::compile(
+                lowered.function(0).expect("the function lowered"),
+                0,
+                TEST_MODULE_ID
+            )
+            .err(),
             Some(word1::Refused::ClaimedLoad),
             "the claim shape refuses by name"
         );
@@ -1727,8 +1787,12 @@ mod ctx_probe {
             "the baked string-table offsets stay stable"
         );
         let lowered = lower(&rc_leaf()).expect("the fixture lowers");
-        let (body, facts) =
-            word1::compile(&lowered.functions[0], 0, TEST_MODULE_ID).expect("the rc leaf compiles");
+        let (body, facts) = word1::compile(
+            lowered.function(0).expect("the function lowered"),
+            0,
+            TEST_MODULE_ID,
+        )
+        .expect("the rc leaf compiles");
         assert_eq!(facts.answer, SlotType::I64);
         let ctx = toy_ctx();
         let mut scratch = vec![0u64; facts.scratch];
@@ -1838,7 +1902,12 @@ mod ctx_probe {
             Module::new("w1rcscalar", TargetClass::Bytecode, Hash128::ZERO).with_function(scalar);
         let lowered = lower(&module).expect("the scalar rc body lowers");
         assert_eq!(
-            word1::compile(&lowered.functions[0], 0, TEST_MODULE_ID).err(),
+            word1::compile(
+                lowered.function(0).expect("the function lowered"),
+                0,
+                TEST_MODULE_ID
+            )
+            .err(),
             Some(word1::Refused::SlotKind),
             "the scalar operand refuses with the slot kinds"
         );
@@ -1865,7 +1934,12 @@ mod ctx_probe {
             Module::new("w1rcraw", TargetClass::Bytecode, Hash128::ZERO).with_function(raw);
         let lowered = lower(&module).expect("the raw rc body lowers");
         assert_eq!(
-            word1::compile(&lowered.functions[0], 0, TEST_MODULE_ID).err(),
+            word1::compile(
+                lowered.function(0).expect("the function lowered"),
+                0,
+                TEST_MODULE_ID
+            )
+            .err(),
             Some(word1::Refused::SlotKind),
             "the Raw slot refuses in the frame gate"
         );
@@ -1948,8 +2022,12 @@ mod ctx_probe {
         }
         reset_probe();
         let lowered = lower(&concat_leaf()).expect("the fixture lowers");
-        let (body, facts) =
-            word1::compile(&lowered.functions[0], 0, TEST_MODULE_ID).expect("the concat compiles");
+        let (body, facts) = word1::compile(
+            lowered.function(0).expect("the function lowered"),
+            0,
+            TEST_MODULE_ID,
+        )
+        .expect("the concat compiles");
         assert_eq!(
             facts.answer,
             SlotType::Ref,
@@ -2077,7 +2155,12 @@ mod ctx_probe {
             Module::new("w1claimcat", TargetClass::Bytecode, Hash128::ZERO).with_function(claiming);
         let lowered = lower(&module).expect("the claim concat body lowers");
         assert_eq!(
-            word1::compile(&lowered.functions[0], 0, TEST_MODULE_ID).err(),
+            word1::compile(
+                lowered.function(0).expect("the function lowered"),
+                0,
+                TEST_MODULE_ID
+            )
+            .err(),
             Some(word1::Refused::ClaimedLoad),
             "the claiming operand's load refuses by name"
         );
@@ -2132,7 +2215,11 @@ fn a_covered_native_call_compiles_and_an_uncovered_one_refuses() {
     // answer's kind the solved shape's
     let lowered = lower(&record("w1natok", ds_abi::native::BUILTIN_STR_BYTE_LEN))
         .expect("the covered body lowers");
-    let compiled = word1::compile(&lowered.functions[0], 0, TEST_MODULE_ID);
+    let compiled = word1::compile(
+        lowered.function(0).expect("the function lowered"),
+        0,
+        TEST_MODULE_ID,
+    );
     assert!(
         compiled.is_ok(),
         "a covered native call compiles: {:?}",
@@ -2147,7 +2234,12 @@ fn a_covered_native_call_compiles_and_an_uncovered_one_refuses() {
     let lowered = lower(&record("w1natno", ds_abi::native::BUILTIN_INT_OF_U32))
         .expect("the uncovered body still lowers");
     assert_eq!(
-        word1::compile(&lowered.functions[0], 0, TEST_MODULE_ID).err(),
+        word1::compile(
+            lowered.function(0).expect("the function lowered"),
+            0,
+            TEST_MODULE_ID
+        )
+        .err(),
         Some(word1::Refused::Instruction),
         "an uncovered native row refuses"
     );
@@ -2224,7 +2316,12 @@ fn an_unspelled_answer_register_refuses_and_the_folded_shape_compiles() {
     )
     .expect("the raw-answer body lowers");
     assert_eq!(
-        word1::compile(&lowered.functions[0], 0, TEST_MODULE_ID).err(),
+        word1::compile(
+            lowered.function(0).expect("the function lowered"),
+            0,
+            TEST_MODULE_ID
+        )
+        .err(),
         Some(word1::Refused::AnswerKindUnspelled),
         "the returned runtime-kind register refuses"
     );
@@ -2241,7 +2338,11 @@ fn an_unspelled_answer_register_refuses_and_the_folded_shape_compiles() {
             .with_function(record("absfold", true)),
     )
     .expect("the folded body lowers");
-    let compiled = word1::compile(&lowered.functions[0], 0, TEST_MODULE_ID);
+    let compiled = word1::compile(
+        lowered.function(0).expect("the function lowered"),
+        0,
+        TEST_MODULE_ID,
+    );
     assert!(
         compiled.is_ok(),
         "the folded shape compiles: {:?}",
@@ -2353,14 +2454,23 @@ fn a_callable_mint_compiles_and_the_parameter_word_refuses() {
             .with_function(holder)
     };
     let lowered = lower(&record()).expect("the fixture lowers");
-    let compiled = word1::compile(&lowered.functions[0], 0, TEST_MODULE_ID);
+    let compiled = word1::compile(
+        lowered.function(0).expect("the function lowered"),
+        0,
+        TEST_MODULE_ID,
+    );
     assert!(
         compiled.is_ok(),
         "the minted callable site compiles: {:?}",
         compiled.err()
     );
     assert_eq!(
-        word1::compile(&lowered.functions[1], 1, TEST_MODULE_ID).err(),
+        word1::compile(
+            lowered.function(1).expect("the function lowered"),
+            1,
+            TEST_MODULE_ID
+        )
+        .err(),
         Some(word1::Refused::SlotKind),
         "the parameter's callable word refuses at the slot kinds"
     );

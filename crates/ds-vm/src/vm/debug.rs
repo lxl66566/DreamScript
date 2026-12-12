@@ -113,6 +113,17 @@ pub enum DebugStop {
     Breakpoint,
 }
 
+/// Where a root entry's drive goes when the compiled door met it.
+enum RootEntry {
+    /// No page rode the entry: the interpreted dispatch drives.
+    Interpreted,
+    /// The page completed the root: the drive's outcome stands.
+    Done(Result<FrameAnswer, Trap>),
+    /// The ride ended at a live frame (the cancel cut's resume): the
+    /// dispatch loop takes over there.
+    Resume(Active, CodePc),
+}
+
 impl Vm {
     /// Runs an entry function to its `HALT` or entry-frame `RET`/`RETSPAN`
     /// and reports the resulting answer span: the root fiber's drive to
@@ -419,14 +430,22 @@ impl Vm {
             self.fuel_armed = true;
             self.heap_cap = heap_words;
             self.heap_base = self.objects.materialized_words();
-            let answer = self.root_drive::<true>(active);
+            let answer = match self.word1_root_entry(version, func_id) {
+                RootEntry::Done(answer) => answer,
+                RootEntry::Resume(active, pc) => self.root_drive::<true>(active, pc),
+                RootEntry::Interpreted => self.root_drive::<true>(active, CodePc(0)),
+            };
             // the leftover before the reset: the steps the drive was
             // charged and never spent, which the calling pool keeps
             self.last_fuel_left = self.fuel;
             answer
         } else {
             self.fuel_armed = false;
-            self.root_drive::<false>(active)
+            match self.word1_root_entry(version, func_id) {
+                RootEntry::Done(answer) => answer,
+                RootEntry::Resume(active, pc) => self.root_drive::<false>(active, pc),
+                RootEntry::Interpreted => self.root_drive::<false>(active, CodePc(0)),
+            }
         };
         self.fuel = 0;
         self.fuel_armed = false;
@@ -440,45 +459,206 @@ impl Vm {
         answer
     }
 
+    /// The completed root's boundary, shared by the interpreted drive's
+    /// death and the compiled entry's answer: the exit facts drain (a
+    /// container's death cascade inside the final scope's drop sequence
+    /// fires before the host takes the answer), the drive's context
+    /// stashes, and the answer span crosses to the host, one delivered
+    /// word per span word.
+    fn finish_root(&mut self, answer: FrameAnswer) -> Result<FrameAnswer, Trap> {
+        if self.chan_fires_pending() {
+            let drained = self.drain_chan_fires();
+            // the death door released the store's intern pins (the
+            // canonical copies a borrow load names) before this drive,
+            // whose hook bodies pin fresh copies of their own literals:
+            // no frame of this store runs again, so the fire door runs
+            // the same idempotent release and drops the intern rows the
+            // drive reopened
+            self.objects.release_pins();
+            self.reclaim_fiber_kstr_rows(self.current);
+            drained?;
+        }
+        self.host_release();
+        for value in answer.as_slice() {
+            self.host_delivery(value);
+        }
+        Ok(answer)
+    }
+
+    /// The root entry's compiled door: a flipped entry rides its page
+    /// instead of the interpreted dispatch — the same seam a compiled
+    /// callee's call rides, entered with the entry frame's own staging.
+    /// The parameters the entry frame carries copy into the
+    /// outgoing-argument area the seam reads, the raw words a call site
+    /// stages. A completed answer runs the root's death boundary; a page
+    /// trap takes the row the entered page's frame carries (the tail
+    /// hops' count, a tail-reused frame's size) and pushes the compiled
+    /// hops above it, the positions tier 1's pushed frames would render;
+    /// a cancel cut rides the same `cancel_current` the dispatch's arms
+    /// ride. The interpreted dispatch answers unchanged when the switch
+    /// is off, the descriptor never flipped, or a staging refusal named
+    /// no entered page (nothing ran, so nothing re-runs).
+    fn word1_root_entry(&mut self, version: VersionIdx, func_id: u32) -> RootEntry {
+        // the debugger's stop-before guards the interpreted dispatch's
+        // per-word read, and a preempt-batch drive's cargo door wants a
+        // call site to resume at — the entry frame has neither, so a
+        // debugged or worker-batched drive stays interpreted
+        if !self.tier2 || self.breakpoints.is_some() || self.cargo_door.is_some() {
+            return RootEntry::Interpreted;
+        }
+        if self.registry.pinned(version).word1(func_id).is_none() {
+            return RootEntry::Interpreted;
+        }
+        // the context stamps one pool per seam entry, and a page-to-page
+        // hop forwards it unchanged — a second page's string loads would
+        // read the entered function's pool. The door enters entries whose
+        // page calls no other page of the module until the hop restamps
+        // the pool per page; a calling entry keeps the interpreted
+        // dispatch, whose every seam entry stamps its own
+        if let Some(lowered) = self.registry.pinned(version).lowering() {
+            let calls_module_function = lowered.function(func_id as usize).is_some_and(|func| {
+                func.blocks.iter().flat_map(|b| b.insts.iter()).any(|ins| {
+                    matches!(ins, ds_jit::Ins::Call {
+                        callee: ds_jit::Callee::Uop(_),
+                        ..
+                    })
+                })
+            });
+            if calls_module_function {
+                return RootEntry::Interpreted;
+            }
+        }
+        let layout = self.registry.pinned(version).functions()[func_id as usize]
+            .layout
+            .clone();
+        let body_len = layout.body_len();
+        let params_len = layout.params_len();
+        // the outgoing-argument area sizes to this function's own call
+        // sites; an entry whose area cannot carry its parameters stays
+        // interpreted
+        if layout.arg_area_len() < params_len {
+            return RootEntry::Interpreted;
+        }
+        let arg_start = layout.arg_area().start;
+        for index in 0..params_len {
+            let from = word_of(0, index, body_len);
+            let to = word_of(0, arg_start + index, body_len);
+            self.stack[to] = self.stack[from];
+        }
+        let vm = std::ptr::from_ref(self);
+        let ctx = word1::word1_ctx(
+            &self.registry,
+            &self.objects,
+            &self.pool,
+            &self.claims,
+            self.current,
+            self.ctx_live,
+            version,
+            func_id,
+            vm,
+            &mut self.out,
+        );
+        match word1::call(
+            &self.registry,
+            &self.stack,
+            &ctx,
+            version,
+            func_id,
+            &layout,
+            0,
+        ) {
+            // the page answered the root: the death boundary runs the
+            // same drain and delivery the interpreted drive's did
+            Ok(Some(value)) => RootEntry::Done(self.finish_root(FrameAnswer::one(value))),
+            // unreachable past the facts read above; and a staging
+            // refusal names no entered page, so nothing ran — the
+            // interpreted dispatch answers either way
+            Ok(None) | Err(word1::SeamRefusal::Trap { page: None, .. }) => RootEntry::Interpreted,
+            // the cut fiber is the root with no resume point: the
+            // sentinel death the dispatch arms answer when no frame
+            // resumes
+            Err(word1::SeamRefusal::Cancel) => match self.cancel_current() {
+                Some((active, pc)) => RootEntry::Resume(active, pc),
+                None => RootEntry::Done(Ok(FrameAnswer::one(Value::Tag(PLATFORM_CANCELLED)))),
+            },
+            // the batch pump's stop door never arms on a root drive
+            // (the door refuses to engage under it), so this ride-end
+            // answers the same sentinel death
+            Err(word1::SeamRefusal::Cargo) => {
+                RootEntry::Done(Ok(FrameAnswer::one(Value::Tag(PLATFORM_CANCELLED))))
+            },
+            Err(word1::SeamRefusal::Trap {
+                trap,
+                page: Some(page),
+            }) => {
+                // the report's first row is the entered page's own: the
+                // seam hop a compiled call rides never happened here, so
+                // that row rides the live entry frame instead of pushing —
+                // the identity and the reused frame's size the entered
+                // page's tail hops left, the count they accumulated
+                let frames = word1::report_frames(version, &page, 0);
+                let (row_version, row_fn, _, row_elided) = frames[0];
+                let row_layout = self.registry.pinned(row_version).functions()[row_fn as usize]
+                    .layout
+                    .clone();
+                let frame_size = row_layout.frame_size();
+                match &mut self.stack[0] {
+                    Word::Meta(meta) => {
+                        meta.frame_size = frame_size;
+                        meta.tail.elided = meta.tail.elided.saturating_add(row_elided);
+                    },
+                    Word::Slot(_) => {},
+                }
+                self.callinfo[0].func = row_fn;
+                // the compiled hops below the entered page push as tier 1's
+                // calls would have, each at its caller's call-site position
+                // (the hosted rows a hosted trap kept ride at the tail, the
+                // sentinel metadata rendering them hosted)
+                let mut st = StackState {
+                    stack: &mut self.stack,
+                    callinfo: &mut self.callinfo,
+                    versions: &self.registry,
+                    limit: self.limit,
+                    max_len: &mut self.pool[self.current.index()].max_len,
+                };
+                let pushed = st.push_report_chain(&frames[1..], 0, row_layout.body_len());
+                let at = if pushed.is_ok() {
+                    CodePc(page.at)
+                } else {
+                    // the hops' pushes refused: the entered page's own
+                    // call site answers, the first hop's word
+                    CodePc(page.rows[0].pc)
+                };
+                self.trap_pc = Some(at);
+                self.host_release();
+                // the drive may have ended on a nursery child entered
+                // in-language: ledger it and raise its nursery's flag
+                self.trap_child(self.current, &trap);
+                // the trap's payload word crosses to the host
+                self.trap_delivery(&trap);
+                RootEntry::Done(Err(trap))
+            },
+        }
+    }
+
     /// A root drive's completion loop, shared by the two run entries:
     /// the constant parameter selects the dispatch loop's instantiation,
     /// so the unbounded drive compiles exactly the dispatch it always
     /// had and the budgeted drive adds its per-instruction step charge
-    /// inside the fueled instantiation alone.
+    /// inside the fueled instantiation alone. `pc` is where the dispatch
+    /// resumes: the entry's first word for a fresh drive, the ride-end
+    /// position a compiled entry's cancel cut hands back.
     pub(super) fn root_drive<const FUELED: bool>(
         &mut self,
         active: Active,
+        pc: CodePc,
     ) -> Result<FrameAnswer, Trap> {
         let mut active = active;
-        let mut pc = CodePc(0);
+        let mut pc = pc;
         loop {
             match self.execute_host_step::<FUELED>(active, pc, usize::MAX) {
                 Ok(DriveOutcome::Died(answer)) => {
-                    // the program's other last boundary, the HALT arm's
-                    // own door: a fact queued in the root's exit drops —
-                    // a container's death cascade inside the final
-                    // scope's drop sequence — fires before the host
-                    // takes the answer
-                    if self.chan_fires_pending() {
-                        let drained = self.drain_chan_fires();
-                        // the death door released the store's intern pins
-                        // (the canonical copies a borrow load names)
-                        // before this drive, whose hook bodies pin fresh
-                        // copies of their own literals: no frame of this
-                        // store runs again, so the fire door runs the same
-                        // idempotent release and drops the intern rows the
-                        // drive reopened
-                        self.objects.release_pins();
-                        self.reclaim_fiber_kstr_rows(self.current);
-                        drained?;
-                    }
-                    self.host_release();
-                    // the completed root's whole answer span crosses to
-                    // the host, one delivered word per span word
-                    for value in answer.as_slice() {
-                        self.host_delivery(value);
-                    }
-                    return Ok(answer);
+                    return self.finish_root(answer);
                 },
                 Ok(DriveOutcome::Yielded(_)) => {
                     // a debugged root's breakpoint stop hands the host

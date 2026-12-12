@@ -25,6 +25,9 @@ use ds_mod::{Constant, FuncRefKey, Hash128, Module, TargetClass};
 /// The builtin row a callable-word refusal addresses.
 const LIST_NEW: u32 = ds_abi::native::BUILTIN_LIST_NEW;
 
+/// The ok discriminant the checked reads answer.
+const IO_OK: u8 = ds_abi::native::PLATFORM_IO_OK;
+
 /// One pool entry in the row DSL, materialized the way a dsmod constant does.
 #[derive(Clone, Copy)]
 enum Pool {
@@ -125,7 +128,12 @@ impl Case {
         let module = build(&self.defs);
         match (&self.want, lower(&module)) {
             (Want::Accepts(shapes), Ok(lowered)) => {
-                let got: Vec<String> = lowered.functions.iter().map(render).collect();
+                let got: Vec<String> = lowered
+                    .functions
+                    .iter()
+                    .filter_map(|f| f.as_ref())
+                    .map(render)
+                    .collect();
                 let want: Vec<String> = shapes.iter().map(|shape| (*shape).to_owned()).collect();
                 assert_eq!(got, want, "{label}: the lowered shape moved");
             },
@@ -279,6 +287,7 @@ fn err_name(error: &LowerError) -> &'static str {
         LowerError::FallthroughEscapes { .. } => "FallthroughEscapes",
         LowerError::AnswerShapeConflict { .. } => "AnswerShapeConflict",
         LowerError::NoAnswerPath { .. } => "NoAnswerPath",
+        LowerError::CalleeUnlowered { .. } => "CalleeUnlowered",
     }
 }
 
@@ -307,7 +316,8 @@ fn pc_of(error: &LowerError) -> Option<u32> {
         | LowerError::PoolCalleeUnsupported { .. }
         | LowerError::UnreachableBlock { .. }
         | LowerError::AnswerShapeConflict { .. }
-        | LowerError::NoAnswerPath { .. } => None,
+        | LowerError::NoAnswerPath { .. }
+        | LowerError::CalleeUnlowered { .. } => None,
     }
 }
 
@@ -1106,7 +1116,7 @@ fn the_load_claim_rides_the_instruction() {
             &[uop, Uop::Ret { src: 0 }],
         );
         let lowered = lower(&build(&[def])).expect("the load lowers");
-        let loaded = lowered.functions[0].blocks[0]
+        let loaded = lowered.function(0).expect("the function lowered").blocks[0]
             .insts
             .iter()
             .find_map(|ins| match ins {
@@ -1147,6 +1157,135 @@ fn the_rc_pair_stays_an_ordered_effect() {
         want: Want::Accepts(vec!["Rc LoadI64 Rc->Ret"]),
     };
     case.check("the RC pair");
+}
+
+/// The checked answer's payload re-spanned across a branch: the overlay
+/// words carry block parameters, and the read admits where the call
+/// dominates the join (the shape every checked `.ok` arm lowers into).
+#[test]
+fn a_vouched_overlay_read_re_spans_across_a_branch() {
+    let def = FnFix::new(
+        "rejoin",
+        &[
+            SlotType::Ref,  // 0: xs
+            SlotType::I64,  // 1: idx
+            SlotType::I64,  // 2: r
+            SlotType::Bool, // 3: the tag test's answer
+            SlotType::Raw,  // 4: overlay head
+            SlotType::Raw,  // 5
+            SlotType::Raw,  // 6
+        ],
+        2,
+        3,
+        vec![
+            Pool::NativeCall {
+                index: ds_abi::native::BUILTIN_LIST_GET,
+                answer: &[SlotType::Tag, SlotType::I64],
+            },
+            Pool::Int(ds_abi::BuiltinInstance::List as i64),
+        ],
+        &[
+            Uop::Mov { dst: 4, src: 0 },
+            Uop::Mov { dst: 5, src: 1 },
+            Uop::Kimm {
+                dst: 6,
+                kidx: ConstIdx(1),
+            },
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 2,
+            },
+            Uop::TagTest {
+                dst: 3,
+                src: 4,
+                tag: IO_OK,
+            },
+            Uop::Jmpif { cond: 3, target: 8 },
+            Uop::Jmp { target: 9 },
+            Uop::Mov { dst: 2, src: 5 },
+            Uop::Ret { src: 2 },
+        ],
+    );
+    let case = Case {
+        defs: vec![def],
+        want: Want::Accepts(vec![
+            "LoadZero LoadZero LoadI64 CallGeneric TagTest->Jmpif | ->Jmp | ->Jmp | ->Ret",
+        ]),
+    };
+    case.check("the vouched overlay read");
+}
+
+/// The same read with the write on one arm only: the call lives inside
+/// the taken arm, the bare arm joins without it, the intersection loses
+/// the word, and the read refuses naming its own pc. Tier 1 reads stale
+/// overlay staging on the bare path — the word no path vouches.
+#[test]
+fn an_unvouched_overlay_read_refuses_at_its_word() {
+    let def = FnFix::new(
+        "rejoin",
+        &[
+            SlotType::Ref,  // 0: xs
+            SlotType::I64,  // 1: idx
+            SlotType::I64,  // 2: r
+            SlotType::Bool, // 3: the tag test's answer
+            SlotType::I64,  // 4: the comparison's constant
+            SlotType::Raw,  // 5: overlay head
+            SlotType::Raw,  // 6
+            SlotType::Raw,  // 7
+        ],
+        2,
+        3,
+        vec![
+            Pool::NativeCall {
+                index: ds_abi::native::BUILTIN_LIST_GET,
+                answer: &[SlotType::Tag, SlotType::I64],
+            },
+            Pool::Int(ds_abi::BuiltinInstance::List as i64),
+            Pool::Int(55),
+            Pool::Int(0),
+        ],
+        &[
+            Uop::Kimm {
+                dst: 2,
+                kidx: ConstIdx(2),
+            },
+            Uop::Kimm {
+                dst: 4,
+                kidx: ConstIdx(3),
+            },
+            Uop::EqI64 {
+                dst: 3,
+                lhs: 1,
+                rhs: 4,
+            },
+            Uop::Jmpif { cond: 3, target: 6 },
+            Uop::Jmp { target: 10 },
+            Uop::Mov { dst: 5, src: 0 },
+            Uop::Kimm {
+                dst: 6,
+                kidx: ConstIdx(3),
+            },
+            Uop::Kimm {
+                dst: 7,
+                kidx: ConstIdx(1),
+            },
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 2,
+            },
+            Uop::Mov { dst: 2, src: 6 },
+            Uop::Ret { src: 2 },
+        ],
+    );
+    let case = Case {
+        defs: vec![def],
+        want: Want::Refuses {
+            kind: "UndefSlotRead",
+            at: Some(10),
+            detail: None,
+        },
+    };
+    case.check("the unvouched overlay read");
 }
 
 /// A pool callee this slice does not lower refuses naming its own pool entry
