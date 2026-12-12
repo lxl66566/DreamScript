@@ -140,6 +140,7 @@
 #![warn(missing_docs)]
 
 pub mod atom;
+pub mod cancel_placement;
 pub mod corpus;
 pub mod decls;
 pub mod effects;
@@ -163,6 +164,7 @@ pub mod universe;
 pub mod witness;
 
 pub use atom::{AtomDecl, AtomKind, Case, Field, TraitDecl, TraitId, TypeId};
+pub use cancel_placement::check_cancel_placement;
 pub use corpus::{ItemStage, Stage};
 pub use decls::{
     Decls, FnSig, ForeignImplLink, ForeignLink, GenericParam, ParamSig, ServedDecls, ServedDrift,

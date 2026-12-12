@@ -1,13 +1,14 @@
 ---
 id: probe-round-r1
 description: "The r1 fresh-eyes probe sweep summary: 135 probes over 6 families plus fmt idempotency, 9 new face cards, clean-face ledger for future lanes"
-status: open
+status: done
 priority: 3
 type: task
 tags: [audit, diag]
 assignee: lane-probe
 created_at: 2026-12-07T20:39:45.40942902Z
-updated_at: 2026-12-07T20:39:45.40942902Z
+updated_at: 2026-12-08T20:40:25.782953864Z
+done_at: 2026-12-08T20:40:25.782953864Z
 ---
 Fresh-eyes diagnostics probe round r1 (lane-probe), 2026-12-08. Runner: the prebuilt /root/programs/DreamScript/target/debug/ds (7h older than main's tip commit, pre-fix binary — the nonecase/headname/tag gates in flight today are NOT in it; the excluded known faces verified present: enum case none still floods 136). Probes live uncommitted in /root/programs/DreamScript-wt/r1-probe/probes/lane-probe/ (135 .ds files + harness.sh + card-bodies/).
 

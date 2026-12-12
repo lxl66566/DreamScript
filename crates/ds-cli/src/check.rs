@@ -219,6 +219,14 @@ pub fn check(args: &CheckArgs) -> Result<ExitCode> {
         reports.push(Report { diag, fatal });
     }
 
+    // The cancel placement refusal: a `cancel` the script entry reaches
+    // with no nursery frame above it traps at run; the gate mirrors the
+    // spawn placement demand at the check verb.
+    for diag in ds_check::check_cancel_placement(&analyzed.analyzed) {
+        let fatal = !exempt(&scopes, &diag);
+        reports.push(Report { diag, fatal });
+    }
+
     // Source order per file: the focus span of each diagnostic, pass order
     // among equals.
     reports.sort_by_key(|report| focus(&report.diag));

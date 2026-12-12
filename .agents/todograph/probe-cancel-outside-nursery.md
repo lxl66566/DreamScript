@@ -1,18 +1,13 @@
 ---
 id: probe-cancel-outside-nursery
 description: cancel at a script's top level checks clean and traps at run instead of refusing at check the way spawn's nursery placement gate does
-status: open
+status: done
 priority: 3
 type: task
 tags: [check, diag]
-assignee: lane-probe
+assignee: lane-cancelns
 created_at: 2026-12-07T20:39:34.0861906Z
-updated_at: 2026-12-07T20:39:34.0861906Z
+updated_at: 2026-12-08T20:39:50.393090001Z
+done_at: 2026-12-08T20:39:50.393090001Z
 ---
-Fresh-eyes probe lane-probe, 2026-12-08, prebuilt ds (main, pre-fix binary).
-
-`cancel(...)` at a script's top level — no enclosing nursery — checks clean and traps at run: "trap: a fiber cancelled its nursery and never resumed", exit 1. Cancellation is nursery-scoped by contract, and spawn outside a nursery refuses at check; cancel has no such gate.
-
-Repro (ds check rc=0, ds run trap): `cancel(net_err::timeout)` alone as a top-level statement.
-
-Expected: the check verb refuses cancel with no enclosing nursery block, the way spawn's placement gate works, so the trap never surfaces for a check-clean file. Related: `cancel(5)` with a non-union enclosing return checks clean and refuses DS4009 at run (carded with the parity family).
+Machine ruling (machine-made, lane-cancelns, 2026-12-09): the gate lives at check, one package-grain pass over the analyzed bundle (`crates/ds-check/src/cancel_placement.rs`, DS2064 `CancelOutsideNursery`), because no per-body walk holds the whole-program view the refusal needs — the fiber a cancel runs on is decided by the caller chain, and the checker's per-def walks never see it. The refusal face is exactly the shapes that certainly trap: a cancel at the script's top level, a cancel in a top-level `nursery` block's body (probed: the joiner keeps the entry's own fiber, the boundary seam never catches its own joiner's cancel, the trap still surfaces), and a cancel inside a plain fn the entry reaches through the plain-path callee chain — the same chain the lower's containment proof follows for the spawn direction, mirrored here from the `main` roots. The gate recognizes the cancel seam by the lower's own routing rule (resolved def named `cancel`, bodiless locally or a std-linked foreign fn; a bodied same-named fn is a resolver collision DS2005, so no false routing). Spawned bodies stay out entirely — their sites answer their own boundary; lambdas and block-local `fn` bodies stay out — the fiber they run on is not decidable (the lambda-escape combination keeps the status quo, per the conservative principle, and the callee-mediated legal face in `nursery_e2e` keeps checking clean and delivering). A site the payload gate already refused (Type-class primary at the call or under its operand) keeps that root cause alone. Both verbs report the one diagnostic at the cancel call's own span (check verb: `ds-cli/src/check.rs`; run/build compile seam: `source.rs`; dev report loop: `dev.rs`) — the never-resumed trap is unreachable from a checked-clean file. Landed 9f6c52b7 on lane/cancel-nursery over e5968d1f: the pass, the code row (+ regenerated `docs/en/errors.md`), six checker pins (`ds-check/tests/cancel_placement.rs`: top-level/joiner/control-flow faces, the two-hop callee chain, spawn-body and lambda/block-fn keeps-clean, the entry-unreached fn, the payload-gate dedup), and the conformance parity pin (entry-path refusal + joiner refusal both verbs at the call span, the callee-mediated union boundary still runs). ds-diag + ds-check + ds-lower 1829/1829, ds-cli 950/950, clippy -D warnings green over the three touched crates. Residuals: cancel inside a lambda or block-local fn called directly on the entry path still checks clean and traps (the undecidable frame classes, deliberately ungated); a local fn-valued alias or a dot/method callee mediating a cancel is not followed (the walk follows plain `Res::Def` paths only, the lower's containment walk's own reach); item-level const initializers are not walked (a spawned body can reach them first, so the fiber is undecidable); the LSP and REPL query surfaces do not run the gate yet (the direct-call consumers cover check/run/dev; wiring the `PooledCheck`-style query is the follow-up seam if the editors need the same refusal).

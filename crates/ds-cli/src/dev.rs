@@ -621,6 +621,11 @@ impl DevSession {
                 .into_iter()
                 .filter(|diag| repl::touches(diag, file)),
         );
+        reports.extend(
+            ds_check::check_cancel_placement(&analyzed.analyzed)
+                .into_iter()
+                .filter(|diag| repl::touches(diag, file)),
+        );
         reports.sort_by_key(repl::focus);
         Ok(reports)
     }

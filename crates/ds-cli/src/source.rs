@@ -1014,6 +1014,18 @@ fn compile_text(
             options.error_format,
         ));
     }
+    // The cancel placement refusal: a `cancel` the script entry reaches
+    // with no nursery frame above it traps at run, so the compile seam
+    // refuses beside the check verb — both verbs report the one gate.
+    let placement = ds_check::check_cancel_placement(&analyzed);
+    if !placement.is_empty() {
+        return Err(reject(
+            &files,
+            &placement,
+            "the source fails the cancel placement check",
+            options.error_format,
+        ));
+    }
     let name = inputs.name.clone();
     let source_hash = inputs.identity;
     // The comptime evaluator: comptime calls run on the fenced VM

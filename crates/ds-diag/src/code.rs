@@ -261,6 +261,8 @@ error_codes! {
     LinkedConstCycle => "DS2062", Type,
     /// A derive attribute that names nothing: `#[derive]` bare or `#[derive()]` with an empty list. The attribute's entire effect is absent, so it refuses at the attribute instead of silently dropping.
     DeriveEmptyList => "DS2063", Type,
+    /// A `cancel` call the script entry reaches with no nursery frame above it: the call would run on the entry's own fiber and trap at run (a fiber cancelled its nursery and never resumed). The walk covers the entry's own path — the `main` body plus the same-package plain callees it reaches; a spawned body's cancel answers its own boundary and keeps out.
+    CancelOutsideNursery => "DS2064", Type,
     /// Binding used after being moved.
     MovedThenUsed => "DS3001", Linearity,
     /// Binding read on a path where it may not be initialized yet.
@@ -442,6 +444,7 @@ mod tests {
             ("InternalCheckError", "DS2061", ErrorClass::Type),
             ("LinkedConstCycle", "DS2062", ErrorClass::Type),
             ("DeriveEmptyList", "DS2063", ErrorClass::Type),
+            ("CancelOutsideNursery", "DS2064", ErrorClass::Type),
             ("MovedThenUsed", "DS3001", ErrorClass::Linearity),
             ("UninitializedUse", "DS3002", ErrorClass::Linearity),
             ("LinearCopy", "DS3003", ErrorClass::Linearity),

@@ -1767,6 +1767,115 @@ fn the_cancel_payload_over_a_non_union_return_refuses_at_the_check_not_the_run()
     assert_eq!(String::from_utf8_lossy(&out.stdout), "true\n");
 }
 
+/// The check/run parity face for the cancel placement: a `cancel` the
+/// script entry reaches with no nursery frame above it — at the top level
+/// or inside a plain fn the entry calls — checked clean and trapped at run
+/// with the never-resumed nursery trap; the placement gate refuses at the
+/// cancel call's own span, both verbs report the one diagnostic, and the
+/// trap door never surfaces. The legal faces keep running: the joiner's
+/// own cancel inside a top-level nursery block refuses beside the gate,
+/// and the callee-mediated cancel inside a union-returning nursery owner
+/// answers the join.
+#[test]
+fn the_cancel_outside_a_nursery_refuses_at_the_check_not_the_run() {
+    let dir = support::guarded_dir("ds-cli-cancel-placement-");
+    let refused = dir.join("cancel_entry_path.ds");
+    fs::write(
+        &refused,
+        concat!(
+            "enum my_err { boom }\n",
+            "fn h() -> my_err | none {\n",
+            "  cancel(my_err::boom)\n",
+            "  none\n",
+            "}\n",
+            "fn main() {\n",
+            "  h()\n",
+            "}\n",
+        ),
+    )
+    .expect("the fixture writes");
+    for verb in ["check", "run"] {
+        let out = ds()
+            .arg(verb)
+            .arg(&refused)
+            .output()
+            .expect("the binary runs");
+        assert_eq!(out.status.code(), Some(1), "{verb} refuses");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("error[DS2064]")
+                && stderr.contains("cancel outside a nursery's reach")
+                && stderr.contains("cancel_entry_path.ds:3:3"),
+            "{verb} reports the gate at the cancel call's own span: {stderr}"
+        );
+        assert!(
+            !stderr.contains("trap:"),
+            "{verb} never reaches the never-resumed nursery trap: {stderr}"
+        );
+    }
+
+    // The nursery block's joiner keeps the entry's own fiber: the block
+    // gives the call no boundary to answer, so the gate keeps its reach.
+    let joiner = dir.join("cancel_joiner.ds");
+    fs::write(
+        &joiner,
+        "const xs = nursery {\n  cancel(net_err::timeout)\n}\n",
+    )
+    .expect("the fixture writes");
+    for verb in ["check", "run"] {
+        let out = ds()
+            .arg(verb)
+            .arg(&joiner)
+            .output()
+            .expect("the binary runs");
+        assert_eq!(out.status.code(), Some(1), "{verb} refuses");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("error[DS2064]")
+                && stderr.contains("cancel outside a nursery's reach")
+                && stderr.contains("cancel_joiner.ds:2:3"),
+            "{verb} reports the gate at the call's own span: {stderr}"
+        );
+    }
+
+    // The callee-mediated cancel inside a union-returning nursery owner
+    // keeps running: the child's death answers the join, the boundary
+    // unions the payload out through the owner's return.
+    let legal = dir.join("cancel_entry_path_legal.ds");
+    fs::write(
+        &legal,
+        concat!(
+            "enum my_err { boom }\n",
+            "fn h() -> my_err | none {\n",
+            "  cancel(my_err::boom)\n",
+            "  none\n",
+            "}\n",
+            "fn owner() -> my_err | none {\n",
+            "  nursery {\n",
+            "    spawn {\n",
+            "      h()\n",
+            "    }\n",
+            "  }\n",
+            "  none\n",
+            "}\n",
+            "fn main() {\n",
+            "  match owner() {\n",
+            "    none => println(\"clean\")\n",
+            "    _ => println(\"cancelled\")\n",
+            "  }\n",
+            "}\n",
+        ),
+    )
+    .expect("the fixture writes");
+    let out = ds()
+        .arg("run")
+        .arg(&legal)
+        .output()
+        .expect("the binary runs");
+    assert_eq!(out.status.code(), Some(0), "the union boundary runs");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "cancelled\n");
+}
+
 /// The check/run parity face for `?` over a plain value: `const y = 5?`
 /// at the script boundary checked clean and ran as a silent identity
 /// (the operator propagated nothing); the split gate refuses at the
