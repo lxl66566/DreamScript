@@ -14,7 +14,12 @@
 //! pins the rollback's line-scoped nursery teardown (a trapping line's
 //! abandoned nursery dies with the rollback, so its never-entered
 //! child never runs and the next install clears the recycled
-//! slots); one session pins the lambda-then-declaration order (both
+//! slots); one session pins the container answers' house faces (a list,
+//! a map in entry order, bytes the byte list, a tuple one line over its
+//! layout, the parts' quoted strings, and a large container's explicit
+//! elision marker) and a typed part's checked face (a char its code
+//! point, a unit tag its case); one session pins the
+//! lambda-then-declaration order (both
 //! orders install: the synthesized lambda's name keys by its mint
 //! ordinal, so a declaration shifting the table cannot rename the
 //! staged word's function) and the banner's effect-row note; the reading
@@ -779,13 +784,14 @@ fn a_derived_declaration_lowers_through_the_analyzed_query() {
     in_order(&out, &["point declared", "p: point\n~ pure"]);
 }
 
-/// A multi-word answer prints its whole span, one line per word exactly
-/// like `ds run` — never a head-word truncation.
+/// A multi-word answer prints its whole span: the tuple's construction
+/// face over the type's own layout — one line, every part its own,
+/// never a head-word truncation.
 #[test]
 fn a_multi_word_answer_prints_its_whole_span() {
     let (out, ok) = session("(1, true)\n");
     assert!(ok, "the session exits cleanly: {out}");
-    in_order(&out, &["1\ntrue\n: (int, bool)"]);
+    in_order(&out, &["(1, true)\n: (int, bool)"]);
 }
 
 /// `:drop` renames only the binding-name token: a name that is a
@@ -1174,6 +1180,52 @@ fn an_interrupt_abandons_a_computing_submission() {
         "^C the submission was interrupted",
         "4\n: int",
     ]);
+}
+
+/// The container answers render the house faces the show machinery
+/// spells: a list its elements, a map its rows in entry order (the
+/// string keys the quoted part face), bytes the byte list, a tuple one
+/// line over the type's own layout, the strings inside parts quoted and
+/// a nested tuple one part — and a very large container elides with an
+/// explicit marker instead of flooding the terminal. The type lines
+/// spell as ever.
+#[test]
+fn the_container_answers_render_the_house_faces() {
+    let (out, ok) = session(concat!(
+        "[1, 2, 3]\n",
+        "[\"a\", \"b\"]\n",
+        "[[1], [2]]\n",
+        "var m = map[string, int]()\n",
+        "m.set(\"k\", 1)\n",
+        "m.set(\"b\", 2)\n",
+        "m\n",
+        "bytes_of([b'a', b'b'])\n",
+        "(1, \"a\", (2, none))\n",
+        "var xs = list[int]()\n",
+        "for i in 0..30 { xs.push(i) }\n",
+        "xs\n",
+    ));
+    assert!(ok, "the session exits cleanly: {out}");
+    in_order(&out, &[
+        "[1, 2, 3]\n: list[int]",
+        "[\"a\", \"b\"]\n: list[string]",
+        "[[1], [2]]\n: list[list[int]]",
+        "{\"k\": 1, \"b\": 2}\n: map[string, int]",
+        "bytes[97, 98]\n: bytes",
+        "(1, \"a\", (2, none))\n: (int, string, (int, none))",
+        "[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, ... +10 more]\n: \
+         list[int]",
+    ]);
+}
+
+/// A part the type names renders the checked face: a `char` part its
+/// code point, a unit-tag part the case the type spells when the tag
+/// table answers nothing.
+#[test]
+fn a_typed_part_renders_the_checked_face() {
+    let (out, ok) = session("('x', 1)\n(none, 1)\n");
+    assert!(ok, "the session exits cleanly: {out}");
+    in_order(&out, &["(x, 1)\n: (char, int)", "(none, 1)\n: (none, int)"]);
 }
 
 /// Ctrl-C with nothing computing takes the signal's default effect: the

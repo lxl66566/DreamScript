@@ -8,7 +8,9 @@
 //! the crossing field's span.
 
 use std::{
-    env, fs,
+    env,
+    fmt::Write as _,
+    fs,
     path::{Path, PathBuf},
     process::{Command, Output},
 };
@@ -49,7 +51,7 @@ fn text(bytes: &[u8]) -> String {
 fn wide_source() -> String {
     let mut src = String::from("fn wide() -> int {\n");
     for i in 0..258 {
-        src.push_str(&format!("  const a{i:03} = {i}\n"));
+        let _ = writeln!(src, "  const a{i:03} = {i}");
     }
     src.push_str("  a000\n}\nfn main() -> int { wide() }\n");
     src

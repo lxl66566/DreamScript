@@ -1,5 +1,8 @@
 //! The `ds fmt` subcommand: rewrite .ds sources in place through the
-//! zero-option formatter. Each file parses in the reading its own `ds
+//! zero-option formatter. A package root directory target formats the
+//! package's own .ds files — the walked members and the `tests/` tree's
+//! entries, the same walks `ds save` and `ds test` read. Each file
+//! parses in the reading its own `ds
 //! run` would take — the beside-a-manifest signal, one decision shared
 //! with the run path: a file beside a `ds.pkg` reads library (the
 //! package member grammar), a bare file reads the script entry, its
@@ -19,17 +22,19 @@ use std::{
     process::ExitCode,
 };
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::Args;
 use ds_diag::{Diagnostic, Files, render};
 use ds_fmt::{FormattedSource, format_source_tracked};
 use ds_parse::{parse, parse_script};
 
-/// The `ds fmt` surface: the files and the CI gate. No style options — the
-/// formatter's contract is zero of them.
+/// The `ds fmt` surface: the files — or one package root whose own .ds
+/// files format — and the CI gate. No style options — the formatter's
+/// contract is zero of them.
 #[derive(Debug, Args)]
 pub struct FmtArgs {
-    /// The .ds source files to format in place
+    /// The .ds source files to format in place, or one package root
+    /// whose members and tests format
     #[arg(required = true)]
     files: Vec<PathBuf>,
     /// Report the files that would change without writing; exit 1 when any would
@@ -61,8 +66,15 @@ impl Action {
 /// a failed file renders its diagnostics (stderr) but never stops the
 /// others. Exit 1 when any file failed or, under `--check`, would change.
 pub fn fmt(args: &FmtArgs) -> ExitCode {
+    let targets = match fmt_targets(&args.files) {
+        Ok(targets) => targets,
+        Err(error) => {
+            eprintln!("{error:#}");
+            return ExitCode::FAILURE;
+        },
+    };
     let mut clean = true;
-    for path in &args.files {
+    for path in &targets {
         match format_file(path, args.check) {
             Ok(action) => {
                 if matches!(action, Action::WouldReformat) {
@@ -78,6 +90,36 @@ pub fn fmt(args: &FmtArgs) -> ExitCode {
         }
     }
     if clean { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// The fmt targets: the files as given, or one package root expanded to
+/// its own .ds files — the walked members (the set `ds save` bundles)
+/// and the `tests/` tree's entries (the set `ds test` runs), ascending
+/// path order. A directory argument names a package root and stands
+/// alone: the root's files are the verb's targets, never a file list
+/// beside it.
+///
+/// # Errors
+///
+/// A root that holds no ds.pkg, the tests tree's own refusals, and an
+/// invocation naming a root beside other arguments.
+fn fmt_targets(files: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let mut roots = files.iter().filter(|path| path.is_dir());
+    let Some(root_arg) = roots.next() else {
+        return Ok(files.to_vec());
+    };
+    if roots.next().is_some() || files.len() > 1 {
+        bail!(
+            "`{}` names a package root; it stands alone: ds fmt formats the root's own ds files, \
+             never a file list beside it",
+            root_arg.display()
+        );
+    }
+    let root = crate::package::package_root(root_arg)?;
+    let mut targets = crate::package::walk_sources(&root)?;
+    targets.extend(crate::test::test_paths(&root)?);
+    targets.sort();
+    Ok(targets)
 }
 
 /// Formats one file: parse in the reading the beside-a-manifest signal

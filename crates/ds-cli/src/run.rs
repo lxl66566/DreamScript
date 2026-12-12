@@ -2,7 +2,9 @@
 //! read from bytes, or a .ds source compiled in-process through the source
 //! pipeline (parse, check, lower, install), with the script-mode dsmod
 //! cache consulted before that pipeline — resolving one entry function
-//! and printing its answer only under the `--print-result` switch. A .ds
+//! and printing its answer only under the `--print-result` switch. A
+//! package root directory runs its entry the same way: the `ds.pkg`
+//! inside declares the package, the `main.ds` beside it the entry. A .ds
 //! source with a `ds.pkg` beside it runs
 //! as a package: the manifest resolves over the store, the deps-first
 //! walk installs the linked graph before the root, and the same
@@ -29,8 +31,8 @@ use ds_diag::{Files, human};
 use ds_mod::{Hash128, Module, ReadError, read};
 use ds_vm::{
     ArenaMisuse, ArenaPackError, BacktraceFrame, ConstKind, FIBER_ROOT, FramePc,
-    LoadError as VmLoadError, MissedRange, ModuleBuildError, ModuleRegistry, ModuleVersion,
-    ReentrancyDoor, ReplEntry, StagedSite, StagedUnion, StaleReferenceCause, Trap, Value, Vm,
+    LoadError as VmLoadError, MissedRange, ModuleBuildError, ModuleRegistry, ReentrancyDoor,
+    ReplEntry, StagedSite, StagedUnion, StaleReferenceCause, Trap, Value, Vm,
     abi::{DecodeError, InstDecodeError, RcDecodeError, SlideError, SlotType},
     native::{PLATFORM_NONE, PLATFORM_PARSE_ERR, PLATFORM_UTF8_ERR, is_io_class, is_net_class},
     platform::Platform,
@@ -66,7 +68,8 @@ fn provide_platform(registry: &mut ModuleRegistry) {
 /// the string arguments the program reads through `args()`.
 #[derive(Debug, Args)]
 pub struct RunArgs {
-    /// Path to the .dsmod module file or the .ds source file
+    /// Path to the .dsmod module file, the .ds source file, or the
+    /// package root whose main.ds entry runs
     file: PathBuf,
     /// Entry function to execute
     #[arg(long, default_value = "main")]
@@ -112,9 +115,10 @@ pub fn run(args: &RunArgs) -> Result<ExitCode> {
     // disposition — and the drive observes the event through the
     // door the platform's shape arms below.
     let signals = ShutdownWatch::install()?;
-    let mut prepared = match source_or_module(&args.file)? {
+    let file = run_target(&args.file)?;
+    let mut prepared = match source_or_module(&file)? {
         FileKind::Dsmod => read_dsmod(args)?,
-        FileKind::Source => run_source(args)?,
+        FileKind::Source => run_source(args, &file)?,
     };
     // the process arguments stage on the VM once, the `args()` op
     // reading them verbatim whatever the entry
@@ -187,6 +191,23 @@ pub(crate) fn run_test_entry(
 /// The extension as UTF-8, when it is.
 fn ds_std_ext(ext: &std::ffi::OsStr) -> Option<&str> {
     ext.to_str()
+}
+
+/// The run target's source path: a file stands as itself (the run/build
+/// rule), a directory names a package root and runs its entry — the
+/// `ds.pkg` inside declares the package, the `main.ds` beside it is the
+/// entry the package path composes. The shared resolution the other
+/// root-taking verbs read.
+///
+/// # Errors
+///
+/// Every refusal the root resolution reports.
+fn run_target(path: &Path) -> Result<PathBuf> {
+    if path.is_dir() {
+        let root = package::package_root(path)?;
+        return package::root_entry(&root);
+    }
+    Ok(path.to_path_buf())
 }
 
 /// The file kinds `ds run` executes.
@@ -417,31 +438,32 @@ fn install_module(module: Module, scheduler: &SchedulerArgs) -> Result<PreparedR
 /// is the script-mode dsmod cache first — a servable cached artifact
 /// installs without the front end — then the in-process compile exactly
 /// as before, caching what a later run of the same inputs can serve.
-fn run_source(args: &RunArgs) -> Result<PreparedRun> {
-    if let Some(graph) = package::open(&args.file, args.no_ambient, args.format.error_format)? {
-        return run_package(args, &graph, false);
+fn run_source(args: &RunArgs, file: &Path) -> Result<PreparedRun> {
+    if let Some(graph) = package::open(file, args.no_ambient, args.format.error_format)? {
+        return run_package(args, file, &graph, false);
     }
     if !args.no_ambient {
         return run_package(
             args,
+            file,
             &package::implicit_std_graph(args.format.error_format),
             true,
         );
     }
     let cache = RunCache::discover(!args.no_cache, args.no_ambient);
     let prefix = crate::dsi_cache::PrefixCache::discover(!args.no_cache, args.no_ambient);
-    if let Some((module, verdicts)) = cache.lookup(&args.file) {
+    if let Some((module, verdicts)) = cache.lookup(file) {
         return run_cached(module, verdicts, &args.scheduler);
     }
     let compiled = source::compile(
-        &args.file,
+        file,
         args.no_ambient,
         Some(&prefix),
         args.format.error_format,
         source::BundleAfter::Keep,
     )?;
     let sidecar = crate::verdict::encode(&compiled.verdicts);
-    cache.store(&args.file, compiled.lowered.module(), &sidecar);
+    cache.store(file, compiled.lowered.module(), &sidecar);
     compile_source(compiled, &args.scheduler)
 }
 
@@ -461,7 +483,12 @@ fn run_source(args: &RunArgs) -> Result<PreparedRun> {
 /// content changed, a repinned library, or a sibling member's edit is
 /// another key: an artifact or prefix linked against old content never
 /// serves a new resolution.
-fn run_package(args: &RunArgs, graph: &package::Graph, script: bool) -> Result<PreparedRun> {
+fn run_package(
+    args: &RunArgs,
+    file: &Path,
+    graph: &package::Graph,
+    script: bool,
+) -> Result<PreparedRun> {
     let pins = graph.artifact_pins();
     let keys = CacheKeys {
         identities: graph.identities(),
@@ -472,26 +499,20 @@ fn run_package(args: &RunArgs, graph: &package::Graph, script: bool) -> Result<P
     // the root's members enter the cache key the way the graph's dep
     // identities do: a manifest root composes every member of its
     // namespace, and the composed fold re-keys on a sibling edit
-    let members = package::root_members(&args.file)?;
-    if let Some((module, verdicts)) = cache.lookup_root(&args.file, &members) {
+    let members = package::root_members(file)?;
+    if let Some((module, verdicts)) = cache.lookup_root(file, &members) {
         return run_cached_package(module, verdicts, graph, &cache, &args.scheduler);
     }
     // the same dep identities, artifact pins, and ambient shape key the
     // prefix tier: a prefix linked against a dep's old content never
     // serves a new resolution
     let prefix = crate::dsi_cache::PrefixCache::discover_linked(!args.no_cache, &keys);
-    let compiled = package::compile_root(
-        &args.file,
-        &members,
-        graph,
-        script,
-        Some(&prefix),
-        Some(&cache),
-    )?;
+    let compiled =
+        package::compile_root(file, &members, graph, script, Some(&prefix), Some(&cache))?;
     let name = compiled.name.clone();
     let function_count = compiled.lowered.functions().len();
     let sidecar = crate::verdict::encode(&compiled.verdicts);
-    cache.store(&args.file, compiled.lowered.module(), &sidecar);
+    cache.store(file, compiled.lowered.module(), &sidecar);
     let vm = install_package_root(
         compiled.lowered.into_module(),
         graph,
@@ -1215,40 +1236,15 @@ pub(crate) fn print_error_trace(vm: &Vm) {
     }
 }
 
-/// Prints one answer word to stdout; a string reference prints its text the
-/// way interpolation encodes it, every other heap reference prints as its
-/// object-table index, and a tag word prints the label the running
-/// module's tag table records for its atom — never the raw index, which
-/// reads as an int answer.
+/// Prints one answer word to stdout over the answer faces: a string
+/// reference prints its text the way interpolation encodes it, a heap
+/// container its house face (bytes the byte list, a list its elements, a
+/// map its rows — bounded, a very large container eliding with an
+/// explicit marker), every other heap reference its object-table index,
+/// and a tag word the label the running module's tag table records for
+/// its atom — never the raw index, which reads as an int answer.
 pub(crate) fn print_value(vm: &Vm, module: &str, value: &Value) {
-    match value {
-        Value::I64(v) => println!("{v}"),
-        Value::F64(v) => println!("{v:?}"),
-        Value::Bool(v) => println!("{v}"),
-        Value::Tag(v) => match vm
-            .registry()
-            .current_version(module)
-            .map(ModuleVersion::tags)
-            .unwrap_or_default()
-            .iter()
-            .find(|row| row.id == *v)
-        {
-            Some(row) if !row.name.is_empty() => println!("{}", row.name),
-            // a defless structural atom carries no label: the honest
-            // placeholder, the class the `<object>` index renders
-            _ => println!("<tag {v}>"),
-        },
-        // the string kind is the one heap face with a print; bytes, list, map,
-        // chan, cell and arena objects keep their index
-        Value::Ref(v) => match vm.objects_of(*v).str_at(v.id()) {
-            Ok(text) => println!("{text}"),
-            Err(_) => println!("<object {}>", v.id()),
-        },
-        // the arena word never reaches a print: the placement proof
-        // keeps it inside its own expression; keep the arm honest
-        Value::Arena(_) => println!("<arena>"),
-        Value::Fn(f) => println!("<fn {}:{}>", f.module(), f.func()),
-    }
+    println!("{}", crate::render::answer_value(vm, module, value));
 }
 
 /// The trap report's frame bound: the innermost window the reader

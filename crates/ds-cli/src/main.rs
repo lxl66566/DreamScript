@@ -1,12 +1,14 @@
 //! The `ds` binary: DreamScript's command-line interface.
 //!
-//! `ds check` runs the static story over .ds sources, `ds run` executes
-//! one module — a dsmod file, or a .ds source compiled in-process —, `ds
+//! `ds check` runs the static story over .ds sources or a package
+//! root's member set, `ds run` executes one module — a dsmod file, a
+//! .ds source compiled in-process, or a package root's entry —, `ds
 //! build` compiles a .ds source to a dsmod module, `ds save` installs a
 //! working-tree package into the content-addressed store (generating the
 //! ds.pkg of a manifest-free root), `ds init`/`ds new` write a first
 //! `ds.pkg`, `ds link` records a local package as a path dep, `ds fmt`
-//! rewrites .ds sources in place, `ds info` renders a package's `.dsi`
+//! rewrites .ds sources in place (a package root's own files included),
+//! `ds info` renders a package's `.dsi`
 //! API surface, `ds doc` renders the deterministic surface dumper — the
 //! toolchain's language and @std reference, one target's documented
 //! surface, or the error-code table —, `ds bind` binds an installed
@@ -32,6 +34,7 @@ mod fmt;
 mod info;
 mod lsp;
 mod package;
+mod render;
 mod repl;
 mod report;
 mod run;

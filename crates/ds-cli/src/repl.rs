@@ -122,7 +122,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 use clap::Args;
-use ds_check::DefKind;
+use ds_check::{AtomKind, DefKind, TypeId};
 use ds_diag::{Diagnostic, FileId, Files, LabelStyle, Span, render};
 use ds_lower::{LowerMode, lower_in_mode};
 use ds_mod::Hash128;
@@ -748,7 +748,9 @@ impl Session {
                         // the inert unit word).
                         if let Some(ret) = main_return(analyzed, universe) {
                             if ret != "()" {
-                                print_result(&self.vm, span);
+                                let layout = answer_layout(universe, analyzed)
+                                    .filter(|layout| matches!(layout, AnswerLayout::Tuple(_)));
+                                print_result(&self.vm, span, layout.as_ref());
                                 run::print_error_trace(&self.vm);
                             }
                             println!(": {ret}");
@@ -1913,13 +1915,22 @@ pub(crate) fn focus(diag: &Diagnostic) -> (u32, u32, u32) {
         })
 }
 
-/// Prints one run result's whole answer span: the platform failure tags
-/// are halted runs (the lowered unhandled-failure handler already printed
-/// the message) and the `none` member of a checked read prints by name,
-/// both riding the span's head word; everything else prints one line per
-/// word exactly like `ds run`, so a multi-word answer never truncates to
-/// its head word.
-fn print_result(vm: &Vm, span: &FrameAnswer) {
+/// Prints one run result's whole answer span: a tuple-typed answer
+/// prints the construction face over the type's own layout (one line,
+/// the parts in position order, each its own span — a tuple answer is
+/// never a union, so its head part's tag cannot read as a failure
+/// discriminant); the platform failure tags are halted runs (the lowered
+/// unhandled-failure handler already printed the message) and the `none`
+/// member of a checked read prints by name, both riding the span's head
+/// word; everything else prints one line per word exactly like `ds run`,
+/// so a multi-word answer never truncates to its head word.
+fn print_result(vm: &Vm, span: &FrameAnswer, layout: Option<&AnswerLayout>) {
+    if let Some(AnswerLayout::Tuple(_)) = layout
+        && let Some(text) = layout.and_then(|layout| render_answer(vm, span.as_slice(), layout))
+    {
+        println!("{text}");
+        return;
+    }
     match span.as_slice() {
         [Value::Tag(tag), ..] if native::is_io_class(*tag) => {
             println!("halted on an unhandled io failure");
@@ -1935,9 +1946,103 @@ fn print_result(vm: &Vm, span: &FrameAnswer) {
         },
         [Value::Tag(tag), ..] if *tag == native::PLATFORM_NONE => println!("none"),
         words => {
-            for value in words {
-                run::print_value(vm, MODULE, value);
+            if let Some(text) = layout.and_then(|layout| render_answer(vm, words, layout)) {
+                println!("{text}");
+            } else {
+                for value in words {
+                    run::print_value(vm, MODULE, value);
+                }
             }
+        },
+    }
+}
+
+/// The answer layout one answer type lays over the frame's words: how
+/// the span splits into the parts the construction face renders. A
+/// union, a record, and every other shape the atom table cannot bound
+/// lay no layout — those answers keep the per-word face.
+enum AnswerLayout {
+    /// One word; the atom's name names the scalar face when one rides
+    /// (`char` the code-point face) and the tag's label fallback.
+    Word(String),
+    /// A tuple: the parts in position order, each its own span.
+    Tuple(Vec<AnswerLayout>),
+}
+
+/// The layout of the wrapper's solved return — the signature's return
+/// type, one atom (a multi-member return is the union the per-word face
+/// keeps) — `None` for every shape the atom table cannot bound (a record,
+/// a reserved atom).
+fn answer_layout(
+    universe: &ds_check::Universe,
+    analyzed: &ds_check::Analyzed,
+) -> Option<AnswerLayout> {
+    let def = analyzed.package.lookup("main")?;
+    let ty = *analyzed.checked.def_types.get(&def)?;
+    let [signature] = universe.members(ty) else {
+        return None;
+    };
+    let (_, ret) = universe.fn_sig(*signature)?;
+    let [atom] = universe.members(ret) else {
+        return None;
+    };
+    atom_layout(universe, *atom)
+}
+
+/// One atom's layout: a tuple its parts' layouts (position order, each
+/// its own word span), a unit tag, a type application, and a signature
+/// their one word, the atom naming the face — a struct, an enum, and a
+/// reserved atom no layout (the host reads no field span off them).
+fn atom_layout(universe: &ds_check::Universe, atom: TypeId) -> Option<AnswerLayout> {
+    let decl = universe.atom_decl(atom).ok()?;
+    match &decl.kind {
+        AtomKind::Tuple(elements) => Some(AnswerLayout::Tuple(
+            elements
+                .iter()
+                .map(|&element| atom_layout(universe, element))
+                .collect::<Option<Vec<_>>>()?,
+        )),
+        AtomKind::Unit | AtomKind::Apply(..) | AtomKind::FnSig(..) => {
+            Some(AnswerLayout::Word(decl.name.clone()))
+        },
+        AtomKind::Struct(_) | AtomKind::Enum(_) | AtomKind::Reserved => None,
+    }
+}
+
+/// Renders the answer words over the layout: the tuple's construction
+/// face `(a, b, ...)`, each part its own word span, a part word the
+/// typed part face. `None` when the words do not fill the layout (a
+/// mismatch should never stand — the type and the frame fold one
+/// compile — and the per-word face keeps those honest).
+fn render_answer(vm: &Vm, words: &[Value], layout: &AnswerLayout) -> Option<String> {
+    let (text, rest) = render_layout(vm, words, layout);
+    rest.is_empty().then_some(text)
+}
+
+/// One layout's face over the words' head: the rendered text and the
+/// words the layout leaves.
+fn render_layout<'a>(vm: &Vm, words: &'a [Value], layout: &AnswerLayout) -> (String, &'a [Value]) {
+    match layout {
+        AnswerLayout::Word(atom) => match words.split_first() {
+            Some((word, rest)) => (
+                crate::render::typed_part_value(vm, MODULE, word, atom),
+                rest,
+            ),
+            None => (String::from("()"), words),
+        },
+        AnswerLayout::Tuple(parts) => {
+            let mut text = String::from("(");
+            let mut words = words;
+            for (at, part) in parts.iter().enumerate() {
+                if at > 0 {
+                    text.push_str(", ");
+                }
+                let (piece, rest) = render_layout(vm, words, part);
+                text.push_str(&piece);
+                words = rest;
+            }
+            text.push(')');
+            (text, words)
         },
     }
 }

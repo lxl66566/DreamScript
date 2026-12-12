@@ -346,6 +346,10 @@ fn run_one(
 /// holding nothing. A root with no `tests` entry answers the empty
 /// selection (`no tests`); a `tests` path of any other shape refuses,
 /// since the bare clean line would hide the tree mistake.
+///
+/// # Errors
+///
+/// Every refusal [`walk_tests`] reports.
 fn discover(root: &Path) -> Result<Vec<TestCase>> {
     let dir = root.join("tests");
     match fs::symlink_metadata(&dir) {
@@ -373,6 +377,16 @@ fn discover(root: &Path) -> Result<Vec<TestCase>> {
         .collect();
     tests.sort_by(|left, right| left.name.cmp(&right.name));
     Ok(tests)
+}
+
+/// The root's test entry paths in the run's name order — the discovery's
+/// files, the format verb's root target walking the same set.
+///
+/// # Errors
+///
+/// Every refusal [`discover`] reports.
+pub(crate) fn test_paths(root: &Path) -> Result<Vec<PathBuf>> {
+    Ok(discover(root)?.into_iter().map(|test| test.path).collect())
 }
 
 /// Collects the `.ds` entries below one `tests/` directory, the walk

@@ -49,6 +49,11 @@ use crate::{
 /// The manifest's file name inside a package root.
 pub(crate) const MANIFEST_FILE: &str = ds_pkg::MANIFEST_FILE;
 
+/// The entry file a package root spells: the member every verb composes
+/// first, beside the manifest — the file `ds run` over the root runs,
+/// `ds check` checks first, and the member set hangs off.
+pub(crate) const ENTRY_FILE: &str = "main.ds";
+
 /// One package member file: the member's path inside the package — the
 /// display path the compile registers and the identity fold records —
 /// and its text.
@@ -820,7 +825,10 @@ pub(crate) fn walk_sources(root: &Path) -> Result<Vec<PathBuf>> {
 /// The member files one `ds info` or `ds doc` target carries: the file
 /// target itself, or every .ds source below a directory target in
 /// ascending path order — the same walk `ds save` collects, so both
-/// verbs read one member set off the worktree.
+/// verbs read one member set off the worktree. The walk admits a .ds
+/// link whose target sits inside the root, so two walked paths can name
+/// one file: the aliased member joins once, and the rendered surface is
+/// the package's own, never the walk's spelling echo.
 ///
 /// # Errors
 ///
@@ -835,6 +843,76 @@ pub(crate) fn member_files(target: &Path) -> Result<Vec<PathBuf>> {
         bail!("{} holds no .ds source member", target.display());
     }
     members.sort();
+    // The identity is the canonical file: two spellings of one file
+    // (a link and its target, `.`-relieved paths) fold to one key, the
+    // walk's own link discipline spelled the same way. A path that
+    // refuses to resolve keeps its own spelling, its render never
+    // silently dropping a walked member.
+    let mut unique: Vec<PathBuf> = Vec::with_capacity(members.len());
+    let mut keys: Vec<PathBuf> = Vec::with_capacity(members.len());
+    for path in members {
+        let key = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if keys.iter().any(|kept| kept == &key) {
+            continue;
+        }
+        keys.push(key);
+        unique.push(path);
+    }
+    Ok(unique)
+}
+
+/// The package root a directory target names: the `ds.pkg` inside
+/// declares the package — the one resolution the run path's
+/// manifest-beside rule composes and `ds bind` reads.
+///
+/// # Errors
+///
+/// A missing directory and a directory holding no ds.pkg.
+pub(crate) fn package_root(path: &Path) -> Result<PathBuf> {
+    anyhow::ensure!(path.exists(), "{} does not exist", path.display());
+    anyhow::ensure!(
+        path.join(MANIFEST_FILE).is_file(),
+        "{} holds no ds.pkg; a directory target names a package root",
+        path.display()
+    );
+    Ok(path.to_path_buf())
+}
+
+/// The entry file of one package root: `main.ds` beside the manifest,
+/// the member the verbs compose first (the namespace's own statements
+/// fold there, its declarations hang beside it as linked members).
+///
+/// # Errors
+///
+/// A root holding no main.ds.
+pub(crate) fn root_entry(root: &Path) -> Result<PathBuf> {
+    let entry = root.join(ENTRY_FILE);
+    anyhow::ensure!(
+        entry.is_file(),
+        "{} holds no {}; a package root's entry rides beside its ds.pkg",
+        root.display(),
+        ENTRY_FILE
+    );
+    Ok(entry)
+}
+
+/// The member files one `ds check` root target carries: the entry first
+/// (the member the run composes first), then every walked member beside
+/// it in ascending path order — the same member set the package run and
+/// `ds save` compose, one namespace.
+///
+/// # Errors
+///
+/// Every refusal [`walk_sources`] reports, and a root holding no
+/// member beside its entry.
+pub(crate) fn root_member_files(root: &Path, entry: &Path) -> Result<Vec<PathBuf>> {
+    let mut members = vec![entry.to_path_buf()];
+    for walked in walk_sources(root)? {
+        if walked != entry {
+            members.push(walked);
+        }
+    }
+    members[1..].sort();
     Ok(members)
 }
 

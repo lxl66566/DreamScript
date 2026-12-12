@@ -21,6 +21,12 @@
 //! script entry, a file beside a `ds.pkg` a package member — so the same
 //! bytes answer one question on every verb.
 //!
+//! A directory argument names a package root: the `ds.pkg` inside
+//! declares the package, the `main.ds` beside it is the entry, and the
+//! verb checks the root's member set — the entry first, every linked
+//! member beside it, the same set the package run composes. The root
+//! stands alone: files and a root never share one invocation.
+//!
 //! The file arguments are required: a verb that names no target has
 //! nothing to check, and it refuses with the usage diagnostic rather
 //! than answering success over an empty package — the convention every
@@ -49,15 +55,18 @@ use ds_query::{
 // the host-shared focus and query helpers repl.rs publishes, the same
 // pair dev.rs consumes
 use crate::repl::{block_key_overflow, focus, query};
-use crate::report::{self, CompileArgs};
+use crate::{
+    package,
+    report::{self, CompileArgs},
+};
 
 /// The `ds check` surface: the package's source files and the diagnostic
 /// rendering.
 #[derive(Debug, Args)]
 pub struct CheckArgs {
-    /// One or more .ds source files of the package; the files share one
-    /// namespace (required: the verb checks what it is given, never an
-    /// empty package)
+    /// The .ds source files of the package, or one package root whose
+    /// members check (the files share one namespace; required: the verb
+    /// checks what it is given, never an empty package)
     #[arg(required = true)]
     files: Vec<PathBuf>,
     /// Check the files alone, without the stdlib ambient package member
@@ -65,6 +74,33 @@ pub struct CheckArgs {
     no_ambient: bool,
     #[command(flatten)]
     pub(crate) format: CompileArgs,
+}
+
+/// The check targets: the files as given, or one package root expanded
+/// to its member set (the entry first, every linked member beside it —
+/// the same set the package run composes, one namespace). A directory
+/// argument names a package root and stands alone: the root's members
+/// are the verb's target, never a file list beside it.
+///
+/// # Errors
+///
+/// A root that holds no ds.pkg or no entry file, and an invocation
+/// naming a root beside other arguments.
+fn targets(files: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let mut roots = files.iter().filter(|path| path.is_dir());
+    let Some(root_arg) = roots.next() else {
+        return Ok(files.to_vec());
+    };
+    if roots.next().is_some() || files.len() > 1 {
+        bail!(
+            "`{}` names a package root; it stands alone: ds check checks the root's members, \
+             never a file list beside it",
+            root_arg.display()
+        );
+    }
+    let root = package::package_root(root_arg)?;
+    let entry = package::root_entry(&root)?;
+    package::root_member_files(&root, &entry)
 }
 
 /// One collected diagnostic plus its fatality.
@@ -76,6 +112,7 @@ struct Report {
 /// Checks one package: registers the sources, runs every check query over
 /// them, prints the diagnostics, and reports fatality as the exit code.
 pub fn check(args: &CheckArgs) -> Result<ExitCode> {
+    let targets = targets(&args.files)?;
     let mut db = if args.no_ambient {
         Db::new()
     } else {
@@ -95,17 +132,9 @@ pub fn check(args: &CheckArgs) -> Result<ExitCode> {
         // matching `ds run` over the same file.
         files.push(db.add_file(ds_stdlib::AMBIENT_FILE, ds_stdlib::AMBIENT_SOURCE));
     }
-    for path in &args.files {
-        // The two target shapes a user can pass by mistake answer in the
-        // verb's own words instead of the OS error's: a directory is a
-        // wrong-shaped target (`ds info` walks directories, `ds check`
-        // does not), a missing path is the usual typo.
-        if path.is_dir() {
-            bail!(
-                "`{}` is a directory; ds check reads .ds source files",
-                path.display()
-            );
-        }
+    for path in &targets {
+        // The remaining wrong shape is the usual typo: every directory
+        // argument resolved above, into its root's member set.
         if !path.exists() {
             bail!("`{}` does not exist", path.display());
         }
@@ -117,7 +146,7 @@ pub fn check(args: &CheckArgs) -> Result<ExitCode> {
         // synthesized `main`), a file beside a `ds.pkg` is a package
         // member. One reading per bytes, every verb.
         let name = path.to_string_lossy().into_owned();
-        files.push(if crate::package::reads_as_script(path) {
+        files.push(if package::reads_as_script(path) {
             db.add_entry_file(name, &source)
         } else {
             db.add_file(name, &source)

@@ -699,10 +699,10 @@ impl Scheme {
     /// plaintext and the TLS-wrapped HTTP port each scheme speaks.
     pub(crate) fn default_port(self) -> u16 {
         match self {
-            Scheme::Http => HTTP_PORT,
             Scheme::Https => HTTPS_PORT,
-            // Never routed: `split_target` only sees a routed scheme.
-            Scheme::Other => HTTP_PORT,
+            // The plaintext port, and the never-routed arm's fallback:
+            // `split_target` only sees a routed scheme.
+            Scheme::Http | Scheme::Other => HTTP_PORT,
         }
     }
 }
