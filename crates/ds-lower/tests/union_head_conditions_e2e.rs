@@ -14,9 +14,9 @@
 //! reference counts riding the kind-checked hand-off). The refusals that
 //! survive name their own seams: a struct-over-variable member at the
 //! union's own shape (a non-heap application has no inline-span
-//! vocabulary), a substitution widening a tuple element past one word at
-//! the source's own shape, and the free-generic one-word instantiation
-//! boundary.
+//! vocabulary), and a substitution widening a tuple element past one
+//! word at the source's own shape; the free-generic one-word
+//! instantiation boundary refuses at the checker's demand gate.
 
 use ds_check::analyze;
 use ds_diag::{Files, human};
@@ -660,35 +660,6 @@ fn a_multiword_element_substitution_lowers_through_the_instance() {
         vm.captured_output(),
         b"x\n" as &[u8],
         "the widened tuple member answers through the instance"
-    );
-}
-
-/// A substituted value wider than one word entering a free generic fn
-/// whose bound demand dispatches into a generic impl member keeps the
-/// one-word instantiation boundary: the instance's own parameters carry
-/// the argument's whole span, but the body's runtime-evidence dispatch
-/// stages the receiver into the serving member's Raw-word body — the
-/// shape the impl-member instantiation owns, so the generic impl members
-/// still ride one Raw body.
-#[test]
-fn a_free_generic_call_keeps_its_one_word_instantiation_boundary() {
-    let source = format!(
-        "{}\n{}",
-        head_story(false, "int | (t, t)", "{ \"x\" }"),
-        concat!(
-            "fn twice[u: showable](x: u) -> string {\n",
-            "  x.show()\n",
-            "}\n",
-            "fn main() -> int {\n",
-            "  println(twice((1, 2)))\n",
-            "  0\n",
-            "}\n",
-        )
-    );
-    refuse_lowering(
-        "free_generic_tuple_argument.ds",
-        &source,
-        "the substituted type spans more than one word",
     );
 }
 

@@ -1688,6 +1688,92 @@ fn the_wide_element_container_show_refuses_at_the_check_not_the_run() {
     );
 }
 
+/// The free-call face's check/run parity: a free generic fn call whose
+/// serving body dispatches over the bound variable stages the
+/// substitution as the body's single Raw word, so a wide argument
+/// checked clean and refused at the lower with DS4009's "the checker
+/// accepted it" voice; the demand gate refuses at the check now, both
+/// verbs report the one diagnostic at the call's own span, and the
+/// DS4009 door is unreachable. The demandless shapes keep running: the
+/// wrapper body over a wide struct and the boundless fn over a wide
+/// tuple.
+#[test]
+fn the_free_generic_wide_argument_refuses_at_the_check_not_the_run() {
+    let dir = support::guarded_dir("ds-cli-freewide-parity-");
+    let refused = dir.join("free_wide_call.ds");
+    fs::write(
+        &refused,
+        concat!(
+            "struct w { a: int, b: int }\n",
+            "trait shows { fn show(self) -> string }\n",
+            "impl shows for w { fn show(self) -> string { \"w\" } }\n",
+            "fn shout[t: shows] (x: t) -> string { x.show() }\n",
+            "fn main() -> int {\n",
+            "  println(shout(w { a: 1, b: 2 }))\n",
+            "  0\n",
+            "}\n",
+        ),
+    )
+    .expect("the fixture writes");
+    for verb in ["check", "run"] {
+        let out = ds()
+            .arg(verb)
+            .arg(&refused)
+            .output()
+            .expect("the binary runs");
+        assert_eq!(out.status.code(), Some(1), "{verb} refuses");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("error[DS2001]")
+                && stderr.contains(
+                    "the `shout` call enters one generic body that stages the bound element as a \
+                     single word; `w` spans more than one word",
+                )
+                && stderr.contains("free_wide_call.ds:6:11"),
+            "{verb} reports the gate at the call's own span: {stderr}"
+        );
+        assert!(
+            !stderr.contains("DS4009"),
+            "{verb} never reaches the lowering door: {stderr}"
+        );
+    }
+
+    // the demandless shapes keep running: the wrapper body declares the
+    // bound and never dispatches over the variable, the boundless fn
+    // declares no bound at all — each site plans its own instance
+    let served = dir.join("free_wide_served.ds");
+    fs::write(
+        &served,
+        concat!(
+            "struct w { a: int, b: int }\n",
+            "trait shows { fn show(self) -> string }\n",
+            "impl shows for w { fn show(self) -> string { \"w\" } }\n",
+            "fn wrap[t: shows] (x: t) -> t { x }\n",
+            "fn echo[t] (x: t) -> t { x }\n",
+            "fn main() -> int {\n",
+            "  var x = wrap(w { a: 7, b: 8 })\n",
+            "  println(\"a=${x.a}b=${x.b}\")\n",
+            "  var p = echo((1, \"z\"))\n",
+            "  var (_, s) = p\n",
+            "  println(s)\n",
+            "  0\n",
+            "}\n",
+        ),
+    )
+    .expect("the fixture writes");
+    let out = ds()
+        .arg("run")
+        .arg(&served)
+        .output()
+        .expect("the binary runs");
+    assert_eq!(out.status.code(), Some(0), "the demandless shapes run");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "a=7b=8\nz\n",
+        "the wide struct and the wide tuple answer whole"
+    );
+}
+
 /// The check/run parity face for the cancel boundary: a spawned body's
 /// `cancel` payload over an enclosing fn that returns no union checked
 /// clean and trapped DS4009 at run ("the checker accepted it"); the

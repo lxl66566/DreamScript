@@ -199,6 +199,23 @@ impl Bodies<'_> {
         if unsolved {
             solved.clear();
         }
+        // The free call's one-word gate: a demanded bound's solved type
+        // is what the callee's ONE body stages as its single Raw word,
+        // so a certainly-wide substitution refuses at the call's own
+        // span before any record answers the site. A refused site
+        // records no bounds and no instantiation — the lowering door is
+        // unreachable.
+        if let ClauseSite::Free { def, .. } = site
+            && !solved.is_empty()
+            && self.wide_free_call_gate(def, sig, &solved, span)
+        {
+            self.assumptions.truncate(assumption_mark);
+            return Val {
+                ty: self.empty(),
+                diverges: false,
+                poisoned: false,
+            };
+        }
         match site {
             ClauseSite::Free { def, .. } => {
                 // A solved instantiation answers for its declared bounds:

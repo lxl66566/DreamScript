@@ -822,7 +822,6 @@ const UNION_HEAD_SOURCE: &str = concat!(
     "  u.show()\n",
     "  showable::show(u)\n",
     "  const c1 = u.compare(o)\n",
-    "  const c2 = order(u, o)\n",
     "  if u is miss {\n",
     "    const c3 = u.compare(o)\n",
     "  }\n",
@@ -834,8 +833,7 @@ const UNION_HEAD_SOURCE: &str = concat!(
 /// receiver is served branch-wise by those siblings: one impl item sits
 /// behind them, so dispatch records a representative branch and the
 /// member's `Self` binds to the written head — a case-narrowed receiver
-/// accepts a union `other: Self`, and a free generic fn's bound check
-/// passes over the whole union.
+/// accepts a union `other: Self`.
 #[test]
 fn union_receiver_resolves_through_sibling_branches() {
     let (ast, analyzed) = analyze_source("union_head.ds", UNION_HEAD_SOURCE);
@@ -855,7 +853,8 @@ fn union_receiver_resolves_through_sibling_branches() {
     // spelling over the showable impl, the union-operand compare, and the
     // `is`-narrowed compare against a union other. The free generic's
     // own body call (the first span collected) records nothing — an
-    // in-scope assumption serves it.
+    // in-scope assumption serves it — and the free call over the whole
+    // union refuses at the demand gate, so it rides in no recording.
     let spans = call_spans(&ast);
     assert!(
         !analyzed.checked.trait_calls.contains_key(&spans[0]),
@@ -2381,6 +2380,216 @@ fn a_wide_element_sort_stays_clean_under_the_bodiless_ambient_member() {
     assert!(
         analyzed.checked.diags.is_empty(),
         "the wide sort keeps clean: {:?}",
+        analyzed.checked.diags
+    );
+}
+
+// The free-call face of the same gate: a solved free generic fn call
+// whose serving body dispatches over the bound variable stages the
+// substitution as the body's single Raw word, so a certainly-wide
+// substitution refuses at the call's own span — the seats the lowerer's
+// free-evidence door opened alone before.
+
+/// The direct seat: the callee's parameter is the bound variable itself
+/// and the argument is a two-word struct whose impl answers the bound.
+/// The refusal names the callee and the substitution at the call's own
+/// span.
+#[test]
+fn a_free_call_over_a_wide_struct_argument_refuses_at_the_gate() {
+    let source = concat!(
+        "trait shows { fn show(self) -> string }\n",
+        "struct w { a: int, b: int }\n",
+        "impl shows for w { fn show(self) -> string { \"w\" } }\n",
+        "fn shout[t: shows] (x: t) -> string { x.show() }\n",
+        "fn probe() -> string { shout(w { a: 1, b: 2 }) }\n",
+    );
+    let (ast, analyzed) = analyze_beside_ambient("free_wide_struct.ds", source);
+    assert_eq!(
+        analyzed.checked.diags.len(),
+        1,
+        "one refusal: {:?}",
+        analyzed.checked.diags
+    );
+    let diag = &analyzed.checked.diags[0];
+    assert_eq!(diag.code.as_str(), "DS2001");
+    assert!(
+        diag.message.contains(
+            "the `shout` call enters one generic body that stages the bound element as a single \
+             word"
+        ) && diag.message.contains("`w` spans more than one word"),
+        "the refusal names the callee and the substitution: {}",
+        diag.message
+    );
+    let primary = diag
+        .labels
+        .iter()
+        .find(|label| label.style == LabelStyle::Primary)
+        .expect("the refusal carries a primary label");
+    let calls = call_spans(&ast);
+    let call = calls.last().expect("the probe body carries the one call");
+    assert_eq!(primary.span, *call, "the call's own span");
+}
+
+/// The peeled seat: the bound variable rides inside the parameter's
+/// constructor (`list[t]`), whose argument stays one Ref word while the
+/// substitution the body's element dispatch stages spans more.
+#[test]
+fn a_free_call_over_a_wide_element_refuses_at_the_gate() {
+    let source = concat!(
+        "trait shows { fn show(self) -> string }\n",
+        "struct w { a: int, b: int }\n",
+        "impl shows for w { fn show(self) -> string { \"w\" } }\n",
+        "fn first_of[t: shows] (xs: list[t]) -> string { xs[0].show() }\n",
+        concat!(
+            "fn probe() -> string {\n",
+            "  var xs = [w { a: 1, b: 2 }, w { a: 3, b: 4 }]\n",
+            "  first_of(xs)\n",
+            "}\n",
+        ),
+    );
+    let (_ast, analyzed) = analyze_beside_ambient("free_wide_element.ds", source);
+    assert_eq!(
+        analyzed.checked.diags.len(),
+        1,
+        "one refusal: {:?}",
+        analyzed.checked.diags
+    );
+    let diag = &analyzed.checked.diags[0];
+    assert_eq!(diag.code.as_str(), "DS2001");
+    assert!(
+        diag.message.contains(
+            "the `first_of` call enters one generic body that stages the bound element as a \
+             single word"
+        ) && diag.message.contains("`w` spans more than one word"),
+        "the refusal names the callee and the element: {}",
+        diag.message
+    );
+}
+
+/// The tuple seat: the direct parameter over the bound variable fed a
+/// tuple argument whose own impl serves the bound — the shape the
+/// lowerer's free-evidence door refused alone before, now the checker's.
+#[test]
+fn a_free_call_over_a_tuple_argument_refuses_at_the_gate() {
+    let source = format!(
+        "{TELL_DECLS}{}\n{}\n",
+        "fn shout[t: shows] (x: t) -> string { x.show() }\n",
+        "fn probe() -> string { shout((1, \"a\")) }\n",
+    );
+    let (_ast, analyzed) = analyze_beside_ambient("free_wide_tuple.ds", &source);
+    assert_eq!(
+        analyzed.checked.diags.len(),
+        1,
+        "one refusal: {:?}",
+        analyzed.checked.diags
+    );
+    let diag = &analyzed.checked.diags[0];
+    assert_eq!(diag.code.as_str(), "DS2001");
+    assert!(
+        diag.message.contains(
+            "the `shout` call enters one generic body that stages the bound element as a single \
+             word"
+        ) && diag
+            .message
+            .contains("`(int, string)` spans more than one word"),
+        "the refusal names the callee and the tuple: {}",
+        diag.message
+    );
+}
+
+/// The union seat: a union substitution lays its tag word beside the
+/// payloaded member's own words, so a demanded free call over it refuses
+/// the same way the struct seat does.
+#[test]
+fn a_free_call_over_a_union_argument_refuses_at_the_gate() {
+    let source = format!(
+        "{TELL_DECLS}{}\n{}\n",
+        "fn shout[t: shows] (x: t) -> string { x.show() }\n",
+        concat!(
+            "fn probe() -> string {\n",
+            "  const u: int | none = 1\n",
+            "  shout(u)\n",
+            "}\n",
+        )
+    );
+    let (_ast, analyzed) = analyze_beside_ambient("free_wide_union.ds", &source);
+    assert_eq!(
+        analyzed.checked.diags.len(),
+        1,
+        "one refusal: {:?}",
+        analyzed.checked.diags
+    );
+    let diag = &analyzed.checked.diags[0];
+    assert_eq!(diag.code.as_str(), "DS2001");
+    assert!(
+        diag.message.contains(
+            "the `shout` call enters one generic body that stages the bound element as a single \
+             word"
+        ) && diag
+            .message
+            .contains("`none | int` spans more than one word"),
+        "the refusal names the callee and the union: {}",
+        diag.message
+    );
+}
+
+/// The serving side of the free-call scan: a wrapper body that declares
+/// the bound and never dispatches over the variable demands nothing, so
+/// the wide argument keeps checking clean — the per-shape instance the
+/// site plans serves it whole.
+#[test]
+fn a_free_wrapper_body_that_dispatches_nothing_stays_clean() {
+    let source = concat!(
+        "trait shows { fn show(self) -> string }\n",
+        "struct w { a: int, b: int }\n",
+        "impl shows for w { fn show(self) -> string { \"w\" } }\n",
+        "fn wrap[t: shows] (x: t) -> t { x }\n",
+        concat!(
+            "fn probe() -> int {\n",
+            "  var x = wrap(w { a: 1, b: 2 })\n",
+            "  x.a\n",
+            "}\n",
+        ),
+    );
+    let (_ast, analyzed) = analyze_beside_ambient("free_wide_wrapper.ds", source);
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the wrapper call keeps clean: {:?}",
+        analyzed.checked.diags
+    );
+}
+
+/// A boundless callee's body holds no bound to demand, so its wide
+/// argument keeps checking clean the same way.
+#[test]
+fn a_boundless_free_call_over_a_wide_argument_stays_clean() {
+    let source = concat!(
+        "fn echo[t] (x: t) -> t { x }\n",
+        "fn probe() -> (int, string) { echo((1, \"a\")) }\n",
+    );
+    let (_ast, analyzed) = analyze_beside_ambient("free_wide_boundless.ds", source);
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the boundless call keeps clean: {:?}",
+        analyzed.checked.diags
+    );
+}
+
+/// The demanded bound over a one-word substitution keeps serving: a
+/// scalar argument rides the staged word, whatever the body's own
+/// dispatch over the variable.
+#[test]
+fn a_free_call_over_a_scalar_argument_stays_clean() {
+    let source = concat!(
+        "trait shows { fn show(self) -> string }\n",
+        "impl shows for int { fn show(self) -> string { \"i\" } }\n",
+        "fn shout[t: shows] (x: t) -> string { x.show() }\n",
+        "fn probe() -> string { shout(1) }\n",
+    );
+    let (_ast, analyzed) = analyze_beside_ambient("free_scalar.ds", source);
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the scalar call keeps clean: {:?}",
         analyzed.checked.diags
     );
 }

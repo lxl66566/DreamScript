@@ -179,15 +179,65 @@ impl Bodies<'_> {
         self.wide_demands(&demanded, subst, span, member)
     }
 
+    /// The free generic call's one-word gate: a solved call whose
+    /// serving body stages a demanded bound's substitution as its single
+    /// Raw word refuses at the call's own span when that substitution
+    /// certainly spans more — the demand face the member dispatch's gate
+    /// seats, the declaration's own bounds answering for the callee's ONE
+    /// body instead of an impl head's conditions. A bound is a demand
+    /// exactly where the written body dispatches over the variable (the
+    /// same scan the member gate reads), so a wrapper body that never
+    /// reads the variable as a value keeps serving its wide shapes; the
+    /// width face's undecided tiers keep the lowerer's voice. Returns
+    /// whether the site refused (the diagnostic is already pushed), so
+    /// the caller records no instantiation and no bound answers — the
+    /// lowering door is unreachable.
+    pub(in crate::type_of) fn wide_free_call_gate(
+        &mut self,
+        def: DefId,
+        sig: &FnSig,
+        solved: &[Ty],
+        span: Span,
+    ) -> bool {
+        let name = self.package.def(def).name.clone();
+        let Some((_, lambda)) = fn_lambda(self.trees, self.package, def) else {
+            return false;
+        };
+        for (param, &ty) in sig.generics.iter().zip(solved.iter()) {
+            let Some(bound) = &param.bound else {
+                continue;
+            };
+            let mut arms = Vec::new();
+            self.bound_traits(bound, &mut arms);
+            let demanded = arms
+                .iter()
+                .any(|&trait_id| self.expr_demands_bound(&param.name, trait_id, lambda));
+            if demanded && super::width::spans_one_word(self.decls, ty) == Some(false) {
+                self.error(
+                    ErrorCode::TypeMismatch,
+                    format!(
+                        "the `{name}` call enters one generic body that stages the bound element \
+                         as a single word; `{}` spans more than one word",
+                        self.decls.universe.render(ty)
+                    ),
+                    span,
+                    "the substituted span exceeds the staged word",
+                );
+                return true;
+            }
+        }
+        false
+    }
+
     /// Whether the written body demands the bound: the same face the
     /// lowerer's pair walk reads. A body-internal dispatch over a bare
     /// variable is the runtime-evidence form that records no solved
     /// call, so this walk reads the name resolutions and the checked
     /// receiver types beside the spelling instead of the solved-call
     /// table: a member-call site whose candidates carry the bound trait
-    /// and whose receiver's checked type peels to the bound variable
-    /// (the variable itself or a single-argument constructor chain over
-    /// it), and the interpolation holes beside it whose hole record
+    /// and whose receiver's checked type is the bound variable itself
+    /// (the variable's own value word the dispatch stages), and the
+    /// interpolation holes beside it whose hole record
     /// names a member of the bound trait and no solved dispatch rode
     /// the hole. The callee-demand face (a call into another generic
     /// body composing its demands here) stays the lowerer's own walk;
@@ -325,7 +375,7 @@ impl Bodies<'_> {
 
     /// One member-call site: the bound demands a word exactly when a
     /// candidate of the bound trait wins the name and the receiver's
-    /// checked type peels to the bound variable — the staged receiver
+    /// checked type is the bound variable itself — the staged receiver
     /// word the evidence chain carries.
     fn call_demands_bound(&self, var: &str, trait_id: TraitId, callee: &Expr, recv: &Expr) -> bool {
         let Expr::Field { name, .. } = callee else {
@@ -350,8 +400,7 @@ impl Bodies<'_> {
         let [only] = self.decls.universe.members(val.ty) else {
             return false;
         };
-        self.peeled_param_name(*only)
-            .is_some_and(|param| param == var)
+        self.bound_var_name(*only).is_some_and(|param| param == var)
     }
 
     /// One interpolation hole: the hole record names the dispatched
@@ -383,28 +432,16 @@ impl Bodies<'_> {
         let [only] = self.decls.universe.members(val.ty) else {
             return false;
         };
-        self.peeled_param_name(*only)
-            .is_some_and(|param| param == var)
+        self.bound_var_name(*only).is_some_and(|param| param == var)
     }
 
     /// The written parameter name one single-atom receiver covers: the
-    /// atom's own variable name, else the name at the deepest
-    /// single-argument constructor chain inside it (`list[t]` demands on
-    /// `t` the same word the element read stages). Union receivers and
-    /// variable-free atoms cover nothing.
-    fn peeled_param_name(&self, atom: TypeId) -> Option<String> {
-        if let Some(name) = crate::instance_solve::var_param_name(&self.decls.universe, atom) {
-            return Some(name);
-        }
-        let decl = self.decls.universe.atom_decl(atom).ok()?;
-        let AtomKind::Apply(_, args) = &decl.kind else {
-            return None;
-        };
-        let [only] = args.as_ref() else {
-            return None;
-        };
-        let member = self.decls.universe.members(*only).first().copied()?;
-        self.peeled_param_name(member)
+    /// atom's own variable name alone. A receiver over a constructor
+    /// application (`box[t]`, `list[t]`) stages the constructor's own
+    /// Ref word, never the variable's value word, so it covers nothing;
+    /// so do union receivers and variable-free atoms.
+    fn bound_var_name(&self, atom: TypeId) -> Option<String> {
+        crate::instance_solve::var_param_name(&self.decls.universe, atom)
     }
 
     /// The demand half of the gate: each demanded bound's substituted

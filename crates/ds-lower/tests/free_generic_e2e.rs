@@ -630,3 +630,72 @@ fn a_reference_word_through_an_argument_bound_body_answers() {
         vm.objects().len()
     );
 }
+
+/// The wide-argument serving face: a body that declares its bound and
+/// never dispatches over the variable demands nothing, so a wide struct
+/// argument keeps checking clean and the site's per-shape instance
+/// serves it whole; a boundless body's wide tuple rides the same
+/// instance planning. The demanded bodies' one-word staging keeps its
+/// own refusal at the checker's gate, and these shapes never reach it.
+#[test]
+fn wide_arguments_through_demandless_bodies_run_end_to_end() {
+    let source = concat!(
+        "tag int\n",
+        "tag string\n",
+        "extern fn println (s: string) -> ()\n",
+        "trait shows {\n",
+        "  fn show(self) -> string\n",
+        "}\n",
+        "struct w { a: int, b: int }\n",
+        "impl shows for w {\n",
+        "  fn show(self) -> string { \"w\" }\n",
+        "}\n",
+        "fn wrap[t: shows] (x: t) -> t { x }\n",
+        "fn echo[t] (x: t) -> t { x }\n",
+        "fn main() -> int {\n",
+        "  var x = wrap(w { a: 7, b: 8 })\n",
+        "  println(\"a=${x.a}b=${x.b}\")\n",
+        "  var p = echo((1, \"z\"))\n",
+        "  var (_, s) = p\n",
+        "  println(s)\n",
+        "  0\n",
+        "}\n",
+    );
+    let mut files = Files::new();
+    let id = files.add_source("probe.ds", source);
+    let asts = [parse(&files, id).expect("the probe parses")];
+    let analyzed = analyze(&files, &asts);
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the demandless shapes keep checking clean: {}",
+        analyzed
+            .checked
+            .diags
+            .iter()
+            .map(|diag| human(diag, &files))
+            .collect::<String>()
+    );
+    let lowered = lower(
+        "probe",
+        Hash128::compute(source.as_bytes()),
+        &asts,
+        &analyzed,
+    )
+    .expect("the wide-argument shapes lower");
+    let mut vm = run_lowered(&lowered);
+    assert_eq!(
+        vm.run("probe", "main", &[]),
+        Ok(FrameAnswer::one(Value::I64(0))),
+        "main returns its declared int"
+    );
+    assert_eq!(
+        vm.captured_output(),
+        "a=7b=8\nz\n".as_bytes(),
+        "the wide struct and the wide tuple answer whole"
+    );
+    assert!(
+        vm.objects().is_empty(),
+        "the heap drains when the run ends ({} live)",
+        vm.objects().len()
+    );
+}
