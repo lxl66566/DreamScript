@@ -178,15 +178,21 @@
 //! functions still answers interpreted, where tier 1's reuse bounds it.
 
 #[cfg(ds_jit_stencil_target)]
+use std::collections::{BTreeSet, HashMap};
+
+#[cfg(ds_jit_stencil_target)]
 use crate::ssa::{Bin, Block, BlockId, Callee, Cvt, Ins, Term, Vreg};
 use crate::{lower::LoweredModule, ssa::SsaFunction};
 
 /// The scratch word budget one compiled leaf may demand: the trap record's
-/// words at the array's base plus sixty-four the page's own. The call seam
-/// stages one buffer of this size on its own frame; a scratch map past it
-/// refuses. The record's width follows the report shape, so it is charged
-/// on top and a wider record never narrows the page's own span.
-pub const SCRATCH_SLOTS: usize = TRAP_WORDS + 64;
+/// words at the array's base plus the page's own span
+/// (`trap::PAGE_OWN_WORDS`, sized over the real kernel mains' measured
+/// demand and spelled once in the build script for the C stencil unit and
+/// this module together). The call seam stages one buffer of this size on
+/// its own frame; a scratch map past it refuses. The record's width follows
+/// the report shape, so it is charged on top and a wider record never
+/// narrows the page's own span.
+pub const SCRATCH_SLOTS: usize = TRAP_WORDS + trap::PAGE_OWN_WORDS;
 
 #[cfg(ds_jit_stencil_target)]
 mod page;
@@ -1197,6 +1203,116 @@ fn strict_word_gate(f: &SsaFunction) -> Result<(), Refused> {
     Ok(())
 }
 
+#[cfg(ds_jit_stencil_target)]
+/// The registers one instruction defines.
+fn ins_defs(ins: &Ins) -> Vec<Vreg> {
+    match ins {
+        Ins::LoadI64 { dst, .. }
+        | Ins::LoadF64 { dst, .. }
+        | Ins::LoadBool { dst, .. }
+        | Ins::LoadStr { dst, .. }
+        | Ins::LoadFunc { dst, .. }
+        | Ins::Binary { dst, .. }
+        | Ins::Cvt { dst, .. }
+        | Ins::TagTest { dst, .. }
+        | Ins::TagTestNot { dst, .. }
+        | Ins::TagNew { dst, .. }
+        | Ins::Call { dst, .. }
+        | Ins::LoadZero { dst }
+        | Ins::ArenaMark { dst, .. }
+        | Ins::ArenaConcat { dst, .. }
+        | Ins::ClosureNew { dst, .. } => vec![*dst],
+        Ins::CallSpan { dsts, .. } | Ins::CallGeneric { dsts, .. } | Ins::Calls { dsts, .. } => {
+            dsts.clone()
+        },
+        Ins::Rc { .. } | Ins::ErrMark | Ins::ArenaRestore { .. } => vec![],
+    }
+}
+
+#[cfg(ds_jit_stencil_target)]
+/// The registers one instruction reads.
+fn ins_uses(ins: &Ins) -> Vec<Vreg> {
+    match ins {
+        Ins::LoadI64 { .. }
+        | Ins::LoadF64 { .. }
+        | Ins::LoadBool { .. }
+        | Ins::LoadStr { .. }
+        | Ins::LoadFunc { .. }
+        | Ins::LoadZero { .. }
+        | Ins::TagNew { .. }
+        | Ins::ErrMark
+        | Ins::ArenaMark { .. } => vec![],
+        Ins::Binary { lhs, rhs, .. } | Ins::ArenaConcat { lhs, rhs, .. } => vec![*lhs, *rhs],
+        Ins::Cvt { src, .. }
+        | Ins::TagTest { src, .. }
+        | Ins::TagTestNot { src, .. }
+        | Ins::Rc { src, .. }
+        | Ins::ArenaRestore { src, .. } => vec![*src],
+        Ins::Call { args, .. } | Ins::CallSpan { args, .. } => args.clone(),
+        Ins::CallGeneric { args, evidence, .. } => {
+            let mut uses = args.clone();
+            uses.extend(evidence.iter().copied());
+            uses
+        },
+        Ins::Calls { callee, args, .. } => {
+            let mut uses = vec![*callee];
+            uses.extend(args.iter().copied());
+            uses
+        },
+        Ins::ClosureNew { func, caps, .. } => {
+            let mut uses = vec![*func];
+            uses.extend(caps.iter().copied());
+            uses
+        },
+    }
+}
+
+#[cfg(ds_jit_stencil_target)]
+/// The registers a terminator reads: the tested condition, the answered
+/// words, and the edge arguments the landing move stub carries into the
+/// target's parameter slots.
+fn term_uses(term: &Term) -> Vec<Vreg> {
+    match term {
+        Term::Jmp { args, .. } => args.clone(),
+        Term::Jmpif {
+            cond, targs, oargs, ..
+        } => {
+            let mut uses = vec![*cond];
+            uses.extend(targs.iter().copied());
+            uses.extend(oargs.iter().copied());
+            uses
+        },
+        Term::Ret { word } | Term::Halt { word } => vec![*word],
+        Term::RetSpan { words } => words.clone(),
+    }
+}
+
+#[cfg(ds_jit_stencil_target)]
+/// One contiguous run out of the pool: the span-answer sites write their
+/// answer words from the run's base, so a multi-definition site takes one
+/// run, never two words another live register holds.
+fn take_run(width: usize, free: &mut BTreeSet<usize>, top: &mut usize) -> usize {
+    if width == 1 {
+        if let Some(&w) = free.iter().next() {
+            free.remove(&w);
+            return w;
+        }
+    } else {
+        let starts: Vec<usize> = free.iter().copied().collect();
+        for start in starts {
+            if (start..start + width).all(|w| free.contains(&w)) {
+                for w in start..start + width {
+                    free.remove(&w);
+                }
+                return start;
+            }
+        }
+    }
+    let at = *top;
+    *top += width;
+    at
+}
+
 /// The parked windows past every vreg word, laid out in the function's
 /// own order: each site family parks into its own run, one call
 /// completing before the next, so one window per family serves every
@@ -1351,6 +1467,121 @@ fn answer_kind(f: &SsaFunction) -> Result<(ds_abi::SlotType, u8), Refused> {
 }
 
 #[cfg(ds_jit_stencil_target)]
+/// The scratch map and the fresh region's top word: block parameters
+/// anchor at their slot positions (the frame's overlay words included),
+/// every other register takes a word from a block-scoped pool — a word
+/// whose last use ends inside its own defining block returns to the pool
+/// at the landing, and a register read past its defining block keeps its
+/// word for the frame's whole life. Multi-definition sites take one
+/// contiguous run, so the answer-shape run checks hold. The windows lay
+/// out past the returned top.
+fn scratch_map(f: &SsaFunction) -> (Vec<usize>, usize) {
+    let body_len = f.body_len;
+    let mut scratch_of = vec![usize::MAX; f.vregs.len()];
+    for block in &f.blocks {
+        for (slot, &vreg) in block.params.iter().enumerate() {
+            scratch_of[vreg.0 as usize] = slot;
+        }
+    }
+    // a fresh register's word scope: every use ending inside its own
+    // defining block frees the word at the landing; a read past the
+    // block pins the word for the frame's whole life
+    let mut pinned = vec![false; f.vregs.len()];
+    {
+        let mut def_block = vec![usize::MAX; f.vregs.len()];
+        for (bi, block) in f.blocks.iter().enumerate() {
+            for ins in &block.insts {
+                for d in ins_defs(ins) {
+                    def_block[d.0 as usize] = bi;
+                }
+            }
+        }
+        let outside = |bi: usize, v: Vreg, pinned: &mut [bool]| {
+            let i = v.0 as usize;
+            if def_block[i] != usize::MAX && def_block[i] != bi {
+                pinned[i] = true;
+            }
+        };
+        for (bi, block) in f.blocks.iter().enumerate() {
+            for ins in &block.insts {
+                for u in ins_uses(ins) {
+                    outside(bi, u, &mut pinned);
+                }
+            }
+            for u in term_uses(&block.term) {
+                outside(bi, u, &mut pinned);
+            }
+        }
+    }
+    let mut scratch = body_len;
+    let mut free: BTreeSet<usize> = BTreeSet::new();
+    for block in &f.blocks {
+        let n = block.insts.len();
+        let mut last_use: HashMap<usize, usize> = HashMap::new();
+        for (i, ins) in block.insts.iter().enumerate() {
+            for u in ins_uses(ins) {
+                if !pinned[u.0 as usize] {
+                    last_use.insert(u.0 as usize, i);
+                }
+            }
+        }
+        for u in term_uses(&block.term) {
+            if !pinned[u.0 as usize] {
+                last_use.insert(u.0 as usize, n);
+            }
+        }
+        let mut loc: HashMap<usize, usize> = HashMap::new();
+        for i in 0..=n {
+            // the defs take their runs before the same position's kills
+            // return words: a pasted operand or a parked window word is
+            // read before the dst's write, and the run allocator never
+            // hands out a word a live register holds. An anchored
+            // register (any block's parameter, the entry block's zero
+            // words included) lives at its slot; only a vreg no
+            // parameter ever names takes a pooled word
+            if let Some(ins) = block.insts.get(i) {
+                let defs: Vec<usize> = ins_defs(ins)
+                    .into_iter()
+                    .map(|d| d.0 as usize)
+                    .filter(|d| !pinned[*d] && scratch_of[*d] == usize::MAX)
+                    .collect();
+                if !defs.is_empty() {
+                    let base = take_run(defs.len(), &mut free, &mut scratch);
+                    for (at, d) in defs.iter().enumerate() {
+                        loc.insert(*d, base + at);
+                        scratch_of[*d] = base + at;
+                    }
+                }
+            }
+            let killed: Vec<usize> = last_use
+                .iter()
+                .filter(|&(_, &lu)| lu == i)
+                .map(|(&k, _)| k)
+                .collect();
+            for v in killed {
+                if let Some(w) = loc.remove(&v) {
+                    free.insert(w);
+                }
+            }
+        }
+        // the landing frees every scoped word: no admitted read observes
+        // the register past its defining block
+        for w in loc.into_values() {
+            free.insert(w);
+        }
+    }
+    // the pinned registers and any unplaced one keep words for the
+    // frame's whole life, past every reused word
+    for slot in &mut scratch_of {
+        if *slot == usize::MAX {
+            *slot = scratch;
+            scratch += 1;
+        }
+    }
+    (scratch_of, scratch)
+}
+
+#[cfg(ds_jit_stencil_target)]
 fn compile_x64(
     f: &SsaFunction,
     links: &[Option<Link>],
@@ -1431,22 +1662,7 @@ fn compile_x64(
         })
     });
 
-    // the scratch map: block parameters anchor at their slot position,
-    // every other vreg takes a fresh word past the body span
-    let body_len = f.body_len;
-    let mut scratch_of = vec![usize::MAX; f.vregs.len()];
-    for block in &f.blocks {
-        for (slot, &vreg) in block.params.iter().enumerate() {
-            scratch_of[vreg.0 as usize] = slot;
-        }
-    }
-    let mut scratch = body_len;
-    for slot in &mut scratch_of {
-        if *slot == usize::MAX {
-            *slot = scratch;
-            scratch += 1;
-        }
-    }
+    let (scratch_of, mut scratch) = scratch_map(f);
     let windows = Windows::layout(&sites, &mut scratch);
     if TRAP_WORDS + scratch > SCRATCH_SLOTS {
         return Err(Refused::ScratchOverflow);

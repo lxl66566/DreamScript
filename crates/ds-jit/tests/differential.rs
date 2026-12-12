@@ -10014,3 +10014,118 @@ fn tier_pair_a_span_answer_traps_identically_across_the_hop() {
         "span_main_trap",
     ]);
 }
+
+// ---------------------------------------------------------------------------
+// The scratch pool pair (lane/r14-t2scratch). The writer's scratch map
+// reuses the words a short-lived fresh vreg frees at its last use inside
+// its own defining block, and the page's own span rides the re-baselined
+// budget (the trap record plus the generated PAGE_OWN_WORDS). The leg's
+// body is the real kernel mains' shape: a loop dense in per-iteration
+// temporaries whose static fresh vregs outnumber the page's own span, so
+// only the pool folds the demand under the budget — the one-word-per-vreg
+// walk refused the whole body, and a pool that killed a word early would
+// corrupt the fold the answer checks.
+// ---------------------------------------------------------------------------
+
+/// The dense loop: `dense(n)` folds sixty temp pairs per iteration
+/// (`acc += tmp + tmp`), every temporary dead inside the loop's own
+/// block. The static body mints three fresh vregs per pair — 180 plus
+/// the carried pair — against a seven-word body span.
+fn dense_pool_defs() -> Vec<FnFix> {
+    let pairs = 60usize;
+    let mut body = vec![
+        Uop::Funcf { frame_slots: 8 }, // 0
+        kimm(1, 0),                    // 1: acc = 0
+        kimm(5, 1),                    // 2: one = 1
+        kimm(6, 0),                    // 3: zero = 0
+        Uop::EqI64 {
+            dst: 2,
+            lhs: 0,
+            rhs: 6,
+        }, // 4: t = n == 0
+        Uop::Jmpif {
+            cond: 2,
+            target: 0u32,
+        }, // 5: patched to the exit below
+    ];
+    for _ in 0..pairs {
+        body.push(kimm(3, 1)); // tmp = one
+        body.push(Uop::WrapAddI64 {
+            dst: 4,
+            lhs: 3,
+            rhs: 3,
+        }); // fold = tmp + tmp
+        body.push(Uop::WrapAddI64 {
+            dst: 1,
+            lhs: 1,
+            rhs: 4,
+        }); // acc += fold
+    }
+    body.push(Uop::SubI64 {
+        dst: 0,
+        lhs: 0,
+        rhs: 5,
+    }); // n -= one
+    let exit = u32::try_from(body.len() + 1).expect("the exit target fits");
+    body.push(Uop::Jmp { target: 4 });
+    body.push(ret(1));
+    body[5] = Uop::Jmpif {
+        cond: 2,
+        target: exit,
+    };
+    let dense = fix(
+        "dense",
+        &[
+            SlotType::I64,  // 0: n
+            SlotType::I64,  // 1: acc
+            SlotType::Bool, // 2: t
+            SlotType::I64,  // 3: tmp
+            SlotType::I64,  // 4: fold
+            SlotType::I64,  // 5: one
+            SlotType::I64,  // 6: zero
+            SlotType::I64,  // 7: the outgoing-argument area
+        ],
+        1,
+        1,
+        vec![Pool::Int(0), Pool::Int(1)],
+        body,
+    );
+    let main = fix(
+        "main",
+        &[SlotType::I64, SlotType::I64],
+        1,
+        1,
+        vec![Pool::Callee("dense")],
+        vec![
+            Uop::Funcf { frame_slots: 2 }, // 0
+            mov(1, 0),                     // 1: stage n
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 2
+            ret(1),                        // 3
+        ],
+    );
+    vec![dense, main]
+}
+
+/// The pooled page answers the dense loop's fold identically on both
+/// tiers with every descriptor flipped: the loop body's fresh vregs
+/// (three per burst pair, past the page's own span many times over) ride
+/// the reused words, and the fold the carried accumulator answers proves
+/// no word died before its last use.
+#[test]
+fn tier_pair_the_scratch_pool_answers_the_dense_loop_identically() {
+    let defs = dense_pool_defs();
+    // dense(n) folds 60 pairs of (+2) per iteration: 120 per iteration
+    for (n, want) in [(0i64, 0i64), (1, 120), (7, 840), (95, 11_400)] {
+        assert_tier_pair(
+            MODULE,
+            &defs,
+            "main",
+            &[Value::I64(n)],
+            Some(&[NWord::I(want)]),
+            &["dense", "main"],
+        );
+    }
+}

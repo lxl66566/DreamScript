@@ -318,6 +318,123 @@ fn the_scratch_budget_admits_its_boundary_and_refuses_one_word_past() {
     );
 }
 
+/// The scratch pool: a body whose fresh vregs outnumber the page's own
+/// span many times over, every temporary dying inside its own defining
+/// block, folds under the budget — the words a dead temporary frees
+/// serve the next definition, where the one-word-per-vreg walk refused
+/// wholesale.
+#[test]
+fn the_scratch_pool_reuses_the_words_a_short_lived_temporary_frees() {
+    if !stencils() {
+        return;
+    }
+    // a wrap-add loop whose body mints three fresh vregs per burst pair
+    // (the staged constant, its folded sum, the carried accumulator),
+    // every one dead inside the loop's own block: sixty pairs demand 180
+    // fresh words the one-word-per-vreg walk spent, the pool holds the
+    // handful that stay live together
+    let pairs = 60usize;
+    let mut body = vec![
+        Uop::Funcf { frame_slots: 8 }, // 0
+        Uop::Kimm {
+            dst: 1,
+            kidx: ConstIdx(0),
+        }, // 1: acc = 0
+        Uop::Kimm {
+            dst: 5,
+            kidx: ConstIdx(1),
+        }, // 2: one = 1
+        Uop::Kimm {
+            dst: 6,
+            kidx: ConstIdx(0),
+        }, // 3: zero = 0
+        Uop::EqI64 {
+            dst: 2,
+            lhs: 0,
+            rhs: 6,
+        }, // 4: t = n == 0
+        Uop::Jmpif {
+            cond: 2,
+            target: 0u32,
+        }, // 5: the exit target is patched below
+    ];
+    for _ in 0..pairs {
+        body.push(Uop::Kimm {
+            dst: 3,
+            kidx: ConstIdx(1),
+        }); // tmp = one
+        body.push(Uop::WrapAddI64 {
+            dst: 4,
+            lhs: 3,
+            rhs: 3,
+        }); // fold = tmp + tmp
+        body.push(Uop::WrapAddI64 {
+            dst: 1,
+            lhs: 1,
+            rhs: 4,
+        }); // acc += fold
+    }
+    body.push(Uop::SubI64 {
+        dst: 0,
+        lhs: 0,
+        rhs: 5,
+    }); // n -= one
+    let exit = u32::try_from(body.len() + 1).expect("the exit target fits");
+    body.push(Uop::Jmp { target: 4 }); // the loop head
+    body.push(Uop::Ret { src: 1 });
+    body[5] = Uop::Jmpif {
+        cond: 2,
+        target: exit,
+    };
+    let dense = Function::new(
+        "dense",
+        FrameLayout::new(
+            vec![
+                SlotType::I64,  // 0: n
+                SlotType::I64,  // 1: acc
+                SlotType::Bool, // 2: t
+                SlotType::I64,  // 3: tmp
+                SlotType::I64,  // 4: fold
+                SlotType::I64,  // 5: one
+                SlotType::I64,  // 6: zero
+                SlotType::I64,  // 7: the outgoing-argument area
+            ],
+            1,
+            1,
+        )
+        .expect("fixture layout"),
+        vec![Constant::I64(0), Constant::I64(1)],
+        body,
+    )
+    .expect("fixture function");
+    let module = Module::new("w1pool", TargetClass::Bytecode, Hash128::ZERO).with_function(dense);
+    let lowered = lower(&module).expect("the dense loop lowers");
+    let record = lowered.function(0).expect("the function lowered");
+    let (body, facts) =
+        word1::compile(record, 0, TEST_MODULE_ID).expect("the pooled walk compiles the dense body");
+    assert_eq!(facts.answer, SlotType::I64);
+    assert!(
+        facts.scratch < 64,
+        "the pool folds the dense body's demand under the old habit budget, not {}",
+        facts.scratch
+    );
+    let n = 7u64;
+    let code = body.code_ptr();
+    let answer = 120 * n;
+    let mut scratch = vec![0u64; facts.scratch];
+    scratch[TRAP_WORDS] = n;
+    let mut answered = 0;
+    unsafe {
+        enter(
+            code,
+            scratch.as_mut_ptr(),
+            scratch.len(),
+            std::ptr::from_mut(&mut answered),
+        );
+    }
+    assert_eq!(answered, answer, "the reused words answer the loop's fold");
+}
+
 /// A trapping arithmetic leaf compiles and reports through its record:
 /// the kind code, the trapping word's stream pc, and the owning
 /// function's table index — the words the call seam reads to raise the

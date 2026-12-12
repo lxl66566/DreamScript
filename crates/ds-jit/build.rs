@@ -268,6 +268,15 @@ fn validate_trap_record() -> Result<(), String> {
 /// back-edge stop door's tick count: the entry clears it, every pasted
 /// back edge increments it, and the threshold hands the edge to the
 /// interpreter's own observation.
+/// The page's own word span the scratch budget admits past the trap
+/// record: sized over the real kernel mains' measured demand (the
+/// interpolated loop bodies run about 166 words at the reuse-pooled
+/// walk's own worst), the C stencil unit and the generated Rust module
+/// both reading this one spelling. The guarded self-call's hop frame
+/// and the VM call seam's staged buffer grow with it, and the writer
+/// refuses past the same formula.
+const PAGE_OWN_WORDS: u64 = 176;
+
 const TRAP_SLOTS: &[(&str, u64)] = &[
     ("KIND_SLOT", 0),
     ("PC_SLOT", 1),
@@ -1091,6 +1100,13 @@ fn emit_trap() -> String {
         // positions
         let _ = writeln!(out, "pub const TRAP_{name}: usize = {value};");
     }
+    // one spelling with the C header's DS_WORD1_PAGE_OWN: the scratch
+    // budget and the hop frame width share the one constant
+    let _ = writeln!(
+        out,
+        "/// The page's own word span the scratch budget admits past the trap record.\npub const \
+         PAGE_OWN_WORDS: usize = {PAGE_OWN_WORDS};"
+    );
     out.push_str("/// One trap kind a compiled page reports in its record's kind word.\n");
     out.push_str(
         "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n#[repr(u64)]\npub enum TrapKind {\n",
@@ -1310,7 +1326,11 @@ fn write_ids_header(path: &Path) -> Result<(), String> {
     // the guarded self-call's fresh frame width, the writer's own budget:
     // the hop's frame must hold any child the writer admits, and the
     // writer refuses past this same formula
-    let _ = writeln!(text, "#define DS_WORD1_SCRATCH (TRAP_WORDS + 64)");
+    let _ = writeln!(text, "#define DS_WORD1_PAGE_OWN {PAGE_OWN_WORDS}");
+    let _ = writeln!(
+        text,
+        "#define DS_WORD1_SCRATCH (TRAP_WORDS + DS_WORD1_PAGE_OWN)"
+    );
     for (name, value) in TRAP_KINDS {
         // the C define derives from the generated variant name
         let _ = writeln!(text, "#define TRAP_K_{} {value}", screaming_snake(name));
