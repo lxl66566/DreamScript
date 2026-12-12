@@ -50,6 +50,12 @@ jobs:
     needs: verify
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
+    env:
+      # the stencil C speaks GCC-only dialect (file-scope register
+      # variables, computed goto), so its compile stays on the gcc family:
+      # cargo-zigbuild compiles C with zigcc (clang) when CC_<target> is
+      # unset, which the stencil build rejects; zig keeps the linking
+      CC_x86_64_unknown_linux_musl: musl-gcc
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]

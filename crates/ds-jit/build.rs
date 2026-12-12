@@ -1051,6 +1051,12 @@ fn extract() -> Result<Vec<ExtractedStencil>, String> {
     let out_dir = Path::new(&env::var("OUT_DIR").map_err(|_| "OUT_DIR")?).to_path_buf();
     write_ids_header(&out_dir.join("stencil_ids.h"))?;
     let mut build = cc::Build::new();
+    // The flags below are GCC-family dialect end to end: the stencil
+    // source speaks GCC C (file-scope register variables, computed goto),
+    // some flags are GCC-only, and a clang-family compiler rejects both
+    // before the extraction could judge anything. The musl cross builds
+    // therefore pin CC_x86_64_unknown_linux_musl to musl-gcc (the release
+    // workflow) and leave zig on linking only.
     build
         .file("stencil/x86_64.c")
         .include(&out_dir)
