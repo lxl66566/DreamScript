@@ -6,7 +6,7 @@ priority: 2
 type: task
 tags: [perf, jit, tier2]
 created_at: 2026-12-08T21:00:15.553233231Z
-updated_at: 2026-12-10T05:32:34.18750168Z
+updated_at: 2026-12-10T20:32:12.081758722Z
 ---
 ## Measured evidence (lane/perf-survey, 2026-12-09, harness over the `ds run` chain in /tmp/tier-ab; wall ratios from benchmarks/README.md 2026-12-09)
 
@@ -91,3 +91,4 @@ reassigned to lane-t2tail (boundary-tail face)
 - Suites post-merge: ds-abi + ds-jit + ds-vm + ds-lower + ds-cli 3115 passed / 0 failed / 1 skipped under `flock -s` + nextest -j 4; clippy `-D warnings` and fmt clean (the stencil C gcc register-variable warnings are the build's own). The ds-cli `carded_gaps_stay_carded` inherited red did not reproduce in this run.
 - Next faces on the card, per kernel (the boundary-tail slice is closed): the claiming-loads/arena gate (strings/maps), the uncovered str/checked rows (records, before its ScratchOverflow budget slice), the callable answer-kind face (closures, may ride the CALLS-family landing), the checked widths (nursery).
 the boundary-tail face landed a3045143; kernels' next named faces park manager-held for slicing
+Review 2026-12-11 (finding #27): the review's independent A/B on the release build confirms the closures regression at 0.78x (685.2 ms tier 1 vs 882.7 ms tier 2), matching this card's 2026-12-10 sweep (9.46s vs 20.7s) and its structural seam-cost diagnosis; the closure pair has since landed (lane-t2closure), so the regression's remaining face is the uncompiled main behind the boundary-tail and scratch faces. The review also names a residual this card does not track: no user-facing coverage diagnostic exists for why a body stays interpreted - the face names are install-probe-internal - and any user-facing face report should surface this card's per-kernel face chain.

@@ -450,6 +450,23 @@ where
         comptime_stack: Vec::new(),
         comptime_instance: None,
     };
+    // Every free generic fn and generic impl member registers ahead of
+    // the item loop: the discovery walks an item's body when the item
+    // plans, so a call site in an earlier item (an earlier file
+    // included) would otherwise find its callee unregistered and plan
+    // no body — the walk/discovery drift the lowering blames as an
+    // internal error. Registration mints no table entry, so the sweep
+    // leaves the plan's append order untouched, and each item's own
+    // planning re-registers its declarations through the same record
+    // builders.
+    for tree in asts {
+        let ast = tree.borrow();
+        for block in &ast.blocks {
+            for item in &block.items {
+                pre_register_item(item, &mut plan, analyzed, slice, admitted, consts, members);
+            }
+        }
+    }
     for tree in asts {
         let ast = tree.borrow();
         for block in &ast.blocks {
@@ -1073,19 +1090,183 @@ fn plan_item(
         // bound calls read, and the entering call sites stage the words.
         // A bare `[t]` parameter bounds nothing, so its bodies demand
         // nothing.
-        let bounds = Rc::new(fn_bounds(def, analyzed));
-        let pairs = plan.demand(&BodyId::Free(def));
-        plan.register_generic(GenericFn::new(
-            name.name.clone(),
-            def,
-            local.init.clone(),
-            pairs,
-            bounds,
-            None,
-        ));
+        register_free_generic(name.name.clone(), def, local.init.clone(), plan, analyzed);
         return;
     }
     plan.push(name.name.clone(), def, local);
+}
+
+/// Registers one free generic fn: no table entry of its own, the
+/// discovery planning the instance (or the ONE body) each entering
+/// site needs.
+fn register_free_generic(
+    name: String,
+    def: ds_check::DefId,
+    init: Expr,
+    plan: &mut Plan,
+    analyzed: &Analyzed,
+) {
+    let bounds = Rc::new(fn_bounds(def, analyzed));
+    let pairs = plan.demand(&BodyId::Free(def));
+    plan.register_generic(GenericFn::new(name, def, init, pairs, bounds, None));
+}
+
+/// The local item one module's planning admits as a free generic fn:
+/// plan_item's own gates, spelled for the plan-ahead sweep so the sweep
+/// registers exactly the declarations the item's own planning would.
+/// Keep the two spellings in agreement. The answer carries the def, the
+/// written name, and the lambda initializer.
+fn admitted_free_generic<'a>(
+    local: &'a ds_parse::LocalDecl,
+    analyzed: &Analyzed,
+    slice: bool,
+    admitted: &[ds_check::DefId],
+    consts: &[ds_check::DefId],
+) -> Option<(ds_check::DefId, &'a str, &'a Expr)> {
+    if local.mutable {
+        return None;
+    }
+    let Pattern::Binding { name, .. } = &local.pat else {
+        return None;
+    };
+    let def = analyzed.package.lookup_value(&name.name)?;
+    if !analyzed.checked.def_types.contains_key(&def) {
+        return None;
+    }
+    if slice && consts.contains(&def) && !matches!(local.init, Expr::Lambda { .. }) {
+        return None;
+    }
+    let Expr::Lambda {
+        generics, params, ..
+    } = &local.init
+    else {
+        return None;
+    };
+    let comptime_fn = params
+        .iter()
+        .any(|p| matches!(p.mode, ds_parse::ParamMode::Comptime(_)));
+    if comptime_fn != slice && !(slice && admitted.contains(&def)) {
+        return None;
+    }
+    if generics.is_empty() {
+        return None;
+    }
+    Some((def, name.name.as_str(), &local.init))
+}
+
+/// Registers one item's free generic fn or generic impl members ahead of
+/// the plan loop: the sweep that lets the discovery's per-item walk see
+/// every generic declaration regardless of item order, so a call site
+/// in an earlier item plans the body it enters. Registration mints no
+/// table entry.
+fn pre_register_item(
+    item: &Item,
+    plan: &mut Plan,
+    analyzed: &Analyzed,
+    slice: bool,
+    admitted: &[ds_check::DefId],
+    consts: &[ds_check::DefId],
+    members: &[(Span, String)],
+) {
+    match &item.kind {
+        ItemKind::Impl(imp) => {
+            if imp.generics.is_empty() {
+                return;
+            }
+            let head_bounds = impl_bounds(item.span, analyzed);
+            for f in &imp.fns {
+                if let Some(generic) = generic_member_record(
+                    item,
+                    imp,
+                    f,
+                    &head_bounds,
+                    plan,
+                    analyzed,
+                    slice,
+                    members,
+                ) {
+                    plan.register_generic_member(generic);
+                }
+            }
+        },
+        ItemKind::Local(local) => {
+            if let Some((def, name, init)) =
+                admitted_free_generic(local, analyzed, slice, admitted, consts)
+            {
+                register_free_generic(name.to_owned(), def, init.clone(), plan, analyzed);
+            }
+        },
+        _ => {},
+    }
+}
+
+/// The generic impl member record one bodied member fn declares: the
+/// construction plan_impl and the plan-ahead sweep share, so both spell
+/// the same mangle, demands, and bounds. `None` when the member plans
+/// nothing (no body, no solved return, or the slice's member fence
+/// declines it).
+fn generic_member_record(
+    item: &Item,
+    imp: &ImplDecl,
+    f: &ds_parse::FnDecl,
+    head_bounds: &HashMap<String, HashSet<TraitId>>,
+    plan: &mut Plan,
+    analyzed: &Analyzed,
+    slice: bool,
+    members: &[(Span, String)],
+) -> Option<func::GenericMember> {
+    let body = f.body.as_ref()?;
+    if !analyzed.decls.impl_fn_rets.contains_key(&f.span) {
+        return None;
+    }
+    if slice
+        && !members
+            .iter()
+            .any(|(site, m)| *site == item.span && m == &f.name.name)
+    {
+        return None;
+    }
+    let pairs = plan.demand(&BodyId::Member {
+        impl_site: item.span,
+        member: f.name.name.clone(),
+    });
+    let bounds = Rc::new(member_bounds(head_bounds, &f.generics, analyzed));
+    let name = match &imp.trait_ref {
+        Some(trait_ref) => {
+            let [only] = trait_ref.path.segments.as_slice() else {
+                return None;
+            };
+            ds_check::import::trait_member_name(
+                &only.name,
+                &trait_ref.args,
+                &imp.target,
+                &f.name.name,
+                imp.name.as_ref().map(|name| name.name.as_str()),
+            )
+        },
+        None => format!("{}#{}", render_type(&imp.target), f.name.name),
+    };
+    Some(func::GenericMember {
+        name,
+        impl_site: item.span,
+        member: f.name.name.clone(),
+        generics: imp
+            .generics
+            .iter()
+            .map(|param| param.name.name.clone())
+            .collect(),
+        clause: f
+            .generics
+            .iter()
+            .map(|param| param.name.name.clone())
+            .collect(),
+        params: Rc::new(f.params.clone()),
+        body: Rc::new(Expr::Block(body.clone())),
+        decl_span: f.span,
+        pairs,
+        bounds,
+        default_of: None,
+    })
 }
 
 /// The declared bounds of one free generic fn's type parameters: the
@@ -1201,27 +1382,11 @@ fn plan_impl(
         // and only a site still naming a variable plans the ONE body —
         // whose loop then refuses at the seeding site's blame.
         if !imp.generics.is_empty() {
-            plan.register_generic_member(func::GenericMember {
-                name,
-                impl_site: item.span,
-                member: f.name.name.clone(),
-                generics: imp
-                    .generics
-                    .iter()
-                    .map(|param| param.name.name.clone())
-                    .collect(),
-                clause: f
-                    .generics
-                    .iter()
-                    .map(|param| param.name.name.clone())
-                    .collect(),
-                params: Rc::new(f.params.clone()),
-                body: body_expr,
-                decl_span: f.span,
-                pairs: evidence.pairs,
-                bounds: evidence.bounds,
-                default_of: None,
-            });
+            if let Some(generic) =
+                generic_member_record(item, imp, f, &head_bounds, plan, analyzed, slice, members)
+            {
+                plan.register_generic_member(generic);
+            }
             if plan.member_is_demanded(&only.name, &f.name.name, analyzed)
                 && !func::member_one_body_defers(analyzed, item.span, &f.name.name, body)
             {
@@ -1290,27 +1455,11 @@ fn plan_inherent_impl(
         // demand (a demand names a trait member alone), so no
         // declaration-side ONE body plans here.
         if !imp.generics.is_empty() {
-            plan.register_generic_member(func::GenericMember {
-                name,
-                impl_site: item.span,
-                member: f.name.name.clone(),
-                generics: imp
-                    .generics
-                    .iter()
-                    .map(|param| param.name.name.clone())
-                    .collect(),
-                clause: f
-                    .generics
-                    .iter()
-                    .map(|param| param.name.name.clone())
-                    .collect(),
-                params: Rc::new(f.params.clone()),
-                body: body_expr,
-                decl_span: f.span,
-                pairs,
-                bounds: bounds.clone(),
-                default_of: None,
-            });
+            if let Some(generic) =
+                generic_member_record(item, imp, f, &head_bounds, plan, analyzed, slice, members)
+            {
+                plan.register_generic_member(generic);
+            }
             continue;
         }
         plan.push_declared(

@@ -1,0 +1,6 @@
+// source: the finding-4 round's defining file, the package-fixture port
+// purpose: the generic free fn the entry calls - pub(pkg) opens the package's namespace, the body stays a template until a call site's solved shape instantiates it
+// items:
+// total: stage: typecheck
+
+pub(pkg) fn total[t](xs: list[t]) -> int { xs.len() }

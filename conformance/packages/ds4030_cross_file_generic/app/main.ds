@@ -1,0 +1,12 @@
+// source: the 2026-12-11 review's finding-4 cross-file generic call, the package-fixture port
+// purpose: a generic free fn a later member file declares answers the entry's earlier call - the plan registers every generic fn ahead of the item loop, so the discovery plans the instance the call enters and the walk reads its answer (the DS4030 walk/discovery drift stays internal-only)
+// items:
+// std-io: stage: m7
+// main: stage: run
+
+import @std/io (println)
+
+fn main() -> int {
+  println("${total([1, 2, 3])}")
+  0
+}
