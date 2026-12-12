@@ -1,13 +1,15 @@
 ---
 id: jit-tier2-cli-exposure
 description: enable_tier2 is reachable from no CLI surface; arm the switch in the run path once the granularity and entry cards land, with install cost shown
-status: open
+status: done
 priority: 2
 type: task
 deps: [jit-tier2-module-granularity, jit-tier2-entry-promotion]
 tags: [perf, jit, cli]
+assignee: lane-clit2
 created_at: 2026-12-08T21:00:15.627044816Z
-updated_at: 2026-12-08T21:00:15.627044816Z
+updated_at: 2026-12-08T22:21:43.331234366Z
+done_at: 2026-12-08T22:21:43.331234366Z
 ---
 ## Measured evidence (lane/perf-survey, 2026-12-09)
 
@@ -20,3 +22,11 @@ A run-path flag or environment spelling that arms the switch on the CLI's VM (th
 ## Acceptance
 
 `ds run` under the flag flips covered functions in the real run path (an install-shape assertion or the cache-debug line names the flipped set); the wallclock and startup tables gain a tier column so committed numbers stop silently meaning tier 1; the stale-binary and digest gates unaffected.
+
+## Ruling (2026-12-09, machine-made)
+
+The switch is `--tier2` on `ds run`/`ds repl`/`ds dev`/`ds test`, and it lives in `SchedulerArgs` (`crates/ds-cli/src/scheduler.rs`) — the shared flatten the four entry commands already carry, the one bundle whose doctrine is "each flag one host ask a VM door answers, its meaning keyed to the ask and never to the host's platform" (the fork-pool and threadpool-bridge precedent). Default off, on three measured legs: the granularity landing grew the merged module's install to 0.65-0.85 ms (from 0.14-0.15 ms pre-granularity; 0.02-0.11 ms for stripped small modules), real against every script-mode invocation and the REPL's per-install face even where the trivial 13.8 ms cold run hides it as noise; every committed wallclock and startup row is tier-1-keyed and must not silently re-key; and beyond the verified stencil target (x86-64 Linux alone, ds-jit's build-script gate) the writer ships the empty table, so default-on buys every other host a per-module lowering pass for nothing. Default-on re-decides on `jit-tier2-default-revisit` (queued behind this card; trigger: the wallclock tables carrying tier-2 columns). Off the verified target the flag's semantics are accepted-and-inert per the bridge doctrine — a platform-keyed refusal would break a portable command line — with the compile-time proof where the gate lives (ds-jit's emitted-cfg/`STENCIL_TARGET` asserts) and ds-cli's pins reading the writer's `word1::available()` gate the tier_switch rows established, so one test asserts the flip on the verified target and the inertness elsewhere, and the CI mac/win legs exercise the accepted-parse rows for real. `ds test` carries the ask and the runner forwards `--tier2` to its per-test re-entries beside `--threadpool-bridge`/`--multithread-executor` (card 79's install-gate-same-route note, now with the ask spelled; the forwarded spelling is load-bearing — the re-entry parses its own command line, and the e2e row fails without both ends). Wiring contract: the switch is read when a module builds (`loader::build`, the deps-first walk), so the ask arms at VM creation through the new `SchedulerArgs::arm_tier2` beside every `Vm::new` the CLI owns — the run path's five assembly helpers (`install_module`, `run_cached`, `compile_source`, `run_cached_package`, `install_package_root`, plus `run_linked_artifact`'s in-scope arm) and the REPL's `fresh_vm` the dev host shares — and never through `SchedulerArgs::install`, which the run and test paths call after the module is installed (arming there would arm nothing the drive sees; the io and executor asks stay drive-time). The card-79 flatten residual (RunArgs/ReplArgs/DevArgs flag docs repeated three times) was already resolved by the SchedulerArgs flatten itself; the remaining run/dev shared flags (`file`/`entry`/`args`/`no_ambient`) duplicate twice with contextual docs and extraction stays unwarranted. Install-cost presentation: no new output face — `--print-result` prints answers only, `DS_RUN_CACHE_DEBUG` keeps its artifact-load line, and the numbers live on this card.
+
+## Landed (2026-12-09, lane-clit2, commit ca27a35f on lane/cli-tier2)
+
+`--tier2` joins SchedulerArgs with `arm_tier2` arming at creation (repl.rs `fresh_vm`, run.rs's five helpers, test.rs's re-entry forward); the tier2_pins in-process rows drive the CLI's own `install_module` over the covered pair — armed carries the lowering and flips where `word1::available()` answers, the default lowers nothing, both answer tier 1; `crates/ds-cli/tests/tier2_run.rs` walks the binary: the armed kernel run (loops-arith shape, 100k rounds, "result: 4589980"), byte-identical switch states, the forwarded re-entry spelling through a passing `ds test` package, the repl session, the dev one-shot. Validation: nextest `-p ds-cli -p ds-vm -j 4` 1800/1800, clippy `-p ds-cli --all-targets -D warnings` clean (one `struct_excessive_bools` allow on the flag bundle, the shape clap's flatten composes), `cargo fmt --all --check` clean. The acceptance's table clause was already carried by the benchmarks lane (8588bc39 names the tier every table measures; the granularity card holds the tier-2 rows) and the stale-binary and digest gates are untouched (no cache-key or artifact-format change; the flag arms the install door only). Two residuals surfaced: the dev one-shot drives one suspension-requested window, so a loop-carrying main truncates silently (pre-existing on main, filed as `dev-singleshot-loop-one-window`, the dev row pins a loop-free script meanwhile), and the pin's whole-module door is this branch's shape — the per-function door on lane/tier2-gran widens what the same flag flips without touching the CLI seam (the e2e kernel lowers whole under both doors).

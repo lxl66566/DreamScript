@@ -464,6 +464,7 @@ dependencies = [
  "ds-dsi",
  "ds-ffi",
  "ds-fmt",
+ "ds-jit",
  "ds-lower",
  "ds-lsp",
  "ds-meta",

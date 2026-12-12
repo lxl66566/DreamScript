@@ -10,9 +10,9 @@
 //! sweep retires a version's row once no live frame or parked fiber
 //! names it.
 //!
-//! The entry suspends to the host where the host chooses: the drive
-//! arms the VM's suspension request before every entry, so a
-//! loop-driving entry parks at each taken backward branch — no
+//! The entry suspends to the host where the host chooses: the hot
+//! loop's drives arm the VM's suspension request before every entry,
+//! so a loop-driving entry parks at each taken backward branch — no
 //! language spelling exists — and a parked frame re-enters on EVERY
 //! poll round, so the poll interval is also the parked entry's tick
 //! rate — a loop-driving entry keeps running while the host watches —
@@ -21,7 +21,10 @@
 //! busy past one poll interval (a compute-bound stretch, a blocking
 //! world call, a hosted native loop) observes a reload at its next
 //! park; a never-looping entry observes it only at completion, where
-//! the next changed round restarts it. A refused round (diagnostics,
+//! the next changed round restarts it. The single-shot round (`--hot`
+//! off) arms no suspension request: its one drive runs the entry to
+//! completion exactly as a plain run's does, the answer echo and the
+//! exit code reading the completed drive. A refused round (diagnostics,
 //! a lowering, staging, or install refusal) keeps the installed
 //! version: the entry re-enters and the old code keeps running. Every
 //! changed watch, installed or refused, reconciles the gate at its end:
@@ -141,7 +144,10 @@ enum Watch {
 /// fiber's state. One session spans every reload round; the module
 /// installs over its own retiring version under the same name, so the
 /// two-slot swap redirects calls and the version table owns each
-/// round's survival.
+/// round's survival. Four bools stand: the session's two standing
+/// asks (`hot`, `no_ambient`) beside the two per-round outcome bits
+/// (`clean`, `failed`), each its own fact.
+#[allow(clippy::struct_excessive_bools)]
 struct DevSession {
     watch: Watch,
     /// The watched target's path.
@@ -192,6 +198,12 @@ struct DevSession {
     /// Whether the last drive ended trapped or on an unhandled world
     /// failure — the single-shot mode's exit code.
     failed: bool,
+    /// Whether the drives arm the VM's suspension request: the hot
+    /// loop's windows own the cadence (a loop-driving entry parks at
+    /// each taken backward branch and re-enters next window), while the
+    /// single-shot round arms nothing and drives to completion like a
+    /// plain run's.
+    hot: bool,
     /// The registry client every package round resolves through: born
     /// once at the session's birth, so a git registry's snapshot clone
     /// lands once for the session's lifetime instead of once per reload
@@ -260,6 +272,7 @@ impl DevSession {
             verdicts: crate::verdict::EntryVerdicts::new(),
             clean: false,
             failed: false,
+            hot: args.hot,
             registry: ds_pkg::RegistryClient::from_env(),
         }
     }
@@ -273,9 +286,13 @@ impl DevSession {
     /// to restart on. The poll interval is therefore also the parked
     /// entry's tick rate: the program advances one park per round
     /// whether or not the watch changed, so a loop-driving entry keeps
-    /// running while the host watches. A package root's watch composes
-    /// every member below the root plus the resolved path deps' members
-    /// and manifests, so a sibling or dep-source edit is a change.
+    /// running while the host watches. The single-shot round (no
+    /// `--hot`) runs once: its drive arms no suspension request, so a
+    /// loop-driving entry runs its whole loop inside the one drive and
+    /// the command answers on the drive's outcome. A package root's
+    /// watch composes every member below the root plus the resolved
+    /// path deps' members and manifests, so a sibling or dep-source
+    /// edit is a change.
     /// `budget` bounds a world-parked drive's reactor wait (the hot
     /// loop's windows own the cadence; the single-shot round keeps the
     /// blocking wait a plain run's drive holds): a park hands the
@@ -650,10 +667,12 @@ impl DevSession {
         }
     }
 
-    /// Drives the fiber to its next host-observable suspension: the drive
-    /// arms the VM's suspension request first, so a loop-driving entry
-    /// parks at its next taken backward branch and the host-resumed
-    /// continuation behaves exactly as a plain run's would. A completed
+    /// Drives the fiber to its next host-observable suspension: under
+    /// `--hot` the drive arms the VM's suspension request first, so a
+    /// loop-driving entry parks at its next taken backward branch and
+    /// the host-resumed continuation behaves exactly as a plain run's
+    /// would; without it no request stands and the drive runs the entry
+    /// to completion as a plain run's does. A completed
     /// entry reports its answer; a trapped drive reports and then releases
     /// the fiber — the report's backtrace reads the kept frames first,
     /// and the release fires their deinit hooks once, drains the claims,
@@ -662,7 +681,9 @@ impl DevSession {
     /// wait and — when it does not resolve inside `budget` — hands the
     /// window back, the next round pumping the wait.
     fn drive(&mut self, fiber: FiberId, budget: Option<Duration>) {
-        self.vm.request_suspend(fiber);
+        if self.hot {
+            self.vm.request_suspend(fiber);
+        }
         let driven = self
             .vm
             .resume_fiber_io(fiber, Value::Tag(PLATFORM_NONE), budget);
@@ -671,13 +692,18 @@ impl DevSession {
 
     /// One window's pump of the world-parked entry: the wait stands — no
     /// entry switch, a WorldParked fiber is the scheduler's alone — and
-    /// the requested suspension keeps the cadence (the entry's post-wake
-    /// continuation parks at its next backward branch), while `budget`
-    /// bounds the reactor wait, so the watch keeps its cadence beside the
-    /// parked op and the peer's late arrival wakes the entry exactly
-    /// under `ds run`'s executor.
+    /// the armed suspension request keeps the cadence (the entry's
+    /// post-wake continuation parks at its next backward branch), while
+    /// `budget` bounds the reactor wait, so the watch keeps its cadence
+    /// beside the parked op and the peer's late arrival wakes the entry
+    /// exactly under `ds run`'s executor. The state is only reachable
+    /// between hot windows — the single-shot drive's blocking wait
+    /// resolves its parks inline — so the arming below is `--hot`'s
+    /// alone.
     fn pump(&mut self, fiber: FiberId, budget: Option<Duration>) {
-        self.vm.request_suspend(fiber);
+        if self.hot {
+            self.vm.request_suspend(fiber);
+        }
         let pumped = self.vm.pump_io(fiber, budget);
         self.finish(fiber, pumped);
     }
@@ -947,7 +973,8 @@ pub fn dev(args: &DevArgs) -> Result<ExitCode> {
     // The hot loop's rounds bound a world-parked drive's reactor wait at
     // the window cadence: the watch keeps its ticks beside a parked net
     // op, the next window pumping the wait. The single-shot round keeps
-    // the blocking wait a plain run's drive holds.
+    // the blocking wait a plain run's drive holds — and arms no
+    // suspension request, so its one drive answers only at completion.
     let budget = args.hot.then_some(poll);
     let mut session = DevSession::new(args, manifest, &name, &initial);
     session.round(Some(&initial), budget)?;

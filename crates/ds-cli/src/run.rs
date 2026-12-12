@@ -155,7 +155,7 @@ pub(crate) fn run_test_entry(
     // the walk persists no dep `.dsi`: the test fold keys over the
     // script session's ambient shape, so the prefix tier's readers
     // (whose probes fold the package shape) would never serve those files
-    let vm = install_package_root(module, graph, cache, None, &name, function_count)?;
+    let vm = install_package_root(module, graph, cache, None, &name, function_count, scheduler)?;
     let mut prepared = PreparedRun { vm, name, verdicts };
     prepared.vm.set_argv(Vec::new());
     // the re-entry's asks install through the shared path: the
@@ -231,7 +231,7 @@ fn read_dsmod(args: &RunArgs) -> Result<PreparedRun> {
     let module =
         read(&bytes).map_err(|error| anyhow!("{}", render_read_error(&args.file, &error)))?;
     if module.deps().is_empty() {
-        install_module(module)
+        install_module(module, &args.scheduler)
     } else {
         run_linked_artifact(args, module)
     }
@@ -284,6 +284,7 @@ fn run_linked_artifact(args: &RunArgs, module: Module) -> Result<PreparedRun> {
     let mut registry = ModuleRegistry::new();
     provide_platform(&mut registry);
     let mut vm = Vm::new(registry);
+    args.scheduler.arm_tier2(&mut vm);
     // a demand nothing serves refuses through the stash out of the
     // provider closure, the miss naming the linked hash and the fill
     let failed = std::cell::RefCell::new(None);
@@ -372,12 +373,13 @@ fn unserved_dep_error(name: &str, cache: &RunCache, dep: &str, linked: Hash128) 
 
 /// Installs one finished module into a fresh VM with the default std
 /// platform — the dsmod path's rule, and the cache hit path's.
-fn install_module(module: Module) -> Result<PreparedRun> {
+fn install_module(module: Module, scheduler: &SchedulerArgs) -> Result<PreparedRun> {
     let name = module.name().to_owned();
     let function_count = module.functions().len();
     let mut registry = ModuleRegistry::new();
     provide_platform(&mut registry);
     let mut vm = Vm::new(registry);
+    scheduler.arm_tier2(&mut vm);
     vm.install_dsmod(module)
         .map_err(|error| install_error(&name, function_count, &error))?;
     Ok(PreparedRun {
@@ -412,7 +414,7 @@ fn run_source(args: &RunArgs) -> Result<PreparedRun> {
     let cache = RunCache::discover(!args.no_cache, args.no_ambient);
     let prefix = crate::dsi_cache::PrefixCache::discover(!args.no_cache, args.no_ambient);
     if let Some((module, verdicts)) = cache.lookup(&args.file) {
-        return run_cached(module, verdicts);
+        return run_cached(module, verdicts, &args.scheduler);
     }
     let compiled = source::compile(
         &args.file,
@@ -423,7 +425,7 @@ fn run_source(args: &RunArgs) -> Result<PreparedRun> {
     )?;
     let sidecar = crate::verdict::encode(&compiled.verdicts);
     cache.store(&args.file, compiled.lowered.module(), &sidecar);
-    compile_source(compiled)
+    compile_source(compiled, &args.scheduler)
 }
 
 /// The package path — a manifest-resolved graph or the bare script's
@@ -455,7 +457,7 @@ fn run_package(args: &RunArgs, graph: &package::Graph, script: bool) -> Result<P
     // namespace, and the composed fold re-keys on a sibling edit
     let members = package::root_members(&args.file)?;
     if let Some((module, verdicts)) = cache.lookup_root(&args.file, &members) {
-        return run_cached_package(module, verdicts, graph, &cache);
+        return run_cached_package(module, verdicts, graph, &cache, &args.scheduler);
     }
     // the same dep identities, artifact pins, and ambient shape key the
     // prefix tier: a prefix linked against a dep's old content never
@@ -480,6 +482,7 @@ fn run_package(args: &RunArgs, graph: &package::Graph, script: bool) -> Result<P
         Some(&cache),
         &name,
         function_count,
+        &args.scheduler,
     )?;
     Ok(PreparedRun {
         vm,
@@ -506,6 +509,7 @@ fn install_package_root(
     dep_dsi: Option<&RunCache>,
     name: &str,
     function_count: usize,
+    scheduler: &SchedulerArgs,
 ) -> Result<Vm> {
     let mut registry = ModuleRegistry::new();
     provide_platform(&mut registry);
@@ -516,6 +520,7 @@ fn install_package_root(
     // and a module binding it answers the recorded reason below
     let refused_binds = graph.install_bound(&mut registry);
     let mut vm = Vm::new(registry);
+    scheduler.arm_tier2(&mut vm);
     // a member that fails to compile refuses through the walk's provider
     // miss, so its failure rides the stash out of the provider closure
     let failed = std::cell::RefCell::new(None);
@@ -587,34 +592,52 @@ fn run_cached_package(
     verdicts: EntryVerdicts,
     graph: &package::Graph,
     cache: &RunCache,
+    scheduler: &SchedulerArgs,
 ) -> Result<PreparedRun> {
     let name = module.name().to_owned();
     let function_count = module.functions().len();
-    let vm = install_package_root(module, graph, cache, Some(cache), &name, function_count)?;
+    let vm = install_package_root(
+        module,
+        graph,
+        cache,
+        Some(cache),
+        &name,
+        function_count,
+        scheduler,
+    )?;
     Ok(PreparedRun { vm, name, verdicts })
 }
 
 /// The hit path: install the cached module beside its sidecar's
 /// verdicts.
-fn run_cached(module: Module, verdicts: EntryVerdicts) -> Result<PreparedRun> {
+fn run_cached(
+    module: Module,
+    verdicts: EntryVerdicts,
+    scheduler: &SchedulerArgs,
+) -> Result<PreparedRun> {
     let name = module.name().to_owned();
     let function_count = module.functions().len();
     let mut registry = ModuleRegistry::new();
     provide_platform(&mut registry);
     let mut vm = Vm::new(registry);
+    scheduler.arm_tier2(&mut vm);
     vm.install_dsmod(module)
         .map_err(|error| install_error(&name, function_count, &error))?;
     Ok(PreparedRun { vm, name, verdicts })
 }
 
 /// Installs one compiled source.
-fn compile_source(compiled: source::CompiledSource) -> Result<PreparedRun> {
+fn compile_source(
+    compiled: source::CompiledSource,
+    scheduler: &SchedulerArgs,
+) -> Result<PreparedRun> {
     let name = compiled.name.clone();
     let function_count = compiled.lowered.functions().len();
     let verdicts = compiled.verdicts;
     let mut registry = ModuleRegistry::new();
     provide_platform(&mut registry);
     let mut vm = Vm::new(registry);
+    scheduler.arm_tier2(&mut vm);
     vm.install_dsmod(compiled.lowered.into_module())
         .map_err(|error| install_error(&name, function_count, &error))?;
     Ok(PreparedRun { vm, name, verdicts })
@@ -1820,6 +1843,217 @@ mod tests {
             "slots 2 and 3 hold a bool word and a float word, which stage neither member of the \
              separator union `char | string`: the span holds a reference word (the text member) \
              beside an i64 word (the char member)"
+        );
+    }
+}
+
+/// The tier ask's in-process pins: the CLI's own dsmod assembly honors
+/// `--tier2` — the armed install carries the lowering and flips the
+/// covered pair's descriptors on the verified stencil target (the
+/// writer's empty table keeps them interpreted elsewhere, the same
+/// availability gate the tier suite reads), the default-off install
+/// lowers nothing, and both states answer the tier-1 answer.
+#[cfg(test)]
+mod tier2_pins {
+    use ds_mod::{Constant, FuncRefKey, Function, Hash128, Module, TargetClass};
+    use ds_vm::{
+        FrameAnswer, Value,
+        abi::{ConstIdx, FrameLayout, SlotType, Tier, uop::Uop},
+    };
+
+    use super::install_module;
+    use crate::scheduler::SchedulerArgs;
+
+    fn k(idx: u16) -> ConstIdx {
+        ConstIdx(idx)
+    }
+
+    fn layout(slots: &[SlotType], params: usize, args: usize) -> FrameLayout {
+        FrameLayout::new(slots.to_vec(), params, args).expect("valid fixture layout")
+    }
+
+    /// The covered pair: one leaf the writer covers (constants, wrapping
+    /// arithmetic, a comparison branch) beside the plain caller over it.
+    fn covered_pair() -> Module {
+        let leaf = Function::new(
+            "leaf",
+            layout(
+                &[
+                    SlotType::I64,
+                    SlotType::I64,
+                    SlotType::I64,
+                    SlotType::I64,
+                    SlotType::Bool,
+                    SlotType::I64,
+                    SlotType::I64,
+                    SlotType::I64,
+                ],
+                2,
+                2,
+            ),
+            vec![Constant::I64(100), Constant::I64(1), Constant::I64(-7)],
+            vec![
+                Uop::Funcf { frame_slots: 8 },
+                Uop::Kimm { dst: 3, kidx: k(0) },
+                Uop::WrapMulI64 {
+                    dst: 2,
+                    lhs: 0,
+                    rhs: 1,
+                },
+                Uop::WrapAddI64 {
+                    dst: 2,
+                    lhs: 2,
+                    rhs: 3,
+                },
+                Uop::BitXorI64 {
+                    dst: 2,
+                    lhs: 2,
+                    rhs: 1,
+                },
+                Uop::LtI64 {
+                    dst: 4,
+                    lhs: 2,
+                    rhs: 3,
+                },
+                Uop::JmpifNot {
+                    cond: 4,
+                    target: 10,
+                },
+                Uop::Kimm { dst: 5, kidx: k(1) },
+                Uop::WrapAddI64 {
+                    dst: 2,
+                    lhs: 2,
+                    rhs: 5,
+                },
+                Uop::Jmp { target: 11 },
+                Uop::Kimm { dst: 5, kidx: k(2) },
+                Uop::WrapSubI64 {
+                    dst: 2,
+                    lhs: 2,
+                    rhs: 5,
+                },
+                Uop::Ret { src: 2 },
+            ],
+        )
+        .expect("valid function");
+        let entry = Function::new(
+            "entry",
+            layout(&[SlotType::I64; 5], 2, 2),
+            vec![Constant::FuncRef {
+                key: FuncRefKey::Dep(0),
+                func: 0,
+            }],
+            vec![
+                Uop::Funcf { frame_slots: 5 },
+                Uop::Mov { dst: 3, src: 0 },
+                Uop::Mov { dst: 4, src: 1 },
+                Uop::Call {
+                    callee: k(0),
+                    nargs: 2,
+                },
+                Uop::Mov { dst: 2, src: 3 },
+                Uop::Ret { src: 2 },
+            ],
+        )
+        .expect("valid function");
+        Module::new(
+            "covered",
+            TargetClass::Bytecode,
+            Hash128::compute(b"covered"),
+        )
+        .with_function(leaf)
+        .with_function(entry)
+    }
+
+    /// The armed assembly through the CLI's own helper: the lowering
+    /// rides the installed version, the covered pair flips where the
+    /// stencil build verified a target, and the drive answers the
+    /// tier-1 answer either way.
+    #[test]
+    fn the_armed_assembly_flips_the_covered_pair() {
+        let mut armed = install_module(covered_pair(), &SchedulerArgs {
+            tier2: true,
+            ..SchedulerArgs::default()
+        })
+        .expect("the module installs");
+        let version = armed
+            .vm
+            .registry()
+            .current_version("covered")
+            .expect("the row is live");
+        assert!(
+            version.lowering().is_some(),
+            "the armed install carries the lowering"
+        );
+        let flipped = version.functions()[0].entry.tier() == Tier::Compiled;
+        assert_eq!(
+            flipped,
+            ds_jit::word1::available(),
+            "the flip tracks the stencil build"
+        );
+        if flipped {
+            assert_eq!(
+                version.functions()[1].entry.tier(),
+                Tier::Compiled,
+                "the caller flips too"
+            );
+            assert!(
+                version.word1(0).is_some(),
+                "the leaf's facts row rode the flip"
+            );
+        } else {
+            assert_eq!(
+                version.functions()[0].entry.tier(),
+                Tier::Interpreted,
+                "no stencils, no flip"
+            );
+            assert_eq!(
+                version.functions()[1].entry.tier(),
+                Tier::Interpreted,
+                "no stencils, no flip"
+            );
+        }
+        assert_eq!(
+            armed
+                .vm
+                .run("covered", "entry", &[Value::I64(3), Value::I64(5)]),
+            Ok(FrameAnswer::one(Value::I64(125)))
+        );
+        assert_eq!(
+            armed
+                .vm
+                .run("covered", "entry", &[Value::I64(-2), Value::I64(9)]),
+            Ok(FrameAnswer::one(Value::I64(91)))
+        );
+    }
+
+    /// The default assembly arms nothing: no lowering, every descriptor
+    /// interpreted, the same answer — the shipped binary's behavior
+    /// exactly.
+    #[test]
+    fn the_default_assembly_lowers_nothing() {
+        let mut off =
+            install_module(covered_pair(), &SchedulerArgs::default()).expect("the module installs");
+        let version = off
+            .vm
+            .registry()
+            .current_version("covered")
+            .expect("the row is live");
+        assert!(
+            version.lowering().is_none(),
+            "the default install carries no lowering"
+        );
+        for f in version.functions() {
+            assert_eq!(
+                f.entry.tier(),
+                Tier::Interpreted,
+                "the default arms nothing"
+            );
+        }
+        assert_eq!(
+            off.vm
+                .run("covered", "entry", &[Value::I64(3), Value::I64(5)]),
+            Ok(FrameAnswer::one(Value::I64(125)))
         );
     }
 }

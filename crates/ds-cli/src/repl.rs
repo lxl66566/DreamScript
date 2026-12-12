@@ -1215,6 +1215,9 @@ pub(crate) fn fresh_vm(scheduler: &SchedulerArgs) -> Vm {
     // error chain: the switch is the VM's debug face, armed here for
     // the session's whole life
     vm.set_trace_errors(true);
+    // the tier ask arms at creation: every later submission's install
+    // reads the switch at its module build
+    scheduler.arm_tier2(&mut vm);
     scheduler.install(&mut vm);
     vm
 }
