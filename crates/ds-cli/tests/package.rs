@@ -9768,6 +9768,105 @@ fn the_lifted_row_answers_identically_at_both_ambient_readings() {
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 
+/// The chan pool over the linked http face answers identically at
+/// the two ambient readings: the app imports the @std/http module's
+/// bindable rows (`percent_decode`, `status_text` — a struct face
+/// refuses the cross-package bind, so the module's `http_req` shapes
+/// stay the producer's own) and composes the fixture's worker-pool
+/// stop over the ambient `chan` beside them, over a @std-declaring
+/// root (the shrunk core composing first, http.ds a linked bundle
+/// member whose chan shapes lower inside the producer's own compile,
+/// the consumer never seeing a chan word off the link) and over an
+/// undeclaring root (the merged ambient, the module row served
+/// through the implicit @std graph). The two readings answer byte for
+/// byte — the spelling key of the heap exemption and the
+/// resolved-declaration key name the same ambient `chan`
+/// constructor at every reachable spelling, so no reading grows a
+/// shape the other lacks.
+#[test]
+fn the_chan_pool_over_the_linked_http_face_answers_at_both_ambient_readings() {
+    let work = temp_dir("http-dual");
+    let cache = work.join("cache");
+    fs::create_dir_all(&cache).expect("the private cache creates");
+    let app = concat!(
+        "import @std/http (percent_decode, status_text)\n",
+        "\n",
+        "fn worker (conns: chan[net_handle]) -> () {\n",
+        "  while true {\n",
+        "    const h = conns.recv()\n",
+        "    if h is net_handle {\n",
+        "      const w = send(h, \"pool ok\\n\")\n",
+        "      w\n",
+        "    } else {\n",
+        "      return\n",
+        "    }\n",
+        "  }\n",
+        "}\n",
+        "\n",
+        "fn serve_loop (l: net_listener, conns: chan[net_handle]) -> () {\n",
+        "  var serving = true\n",
+        "  while serving {\n",
+        "    const next = accept_deadline(l, 100000000)\n",
+        "    if next is net_handle {\n",
+        "      const sent = conns.send(next)\n",
+        "      sent\n",
+        "    } else {\n",
+        "      serving = false\n",
+        "    }\n",
+        "  }\n",
+        "  conns.close()\n",
+        "}\n",
+        "\n",
+        "fn main () -> int {\n",
+        "  const l = net_listen(\"127.0.0.1\", 0)\n",
+        "  if l is net_err {\n",
+        "    println(\"listen failed\")\n",
+        "    2\n",
+        "  } else {\n",
+        "    const conns = chan[net_handle](0)\n",
+        "    const _ = nursery {\n",
+        "      spawn { worker(conns) }\n",
+        "      serve_loop(l, conns)\n",
+        "    }\n",
+        "    const reason = status_text(413)\n",
+        "    const target = percent_decode(\"/a%20b\")\n",
+        "    println(\"stopped ${reason} ${target}\")\n",
+        "    0\n",
+        "  }\n",
+        "}\n",
+    );
+    let run = |root: PathBuf, manifest: String| {
+        write_pkg(&root, &manifest, &[("app.ds", app)]);
+        let entry = root.join("app.ds");
+        let entry = entry.to_str().expect("temp path is UTF-8").to_owned();
+        ds_env(&cache, None, &["run", &entry])
+    };
+    let (_package, std_id, ver) = std_package_facts();
+    let (declaring_ok, declaring_out, declaring_err) = run(
+        work.join("root-declaring"),
+        std_root_manifest(&ver, &std_id.to_string()),
+    );
+    assert!(
+        declaring_ok,
+        "the declaring reading answers (stderr: {declaring_err})"
+    );
+    let (merged_ok, merged_out, merged_err) =
+        run(work.join("root-merged"), layer_root_manifest(&[]));
+    assert!(
+        merged_ok,
+        "the merged reading answers (stderr: {merged_err})"
+    );
+    assert_eq!(
+        declaring_out, "stopped Payload Too Large /a b\n",
+        "the pool joins and the imported module's rows answer at the declaring reading"
+    );
+    assert_eq!(
+        merged_out, declaring_out,
+        "the two readings answer byte for byte"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
 /// A middle package's inherent row over an ambient-shared head answers
 /// at its consumer: no import binds `string_view` (every compile
 /// composes the ambient's own declaration), so the row keys on that
