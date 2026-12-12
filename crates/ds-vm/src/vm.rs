@@ -523,6 +523,13 @@ pub struct Vm {
     /// parks — the frame has advanced a full iteration). Set by the
     /// switch into a Preempted fiber; every switch resets it.
     suspend_skip: Option<(FiberId, CodePc)>,
+    /// The fairness turn ceiling's arm: `true` while a contained drive's
+    /// step runs (the join sweep's and the executor's owned-child steps —
+    /// the drives whose loop re-queues a preempted fiber), `false` under
+    /// a host resume, the REPL pump, or a worker ride — the drives whose
+    /// contract runs the fiber to its own park or death. The dispatch's
+    /// cadence door reads it beside the standing-wait test.
+    fair_drive: bool,
     /// The error-trace switch: armed, the ERR_MARK arm writes the
     /// failing frame's position into the running fiber's private ring.
     /// VM-layer state alone — no lowering input reads it, so flipping it
@@ -902,6 +909,7 @@ impl Vm {
             repl_park: None,
             suspend_request: None,
             suspend_skip: None,
+            fair_drive: false,
             trace_errors: false,
             breakpoints: None,
             breakpoint_skip: None,

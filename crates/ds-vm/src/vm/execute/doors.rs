@@ -92,6 +92,26 @@ impl Vm {
         self.shutdown || self.cancel_armed
     }
 
+    /// The fairness turn ceiling's door: whether the running fiber's turn
+    /// ends here so the drive owner's bounded pass can fire what expired.
+    /// Armed only under the contained drives (the sweep's and the
+    /// executor's owned-child steps — the drives whose loop re-queues a
+    /// preempted fiber and gives the scheduler its pass between turns),
+    /// never under a host drive (its contract runs the fiber to its own
+    /// park or death), a teardown walk (which must finish), or the
+    /// multithread executor's sweeps (its pump owns that cadence). The
+    /// gate is a standing wait or timer: a pure fork-join program (no
+    /// parks) never satisfies it, so the spawn-order drive is untouched,
+    /// and a mixed program's reordering sits in the documented regime
+    /// where a sibling's park makes sibling-observable order unspecified.
+    #[inline]
+    pub(super) fn fair_yield_due(&self) -> bool {
+        self.fair_drive
+            && !self.teardown_drive
+            && !self.multithread_executor
+            && self.sched.can_wake()
+    }
+
     /// The drive's tier-1 observation of the host's shutdown door, run
     /// at the dispatch loop's existing quanta cadence (beside the
     /// deadline poll, at the taken back edge and the CALLT transfer): a

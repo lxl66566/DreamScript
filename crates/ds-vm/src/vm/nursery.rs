@@ -224,6 +224,7 @@ impl Vm {
             cursor: 0,
             joiner,
             seam,
+            resume_preempted: false,
         }
     }
 
@@ -237,12 +238,33 @@ impl Vm {
     /// interrupted (already ledgered, the guard breaks); parked → bounced
     /// back in, or cut at that resume when the flag is up.
     fn drive_step(&mut self, active: Active, pc: CodePc) -> StepFlow {
-        match self.execute::<false>(active, pc, usize::MAX) {
+        // the contained drives arm the fairness turn ceiling for their
+        // step: a contained loop re-queues a preempted fiber and gives
+        // the scheduler its pass between turns, a host drive's contract
+        // does not
+        let was_fair = std::mem::replace(&mut self.fair_drive, true);
+        let flow = match self.execute::<false>(active, pc, usize::MAX) {
             Ok(DriveOutcome::Died(_)) => {
                 self.drain_completed_fires();
                 StepFlow::Quiet
             },
-            Ok(DriveOutcome::Yielded(_)) => StepFlow::Quiet,
+            Ok(DriveOutcome::Yielded(_)) => {
+                // the fairness turn ceiling's park (the dev host's
+                // suspension request parks the same shape): fire what
+                // expired so woken fibers stage ahead, then the
+                // preempted fiber rides the run queue again — the
+                // owning loop re-enters it behind them (FIFO). The
+                // yielded fiber is `current` here; the pass may switch
+                // (a cut racer's resumer takes over), so the id is
+                // captured first. The sweep's own preempted encounter
+                // consumes the entry with the child's bounce.
+                let yielded = self.current;
+                let _ = self.wait_world(Some(Duration::ZERO));
+                if self.pool[yielded.index()].state == FiberState::Preempted {
+                    self.sched.push_ready(yielded);
+                }
+                StepFlow::Quiet
+            },
             Ok(DriveOutcome::Frame(_)) => unreachable!("a host drive answers no reentry frame"),
             Ok(DriveOutcome::Interlock(req)) => StepFlow::Interlock(req),
             // a child parked on a world op: the drive registers the
@@ -260,7 +282,9 @@ impl Vm {
                 self.trap_child(self.current, &trap);
                 StepFlow::Quiet
             },
-        }
+        };
+        self.fair_drive = was_fair;
+        flow
     }
 
     /// A completed drive's exit-drop fires: the container deaths in the
@@ -734,6 +758,37 @@ impl Vm {
                         // child).
                         self.ship_frame_batch(frame);
                         continue;
+                    } else if state == FiberState::Preempted {
+                        if frame.resume_preempted {
+                            // the bottom's pass ran since this child
+                            // yielded: its next turn starts here. The
+                            // entry the yield's requeue staged goes with
+                            // it (a stale one would answer the
+                            // executor's wait forever), and the woken
+                            // entry door hands the step — the delivery
+                            // overlay when the pass staged one, the bare
+                            // branch re-take when it did not
+                            frame.resume_preempted = false;
+                            self.sched.take_ready(child);
+                            match self.enter_woken(child) {
+                                Ok(Woken::Step(step)) => Some(step),
+                                Ok(Woken::Completed(_) | Woken::Quiet) => None,
+                                Err(trap) => {
+                                    self.host_release();
+                                    self.trap_child(child, &trap);
+                                    None
+                                },
+                            }
+                        } else {
+                            // the fairness turn ceiling's park (and the
+                            // dev host's suspension-injection twin):
+                            // break to the sweep bottom, whose bounded
+                            // pass fires what expired — a woken sibling
+                            // enters on the re-sweep's earlier entries —
+                            // and whose marker turns this child's next
+                            // encounter into its resume
+                            break;
+                        }
                     } else {
                         Some(self.switch_in(child, Value::Tag(PLATFORM_NONE)))
                     };
@@ -754,7 +809,10 @@ impl Vm {
                 // world-parked child skips the walk — its frames still
                 // stand for the wake.
                 match self.pool[child.index()].state {
-                    FiberState::Dead | FiberState::WorldParked => {},
+                    // a world-parked child skips the walk (its frames stand
+                    // for the wake), and so does a preempted one (its frames
+                    // stand for its resume)
+                    FiberState::Dead | FiberState::WorldParked | FiberState::Preempted => {},
                     _ => {
                         let held = self.nurseries[frame.nursery.index()]
                             .outcome(child)
@@ -782,15 +840,36 @@ impl Vm {
             let waiting = frame.children.iter().any(|&child| {
                 self.pool[child.index()].nursery == Some(frame.nursery)
                     && (self.pool[child.index()].state == FiberState::WorldParked
+                        || self.pool[child.index()].state == FiberState::Preempted
                         || self.sched.deliveries.contains_key(&child))
             });
             if !waiting {
                 return None;
             }
-            if !self.nurseries[frame.nursery.index()].cancelled && self.wait_world(None).is_err() {
-                self.nurseries[frame.nursery.index()].cancelled = true;
-                self.refresh_cancel_armed();
+            if !self.nurseries[frame.nursery.index()].cancelled {
+                // a preempted child is runnable: the bounded pass fires
+                // what expired without blocking on the wheel (a far
+                // deadline must not stall a turn that can still make
+                // progress), and the re-sweep below resumes the child;
+                // with every child parked or woken the blocking wait
+                // stands, the reactor owning the gap as ever
+                let preempted = frame.children.iter().any(|&child| {
+                    self.pool[child.index()].nursery == Some(frame.nursery)
+                        && self.pool[child.index()].state == FiberState::Preempted
+                });
+                let wait = if preempted {
+                    self.wait_world(Some(Duration::ZERO))
+                } else {
+                    self.wait_world(None)
+                };
+                if wait.is_err() {
+                    self.nurseries[frame.nursery.index()].cancelled = true;
+                    self.refresh_cancel_armed();
+                }
             }
+            // the pass ran: a preempted child's next encounter is its
+            // resume, not another yield
+            frame.resume_preempted = true;
             frame.cursor = 0;
         }
     }

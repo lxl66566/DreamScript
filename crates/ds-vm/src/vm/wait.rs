@@ -1127,6 +1127,16 @@ impl Vm {
             });
         }
         let Some(wake) = self.sched.deliveries.remove(&fiber) else {
+            // the fairness requeue's delivery-less entry: a preempted
+            // fiber the executor queued behind the woken ones resumes in
+            // place — no answer overlays its parked branch, the re-take
+            // re-runs it
+            if self.pool[fiber.index()].state == FiberState::Preempted
+                && self.pool[fiber.index()].resumable()
+            {
+                let (active, pc) = self.switch_in(fiber, Value::Tag(PLATFORM_NONE));
+                return Ok(Woken::Step((active, pc)));
+            }
             return Ok(Woken::Quiet);
         };
         if !self.pool[fiber.index()].resumable() {

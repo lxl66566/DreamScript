@@ -111,6 +111,11 @@ pub(super) struct NurseryDrive {
     pub(super) joiner: Option<(FiberId, CodePc)>,
     /// How the outcomes become the delivered answer.
     pub(super) seam: DriveSeam,
+    /// The fairness turn ceiling's resume marker: the sweep bottom's
+    /// bounded pass ran since a child yielded, so its next preempted
+    /// encounter is that child's next turn (the bounce) instead of
+    /// another yield to the bottom.
+    pub(super) resume_preempted: bool,
 }
 
 /// The answer a consumed nursery owes its parked joiner.

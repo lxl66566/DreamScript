@@ -302,6 +302,24 @@ impl Vm {
                                 if self.cargo_door_fired() {
                                     return Ok(self.park_preempted(&active, pc));
                                 }
+                                // the fairness turn ceiling: a contained
+                                // drive's CPU-bound fiber ends its turn at
+                                // the cadence while a wait stands, so the
+                                // drive owner's bounded pass fires what
+                                // expired and the woken siblings ride ahead
+                                // of the requeued fiber (FIFO). No cancel
+                                // stands (the cut is imminent below), no
+                                // hosted reentry frame is live (a Rust-side
+                                // native loop cannot suspend), and the
+                                // parked branch is the resume point — the
+                                // re-take re-runs the branch, the frame
+                                // frozen in between.
+                                if self.fair_yield_due()
+                                    && !self.cancel_requested()
+                                    && !self.reentry_live(boundary)
+                                {
+                                    return Ok(self.park_preempted(&active, pc));
+                                }
                             }
                         }
                         if $cancel_gate {

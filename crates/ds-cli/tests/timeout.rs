@@ -885,3 +885,91 @@ fn main() -> () {
         "the spinning child never ran on: {stdout}"
     );
 }
+
+/// The starvation pin (review finding #17): a CPU-bound sibling starved
+/// the single-thread drive so a 1 ms cancel surfaced only after the
+/// spinner's whole turn — the review measured 21.9 s on a longer spin.
+/// The fairness turn ceiling ends the spinner's turn at the cadence
+/// while a wait stands, so the race answer lands within the deadline
+/// plus a bounded number of turn ceilings, before the spinner's own
+/// work completes. The spinner is never cancelled: its work still
+/// lands, and repeated runs answer byte-identically.
+#[test]
+fn the_deadline_answers_while_a_sibling_spins() {
+    let source = r#"fn main() -> () {
+  const ys = nursery {
+    spawn {
+      const v = timeout(1000000, () => {
+        sleep(2000000000)
+        7
+      }).err((e) => -1)
+      println("race answered ${v}")
+    }
+    spawn {
+      var j = 0
+      while j < 20000000 {
+        j += 1
+      }
+      println("spin done ${j}")
+    }
+  }
+  println("joined ${ys.len()}")
+}
+"#;
+    let (status, stdout, stderr) = run_source(source);
+    assert!(status.success(), "the starved sibling's race exits clean: {stderr}");
+    let race_at = stdout
+        .find("race answered -1")
+        .expect("the race answered the deadline");
+    let spin_at = stdout
+        .find("spin done 20000000")
+        .expect("the spinner's own work still landed");
+    assert!(
+        race_at < spin_at,
+        "the cancel surfaced before the spinner's turn ended: {stdout}"
+    );
+    assert!(stdout.contains("joined 2"), "both children joined: {stdout}");
+    // the same budget = the same behavior: repeated runs byte-identical
+    let (_, stdout_again, _) = run_source(source);
+    assert_eq!(stdout, stdout_again, "repeated runs answer byte-identically");
+}
+
+/// The executor seam's own shape: the block body parks at its race while
+/// a spawned sibling still stands Ready, so the executor's continuation
+/// (not the sweep) drives the spinner — the same turn ceiling requeues
+/// it behind the woken owner, and the answer again precedes the spin.
+#[test]
+fn the_deadline_answers_while_the_executor_spins_a_child() {
+    let (status, stdout, stderr) = run_source(
+        r#"fn main() -> () {
+  const ys = nursery {
+    spawn {
+      var j = 0
+      while j < 20000000 {
+        j += 1
+      }
+      println("spin done ${j}")
+    }
+    const mid = timeout(1000000, () => {
+      sleep(2000000000)
+      7
+    }).err((e) => -1)
+    println("race answered ${mid}")
+  }
+  println("joined ${ys.len()}")
+}
+"#,
+    );
+    assert!(status.success(), "the executor-driven spinner's race exits clean: {stderr}");
+    let race_at = stdout
+        .find("race answered -1")
+        .expect("the race answered the deadline");
+    let spin_at = stdout
+        .find("spin done 20000000")
+        .expect("the spinner's own work still landed");
+    assert!(
+        race_at < spin_at,
+        "the cancel surfaced before the spinner's turn ended: {stdout}"
+    );
+    assert!(stdout.contains("joined 1"), "the one child joined: {stdout}");
+}
