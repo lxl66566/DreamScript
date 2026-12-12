@@ -67,9 +67,15 @@ fn random_bytes_never_panic() {
     }
 }
 
-/// Every committed seed of the cargo-fuzz corpus holds the property. Only
-/// `*.dsmod` files are seeds; extension-less files in the directory are
-/// local campaign outputs and are skipped so the run stays deterministic.
+/// Every committed corpus file holds the never-panic property, and every
+/// generated seed (the generator's `seed-` files) is accepted and
+/// canonical: the corpus exists to reach past the header checks into the
+/// accepted path, so a refusal there is the corpus gone stale against the
+/// format, not a weaker input. The hand-derived reproducers beside the
+/// seeds are refusal shapes by construction, so only the never-panic half
+/// applies to them. Only `*.dsmod` files count; extension-less files in
+/// the directory are local campaign outputs and are skipped so the run
+/// stays deterministic.
 #[test]
 fn corpus_seeds_never_panic_and_stay_canonical() {
     const DIR: &str = "../../fuzz/corpus/fuzz_read_dsmod";
@@ -81,12 +87,29 @@ fn corpus_seeds_never_panic_and_stay_canonical() {
     seeds.sort();
     assert!(
         seeds.len() >= 49,
-        "the committed seed corpus must be present (found {})",
+        "the committed corpus must be present (48 generated seeds plus the row-swap reproducer; \
+         found {})",
         seeds.len()
     );
     for path in seeds {
         let bytes = std::fs::read(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
         property(&bytes);
+        // The generator's outputs must stay current-format: the seeds carry
+        // the campaign past the header checks, so a refusal means
+        // fuzz/tools/gen_dsmod_seeds.rs must be re-run.
+        let generated = path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("seed-"));
+        if !generated {
+            continue;
+        }
+        let module = read(&bytes).unwrap_or_else(|err| {
+            panic!(
+                "{}: a committed seed must read under the current format: {err}",
+                path.display()
+            )
+        });
+        assert_eq!(write(&module), bytes, "{}: canonical", path.display());
     }
 }
 
