@@ -196,7 +196,7 @@ fn pc_as_u32(pc: usize) -> u32 {
 }
 
 /// A one-multiply hasher: claim keys are single 64-bit word identities,
-/// so ledger traffic stays a handful of naniseconds on the count
+/// so ledger traffic stays a handful of nanoseconds on the count
 /// funnels.
 #[derive(Default)]
 struct WordHasher(u64);

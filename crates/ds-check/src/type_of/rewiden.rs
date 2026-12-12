@@ -1,8 +1,9 @@
 //! The loop-head re-widening scan: which narrow facts survive a loop's
 //! back edge into the body.
 
-use super::*;
 use ds_parse::StmtKind;
+
+use super::*;
 
 impl Bodies<'_> {
     /// Drops from the refined overlay the binders a loop head must
@@ -54,9 +55,7 @@ impl Bodies<'_> {
     fn scan_rewiden(&self, expr: &Expr, refs: bool, out: &mut FxHashSet<Span>) {
         match expr {
             Expr::Literal { .. } | Expr::RawStr { .. } | Expr::Path { .. } => {
-                if refs
-                    && let Expr::Path { path, .. } = expr
-                {
+                if refs && let Expr::Path { path, .. } = expr {
                     self.record_local(path, out);
                 }
             },
@@ -73,9 +72,7 @@ impl Bodies<'_> {
                         Some(value) => self.scan_rewiden(value, refs, out),
                         // Punning names the binder it reads.
                         None => {
-                            if refs
-                                && let Some(Res::Local { bind }) = self.res.get(name.span)
-                            {
+                            if refs && let Some(Res::Local { bind }) = self.res.get(name.span) {
                                 out.insert(*bind);
                             }
                         },
@@ -142,7 +139,9 @@ impl Bodies<'_> {
                     self.scan_rewiden(else_, refs, out);
                 }
             },
-            Expr::Match { scrutinee, arms, .. } => {
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
                 self.scan_rewiden(scrutinee, refs, out);
                 for arm in arms {
                     if let Some(guard) = &arm.guard {

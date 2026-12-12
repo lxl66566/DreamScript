@@ -95,7 +95,7 @@
 //! checksum) are committed fields with pending values: writers emit 0
 //! until a lowering defines their computation, and the reader accepts and
 //! round-trips non-zero values without validating them. The blocks payload
-//! is version 7 (below); the type-metadata and effect-rows payloads remain
+//! is version 8 (below); the type-metadata and effect-rows payloads remain
 //! versioned minimal placeholders (payload version 0 plus a reserved zero
 //! uleb), completed inside the locked framing by bumping their
 //! per-section payload version. The debug-spans payload is the
@@ -106,10 +106,10 @@
 //! plus a reserved zero uleb, the placeholder sections' framing), so a
 //! later reshape bumps the payload version, not the format version.
 //!
-//! # Blocks payload, version 7
+//! # Blocks payload, version 8
 //!
 //! ```text
-//! u8    payload version = 6
+//! u8    payload version = 8
 //! uleb  function count
 //! per function:
 //!   uleb len + UTF-8   local function name (the qualified module path is
@@ -130,6 +130,10 @@
 //!                      install time
 //! uleb  evidence-chain count, then per chain (the chain table the staged
 //!      evidence words index; version 2's addition):
+//!   u8                 row form marker (version 8's addition): zero
+//!                      names a local row, nonzero fronts the uleb
+//!                      position of the linked dep entry whose module's
+//!                      table the function index addresses
 //!   uleb               serving body's function-table index
 //!   uleb               tail count, then one uleb chain-table index per
 //!                      the serving body's evidence pairs
