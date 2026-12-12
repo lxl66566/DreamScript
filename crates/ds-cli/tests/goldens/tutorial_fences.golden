@@ -109,9 +109,13 @@ free 5
 ran 1
 ran 2
 === concurrency/5 run
+free 7
+=== concurrency/6 refused
+trap: a send landed on a closed channel: chan_close ended the channel, so no element deposits after it (the closer stops sending first; recv answers none once the drain empties)
+=== concurrency/7 run
 first quick
 all quick,slow
 bounded quick
-=== concurrency/6 run
+=== concurrency/8 run
 a b!c
 Payload Too Large

@@ -739,6 +739,31 @@ const _ = nursery {
 }
 ```
 
+The drain is the close's own delivery door for a deinit-carrying payload: the element the close meets — buffered or a staged sender's — crosses to the taking `recv` with its hook fact firing once at that take, and the refusal a fresh send meets after the close fires the staged payload's hook too, so no element strands.
+
+```ts
+struct freed: ~Copyable {
+  id: int
+  deinit { println("free ${self.id}") }
+}
+
+const ch = chan[freed](1)
+ch.send(freed { id: 7 })     // the buffer holds the staged element
+ch.close()                   // the terminal fact keeps the buffered element deliverable
+const taken = ch.recv()      // the drain serves the buffered element first, the hook firing at the take
+```
+
+```ts refuses
+struct freed: ~Copyable {
+  id: int
+  deinit { println("free ${self.id}") }
+}
+
+const ch = chan[freed](0)
+ch.close()
+ch.send(freed { id: 9 })     // the refusal fires the staged payload's hook
+```
+
 Cancellation is nursery-scoped and cooperative: an explicit cancel terminates a yielding child at its next resume, so a linear consume is never interrupted mid-flight, and teardown walks the kept frames with each deinit firing exactly once. The timer capability: `time()` the wall clock, `mono()` monotonic nanoseconds against a process-fixed origin (differences measure elapsed), `sleep(nanos)` parking the calling fiber. The @std thunk race sits over the timer capability and the bounded channel: `thunks.firstof()` the first arrival, `thunks.interleave()` the arrival order, `thunks.select(nanos)` bounding the race with one deadline — the first arrival, or the race's own `race_err` when no candidate lands in time, so a thunk honestly answering the io taxonomy's own `timed_out` keeps that member instead of reading as the race's expiry, the losers cut at their parks with their kept deinits firing, an empty candidate set the honest deadlock the stall guard reports.
 
 ```ts
