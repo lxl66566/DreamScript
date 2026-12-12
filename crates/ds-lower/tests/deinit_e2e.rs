@@ -11,7 +11,7 @@
 use ds_abi::uop::{Inst, Uop};
 use ds_check::analyze;
 use ds_diag::{Files, human};
-use ds_lower::lower;
+use ds_lower::{LowerError, lower};
 use ds_mod::{Hash128, read, write};
 use ds_parse::parse;
 use ds_vm::{FrameAnswer, ModuleRegistry, Platform, Value, Vm, loader, native};
@@ -5464,4 +5464,104 @@ fn a_returned_application_payload_fires_at_the_caller() {
         Value::I64(0),
         b"made\ngot true\ndying 9\n",
     );
+}
+
+/// A spawn capture of an owned claim moves the claim into the child's
+/// frame: the child's reads answer the live value, the hook fires at the
+/// child's own death (after the body, before the join answers), and the
+/// heap drains. The pre-fix fire ran at the hand-off, while the parent's
+/// staged callable word flushed — the child read a dead value.
+#[test]
+fn a_spawn_capture_of_a_claimed_value_fires_at_the_childs_frame_end() {
+    acceptance(
+        "deinit_spawn_capture_frame_end",
+        &source(concat!(
+            "fn main () -> int {\n",
+            "  const r = res { id: 9 }\n",
+            "  const _ = nursery {\n",
+            "    spawn {\n",
+            "      println(\"child reads ${r.id}\")\n",
+            "    }\n",
+            "  }\n",
+            "  println(\"joined\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"child reads 9\ndying 9\njoined\n",
+    );
+}
+
+/// The string-carrying twin: the child's read lands before the hook's
+/// fire, the label whole, the heap draining with the child's frame.
+#[test]
+fn a_spawn_capture_of_a_string_carrying_claim_fires_after_the_childs_read() {
+    acceptance(
+        "deinit_spawn_capture_string_label",
+        &format!(
+            "{ATOMS}{}",
+            concat!(
+                "struct labelled: ~Copyable {\n",
+                "  id: int\n",
+                "  label: string\n",
+                "  deinit { println(\"deinit ${self.id} (${self.label})\") }\n",
+                "}\n",
+                "\n",
+                "fn main () -> int {\n",
+                "  const r = labelled { id: 9, label: \"child-owns-this\" }\n",
+                "  const _ = nursery {\n",
+                "    spawn {\n",
+                "      println(\"child reads ${r.label}\")\n",
+                "    }\n",
+                "  }\n",
+                "  println(\"joined\")\n",
+                "  0\n",
+                "}\n",
+            )
+        ),
+        Value::I64(0),
+        b"child reads child-owns-this\ndeinit 9 (child-owns-this)\njoined\n",
+    );
+}
+
+/// The contract's refusal half: a second use of the capture inside the
+/// spawned body is the affine walk's spanned moved-then-used pair, which
+/// a clean check rides past and the lowering refuses — never a dead read.
+#[test]
+fn a_second_use_of_a_spawn_capture_refuses_at_the_lowering() {
+    let probe = &source(concat!(
+        "fn main () -> int {\n",
+        "  const r = res { id: 9 }\n",
+        "  const _ = nursery {\n",
+        "    spawn {\n",
+        "      println(\"a ${r.id}\")\n",
+        "      println(\"b ${r.id}\")\n",
+        "    }\n",
+        "  }\n",
+        "  0\n",
+        "}\n",
+    ));
+    let mut files = Files::new();
+    let id = files.add_source("spawn_capture_twice.ds", probe);
+    let asts = [parse(&files, id).expect("the probe parses")];
+    let analyzed = analyze(&files, &asts);
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the probe checks clean: {}",
+        analyzed
+            .checked
+            .diags
+            .iter()
+            .map(|diag| human(diag, &files))
+            .collect::<String>()
+    );
+    let Err(LowerError::NotLinear { count }) = lower(
+        "spawn_capture_twice",
+        Hash128::compute(probe.as_bytes()),
+        &asts,
+        &analyzed,
+    ) else {
+        panic!("a second use of the capture refuses the lowering");
+    };
+    assert_eq!(count, 1, "one violation per moved-then-used pair");
 }

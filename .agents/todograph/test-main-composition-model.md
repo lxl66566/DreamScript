@@ -6,7 +6,7 @@ priority: 1
 type: task
 tags: [packages, cli, docs]
 created_at: 2026-12-10T19:52:06.426972946Z
-updated_at: 2026-12-10T20:05:45.499937525Z
+updated_at: 2026-12-10T20:43:35.859836024Z
 ---
 ## Current state
 Review findings #6/#7 in docs/reviews/2026-12-11-language-and-dx-review.md. Repros in section 10: a package with main.ds + tests/a.ds fails every test with DS2005 `main is already defined`; a top-level println beside ds.pkg refuses DS1014 while the hint tells the user to run the file as the entry, which is exactly what fails. The tutorial says a ds.pkg beside the file makes the run a package run.
@@ -32,3 +32,13 @@ Landed slice (machine-made): the DS1014 hint no longer sends a manifest-beside f
 3. Adjacent polish worth its own slices: (a) the composed-test DS2005 renders its primary span unlabeled and the defined/redefined story reads inverted; (b) the top-level-const DS4009 above — either a check-side refusal or lower-side support for planned consts should close the checker-accepted-yet-unlowerable gap.
 
 Next slice: rename the test-synthesis entry. Seams: the fold's binder name in `fold_script_main`, `compile_test`'s script flag threading, and the re-entry's entry resolution in the run path.
+
+### Lane findings, 2026-12-11 (first-phase fix landed on branch lane/r12-testent, commits 25063baf + d4ae2227, machine-made)
+
+The DS2005 fix landed per the ruling's seam list. The parse now carries an entry kind (`ds_parse::EntryKind`: package / script / test script) where the script bool used to thread; the test fold (`parse_test_script`) names its synthesized binder `$test_main` — a `$` prefix spells no identifier (names are alphanumerics and underscores), so the binder lives outside every written namespace and the collision with the package's own `fn main` is impossible by construction. The `ds test` re-entry resolves `$test_main`, falling back to the test file's own written `main` when it folded nothing — a refinement of the ruling (also machine-made): a test that only declares `fn main` mints no fold, and beside a package entry that written `main` refuses DS2005 at check time first, so the fallback never masks a collision. The lowering's entry predicates (`root`, `script_entry`, `has_main`, the resumed-frame pinning) and the cancel-placement walk's roots share one `is_entry_binder` predicate recognizing the name class; the checker's script-entry rules needed nothing (they key on the fold's empty-span shape, not the name). DS1015's conflict message names the mode's real binder; the registry wording and the generated errors table follow.
+
+Verified: a package whose `main.ds` declares `fn main` plus a top-level-statement test passes `ds test` cold and warm (the pinned e2e file `crates/ds-cli/tests/testent_test_entry_composition.rs`: green run, DS2005 negative, DS1015 mixed-file refusal, written-main-no-fold run, package-run + DS1014 faces). ds-parse/ds-check/ds-lower 2140 tests green; ds-cli targeted batches (test_cmd, negative_goldens, script_tail_face, script_try_face, parse_mode_parity, member_run_door, check_reading_parity, doc, tutorial_fences, fmt, check, run, package, reentry_bound, tag_shadow_run, build_input_face, dev_once, save, scaffold, prefix_cache, run_cache, the artifact drift/identity gates) all green; clippy and fmt clean on the touched crates.
+
+Cross-lane find, fixed on this branch: 62202210 edited `ambient.ds` without regenerating the embedded pair, so every run over a declaring graph refused "the checked-in @std bundle artifact does not verify" (reproduced on pristine main). d4ae2227 regenerates the six artifacts and `std_identity.rs` (identity first, per the gen examples' own ordering note); main still needs this chore if the branch does not carry it.
+
+Remaining on this card: (a) the composed-test DS2005 renders its primary span unlabeled and the defined/redefined story still reads inverted (the negative pin passes with the sane DS2005 text, but the span polish stands); (b) the checker-accepted used top-level `const` refusing DS4009 at lowering — its own slice, seam recorded above.

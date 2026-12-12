@@ -2385,3 +2385,36 @@ fn the_claiming_element_read_refuses_at_the_check_not_the_run() {
     assert_eq!(out.status.code(), Some(0), "the claimless read runs");
     assert_eq!(String::from_utf8_lossy(&out.stdout), "read 1\n");
 }
+
+#[test]
+fn the_spawn_capture_moves_the_claim_into_the_childs_frame() {
+    // the capture hands the value to the child: the captured file handle
+    // stays open through the child's write, the string-carrying resource
+    // reads whole, and each hook fires when the child's own frame dies —
+    // before the join reports, never at the hand-off
+    run_golden(
+        "claims_spawn_capture_hooks.ds",
+        concat!(
+            "child write ok\n",
+            "file holds child-wrote\n",
+            "child reads child-owns-this\n",
+            "deinit 9 (child-owns-this)\n",
+            "joined\n",
+        ),
+    );
+}
+
+#[test]
+fn the_spawn_capture_hooks_fire_the_same_under_the_multithread_executor() {
+    run_golden_with(
+        "claims_spawn_capture_hooks.ds",
+        concat!(
+            "child write ok\n",
+            "file holds child-wrote\n",
+            "child reads child-owns-this\n",
+            "deinit 9 (child-owns-this)\n",
+            "joined\n",
+        ),
+        &["--multithread-executor"],
+    );
+}

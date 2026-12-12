@@ -4969,7 +4969,9 @@ fn the_container_doors_fire_a_linked_deinit_once() {
     // the delivery, the box, and the capture doors over one root: the
     // sent value's hook fires at the receiver's end, the store's
     // displaced value at the set, the taken value at its scope end,
-    // and the captured value at the child frame's end
+    // and the captured value at the child frame's end — the capture
+    // moves the claim into the child, so the body's print reads the
+    // live value and the hook fires when the child's frame dies
     let (ok, out, err) = bespoke_run(
         &work,
         &pkg_id,
@@ -5010,7 +5012,7 @@ fn the_container_doors_fire_a_linked_deinit_once() {
         out,
         concat!(
             "recv got 2\ndying 2\ndelivered\ndying 3\nheld 4\n",
-            "dying 5\ncaptured 5\ncaptured\ndying 4\n0\n",
+            "captured 5\ndying 5\ncaptured\ndying 4\n0\n",
         ),
         "every door fires the producer's hook exactly once: {out}"
     );
@@ -5088,7 +5090,7 @@ fn the_container_doors_fire_a_linked_deinit_once() {
         local,
         concat!(
             "recv got 2\ndying 2\ndelivered\ndying 3\nheld 4\n",
-            "dying 5\ncaptured 5\ncaptured\ndying 4\n0\n",
+            "captured 5\ndying 5\ncaptured\ndying 4\n0\n",
         ),
         "the local faces keep their bytes: {local}"
     );

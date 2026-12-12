@@ -64,6 +64,17 @@ impl FnLower<'_, '_, '_> {
         captures: &[(Span, Ty)],
         evidence: &[RuntimePair],
     ) -> Result<(u8, SlotType), LowerError> {
+        // A spawned child's captures move into the child's own frame,
+        // whose entry registration owns each captured death; the callable
+        // is a transient the spawn staging flushes, so a hook fact minted
+        // on the object would fire at the hand-off, before the child ran.
+        // A lambda's object lives as long as the value does, so its fact
+        // stays the captured death's owner.
+        let spawn_child = self
+            .plan
+            .functions()
+            .get(index as usize)
+            .is_some_and(|planned| planned.spawn_child);
         let kidx = self.pool(Constant::FuncRef {
             key: FuncRefKey::Dep(0), // the enclosing module
             func: index,
@@ -177,138 +188,147 @@ impl FnLower<'_, '_, '_> {
         // sibling capture stages its window (the same guarded tag with a
         // band of no member) and the fire stages the claim's own words
         // alone.
-        for (base, claim) in &claims {
-            let anchor = usize::from(*base) + usize::from(claim.offset);
-            // the fact's index word carries the hook's declaring module
-            // beside the table index (a local hook's bare index), so a
-            // linked producer's capture stages the same stamp a local
-            // one does — the cascade fire resolves the hook through the
-            // declaring module's own table
-            let at = staged.len();
-            match claim.hook.guards.as_ref() {
-                [] => {
-                    let args_at = anchor + usize::from(claim.hook.span);
-                    let width = usize::from(claim.hook.width);
-                    if args_at + width > usize::from(block) {
-                        return Err(mismatch("a captured claim's argument window"));
-                    }
-                    if claims.len() == 1 && args_at == 0 && width == usize::from(block) {
-                        // the claim's span is the whole block: the flat
-                        // stamp's two words, byte-identical however
-                        // many captures the block holds
-                        self.guard_staged_count(at + 2)?;
-                        staged.push(SlotType::I64);
-                        staged.push(SlotType::Tag);
-                        let kidx = self.pool(Constant::I64(claim.hook.stamp_index()));
-                        self.emit(Op::Kimm {
-                            dst: Slot::overlay(u8::try_from(at).expect("overlay word fits u8")),
-                            kidx,
-                        });
-                        self.emit(Op::TagNew {
-                            dst: Slot::overlay(u8::try_from(at + 1).expect("overlay word fits u8")),
-                            tag: ds_abi::native::HOOK_STAMP,
-                        });
-                    } else {
-                        // sibling captures widen the block past the
-                        // claim's own span, so the fact stages the
-                        // window word (offset and width) under the
-                        // guarded tag's empty band
-                        self.guard_staged_count(at + 3)?;
-                        for _ in 0..2 {
+        if !spawn_child {
+            for (base, claim) in &claims {
+                let anchor = usize::from(*base) + usize::from(claim.offset);
+                // the fact's index word carries the hook's declaring module
+                // beside the table index (a local hook's bare index), so a
+                // linked producer's capture stages the same stamp a local
+                // one does — the cascade fire resolves the hook through the
+                // declaring module's own table
+                let at = staged.len();
+                match claim.hook.guards.as_ref() {
+                    [] => {
+                        let args_at = anchor + usize::from(claim.hook.span);
+                        let width = usize::from(claim.hook.width);
+                        if args_at + width > usize::from(block) {
+                            return Err(mismatch("a captured claim's argument window"));
+                        }
+                        if claims.len() == 1 && args_at == 0 && width == usize::from(block) {
+                            // the claim's span is the whole block: the flat
+                            // stamp's two words, byte-identical however
+                            // many captures the block holds
+                            self.guard_staged_count(at + 2)?;
+                            staged.push(SlotType::I64);
+                            staged.push(SlotType::Tag);
+                            let kidx = self.pool(Constant::I64(claim.hook.stamp_index()));
+                            self.emit(Op::Kimm {
+                                dst: Slot::overlay(u8::try_from(at).expect("overlay word fits u8")),
+                                kidx,
+                            });
+                            self.emit(Op::TagNew {
+                                dst: Slot::overlay(
+                                    u8::try_from(at + 1).expect("overlay word fits u8"),
+                                ),
+                                tag: ds_abi::native::HOOK_STAMP,
+                            });
+                        } else {
+                            // sibling captures widen the block past the
+                            // claim's own span, so the fact stages the
+                            // window word (offset and width) under the
+                            // guarded tag's empty band
+                            self.guard_staged_count(at + 3)?;
+                            for _ in 0..2 {
+                                staged.push(SlotType::I64);
+                            }
+                            staged.push(SlotType::Tag);
+                            let window =
+                                i64::from(u8::try_from(args_at).expect("overlay word fits u8"))
+                                    | (i64::from(claim.hook.width) << 8)
+                                    | (i64::from(u8::MAX) << 16);
+                            let kidx = self.pool(Constant::I64(window));
+                            self.emit(Op::Kimm {
+                                dst: Slot::overlay(u8::try_from(at).expect("overlay word fits u8")),
+                                kidx,
+                            });
+                            let kidx = self.pool(Constant::I64(claim.hook.stamp_index()));
+                            self.emit(Op::Kimm {
+                                dst: Slot::overlay(
+                                    u8::try_from(at + 1).expect("overlay word fits u8"),
+                                ),
+                                kidx,
+                            });
+                            self.emit(Op::TagNew {
+                                dst: Slot::overlay(
+                                    u8::try_from(at + 2).expect("overlay word fits u8"),
+                                ),
+                                tag: ds_abi::native::HOOK_STAMP_GUARDED,
+                            });
+                        }
+                    },
+                    guards => {
+                        // one member word per union nesting level (the tag
+                        // beside the capture block word holding it,
+                        // outermost first), then the window word (the hook's
+                        // argument window plus the band's member count in
+                        // its spare byte), the index and the guarded tag:
+                        // the shared `take_hook_stamps` decode and the fire
+                        // door's member test read the band the channel and
+                        // box stamps stage
+                        let mut band = Vec::with_capacity(guards.len());
+                        for &(tag, back) in guards {
+                            // every level's tag word sits before the claim's
+                            // anchor, read backward inside the capture block
+                            let guard_word = anchor
+                                .checked_sub(usize::from(back))
+                                .ok_or_else(|| mismatch("a captured union claim's tag word"))?;
+                            if guard_word >= usize::from(block) {
+                                return Err(mismatch("a captured union claim's tag word"));
+                            }
+                            band.push(
+                                i64::from(tag)
+                                    | (i64::from(
+                                        u8::try_from(guard_word).expect("overlay word fits u8"),
+                                    ) << 8),
+                            );
+                        }
+                        let args_at = anchor + usize::from(claim.hook.span);
+                        if args_at + usize::from(claim.hook.width) > usize::from(block) {
+                            return Err(mismatch("a captured union claim's argument window"));
+                        }
+                        let words = guards.len() + 3;
+                        self.guard_staged_count(at + words)?;
+                        for _ in 0..words - 1 {
                             staged.push(SlotType::I64);
                         }
                         staged.push(SlotType::Tag);
+                        for (level, member) in band.iter().enumerate() {
+                            let kidx = self.pool(Constant::I64(*member));
+                            self.emit(Op::Kimm {
+                                dst: Slot::overlay(
+                                    u8::try_from(at + level).expect("overlay word fits u8"),
+                                ),
+                                kidx,
+                            });
+                        }
+                        let extra = u8::try_from(guards.len() - 1)
+                            .expect("the guard band fits the window byte");
                         let window =
                             i64::from(u8::try_from(args_at).expect("overlay word fits u8"))
                                 | (i64::from(claim.hook.width) << 8)
-                                | (i64::from(u8::MAX) << 16);
+                                | (i64::from(extra) << 16);
                         let kidx = self.pool(Constant::I64(window));
                         self.emit(Op::Kimm {
-                            dst: Slot::overlay(u8::try_from(at).expect("overlay word fits u8")),
+                            dst: Slot::overlay(
+                                u8::try_from(at + guards.len()).expect("overlay word fits u8"),
+                            ),
                             kidx,
                         });
                         let kidx = self.pool(Constant::I64(claim.hook.stamp_index()));
                         self.emit(Op::Kimm {
-                            dst: Slot::overlay(u8::try_from(at + 1).expect("overlay word fits u8")),
-                            kidx,
-                        });
-                        self.emit(Op::TagNew {
-                            dst: Slot::overlay(u8::try_from(at + 2).expect("overlay word fits u8")),
-                            tag: ds_abi::native::HOOK_STAMP_GUARDED,
-                        });
-                    }
-                },
-                guards => {
-                    // one member word per union nesting level (the tag
-                    // beside the capture block word holding it,
-                    // outermost first), then the window word (the hook's
-                    // argument window plus the band's member count in
-                    // its spare byte), the index and the guarded tag:
-                    // the shared `take_hook_stamps` decode and the fire
-                    // door's member test read the band the channel and
-                    // box stamps stage
-                    let mut band = Vec::with_capacity(guards.len());
-                    for &(tag, back) in guards {
-                        // every level's tag word sits before the claim's
-                        // anchor, read backward inside the capture block
-                        let guard_word = anchor
-                            .checked_sub(usize::from(back))
-                            .ok_or_else(|| mismatch("a captured union claim's tag word"))?;
-                        if guard_word >= usize::from(block) {
-                            return Err(mismatch("a captured union claim's tag word"));
-                        }
-                        band.push(
-                            i64::from(tag)
-                                | (i64::from(
-                                    u8::try_from(guard_word).expect("overlay word fits u8"),
-                                ) << 8),
-                        );
-                    }
-                    let args_at = anchor + usize::from(claim.hook.span);
-                    if args_at + usize::from(claim.hook.width) > usize::from(block) {
-                        return Err(mismatch("a captured union claim's argument window"));
-                    }
-                    let words = guards.len() + 3;
-                    self.guard_staged_count(at + words)?;
-                    for _ in 0..words - 1 {
-                        staged.push(SlotType::I64);
-                    }
-                    staged.push(SlotType::Tag);
-                    for (level, member) in band.iter().enumerate() {
-                        let kidx = self.pool(Constant::I64(*member));
-                        self.emit(Op::Kimm {
                             dst: Slot::overlay(
-                                u8::try_from(at + level).expect("overlay word fits u8"),
+                                u8::try_from(at + guards.len() + 1).expect("overlay word fits u8"),
                             ),
                             kidx,
                         });
-                    }
-                    let extra = u8::try_from(guards.len() - 1)
-                        .expect("the guard band fits the window byte");
-                    let window = i64::from(u8::try_from(args_at).expect("overlay word fits u8"))
-                        | (i64::from(claim.hook.width) << 8)
-                        | (i64::from(extra) << 16);
-                    let kidx = self.pool(Constant::I64(window));
-                    self.emit(Op::Kimm {
-                        dst: Slot::overlay(
-                            u8::try_from(at + guards.len()).expect("overlay word fits u8"),
-                        ),
-                        kidx,
-                    });
-                    let kidx = self.pool(Constant::I64(claim.hook.stamp_index()));
-                    self.emit(Op::Kimm {
-                        dst: Slot::overlay(
-                            u8::try_from(at + guards.len() + 1).expect("overlay word fits u8"),
-                        ),
-                        kidx,
-                    });
-                    self.emit(Op::TagNew {
-                        dst: Slot::overlay(
-                            u8::try_from(at + guards.len() + 2).expect("overlay word fits u8"),
-                        ),
-                        tag: ds_abi::native::HOOK_STAMP_GUARDED,
-                    });
-                },
+                        self.emit(Op::TagNew {
+                            dst: Slot::overlay(
+                                u8::try_from(at + guards.len() + 2).expect("overlay word fits u8"),
+                            ),
+                            tag: ds_abi::native::HOOK_STAMP_GUARDED,
+                        });
+                    },
+                }
             }
         }
         self.guard_staged_count(staged.len())?;

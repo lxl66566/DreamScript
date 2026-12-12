@@ -5,9 +5,9 @@ status: in_progress
 priority: 1
 type: task
 tags: [M6, belt, generic, perf]
-assignee: lane-belt
+assignee: lane-beltimpl
 created_at: 2026-12-10T20:32:37.294273457Z
-updated_at: 2026-12-10T20:39:26.828642941Z
+updated_at: 2026-12-10T20:39:56.486681552Z
 ---
 ## Current state
 Review finding #5 (docs/reviews/2026-12-11-language-and-dx-review.md section 5.3, wall 2): `fn render_all[t: show](xs: list[t]) -> string { ... v.show() ... }` over a record refuses `the generic body stages the bound element as a single word; point spans more than one word`. Basic generic identity/container fns over structs work; generic algorithms dispatching on a bound type variable do not. The single-word staging is the belt; related machinery: a2-demanded-one-body-union (demanded ONE bodies of generic impl members), 145-3/145-5 (per-instance copies and dispatch keys).
@@ -63,3 +63,4 @@ This card's route is a2's designated B2 applied to free generic bodies; landing 
 
 ## Ruling adoption (2026-12-11, machine-made by the manager lane)
 Route (c) per-instance static re-seating is adopted for implementation; slice 1 (list[struct] + show, ord pins, fold/zip recorded-only) starts on lane r12-beltimpl. The variable-naming entering-site refusal pin is required. The fold/zip residual reports to a2-demanded-one-body-union, out of this slice.
+investigation handed to lane-beltimpl

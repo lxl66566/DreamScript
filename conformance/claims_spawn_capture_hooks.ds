@@ -1,0 +1,50 @@
+// source: the spawn-capture claim round 2026-12-11 (card copyable-claim-spend-early-deinit)
+// purpose: a spawn capture of an owned ~Copyable value moves the claim into the child's frame — the hook fires at the child's own death, so a captured file handle stays open through the child's write and a string-carrying resource reads whole after the hand-off
+// items:
+// res: stage: run
+// run_child: stage: run
+// handle_pass: stage: run
+// res_pass: stage: run
+// main: stage: run
+
+struct res: ~Copyable {
+  id: int
+  label: string
+  deinit { println("deinit ${self.id} (${self.label})") }
+}
+
+fn run_child(move h: file_handle) -> () {
+  const _ = nursery {
+    spawn {
+      const w = write_exact(h, utf8_encode("child-wrote"))
+      println(w.ok((_: ()) => "child write ok").err((_: io_err) => "child write failed"))
+    }
+  }
+}
+
+fn handle_pass() -> () {
+  const opened = open_write("claims_spawn_capture_scratch.txt")
+  if opened is io_err {
+    println("open refused")
+  } else {
+    run_child(opened)
+  }
+  const back = read_file("claims_spawn_capture_scratch.txt").err((_: io_err) => "<unreadable>")
+  println("file holds ${back}")
+  const _ = remove("claims_spawn_capture_scratch.txt")
+}
+
+fn res_pass() -> () {
+  const r = res { id: 9, label: "child-owns-this" }
+  const _ = nursery {
+    spawn {
+      println("child reads ${r.label}")
+    }
+  }
+  println("joined")
+}
+
+fn main() -> () {
+  handle_pass()
+  res_pass()
+}

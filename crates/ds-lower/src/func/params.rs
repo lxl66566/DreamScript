@@ -202,18 +202,19 @@ impl FnLower<'_, '_, '_> {
         Ok(())
     }
 
-    /// Binds one synthesized lambda's capture block right after the
-    /// params — exactly where the VM's CALLS writes it — one binder per
-    /// captured enclosing binding, in the construction's capture order.
-    /// Each Ref word is a count the call acquired at its copy-in;
-    /// the frame owns it for the call's duration and its exit drops
-    /// balance the acquire. A `mutation` frame (a capturing lambda's own
-    /// body) additionally records each captured binder's base offset:
-    /// the assignment machinery addresses the closure object's capture
-    /// slot through it. A spawned child's captures stay copies (the
-    /// spawn seam acquires one count per Ref capture and the enclosing
-    /// bindings keep their own), so its bindings register borrowed like
-    /// a parameter's.
+    /// Binds one synthesized callable's capture block right after the
+    /// params — exactly where the VM's CALLS or the spawn seam writes it
+    /// — one binder per captured enclosing binding, in the construction's
+    /// capture order. Each Ref word is a count the call acquired at its
+    /// copy-in; the frame owns it for the call's duration and its exit
+    /// drops balance the acquire. A `mutation` frame (a capturing
+    /// lambda's own body) additionally records each captured binder's
+    /// base offset: the assignment machinery addresses the closure
+    /// object's capture slot through it. A lambda's capture registers
+    /// borrowed — the object's staged hook fact owns the captured death.
+    /// A spawned child's frame owns the death: the binding moved into the
+    /// body at the capture, so the frame claim registers like a
+    /// consuming parameter's and fires at the child's own death paths.
     pub(super) fn bind_captures(
         &mut self,
         captures: &[(Span, Ty)],
@@ -237,7 +238,8 @@ impl FnLower<'_, '_, '_> {
                     _ => PlaceShape::Span(ty),
                 }
             };
-            self.binders.insert(bind, Place { base, shape });
+            let place = Place { base, shape };
+            self.binders.insert(bind, place.clone());
             let counted: Vec<u8> = words
                 .iter()
                 .enumerate()
@@ -247,17 +249,28 @@ impl FnLower<'_, '_, '_> {
             for word in &counted {
                 self.rc.produced(*word);
             }
-            // The capture block's words anchor no claim of this frame:
-            // the hook fact staged at the construction owns the captured
-            // death (the object's cascade fires it once), so the frame
-            // copy carries the counts alone, its whole anchor window
-            // marked borrowed — a catchall's owning registration skips,
-            // a member payload binder borrows, and a consuming use of
-            // the captured value refuses like a copy out of a borrow.
-            self.rc_mark_borrowed(base, ty, bind)?;
-            for index in 0..words.len() {
-                self.rc
-                    .capture_slot(base + u8::try_from(index).expect("span width fits u8"));
+            // A spawned child owns each capture's death: the checker
+            // moved the binding into the body at the capture, so the
+            // frame claim registers like a consuming parameter's —
+            // deferred beside the parameters' binds, so its
+            // establishment band allocates past the whole entry area —
+            // and fires at the child's own death paths (the frame exit,
+            // a cut's teardown doors), never the parent's. A lambda's
+            // capture block anchors no claim of this frame: the hook
+            // fact staged at the construction owns the captured death
+            // (the object's cascade fires it once), so the frame copy
+            // carries the counts alone, its whole anchor window marked
+            // borrowed — a catchall's owning registration skips, a
+            // member payload binder borrows, and a consuming use of the
+            // captured value refuses like a copy out of a borrow.
+            if self.spawn_child {
+                self.param_binds.push((bind, place, ty, true));
+            } else {
+                self.rc_mark_borrowed(base, ty, bind)?;
+                for index in 0..words.len() {
+                    self.rc
+                        .capture_slot(base + u8::try_from(index).expect("span width fits u8"));
+                }
             }
             if mutation {
                 // the plain `bound` keeps the checker's last-use rows in
@@ -266,7 +279,7 @@ impl FnLower<'_, '_, '_> {
                 // borrowed drop
                 self.rc.bound(bind, &counted);
                 self.capture_index.insert(bind, offset);
-            } else {
+            } else if !self.spawn_child {
                 self.rc.bound_borrowed(bind, base, &counted);
             }
             offset += words.len();
