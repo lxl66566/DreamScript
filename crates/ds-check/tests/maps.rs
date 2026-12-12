@@ -91,3 +91,59 @@ fn map_reads_stay_borrowed() {
         Vec::<String>::new(),
     );
 }
+
+// The real stdlib ambient: the place store's index spelling resolves
+// the collection's element type through the ambient map's own member
+// tier, and the claiming payload composes the root's claim.
+
+/// Checks one source against the real stdlib ambient alone.
+fn check_ambient(source: &str) -> Vec<String> {
+    let mut files = Files::new();
+    let amb = files.add_source(ds_stdlib::AMBIENT_FILE, ds_stdlib::AMBIENT_SOURCE);
+    let file = files.add_source("t.ds", source);
+    let asts = [
+        parse(&files, amb).unwrap_or_else(|d| panic!("ambient parses: {d:?}")),
+        parse(&files, file).unwrap_or_else(|d| panic!("should parse: {d:?}")),
+    ];
+    type_check(&files, &asts)
+        .diags
+        .iter()
+        .map(|d| format!("{} {}", d.code.as_str(), d.message))
+        .collect()
+}
+
+#[test]
+fn a_place_store_over_a_non_copyable_root_refuses_at_the_gate() {
+    // `m["k"] = r` mutates the map's words in place; a root whose
+    // element carries a deinit claim composes the mutation with the
+    // root's own deinit seam, so the store refuses at the place path —
+    // the linearity face, never the inference code it once rode.
+    let source = concat!(
+        "struct res: ~Copyable {\n",
+        "  id: int\n",
+        "  deinit { println(\"free ${self.id}\") }\n",
+        "}\n",
+        "fn probe() -> int {\n",
+        "  var m = map[string, res]()\n",
+        "  const r = res { id: 1 }\n",
+        "  m[\"k\"] = r\n",
+        "  r.id\n",
+        "}\n",
+    );
+    // The refused store records no place store, so the affine pass
+    // stays silent here; the follow-up move diagnostics ride the run
+    // verb's own two-pass output.
+    assert_eq!(check_ambient(source), ["DS3010 a place path needs a \
+                                        copyable root; a `~Copyable` \
+                                        value's field mutation composes \
+                                        with its deinit claim's own seam"],);
+    // A copyable root's place store stays clean.
+    let clean = concat!(
+        "fn probe() -> int {\n",
+        "  var m = map[string, int]()\n",
+        "  m[\"k\"] = 1\n",
+        "  m[\"k\"]\n",
+        "}\n",
+    );
+    assert_eq!(check_ambient(clean), Vec::<String>::new());
+}

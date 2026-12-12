@@ -215,7 +215,7 @@ impl Bodies<'_> {
             && !recv_val.poisoned
         {
             self.error(
-                ErrorCode::InferenceFailed,
+                ErrorCode::EmptyRemainder,
                 format!(
                     "`.{name}` leaves nothing: the handler consumed all of `{}`",
                     self.decls.universe.render(total)

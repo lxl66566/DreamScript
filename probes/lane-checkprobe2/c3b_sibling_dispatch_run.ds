@@ -1,0 +1,16 @@
+// own-trait sibling dispatch in a default body: does the same-body
+// member call lower today?
+trait show3 {
+  fn base(self) -> string
+  fn full(self) -> string { self.base() }
+}
+impl show3 for int {
+  fn base(self) -> string { str(self) }
+}
+impl show3 for bool {
+  fn base(self) -> string { "yes" }
+}
+fn main() -> int {
+  println("${5.full()} ${true.full()}")
+  0
+}

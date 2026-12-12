@@ -152,7 +152,7 @@ impl Bodies<'_> {
         if self.decls.universe.is_empty(ok) && !self.decls.universe.is_empty(total) && !val.poisoned
         {
             self.error(
-                ErrorCode::InferenceFailed,
+                ErrorCode::EmptyRemainder,
                 format!(
                     "`?` leaves nothing: every member of `{}` propagates",
                     self.decls.universe.render(total)

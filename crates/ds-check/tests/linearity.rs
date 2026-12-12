@@ -2309,9 +2309,6 @@ fn a_value_position_subscript_read_borrows_the_container() {
         // the subscript reads the element without moving the container
         "  const xs = [open_handle(p), open_handle(p)]\n  const h = xs[0]\n  list_len(xs)\n  \
          h.fd\n",
-        // the checked `get` member keeps the same borrowed receiver
-        "  const xs = [open_handle(p), open_handle(p)]\n  const cell = xs.get(0)\n  \
-         list_len(xs)\n  0\n",
         // the element word hands off into a consuming call while the
         // container stays usable
         "  const xs = [open_handle(p), open_handle(p)]\n  const n = take_handle(xs[0])\n  \
@@ -2326,6 +2323,26 @@ fn a_value_position_subscript_read_borrows_the_container() {
         );
         assert!(lin.diags.is_empty(), "{source} borrows: {:#?}", lin.diags);
     }
+    // the checked `get` member over a deinit-carrying element refuses
+    // at the call (the checked read has no copy-out for a claiming
+    // element); the refusal costs the affine pass nothing — the
+    // receiver's own borrow discipline is not the face
+    let source = format!(
+        "{PRELUDE}{surface}fn go(p: string) -> int {{\n  const xs = [open_handle(p), \
+         open_handle(p)]\n  const cell = xs.get(0)\n  list_len(xs)\n  0\n}}\n"
+    );
+    let (checked, lin) = check(&source);
+    assert_eq!(
+        checked
+            .diags
+            .iter()
+            .map(|diag| diag.code.as_str())
+            .collect::<Vec<_>>(),
+        ["DS3009"],
+        "{source} refuses the claiming element read: {:#?}",
+        checked.diags
+    );
+    assert!(lin.diags.is_empty(), "{source} borrows: {:#?}", lin.diags);
     // a consuming hand-off of the whole container still moves it
     let source = format!(
         "{PRELUDE}{surface}fn go(p: string) -> int {{\n  const xs = [open_handle(p), \

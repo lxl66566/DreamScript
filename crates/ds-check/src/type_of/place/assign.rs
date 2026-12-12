@@ -122,7 +122,7 @@ impl Bodies<'_> {
         let root_ty = self.refined.get(bind).copied().unwrap_or(binding.ty);
         if !crate::linearity::ty_copyable(self.decls, root_ty, &self.linear_vars) {
             self.error(
-                ErrorCode::InferenceFailed,
+                ErrorCode::PlaceRootNotCopyable,
                 "a place path needs a copyable root; a `~Copyable` value's field mutation \
                  composes with its deinit claim's own seam"
                     .to_owned(),

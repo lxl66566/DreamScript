@@ -99,6 +99,7 @@ The tutorial's [Types are sets](tutorial.md#types-are-sets) section teaches the 
 | `DS2062` | A linked package's exported consts read one another in a cycle: no dependency order exists, so no value fact embodies them. The message names the ring. |
 | `DS2063` | A derive attribute that names nothing: `#[derive]` bare or `#[derive()]` with an empty list. The attribute's entire effect is absent, so it refuses at the attribute instead of silently dropping. |
 | `DS2064` | A `cancel` call the script entry reaches with no nursery frame above it: the call would run on the entry's own fiber and trap at run (a fiber cancelled its nursery and never resumed). The walk covers the entry's own path — the `main` body plus the same-package plain callees it reaches; a spawned body's cancel answers its own boundary and keeps out. |
+| `DS2065` | A handler, a `map_err`, or a `?` propagation consumed every member of the receiver: the extraction's remainder is the empty set, and no member survives to answer the site. A total spelling (the handler's own result, a fallback argument) keeps the site legal. |
 
 ## Linearity and ownership (DS3xxx)
 The tutorial's [Linearity](tutorial.md#linearity) section teaches the ownership rules these codes enforce.
@@ -113,6 +114,8 @@ The tutorial's [Linearity](tutorial.md#linearity) section teaches the ownership 
 | `DS3006` | A `mut` window parameter receives a `const` binding; spell the binder `var`. |
 | `DS3007` | A for-in body opens a `mut` window over its own iterated binding; the loop's element count froze at entry, so the mutation never joins this loop's walk. |
 | `DS3008` | A spawned body opens a `mut` window over a binding outliving its nursery block; the refusal is permanent and drive-independent. |
+| `DS3009` | A checked read (`list.get`, `map.get`, `list.first`) whose element carries a deinit claim: the ok side re-spans the element's own words under the miss tag, so the element's hook would fire at the read, and no copy-out or move-out member exists for a claiming element. |
+| `DS3010` | A place path rooted at a value that is not copyable is written through: the store mutates the root's words in place, which composes with the root's own deinit claim's seam, so the write cannot lower. |
 
 ## ABI, bytecode, and module (DS4xxx)
 The tutorial's [Modules and script mode](tutorial.md#modules-and-script-mode) section teaches the module and package surface these codes gate.

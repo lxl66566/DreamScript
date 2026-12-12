@@ -396,6 +396,7 @@ impl Bodies<'_> {
             .and_then(|r| self.solve_here(r))
             .unwrap_or_else(|| self.unit());
         self.type_vars.pop();
+        self.refuse_claiming_element_read(method, ret, recv_expr, span);
         if let Some(instance) = refined {
             // the refined site seeds like the callers do (their own seed
             // ran on the unresolved ambiguity)
@@ -407,6 +408,52 @@ impl Bodies<'_> {
             diverges: self.decls.universe.is_empty(ret),
             poisoned: false,
         }
+    }
+
+    /// The checked reads' claiming-element face: `list.get`/`map.get`
+    /// answer `t | none` (`list.first` the same optional), the ok side
+    /// re-spanning the element's own words under the miss tag — a
+    /// deinit-carrying element's hook would fire at the read, before the
+    /// caller ever sees the word. No copy-out or move-out member exists
+    /// for a claiming element, so the read refuses here at the call's
+    /// own span, naming the element type and pointing at the collection,
+    /// and the lowering door stays unreachable (its DS4009 remains the
+    /// backstop).
+    fn refuse_claiming_element_read(
+        &mut self,
+        method: MethodId,
+        ret: Ty,
+        recv_expr: Option<&Expr>,
+        span: Span,
+    ) {
+        let checked_read = {
+            let method = self.package.method(method);
+            matches!(
+                &method.owner,
+                MethodOwner::Inherent(owner)
+                    if matches!(owner.as_str(), "list" | "map")
+                        && matches!(method.name.as_str(), "get" | "first")
+            )
+        };
+        if !checked_read || !crate::linearity::ty_carries_deinit_hook(self.decls, ret) {
+            return;
+        }
+        let none = self.none_ty();
+        let element = self.decls.universe.diff(ret, none);
+        let element = if self.decls.universe.is_empty(element) { ret } else { element };
+        let mut diag = Diagnostic::error(
+            ErrorCode::LinearElementRead,
+            format!(
+                "the checked read takes its `{}` element out of the collection; a deinit-carrying \
+                 element has no copy-out or move-out member, so the read cannot compose",
+                self.decls.universe.render(element)
+            ),
+        )
+        .with_primary(span, "claiming element read");
+        if let Some(recv) = recv_expr {
+            diag = diag.with_secondary(recv.span(), "the collection holds the element's one claim");
+        }
+        self.diags.push(diag);
     }
 
     /// One substitution's solved parameter types at a member call site:

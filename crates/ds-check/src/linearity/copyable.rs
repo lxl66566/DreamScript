@@ -337,14 +337,46 @@ fn struct_linear(decls: &Decls, def: DefId) -> bool {
 /// claims are the call site's own fact (the solved argument decides
 /// there), so the variable itself claims nothing here.
 pub(crate) fn ty_claims_deinit(decls: &Decls, ty: Ty) -> bool {
+    ty_walks_claims(decls, ty, ClaimTrigger::Linear)
+}
+
+/// Whether one solved type's members carry a declared `deinit` hook —
+/// the atom's own def or application head declares one, or the claim
+/// composes through a tuple element, a struct field, or a generic
+/// application's case arguments. This is the runtime hook fact, not the
+/// affine claim: a nominal `~Copyable` declaration without a `deinit`
+/// body carries none, exactly the claim walk the lowering's guarded
+/// doors read.
+pub(crate) fn ty_carries_deinit_hook(decls: &Decls, ty: Ty) -> bool {
+    ty_walks_claims(decls, ty, ClaimTrigger::DeinitHook)
+}
+
+fn ty_walks_claims(decls: &Decls, ty: Ty, trigger: ClaimTrigger) -> bool {
     decls
         .universe
         .members(ty)
         .iter()
-        .any(|atom| atom_claims(decls, *atom, &mut Vec::new()))
+        .any(|atom| atom_claims(decls, *atom, &mut Vec::new(), trigger))
 }
 
-fn atom_claims(decls: &Decls, atom: TypeId, seen: &mut Vec<TypeId>) -> bool {
+/// The fact that makes an atom claim: any nominal `~Copyable`
+/// declaration claims affinely (the staging spends the claim at the
+/// consuming door), while a runtime deinit hook needs a declared
+/// `deinit` body.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClaimTrigger {
+    Linear,
+    DeinitHook,
+}
+
+fn head_triggers(decls: &Decls, trigger: ClaimTrigger, def: DefId) -> bool {
+    match trigger {
+        ClaimTrigger::Linear => struct_linear(decls, def),
+        ClaimTrigger::DeinitHook => decls.deinit_decls.contains(&def),
+    }
+}
+
+fn atom_claims(decls: &Decls, atom: TypeId, seen: &mut Vec<TypeId>, trigger: ClaimTrigger) -> bool {
     // A cyclic type is illegal in v0; stopping as claim-free on a
     // revisit keeps the recursion finite without deciding legality here.
     if seen.contains(&atom) {
@@ -360,7 +392,7 @@ fn atom_claims(decls: &Decls, atom: TypeId, seen: &mut Vec<TypeId>) -> bool {
     if decls
         .defs_of_atoms
         .get(&atom)
-        .is_some_and(|def| struct_linear(decls, *def))
+        .is_some_and(|def| head_triggers(decls, trigger, *def))
     {
         return true;
     }
@@ -373,26 +405,30 @@ fn atom_claims(decls: &Decls, atom: TypeId, seen: &mut Vec<TypeId>) -> bool {
         // field graph is refused at the declaration; the `seen` walk
         // above keeps the recursion finite regardless.
         AtomKind::Unit | AtomKind::Reserved | AtomKind::FnSig(..) | AtomKind::Enum(_) => false,
-        AtomKind::Struct(fields) => fields.iter().any(|f| expr_claims(decls, &f.ty, seen)),
-        AtomKind::Tuple(elements) => elements.iter().any(|e| atom_claims(decls, *e, seen)),
+        AtomKind::Struct(fields) => fields
+            .iter()
+            .any(|f| expr_claims(decls, &f.ty, seen, trigger)),
+        AtomKind::Tuple(elements) => elements
+            .iter()
+            .any(|e| atom_claims(decls, *e, seen, trigger)),
         AtomKind::Apply(ctor, args) if shared_word_object(decls, *ctor) => false,
         AtomKind::Apply(ctor, args) => {
             decls
                 .defs_of_atoms
                 .get(ctor)
-                .is_some_and(|def| struct_linear(decls, *def))
+                .is_some_and(|def| head_triggers(decls, trigger, *def))
                 // the application's solved fields: a generic head's
                 // embedded claiming field claims under any argument,
                 // the same instance rows the staging's field walk reads
                 || decls.apply_structs.get(&atom).is_some_and(|fields| {
-                    fields.iter().any(|f| ty_members_claim(decls, f.ty, seen))
+                    fields.iter().any(|f| ty_members_claim(decls, f.ty, seen, trigger))
                 })
                 || args.iter().any(|a| {
                     decls
                         .universe
                         .members(*a)
                         .iter()
-                        .any(|atom| atom_claims(decls, *atom, seen))
+                        .any(|atom| atom_claims(decls, *atom, seen, trigger))
                 })
         },
     }
@@ -401,24 +437,31 @@ fn atom_claims(decls: &Decls, atom: TypeId, seen: &mut Vec<TypeId>) -> bool {
 /// [`atom_claims`] over one written field type: an atom its own walk, a
 /// union or tuple element-wise; any other spelling (a trait bound, a
 /// negation, an intersection) claims nothing on its own.
-fn expr_claims(decls: &Decls, expr: &TypeExpr, seen: &mut Vec<TypeId>) -> bool {
+fn expr_claims(
+    decls: &Decls,
+    expr: &TypeExpr,
+    seen: &mut Vec<TypeId>,
+    trigger: ClaimTrigger,
+) -> bool {
     match expr {
-        TypeExpr::Atom(id) => atom_claims(decls, *id, seen),
+        TypeExpr::Atom(id) => atom_claims(decls, *id, seen, trigger),
         TypeExpr::Union(left, right) => {
-            expr_claims(decls, left, seen) || expr_claims(decls, right, seen)
+            expr_claims(decls, left, seen, trigger) || expr_claims(decls, right, seen, trigger)
         },
-        TypeExpr::Tuple(elements) => elements.iter().any(|e| expr_claims(decls, e, seen)),
+        TypeExpr::Tuple(elements) => elements
+            .iter()
+            .any(|e| expr_claims(decls, e, seen, trigger)),
         _ => false,
     }
 }
 
 /// [`atom_claims`] over one solved type's members.
-fn ty_members_claim(decls: &Decls, ty: Ty, seen: &mut Vec<TypeId>) -> bool {
+fn ty_members_claim(decls: &Decls, ty: Ty, seen: &mut Vec<TypeId>, trigger: ClaimTrigger) -> bool {
     decls
         .universe
         .members(ty)
         .iter()
-        .any(|atom| atom_claims(decls, *atom, seen))
+        .any(|atom| atom_claims(decls, *atom, seen, trigger))
 }
 
 /// The shared-word heads: one Ref (or scalar) word naming a heap object

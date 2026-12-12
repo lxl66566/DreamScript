@@ -1,0 +1,13 @@
+struct res: ~Copyable {
+  id: int
+}
+fn probe() -> int {
+  var xs = list[res]()
+  xs.push(res { id: 1 })
+  const cell = xs.get(0)
+  const out = cell.ok((r: res) => r.id).err((_) => 0)
+  out
+}
+fn main() -> int {
+  probe()
+}

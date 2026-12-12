@@ -1,0 +1,21 @@
+struct res: ~Copyable {
+  id: int
+  deinit { println("free ${self.id}") }
+}
+fn probe() -> int {
+  var m = map[string, res]()
+  m.set("k", res { id: 1 })
+  const cell = m.get("k")
+  const out = cell.ok((r: res) => r.id).err((_) => 0)
+  out
+}
+fn probe2() -> int {
+  var xs = list[res]()
+  xs.push(res { id: 2 })
+  const cell = xs.first()
+  const out = cell.ok((r: res) => r.id).err((_) => 0)
+  out
+}
+fn main() -> int {
+  probe() + probe2()
+}

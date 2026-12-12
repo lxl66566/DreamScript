@@ -755,7 +755,7 @@ fn tail_try_over_a_contained_union_is_the_return() {
         ))
         .last()
         .map(String::as_str),
-        Some("DS2002 `?` leaves nothing: every member of `string | io_err` propagates")
+        Some("DS2065 `?` leaves nothing: every member of `string | io_err` propagates")
     );
     // A member outside the return union cannot propagate through the tail.
     assert_eq!(

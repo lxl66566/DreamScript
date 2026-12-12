@@ -129,7 +129,7 @@ impl Bodies<'_> {
                 let extracted = self.decls.universe.diff(total, none);
                 if self.decls.universe.is_empty(extracted) {
                     self.error(
-                        ErrorCode::InferenceFailed,
+                        ErrorCode::EmptyRemainder,
                         format!("`{name}` over `none` leaves nothing to extract"),
                         span,
                         "empty extraction",
@@ -323,7 +323,7 @@ impl Bodies<'_> {
                 let result = self.decls.universe.union(remainder, body_val.ty);
                 if self.decls.universe.is_empty(result) && !self.decls.universe.is_empty(total) {
                     self.error(
-                        ErrorCode::InferenceFailed,
+                        ErrorCode::EmptyRemainder,
                         format!(
                             "`map_err` leaves nothing: the handler consumed all of `{}`",
                             self.decls.universe.render(total)

@@ -402,6 +402,10 @@ pub struct Decls {
     /// this table, so the foreign def's binding deaths claim and fire
     /// the linked hook exactly like a local declaration's.
     pub linked_deinits: FxHashMap<DefId, ForeignLink>,
+    /// Every local struct declaring a `deinit` body, keyed by its def:
+    /// the deinit-hook fact the runtime seams read (a checked read over
+    /// a hook-carrying element composes no answer for it).
+    pub deinit_decls: FxHashSet<DefId>,
     /// The member links of every linked inherent impl, keyed by
     /// the method id the link pass registered: the dep-list position
     /// and the member body's module-table index a type-keyed dispatch

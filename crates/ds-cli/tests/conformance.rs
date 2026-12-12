@@ -2075,3 +2075,84 @@ fn the_alias_on_an_unserved_merged_row_refuses_at_the_row_not_the_use() {
         .expect("the binary runs");
     assert_eq!(String::from_utf8_lossy(&out.stdout), "plain\n");
 }
+
+/// The check/run parity face of the claiming-element read: `list.get`
+/// over a deinit-carrying element checked clean and trapped DS4009 at
+/// run ("the checker accepted it"); the read gate refuses at the
+/// check's own span, both verbs report the one diagnostic, and the
+/// lowering door is unreachable. A `~Copyable` element without a
+/// `deinit` body carries no hook, so its read keeps running.
+#[test]
+fn the_claiming_element_read_refuses_at_the_check_not_the_run() {
+    let dir = support::guarded_dir("ds-cli-ds3009-parity-");
+    let refused = dir.join("list_get_claiming_element.ds");
+    fs::write(
+        &refused,
+        concat!(
+            "struct res: ~Copyable {\n",
+            "  id: int\n",
+            "  deinit { println(\"free ${self.id}\") }\n",
+            "}\n",
+            "fn probe() -> int {\n",
+            "  var xs = list[res]()\n",
+            "  xs.push(res { id: 1 })\n",
+            "  const cell = xs.get(0)\n",
+            "  cell.ok((r: res) => r.id).err((_) => 0)\n",
+            "  0\n",
+            "}\n",
+            "fn main() -> int {\n",
+            "  probe()\n",
+            "}\n",
+        ),
+    )
+    .expect("the fixture writes");
+    for verb in ["check", "run"] {
+        let out = ds()
+            .arg(verb)
+            .arg(&refused)
+            .output()
+            .expect("the binary runs");
+        assert_eq!(out.status.code(), Some(1), "{verb} refuses");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("error[DS3009]")
+                && stderr
+                    .contains("the checked read takes its `res` element out of the collection")
+                && stderr.contains("list_get_claiming_element.ds:8:16"),
+            "{verb} reports the gate at the call's own span: {stderr}"
+        );
+        assert!(
+            !stderr.contains("DS4009"),
+            "{verb} never reaches the lowering door: {stderr}"
+        );
+    }
+
+    // The claimless element keeps running: a `~Copyable` struct without
+    // a `deinit` body rides the checked read as a plain value.
+    let legal = dir.join("list_get_nodeinit_element.ds");
+    fs::write(
+        &legal,
+        concat!(
+            "struct res: ~Copyable {\n  id: int\n}\n",
+            "fn probe() -> int {\n",
+            "  var xs = list[res]()\n",
+            "  xs.push(res { id: 1 })\n",
+            "  const cell = xs.get(0)\n",
+            "  const out = cell.ok((r: res) => r.id).err((_) => 0)\n",
+            "  println(\"read ${out}\")\n",
+            "  0\n",
+            "}\n",
+            "fn main() -> int {\n",
+            "  probe()\n",
+            "}\n",
+        ),
+    )
+    .expect("the fixture writes");
+    let out = ds()
+        .arg("run")
+        .arg(&legal)
+        .output()
+        .expect("the binary runs");
+    assert_eq!(out.status.code(), Some(0), "the claimless read runs");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "read 1\n");
+}

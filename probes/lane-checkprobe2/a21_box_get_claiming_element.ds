@@ -1,0 +1,12 @@
+struct res: ~Copyable {
+  id: int
+  deinit { println("free ${self.id}") }
+}
+fn probe() -> int {
+  const b = box[res](res { id: 1 })
+  const out = b.get()
+  out.id
+}
+fn main() -> int {
+  probe()
+}

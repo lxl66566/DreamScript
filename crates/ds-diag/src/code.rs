@@ -263,6 +263,8 @@ error_codes! {
     DeriveEmptyList => "DS2063", Type,
     /// A `cancel` call the script entry reaches with no nursery frame above it: the call would run on the entry's own fiber and trap at run (a fiber cancelled its nursery and never resumed). The walk covers the entry's own path — the `main` body plus the same-package plain callees it reaches; a spawned body's cancel answers its own boundary and keeps out.
     CancelOutsideNursery => "DS2064", Type,
+    /// A handler, a `map_err`, or a `?` propagation consumed every member of the receiver: the extraction's remainder is the empty set, and no member survives to answer the site. A total spelling (the handler's own result, a fallback argument) keeps the site legal.
+    EmptyRemainder => "DS2065", Type,
     /// Binding used after being moved.
     MovedThenUsed => "DS3001", Linearity,
     /// Binding read on a path where it may not be initialized yet.
@@ -279,6 +281,10 @@ error_codes! {
     ForIterMutWindow => "DS3007", Linearity,
     /// A spawned body opens a `mut` window over a binding outliving its nursery block; the refusal is permanent and drive-independent.
     SpawnOutlivedMutWindow => "DS3008", Linearity,
+    /// A checked read (`list.get`, `map.get`, `list.first`) whose element carries a deinit claim: the ok side re-spans the element's own words under the miss tag, so the element's hook would fire at the read, and no copy-out or move-out member exists for a claiming element.
+    LinearElementRead => "DS3009", Linearity,
+    /// A place path rooted at a value that is not copyable is written through: the store mutates the root's words in place, which composes with the root's own deinit claim's seam, so the write cannot lower.
+    PlaceRootNotCopyable => "DS3010", Linearity,
 
     /// Stored source hash does not match the module's source.
     ModuleHashMismatch => "DS4001", Module,
@@ -445,6 +451,7 @@ mod tests {
             ("LinkedConstCycle", "DS2062", ErrorClass::Type),
             ("DeriveEmptyList", "DS2063", ErrorClass::Type),
             ("CancelOutsideNursery", "DS2064", ErrorClass::Type),
+            ("EmptyRemainder", "DS2065", ErrorClass::Type),
             ("MovedThenUsed", "DS3001", ErrorClass::Linearity),
             ("UninitializedUse", "DS3002", ErrorClass::Linearity),
             ("LinearCopy", "DS3003", ErrorClass::Linearity),
@@ -453,6 +460,8 @@ mod tests {
             ("MutWindowConstReceiver", "DS3006", ErrorClass::Linearity),
             ("ForIterMutWindow", "DS3007", ErrorClass::Linearity),
             ("SpawnOutlivedMutWindow", "DS3008", ErrorClass::Linearity),
+            ("LinearElementRead", "DS3009", ErrorClass::Linearity),
+            ("PlaceRootNotCopyable", "DS3010", ErrorClass::Linearity),
             ("ModuleHashMismatch", "DS4001", ErrorClass::Module),
             ("ModuleBadMagic", "DS4002", ErrorClass::Module),
             ("ModuleVersionUnsupported", "DS4003", ErrorClass::Module),

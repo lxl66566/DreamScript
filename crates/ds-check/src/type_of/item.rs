@@ -95,6 +95,12 @@ impl Bodies<'_> {
         };
         let generics: Vec<GenericParam> = s.generics.iter().map(generic_of).collect();
         self.push_generics(&generics);
+        if s.members
+            .iter()
+            .any(|member| matches!(member, ds_parse::StructMember::Deinit { .. }))
+        {
+            self.decls.deinit_decls.insert(def);
+        }
         for member in &s.members {
             let ds_parse::StructMember::Deinit { span, body } = member else {
                 continue;

@@ -37,7 +37,8 @@ mod walk;
 
 use copyable::*;
 pub(crate) use copyable::{
-    ConfinedWord, ty_copyable, ty_fiber_confined, ty_mentions_cell, uncarriable_reference,
+    ConfinedWord, ty_carries_deinit_hook, ty_claims_deinit, ty_copyable, ty_fiber_confined,
+    ty_mentions_cell, uncarriable_reference,
 };
 use state::*;
 use walk::*;

@@ -1,0 +1,17 @@
+// c4b run shape: the sub-trait default body dispatches the supertrait's
+// member; the impl proves both instances.
+trait show2 {
+  fn sh(self) -> string
+}
+trait rich: show2 {
+  fn richly(self) -> string { self.sh() }
+}
+impl show2 for int {
+  fn sh(self) -> string { str(self) }
+}
+impl rich for int {
+}
+fn main() -> int {
+  println("5 richly is ${5.richly()}")
+  0
+}

@@ -238,3 +238,132 @@ fn linear_const_receivers_keep_their_linearity_proof() {
         Vec::<String>::new(),
     );
 }
+
+// The real stdlib ambient's member tier: the checked reads are inherent
+// impl members there, the route the claiming-element gate keys on.
+
+/// Checks one source against the real stdlib ambient alone: the ambient
+/// is a package member registered before the user's sources, so no user
+/// declaration may repeat its names in the same namespace.
+fn check_ambient(source: &str) -> Vec<String> {
+    let mut files = Files::new();
+    let amb = files.add_source(ds_stdlib::AMBIENT_FILE, ds_stdlib::AMBIENT_SOURCE);
+    let file = files.add_source("t.ds", source);
+    let asts = [
+        parse(&files, amb).unwrap_or_else(|d| panic!("ambient parses: {d:?}")),
+        parse(&files, file).unwrap_or_else(|d| panic!("should parse: {d:?}")),
+    ];
+    type_check(&files, &asts)
+        .diags
+        .iter()
+        .map(|d| format!("{} {}", d.code.as_str(), d.message))
+        .collect()
+}
+
+/// The claiming element the reads pull on: a `~Copyable` struct with a
+/// `deinit` body.
+const CLAIMING: &str = concat!(
+    "struct res: ~Copyable {\n",
+    "  id: int\n",
+    "  deinit { println(\"free ${self.id}\") }\n",
+    "}\n",
+);
+
+#[test]
+fn a_checked_read_over_a_claiming_element_refuses_at_the_call() {
+    // `list.get`, `list.first`, and `map.get` answer `t | none`, the ok
+    // side re-spanning the element's own words under the miss tag — a
+    // deinit-carrying element's hook would fire at the read. No
+    // copy-out or move-out member exists, so the read refuses at the
+    // call's own span, naming the element type.
+    let message = "DS3009 the checked read takes its `res` element out of the collection; a \
+                   deinit-carrying element has no copy-out or move-out member, so the read cannot \
+                   compose";
+    for body in [
+        concat!(
+            "fn probe() -> int {\n",
+            "  var xs = list[res]()\n",
+            "  xs.push(res { id: 1 })\n",
+            "  const cell = xs.get(0)\n",
+            "  cell.ok((r: res) => r.id).err((_) => 0)\n",
+            "}\n",
+        ),
+        concat!(
+            "fn probe() -> int {\n",
+            "  var xs = list[res]()\n",
+            "  xs.push(res { id: 1 })\n",
+            "  const cell = xs.first()\n",
+            "  cell.ok((r: res) => r.id).err((_) => 0)\n",
+            "}\n",
+        ),
+        concat!(
+            "fn probe() -> int {\n",
+            "  var m = map[string, res]()\n",
+            "  m.set(\"k\", res { id: 1 })\n",
+            "  const cell = m.get(\"k\")\n",
+            "  cell.ok((r: res) => r.id).err((_) => 0)\n",
+            "}\n",
+        ),
+    ] {
+        assert_eq!(
+            check_ambient(&format!("{CLAIMING}{body}")),
+            [message],
+            "{body}"
+        );
+    }
+    // A member of another trait or an inherent spelling is not the
+    // checked read; the gate keys the ambient's own reads alone.
+    assert_eq!(
+        check_ambient(&format!(
+            "{CLAIMING}fn probe(r: res) -> int {{\n  r.id\n}}\n",
+        )),
+        Vec::<String>::new(),
+    );
+}
+
+#[test]
+fn a_checked_read_over_a_claimless_element_stays_clean() {
+    // The hook fact, not the affine claim: a `~Copyable` element
+    // without a `deinit` body reads out (no claim rides the ok side),
+    // and a copyable element reads out as a copy.
+    let nodeinit = "struct res: ~Copyable {\n  id: int\n}\n";
+    let body = concat!(
+        "fn probe() -> int {\n",
+        "  var xs = list[res]()\n",
+        "  xs.push(res { id: 1 })\n",
+        "  const cell = xs.get(0)\n",
+        "  cell.ok((r: res) => r.id).err((_) => 0)\n",
+        "}\n",
+    );
+    assert_eq!(
+        check_ambient(&format!("{nodeinit}{body}")),
+        Vec::<String>::new()
+    );
+    let copyable = concat!(
+        "fn probe() -> int {\n",
+        "  var xs = list[int]()\n",
+        "  xs.push(7)\n",
+        "  const cell = xs.get(0)\n",
+        "  cell.ok((r: int) => r).err((_) => 0)\n",
+        "}\n",
+    );
+    assert_eq!(check_ambient(copyable), Vec::<String>::new());
+    // A deinit-carrying element nested one struct deep composes the
+    // claim and refuses the same way.
+    let nested = concat!(
+        "struct res: ~Copyable {\n  id: int\n  deinit { println(\"free ${self.id}\") }\n}\n",
+        "struct wrap { held: res }\n",
+    );
+    let nested_body = concat!(
+        "fn probe() -> int {\n",
+        "  var xs = list[wrap]()\n",
+        "  xs.push(wrap { held: res { id: 1 } })\n",
+        "  const cell = xs.get(0)\n",
+        "  cell.ok((r: wrap) => r.held.id).err((_) => 0)\n",
+        "}\n",
+    );
+    assert_eq!(check_ambient(&format!("{nested}{nested_body}")), [
+        "DS3009 the checked read takes its `wrap` element out of the collection; a \
+         deinit-carrying element has no copy-out or move-out member, so the read cannot compose"
+    ],);
+}

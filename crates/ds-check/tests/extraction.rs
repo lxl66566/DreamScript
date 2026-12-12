@@ -217,3 +217,64 @@ fn a_map_err_receiver_without_a_tag_word_refuses_at_the_call() {
         Vec::<String>::new()
     );
 }
+
+// The empty-remainder face: a handler or `?` that consumes every member
+// refuses as its own set-algebra refusal, never the inference code.
+
+/// Checks one source against the real stdlib ambient alone: the
+/// `.err`/`.ok` handlers and `panic` live there.
+fn check_ambient(source: &str) -> Vec<String> {
+    let mut files = Files::new();
+    let amb = files.add_source(ds_stdlib::AMBIENT_FILE, ds_stdlib::AMBIENT_SOURCE);
+    let file = files.add_source("t.ds", source);
+    let asts = [
+        parse(&files, amb).unwrap_or_else(|d| panic!("ambient parses: {d:?}")),
+        parse(&files, file).unwrap_or_else(|d| panic!("should parse: {d:?}")),
+    ];
+    type_check(&files, &asts)
+        .diags
+        .iter()
+        .map(|d| format!("{} {}", d.code.as_str(), d.message))
+        .collect()
+}
+
+#[test]
+fn a_handler_that_consumes_every_member_refuses_the_empty_remainder() {
+    // The ok handler consumed `int`, the err handler's body diverges, so
+    // no member survives to answer — the extraction's remainder is the
+    // empty set, and the refusal names the consumed receiver.
+    let source = concat!(
+        "fn probe(u: int | none) -> int {\n",
+        "  u.ok((v: int) => v * 2).err((_) => panic(\"was none\"))\n",
+        "}\n",
+    );
+    assert_eq!(check_ambient(source), ["DS2065 `.err` leaves nothing: \
+                                        the handler consumed all of \
+                                        `none | int`"],);
+}
+
+#[test]
+fn the_other_empty_remainder_faces_refuse_the_same_code() {
+    // `map_err` over a receiver that is nothing but the taxonomy face:
+    // the handler consumed it whole and its own body diverges.
+    let map_err = concat!(
+        "enum gone { }\n",
+        "extern fn die () -> gone\n",
+        "fn probe(x: io_err) -> int {\n",
+        "  x.map_err((_) => die())\n",
+        "  0\n",
+        "}\n",
+    );
+    assert_eq!(
+        check(map_err),
+        // a sole-case enum's receiver interns as its case atom, the
+        // rendering the refusal names
+        ["DS2065 `map_err` leaves nothing: the handler consumed all of `not_found`"],
+    );
+    // `unwrap_or` over a receiver that is nothing but `none`: nothing
+    // survives to extract.
+    let unwrap_or = "fn probe() -> int {\n  none.unwrap_or(3)\n}\n";
+    assert_eq!(check(unwrap_or), [
+        "DS2065 `unwrap_or` over `none` leaves nothing to extract"
+    ],);
+}
