@@ -1,0 +1,11 @@
+// d5: a generic fn used as a value — the tutorial refuses at lowering.
+fn id[t](x: t) -> t {
+  x
+}
+fn probe() -> int {
+  const g = id
+  g(7)
+}
+fn main() -> int {
+  probe()
+}

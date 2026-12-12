@@ -1,0 +1,7 @@
+pub trait showable { fn show(self) -> string }
+
+pub struct wrap[t]
+
+impl showable for string { fn show(self) -> string { "s" } }
+
+impl [t: showable] showable for wrap[t] { fn show(self) -> string { "wrap" } }

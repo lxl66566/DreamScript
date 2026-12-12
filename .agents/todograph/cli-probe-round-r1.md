@@ -1,13 +1,14 @@
 ---
 id: cli-probe-round-r1
 description: "CLI verbs probe round r1 (lane-cliprobe): the dated sweep ledger of clean verdicts over ds test/run/build/save/bind/info/doc/repl/fmt/dev contracts"
-status: open
+status: done
 priority: 3
 type: task
 tags: [audit, diag]
 assignee: lane-cliprobe
 created_at: 2026-12-07T22:05:24.43288701Z
-updated_at: 2026-12-07T22:05:24.43288701Z
+updated_at: 2026-12-09T19:58:00.9781822Z
+done_at: 2026-12-09T19:58:00.9781822Z
 ---
 Fresh-eyes CLI verbs audit, 2026-12-08, lane-cliprobe, worktree /root/programs/DreamScript-wt/r1-probe at 17dd921b, probes uncommitted under probes/lane-cliprobe/. Faces found carry their own cards: cli-build-dir-refusal, cli-repl-rollback-diag-replay, cli-print-tag-atom-index. Everything below observed clean against the M7 contract rows (docs/en/status.md) and the source's own doc comments.
 

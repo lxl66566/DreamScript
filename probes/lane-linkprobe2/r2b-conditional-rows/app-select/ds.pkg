@@ -1,0 +1,5 @@
+name = "app-select"
+version = "0.1.0"
+
+[deps.@condkit]
+path = "../condkit"

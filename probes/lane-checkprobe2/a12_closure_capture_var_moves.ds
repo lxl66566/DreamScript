@@ -1,0 +1,14 @@
+// a12: a ~Copyable value captured by a mutating closure (the tutorial's refused example):
+// the capture moves the var binding, the later enclosing use refuses with the two-span DS3001.
+fn probe() -> int {
+  var hits = 0
+  const counted = {
+    const bump = () => {
+      hits = hits + 1
+    }
+    bump()
+    bump()
+    hits
+  }
+  counted
+}

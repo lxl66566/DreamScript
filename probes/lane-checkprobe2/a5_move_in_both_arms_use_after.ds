@@ -1,0 +1,15 @@
+// a5: a ~Copyable value moved in both if-arms (once per path), then read after the join.
+// Contract: every path into the join has spent the claim, so the read refuses (DS3001/DS3002).
+struct res: ~Copyable {
+  id: int
+  deinit { println("bye ${self.id}") }
+}
+fn sink(move r: res) -> int { r.id }
+fn probe(r: res, flag: bool) -> int {
+  if flag {
+    const _ = sink(r)
+  } else {
+    const _ = sink(r)
+  }
+  r.id
+}

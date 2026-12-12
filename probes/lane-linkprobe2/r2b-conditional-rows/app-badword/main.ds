@@ -1,0 +1,3 @@
+import @condkit (note) if os == "Linux"
+
+fn main() -> int { 0 }

@@ -1,0 +1,3 @@
+pub(pkg) fn inner() -> int { 42 }
+
+pub fn outer() -> int { inner() + 1 }

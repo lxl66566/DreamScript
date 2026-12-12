@@ -1,0 +1,11 @@
+// b6: `is` takes a type expression — `|` in the right side; the refinement then rejects a
+// member projection the narrowed set does not all carry (b has no v).
+struct a { v: int }
+struct b { w: string }
+fn probe(x: a | b | none) -> string {
+  if x is a | b {
+    "${x.v}"
+  } else {
+    "absent"
+  }
+}

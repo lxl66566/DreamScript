@@ -1,0 +1,11 @@
+// d3: a match scrutinee tuple carrying a union element — the tutorial refuses this at
+// lowering ("a tuple scrutinee carrying a union element refuses at lowering").
+fn probe(maybe: int | none) -> int {
+  match (1, maybe) {
+    (1, n) => n.unwrap_or(0),
+    (_, _) => 0,
+  }
+}
+fn main() -> int {
+  probe(5)
+}

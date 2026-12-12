@@ -108,10 +108,11 @@ pub fn generate() -> PrefixDsi {
     for (path, text) in &members {
         let id = files.add_source(path.clone(), text);
         let ast = ds_parse::parse(&files, id).expect("the bundle member parses");
-        trees.push(ast);
+        trees.push(Arc::new(ast));
     }
-    let refs = trees.iter().collect::<Vec<_>>();
-    let (expanded, diags) = ds_meta::expand_derives(&refs);
+    // the parses arrive sole-owned, so the expansion moves through the
+    // trees in place and copies nothing, fired derive or not
+    let (expanded, diags) = ds_meta::expand_owned(trees, &[]);
     assert!(diags.is_empty(), "the bundle derives refuse: {diags:?}");
     // every tree collects before any resolve walks: an impl head in one
     // member names a trait declared in another (the json face's codec

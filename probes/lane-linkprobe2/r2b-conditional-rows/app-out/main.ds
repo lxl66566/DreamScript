@@ -1,0 +1,7 @@
+import @condkit (definitely_not_there) if os == "windows"
+import @std/io (println)
+
+fn main() -> int {
+  println("row-out")
+  0
+}

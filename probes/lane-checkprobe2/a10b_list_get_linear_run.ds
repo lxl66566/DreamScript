@@ -1,0 +1,18 @@
+// a10b run probe: does the ~Copyable element read out of the list survive as a second owner?
+// Observed at check: accepted. At run: watch the hook count — the list slot and the handler
+// binder both claim the element would double-fire (or leak) if the checker minted a copy.
+struct res: ~Copyable {
+  id: int
+  deinit { println("free ${self.id}") }
+}
+fn probe() -> int {
+  var xs = list[res]()
+  xs.push(res { id: 1 })
+  const cell = xs.get(0)
+  const out = cell.ok((r: res) => r.id).err((_) => 0)
+  println("read ${out} len ${xs.len()}")
+  0
+}
+fn main() -> int {
+  probe()
+}

@@ -1,0 +1,11 @@
+// a14: a ~Copyable payload stored into a map place moves it; the later read refuses (DS3001).
+struct res: ~Copyable {
+  id: int
+  deinit { println("free ${self.id}") }
+}
+fn probe() -> int {
+  var m = map[string, res]()
+  const r = res { id: 1 }
+  m["k"] = r
+  r.id
+}

@@ -144,8 +144,8 @@ mod tests {
             .iter()
             .map(|id| ds_parse::parse(&files, *id).expect("the bundle member parses"))
             .collect::<Vec<_>>();
-        let refs = parsed.iter().collect::<Vec<_>>();
-        let (expanded, diags) = ds_meta::expand_derives(&refs);
+        let owned = parsed.into_iter().map(Arc::new).collect::<Vec<_>>();
+        let (expanded, diags) = ds_meta::expand_owned(owned, &[]);
         assert!(diags.is_empty(), "the bundle derives refuse: {diags:?}");
         let trees = expanded.iter().map(Arc::as_ref).collect::<Vec<_>>();
         postcard::to_allocvec(&trees).expect("the trees serialize")
@@ -236,8 +236,9 @@ mod tests {
             !carries_derive,
             "the artifact's trees ship pre-expanded, so no derive attribute remains"
         );
-        let refs = trees.iter().map(Arc::as_ref).collect::<Vec<_>>();
-        let (reexpanded, diags) = ds_meta::expand_derives(&refs);
+        // the trees arrive as shared handles carrying no expansion work,
+        // so the probe hands every one back untouched — no tree copy
+        let (reexpanded, diags) = ds_meta::expand_owned(trees.clone(), &[]);
         assert!(diags.is_empty(), "expanded trees re-expand clean");
         for (served, again) in trees.iter().zip(reexpanded.iter()) {
             assert_eq!(

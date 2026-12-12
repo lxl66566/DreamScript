@@ -1,0 +1,5 @@
+name = "app-reach"
+version = "0.1.0"
+
+[deps.@pkgkit]
+path = "../pkgkit"

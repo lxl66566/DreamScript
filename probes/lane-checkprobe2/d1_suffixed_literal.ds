@@ -1,0 +1,9 @@
+// d1: the width-suffixed literal — the check takes it (the literal carries the i64 range),
+// the lowering refuses it (the documented seam). Check-vs-lower boundary probe.
+fn probe() -> int {
+  const x = 42u32
+  int_of_u32(x)
+}
+fn main() -> int {
+  probe()
+}

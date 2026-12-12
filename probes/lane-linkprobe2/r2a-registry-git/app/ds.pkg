@@ -1,0 +1,5 @@
+name = "app"
+version = "0.1.0"
+
+[deps]
+@regkit = { ver = "1.0.0", hash = "blake3:64a584c3e07dd3586fa85ce45ea4eeda" }

@@ -184,7 +184,7 @@ mod tests {
         let mut files = ds_diag::Files::new();
         let file = files.add_source(crate::AMBIENT_FILE, shape.source());
         let ast = ds_parse::parse(&files, file).expect("the ambient parses");
-        let (expanded, diags) = ds_meta::expand_derives(&[&ast]);
+        let (expanded, diags) = ds_meta::expand_owned(vec![std::sync::Arc::new(ast)], &[]);
         assert!(diags.is_empty(), "the ambient derives refuse: {diags:?}");
         let bytes = postcard::to_allocvec(expanded[0].as_ref()).expect("the AST serializes");
         assert_eq!(
@@ -242,7 +242,9 @@ mod tests {
             !carries_derive,
             "the artifact's trees ship pre-expanded, so no derive attribute remains"
         );
-        let (reexpanded, diags) = ds_meta::expand_derives(&[decoded.as_ref()]);
+        // the decoded handle carries no expansion work, so the probe
+        // hands it back untouched — no tree copy
+        let (reexpanded, diags) = ds_meta::expand_owned(vec![std::sync::Arc::clone(&decoded)], &[]);
         assert!(diags.is_empty(), "an expanded tree re-expands clean");
         let again = postcard::to_allocvec(reexpanded[0].as_ref()).expect("the tree serializes");
         let before = postcard::to_allocvec(decoded.as_ref()).expect("the tree serializes");

@@ -87,7 +87,9 @@ pub fn generate() -> PrefixDsi {
     let mut files = ds_diag::Files::new();
     let file = files.add_source(crate::AMBIENT_FILE, crate::AMBIENT_SOURCE);
     let ast = ds_parse::parse(&files, file).expect("the ambient parses");
-    let (expanded, diags) = ds_meta::expand_derives(&[&ast]);
+    // the parse arrives sole-owned, so the expansion moves through the
+    // tree in place and copies nothing
+    let (expanded, diags) = ds_meta::expand_owned(vec![Arc::new(ast)], &[]);
     assert!(diags.is_empty(), "the ambient derives refuse: {diags:?}");
     let tree = expanded.into_iter().next().expect("one");
     let mut package = ds_check::Package::new();

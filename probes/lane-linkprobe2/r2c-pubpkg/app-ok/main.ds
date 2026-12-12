@@ -1,0 +1,7 @@
+import @pkgkit (outer)
+import @std/io (println)
+
+fn main() -> int {
+  println("${outer()}")
+  0
+}

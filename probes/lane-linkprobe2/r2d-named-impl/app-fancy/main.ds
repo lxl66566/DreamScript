@@ -1,0 +1,8 @@
+import @renderkit (renderable, report, mk)
+import @std/io (println)
+
+fn main() -> int {
+  const r = mk("q")
+  println(r.render() as fancy)
+  0
+}

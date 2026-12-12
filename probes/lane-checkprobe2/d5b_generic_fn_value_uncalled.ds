@@ -1,0 +1,12 @@
+// d5b: a generic fn bound as a value and NEVER called — where does the boundary sit now:
+// the value binding alone, or only the call site (which the check already refuses)?
+fn id[t](x: t) -> t {
+  x
+}
+fn probe() -> int {
+  const g = id
+  7
+}
+fn main() -> int {
+  probe()
+}

@@ -1,0 +1,9 @@
+import @condkit (note) if os == "linux"
+import @condkit (wide_note) if arch == "x86_64"
+import @std/io (println)
+
+fn main() -> int {
+  println(note())
+  println(wide_note())
+  0
+}

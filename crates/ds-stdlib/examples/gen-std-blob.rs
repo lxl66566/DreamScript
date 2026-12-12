@@ -23,8 +23,8 @@ fn main() {
         let id = files.add_source(path.clone(), text);
         parsed.push(ds_parse::parse(&files, id).expect("the bundle member parses"));
     }
-    let refs = parsed.iter().collect::<Vec<_>>();
-    let (expanded, diags) = ds_meta::expand_derives(&refs);
+    let owned = parsed.into_iter().map(Arc::new).collect::<Vec<_>>();
+    let (expanded, diags) = ds_meta::expand_owned(owned, &[]);
     assert!(
         diags.is_empty(),
         "the bundle's derives refuse to expand: {diags:?}"

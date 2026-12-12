@@ -1,0 +1,15 @@
+// c6: named impls — two impls of one trait over one head coexist behind distinct names;
+// plain spellings keep the unnamed row, the selection spellings reach the named row;
+// a selection naming no impl refuses DS2051 and one on a non-dispatch call DS2050.
+trait voice {
+  fn speak(self) -> string
+}
+impl voice for int {
+  fn speak(self) -> string { "plain" }
+}
+impl voice for int as loud {
+  fn speak(self) -> string { "LOUD" }
+}
+fn probe() -> string {
+  "${5.speak()} ${5.speak() as loud} ${voice::speak(5) as loud} ${5.speak() as missing} ${str(5) as loud}"
+}

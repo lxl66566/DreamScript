@@ -1,0 +1,18 @@
+// c2: a trait-typed parameter with TWO impls — the body needs runtime evidence; both call
+// shapes must dispatch at run (the link round saw the cross-package twin refuse DS4009).
+trait named {
+  fn name(self) -> string
+}
+impl named for int {
+  fn name(self) -> string { "int" }
+}
+impl named for string {
+  fn name(self) -> string { "string" }
+}
+fn label(v: named) -> string {
+  v.name()
+}
+fn main() -> int {
+  println("${label(1)} ${label("x")}")
+  0
+}

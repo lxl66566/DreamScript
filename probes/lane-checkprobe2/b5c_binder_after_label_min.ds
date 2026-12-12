@@ -1,0 +1,8 @@
+// b5c: the minimal binder-after-label shape — the runtime guarantees `n` only ever holds the
+// int member (the none arm above it matched those values), so `n + 1` must type n as int.
+fn probe(o: int?) -> int {
+  match o {
+    none => 0,
+    n => n + 1,
+  }
+}

@@ -1,0 +1,12 @@
+// a18: a plain struct whose field is a ~Copyable value — the container inherits the linearity.
+// Probe: bind twice (move then use), and the deinit fires through the container's death once.
+struct res: ~Copyable {
+  id: int
+  deinit { println("bye ${self.id}") }
+}
+struct holder { r: res, label: string }
+fn probe() -> int {
+  const h = holder { r: res { id: 4 }, label: "x" }
+  const g = h
+  g.r.id + h.r.id
+}

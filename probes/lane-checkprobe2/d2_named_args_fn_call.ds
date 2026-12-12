@@ -1,0 +1,8 @@
+// d2: named arguments at a function call — the tutorial: the form parses, the refusal lands
+// at lowering (only enum case constructors fill payloads by name). Trust-boundary probe.
+fn add(a: int, b: int) -> int {
+  a + b
+}
+fn main() -> int {
+  add(a: 1, b: 2)
+}

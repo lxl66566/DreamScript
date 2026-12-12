@@ -1,13 +1,14 @@
 ---
 id: link-probe-round-r1
 description: "The 2026-12-08 link-layer probe round: 8 families, 10 findings carded, clean ledger per family, probes kept under probes/lane-linkprobe"
-status: open
+status: done
 priority: 2
 type: task
 tags: [audit, diag]
 assignee: lane-linkprobe
 created_at: 2026-12-07T22:03:12.16133115Z
-updated_at: 2026-12-07T22:03:12.16133115Z
+updated_at: 2026-12-09T19:58:00.978620746Z
+done_at: 2026-12-09T19:58:00.978620746Z
 ---
 Current state: the 2026-12-08 link-layer probe round (lane-linkprobe, worktree r1-docs at main 8f949c1c, ds built in the worktree target, probes over a private DS_CACHE=/tmp/linkprobe-cache). Eight families probed with two-package probes under probes/lane-linkprobe/ (uncommitted, kept for inspection). Findings carry the link tag; each card holds its minimal repro. Clean verdicts below so future lanes do not re-probe.
 

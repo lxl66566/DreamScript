@@ -1,0 +1,3 @@
+import @pkgkit (inner)
+
+fn main() -> int { 0 }

@@ -1,0 +1,3 @@
+pub fn note() -> string { "lin-note" }
+
+pub fn wide_note() -> string { "wide-note" }

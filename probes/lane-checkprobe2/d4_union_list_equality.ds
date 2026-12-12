@@ -1,0 +1,7 @@
+// d4: content == over a union-element list — the tutorial refuses at lowering.
+fn probe(xs: list[int | none], ys: list[int | none]) -> bool {
+  xs == ys
+}
+fn main() -> int {
+  if probe([1, none], [1, none]) { 1 } else { 0 }
+}

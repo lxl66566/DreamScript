@@ -11,12 +11,10 @@
 //! application by its constructor (one Ref word whatever the argument)
 //! and a tuple member over the variable structurally (its Raw-claimed
 //! element words filled from the substituted value's own words, the
-//! reference counts riding the kind-checked hand-off). The refusals that
-//! survive name their own seams: a struct-over-variable member at the
-//! union's own shape (a non-heap application has no inline-span
-//! vocabulary), and a substitution widening a tuple element past one
-//! word at the source's own shape; the free-generic one-word
-//! instantiation boundary refuses at the checker's demand gate.
+//! reference counts riding the kind-checked hand-off). The one refusal in the
+//! family is the checker's own: two members of one head both matching a
+//! site's receiver refuse at the checker's ambiguity gate before the
+//! lowerer is ever asked.
 
 use ds_check::analyze;
 use ds_diag::{Files, human};
@@ -85,26 +83,6 @@ fn check_clean(name: &str, source: &str) -> ds_check::Analyzed {
             .collect::<String>()
     );
     analyzed
-}
-
-/// Lowers a checked-clean source, panicking on success with the returned
-/// closure running the module.
-fn refuse_lowering(name: &str, source: &str, expected: &str) {
-    let mut files = Files::new();
-    let id = files.add_source(name, source);
-    let asts = [parse(&files, id).expect("the probe parses")];
-    let analyzed = analyze(&files, &asts);
-    let Err(err) = lower(name, Hash128::compute(source.as_bytes()), &asts, &analyzed) else {
-        panic!("the shape must refuse at lowering");
-    };
-    assert!(
-        matches!(err, ds_lower::LowerError::Unsupported { .. }),
-        "an unsupported boundary: {err}"
-    );
-    assert!(
-        err.to_string().contains(expected),
-        "the refusal names the seam: {err}"
-    );
 }
 
 /// The lowered module installed into a fresh VM, output captured.
@@ -558,11 +536,10 @@ fn a_subunion_argument_respans_into_the_head() {
     );
 }
 
-/// A struct-over-variable member keeps its refusal at the union's own
-/// shape: `pair[t]` is a non-heap application, which has no inline-span
-/// vocabulary at all (its fields would need a per-instantiation
-/// layout), so the head refuses before any site stages — the member
-/// write seam never sees it.
+/// A struct-over-variable member lowers through the union's own shape:
+/// `pair[t]` is a part-less application whose one reserved word rides
+/// every value position, so the union member claims it like any member
+/// payload, argument-independent, and the head story lowers and runs.
 #[test]
 fn a_struct_over_variable_member_lays_out_its_reserved_word() {
     let source = concat!(
@@ -584,10 +561,6 @@ fn a_struct_over_variable_member_lays_out_its_reserved_word() {
         "  0\n",
         "}\n",
     );
-    // a part-less generic struct's application keeps the reserved word
-    // the part-less struct carries in every value position: the union
-    // member claims it like any member payload, argument-independent,
-    // so the head story lowers and runs
     let analyzed = check_clean("struct_over_variable_member.ds", source);
     let lowered = lower(
         "struct_over_variable_member",

@@ -1,0 +1,6 @@
+// b2: set-difference handler typing — (string | io_err) - io_err == string, so the .err answer
+// must carry no io_err member and a string member call must check clean.
+fn probe(p: string) -> int {
+  const t = read_file(p)
+  t.err((_) => "fallback").len()
+}

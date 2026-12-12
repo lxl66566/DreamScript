@@ -1,0 +1,14 @@
+// a8: box[t] doors over a deinit-carrying value: get borrows, set fires the replaced hook,
+// unbox moves the claim out and the container death frees nothing twice.
+struct res: ~Copyable {
+  id: int
+  deinit { println("free ${self.id}") }
+}
+fn main() -> int {
+  const b = box[res](res { id: 1 })
+  println("made")
+  b.set(res { id: 2 })
+  const out = b.unbox()
+  println("took ${out.id}")
+  0
+}

@@ -1,0 +1,9 @@
+pub trait renderable { fn render(self) -> string }
+
+pub struct report { title: string }
+
+pub fn mk(t: string) -> report { report { title: t } }
+
+impl renderable for report { fn render(self) -> string { "plain:${self.title}" } }
+
+impl renderable for report as compact { fn render(self) -> string { "compact:${self.title}" } }

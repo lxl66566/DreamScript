@@ -1,0 +1,13 @@
+// a4: a ~Copyable value moved in one if-branch only, read after the join.
+// Contract: the read sits on a path where the binding may be moved already, so it must refuse.
+struct res: ~Copyable {
+  id: int
+  deinit { println("bye ${self.id}") }
+}
+fn sink(move r: res) -> int { r.id }
+fn probe(r: res, flag: bool) -> int {
+  if flag {
+    const _ = sink(r)
+  }
+  r.id
+}

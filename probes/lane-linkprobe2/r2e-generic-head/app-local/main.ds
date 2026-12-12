@@ -1,0 +1,13 @@
+import @setkit (showable)
+import @std/io (println)
+
+struct mine[t]
+
+impl [t: showable] showable for mine[t] { fn show(self) -> string { "mine" } }
+
+fn drive(m: mine[string]) -> string { m.show() }
+
+fn main() -> int {
+  println(drive(mine { }))
+  0
+}

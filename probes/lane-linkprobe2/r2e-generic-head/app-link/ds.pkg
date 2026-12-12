@@ -1,0 +1,5 @@
+name = "app-link"
+version = "0.1.0"
+
+[deps.@setkit]
+path = "../setkit"

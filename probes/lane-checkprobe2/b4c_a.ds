@@ -1,0 +1,10 @@
+// b4c: two files of one package each declaring a case label t1 — one namespace, but the
+// qualified-spelling contract (DS2046) claims two declarations may share a label.
+// This file uses both qualified spellings; the sibling file b4c_b.ds declares the second enum.
+fn probe(e: a_err | b_err) -> int {
+  match e {
+    a_err::t1 => 0,
+    a_err::t2 => 1,
+    b_err::t1 => 2,
+  }
+}

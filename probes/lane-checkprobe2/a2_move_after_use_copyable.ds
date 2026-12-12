@@ -1,0 +1,8 @@
+// a2: the same shape over a plain (copyable) struct. Charter: only ~Copyable values are linear,
+// the rest may copy, so the double read is legal and must check clean.
+struct pt { x: int, y: int }
+fn probe() -> int {
+  const a = pt { x: 1, y: 2 }
+  const b = a
+  a.x + b.x
+}

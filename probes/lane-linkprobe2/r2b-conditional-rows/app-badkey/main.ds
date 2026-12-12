@@ -1,0 +1,3 @@
+import @condkit (note) if flavor == "linux"
+
+fn main() -> int { 0 }

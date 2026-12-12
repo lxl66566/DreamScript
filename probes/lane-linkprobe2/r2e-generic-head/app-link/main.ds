@@ -1,0 +1,3 @@
+import @setkit (showable, wrap)
+
+fn main() -> int { 0 }

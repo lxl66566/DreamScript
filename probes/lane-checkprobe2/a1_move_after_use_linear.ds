@@ -1,0 +1,11 @@
+// a1: a ~Copyable value moved into a new binding, then read again.
+// Contract (tutorial Linearity): the move kills the old binding, use-after-move is the two-span DS3001.
+struct res: ~Copyable {
+  id: int
+  deinit { println("free ${self.id}") }
+}
+fn probe() -> int {
+  const a = res { id: 1 }
+  const b = a
+  a.id + b.id
+}

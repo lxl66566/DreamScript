@@ -1,0 +1,7 @@
+import @regkit (badge)
+import @std/io (println)
+
+fn main() -> int {
+  println(badge(7))
+  0
+}

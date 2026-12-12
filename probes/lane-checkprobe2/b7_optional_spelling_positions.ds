@@ -1,0 +1,16 @@
+// b7: `t?` is legal in every annotation position and equals `t | none` — field, param, return,
+// case payload. Cases construct in call form; a single-case match exhausts alone.
+struct cfg { port: int?, retries: int }
+enum box2 { holds(int?) }
+fn read(p: int?) -> int? {
+  p
+}
+fn probe() -> int {
+  const c = cfg { port: none, retries: 1 }
+  const b = holds(5)
+  const q: int | none = read(c.port)
+  const inner = match b {
+    holds(v) => v,
+  }
+  (q.unwrap_or(0)) + (inner.unwrap_or(0)) + c.retries
+}

@@ -21,7 +21,7 @@ fn write(shape: AmbientShape, name: &str) {
     let mut files = Files::new();
     let file = files.add_source(AMBIENT_FILE, shape.source());
     let ast = ds_parse::parse(&files, file).expect("the ambient parses");
-    let (expanded, diags) = ds_meta::expand_derives(&[&ast]);
+    let (expanded, diags) = ds_meta::expand_owned(vec![std::sync::Arc::new(ast)], &[]);
     assert!(
         diags.is_empty(),
         "the ambient's derives refuse to expand: {diags:?}"

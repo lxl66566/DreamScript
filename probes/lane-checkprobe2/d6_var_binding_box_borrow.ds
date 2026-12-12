@@ -1,0 +1,12 @@
+// d6: a var binding over the box borrowed answer (the held value carries a deinit claim;
+// the copy-out doors refuse and status pins the var binding to a DS4009 at lower).
+struct freed: ~Copyable {
+  id: int
+  deinit { println("free ${self.id}") }
+}
+fn main() -> int {
+  const b = box[freed](freed { id: 3 })
+  var v = b.get()
+  println("read ${v.id}")
+  0
+}

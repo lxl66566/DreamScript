@@ -1,0 +1,16 @@
+// a6: a ~Copyable value moved inside a loop body; the back edge replays the body on the moved binding.
+// Contract: the intraprocedural forward pass must refuse the loop-carried move (DS3001/DS3002).
+struct res: ~Copyable {
+  id: int
+  deinit { println("bye ${self.id}") }
+}
+fn sink(move r: res) -> int { r.id }
+fn probe() -> int {
+  var r = res { id: 3 }
+  var n = 0
+  while n < 2 {
+    const _ = sink(r)
+    n = n + 1
+  }
+  n
+}
