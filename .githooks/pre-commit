@@ -1,0 +1,34 @@
+#!/bin/sh
+#
+# Installed by ds-cli's build script into .git/hooks; edit this file instead
+# of the installed copy.
+#
+# Checks formatting for the staged Rust files only: a whole-tree `cargo fmt`
+# costs a fixed 15s serial pass no matter how small the commit is, while a
+# per-file rustfmt pass over the staged files finishes in well under a second.
+# `skip_children` keeps each file self-contained, so the files can be handed
+# to independent rustfmt processes in parallel.
+
+set -e
+
+# Nothing staged from the Rust tree: the check has nothing to answer for.
+if git diff --cached --quiet --diff-filter=ACMR -- '*.rs'; then
+	exit 0
+fi
+
+jobs=${DS_FMT_JOBS:-}
+if [ -z "$jobs" ]; then
+	if command -v nproc >/dev/null 2>&1; then
+		jobs=$(nproc)
+	elif [ -n "$NUMBER_OF_PROCESSORS" ]; then
+		jobs=$NUMBER_OF_PROCESSORS
+	else
+		jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+	fi
+fi
+
+if ! git diff --cached --name-only --diff-filter=ACMR -z -- '*.rs' |
+	xargs -0 -r -n 8 -P "$jobs" rustfmt --check --config skip_children=true; then
+	echo 'pre-commit: the staged Rust files above are not formatted; run `cargo fmt --all`, then re-stage them' >&2
+	exit 1
+fi

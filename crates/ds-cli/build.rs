@@ -2,15 +2,23 @@
 //! the source trees of every workspace crate the source pipeline runs
 //! through, so two builds whose bytecode output can differ never share
 //! an artifact. Computed at build time; the run path pays nothing.
+//! The same script installs the workspace git hooks for contributors.
 
+mod build_hook;
 mod build_inputs;
 
-use std::{env, path::PathBuf};
+use std::{
+    env,
+    path::{Path, PathBuf},
+};
 
 use build_inputs::{fold_build_id, input_roots};
 
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("cargo sets the manifest"));
+    if let Some(workspace) = manifest.parent().and_then(Path::parent) {
+        build_hook::install(workspace);
+    }
 
     // The identity inputs and their watches come from one list: every
     // root the digest folds is a root cargo watches, spelled so it
