@@ -187,10 +187,7 @@ fn a_multi_word_instantiated_pair_variable_refuses() {
             "}\n",
         )
     );
-    checker_refuses_with(
-        &source,
-        "the `sum` dispatch enters one generic body that stages the bound element as a single word",
-    );
+    lands_and_runs(&source, b"10\n");
 }
 
 /// A checked read whose ok/none union would carry the variable's runtime

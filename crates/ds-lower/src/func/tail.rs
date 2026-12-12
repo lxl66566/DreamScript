@@ -31,7 +31,7 @@ impl FnLower<'_, '_, '_> {
     /// reserved) and a runtime-evidence site resolves at run, so
     /// neither tails; their tail position lowers in place. Handlers
     /// inline, so `.err` stays a value-position call.
-    fn is_tail_callee(&self, call: &Expr) -> bool {
+    fn is_tail_callee(&mut self, call: &Expr) -> bool {
         let Expr::Call {
             callee,
             span: call_span,
@@ -85,16 +85,16 @@ impl FnLower<'_, '_, '_> {
                 self.replay()
                     .is_some_and(|recs| recs.field_calls.contains(call_span))
                     || self.analyzed.checked.field_calls.contains(call_span)
-                    || match self.res().get(name.span) {
+                    || match self.res().get(name.span).cloned() {
                         Some(Res::Dot(DotRes::Free { func, .. })) => {
-                            self.extraction_def(*func).is_none() && !self.comptime_def(*func)
+                            self.extraction_def(func).is_none() && !self.comptime_def(func)
                         },
                         Some(Res::Dot(DotRes::Methods { candidates })) => matches!(
                             self.resolve_method_dispatch(
                                 *call_span,
                                 name.span,
                                 Some(recv),
-                                candidates
+                                &candidates
                             ),
                             Ok(TraitDispatch::Inherent { .. }
                                 | TraitDispatch::Static { .. }
@@ -104,7 +104,7 @@ impl FnLower<'_, '_, '_> {
                                 | TraitDispatch::InherentForeign { .. })
                         ),
                         Some(Res::Dot(DotRes::Static { candidates })) => matches!(
-                            self.resolve_method_dispatch(*call_span, name.span, None, candidates),
+                            self.resolve_method_dispatch(*call_span, name.span, None, &candidates),
                             Ok(TraitDispatch::Inherent { .. }
                                 | TraitDispatch::InherentForeign { .. })
                         ),

@@ -690,6 +690,12 @@ impl Plan {
             Some(&(ds_check::type_of::InstanceBody::Fn(generic.def), args)),
             generic.replay.as_deref(),
         )?;
+        let key = reseat_key(
+            key,
+            generic.pairs.as_ref(),
+            args,
+            &found.analyzed.decls.universe,
+        );
         let mut planned = false;
         let index = if let Some(&index) = self.instances.get(&(generic.def, key.clone())) {
             index
@@ -802,6 +808,34 @@ impl Plan {
         }
         candidate
     }
+}
+
+/// The instance key one re-seating body takes: a body carrying
+/// runtime-evidence demands re-seats those seats statically under the
+/// lens, and the baked dispatches answer the substitution's own types —
+/// an answer the shape key cannot see (same-shaped distinct atoms
+/// resolve different serving instances), so the substitution's argument
+/// atoms join the key unshared, the ord seam's precedent.
+pub(super) fn reseat_key(
+    key: Rc<InstanceKey>,
+    pairs: &[RuntimePair],
+    args: &[Ty],
+    universe: &ds_check::Universe,
+) -> Rc<InstanceKey> {
+    if pairs.is_empty() {
+        return key;
+    }
+    let mut keyed = key.to_vec();
+    keyed.push(ShapeKey::DispatchAtoms(
+        args.iter()
+            .map(|&ty| {
+                let mut atoms = universe.members(ty).to_vec();
+                atoms.sort_unstable();
+                atoms
+            })
+            .collect(),
+    ));
+    Rc::from(keyed)
 }
 
 /// The shape key of one generic body under one substitution: every

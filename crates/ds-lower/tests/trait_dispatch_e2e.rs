@@ -385,31 +385,24 @@ fn generic_dispatch_stages_evidence_and_dispatches_from_the_slot() {
             _ => pending.clear(),
         }
     }
-    let int_body = lowered
-        .function_index("shows#int#show")
-        .expect("the int member body is planned");
-    let string_body = lowered
-        .function_index("shows#string#show")
-        .expect("the string member body is planned");
     let instance = i64::from(2); // shows int, shows string, shows list[t]
     assert_eq!(evidence.len(), 2, "one staged span per entering site");
+    // the entered instances re-seat their element dispatches statically,
+    // so every pair word stages the dead sentinel — the instance word
+    // trails it, and no concrete site builds a chain object
     let chains = lowered.module().chains();
-    for (site, span) in evidence.iter().enumerate() {
+    assert!(
+        chains.is_empty(),
+        "no concrete site builds a chain: the re-seated copies stage dead words ({chains:?})"
+    );
+    for span in &evidence {
         assert_eq!(
             span.len(),
             2,
-            "the chain word then the instance trail the receiver"
+            "the pair word then the instance trail the receiver"
         );
         assert_eq!(span[1], instance, "the declared instance rides last");
-        let chain = chains
-            .get(usize::try_from(span[0]).expect("chain index fits usize"))
-            .expect("the staged word names a chain object");
-        let expected = if site == 0 { int_body } else { string_body };
-        assert_eq!(chain.func, expected, "the chain names the serving body");
-        assert!(
-            chain.next.is_empty(),
-            "the concrete serving body demands nothing"
-        );
+        assert_eq!(span[0], -1, "the pair word stages the dead sentinel");
     }
 }
 

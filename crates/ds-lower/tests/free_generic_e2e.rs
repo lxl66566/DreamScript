@@ -537,17 +537,19 @@ fn an_argument_bound_body_dispatch_stages_its_evidence_per_site() {
         &analyzed,
     )
     .expect("the two shapes plan their own instances");
-    // The fn side plans one body per layout shape; the member side
-    // plans one body per clause segment — both serving members exist,
-    // and the entering sites' evidence words pick between them.
+    // The fn side plans one body per substitution: the re-seated
+    // x.val(x) bakes its own substitution's serving member, so two
+    // same-shaped atoms take two instances (the reseat key joins the
+    // substitution's atoms unshared). The member side plans one body per
+    // clause segment — both serving members exist.
     let functions = lowered.functions();
     assert_eq!(
         functions
             .iter()
             .filter(|name| name.starts_with("lift@"))
             .count(),
-        1,
-        "one planned body per layout shape: {functions:?}"
+        2,
+        "one planned body per substitution: {functions:?}"
     );
     assert!(
         functions.iter().any(|name| name.contains("pa#val"))

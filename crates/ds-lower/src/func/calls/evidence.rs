@@ -116,7 +116,7 @@ impl FnLower<'_, '_, '_> {
     /// assumption records no instance — the latter refuses naming the
     /// seam it waits on.
     pub(in crate::func) fn resolve_method_dispatch(
-        &self,
+        &mut self,
         call: Span,
         what: Span,
         recv: Option<&Expr>,
@@ -156,10 +156,20 @@ impl FnLower<'_, '_, '_> {
                     .map(|((_, method), slot)| (*method, *slot))
                     .collect();
                 return match matching.as_slice() {
-                    [(method, slot)] => Ok(TraitDispatch::Runtime {
-                        slot: *slot,
-                        method: *method,
-                    }),
+                    [(method, slot)] => {
+                        // the re-seat first: inside a per-instance copy
+                        // the lens concretizes the written variable, and
+                        // the serving body dispatches statically
+                        if let Some(dispatch) =
+                            self.reseated_bound_dispatch(recv, *method, call, what)?
+                        {
+                            return Ok(dispatch);
+                        }
+                        Ok(TraitDispatch::Runtime {
+                            slot: *slot,
+                            method: *method,
+                        })
+                    },
                     [] => Err(LowerError::unsupported(
                         what,
                         "a trait-method call on a bound type variable",
@@ -869,6 +879,183 @@ impl FnLower<'_, '_, '_> {
             "the trait variable substitutes to a compound type over the impl's variables, a shape \
              this seam resolves per variable alone; report the construct",
         ))
+    }
+
+    /// The Runtime seat's static re-seat inside a per-instance copy: the
+    /// written receiver names the frame's own bound variable and the
+    /// lens concretizes it, so the serving instance the package declares
+    /// answers under that substitution and the site dispatches its body
+    /// directly — the sort seam's lens resolve generalized from native
+    /// seams to member calls. A receiver the lens never binds (the ONE
+    /// body a variable-named site enters, the generic view) keeps the
+    /// runtime seat: the ONE contract stages the bound element as its
+    /// single Raw word, and the wide belt stays honest there. A serving
+    /// member whose per-shape body never planned keeps the ONE body only
+    /// while the substitution spans that one word; a wider one refuses
+    /// at the site's own span.
+    fn reseated_bound_dispatch(
+        &mut self,
+        recv: &Expr,
+        method: MethodId,
+        call: Span,
+        what: Span,
+    ) -> Result<Option<TraitDispatch>, LowerError> {
+        let written = self.written_val(recv.span())?.ty;
+        let lensed = self.val(recv.span())?.ty;
+        if crate::types::has_variables(self.universe(), lensed) {
+            return Ok(None);
+        }
+        // the lens substituted the written variable: this body is a
+        // per-instance copy whose pair words staged dead, so a bound no
+        // instance serves must refuse here — a runtime slot kept behind
+        // it would read the dead sentinel
+        let lens_bound = lensed != written;
+        let MethodOwner::Trait(def) = &self.analyzed.package.method(method).owner else {
+            return Ok(None);
+        };
+        let Some(&trait_id) = self.analyzed.decls.traits.get(def) else {
+            return Ok(None);
+        };
+        let instance = match ds_check::instance_solve::resolve(
+            self.universe(),
+            &self.analyzed.decls.instances,
+            &[],
+            trait_id,
+            lensed,
+            None,
+        )
+        .answer()
+        {
+            // the covered union receiver rides the landed keyed seat: the
+            // first row stands in the field, the table dispatches on the
+            // value's live tag, and the staging's one-Tag-word floor
+            // keeps its guard
+            ds_check::instance_solve::BoundAnswer::Members(table) => {
+                let Some(&first) = table.first() else {
+                    return Err(mismatch("the covered union's member table"));
+                };
+                return Ok(Some(TraitDispatch::Covered {
+                    call: TraitCall {
+                        method,
+                        trait_id,
+                        instance: first,
+                        impl_site: None,
+                        recv: lensed,
+                        bounds: Vec::new(),
+                        member_table: Some(table),
+                    },
+                }));
+            },
+            ds_check::instance_solve::BoundAnswer::One(instance) => instance,
+            // the bound answers no instance at this receiver: a lens-bound
+            // seat refuses at its own span (its frame's slot word staged
+            // dead), while an unsubstituted receiver keeps the runtime
+            // seat whose slots the entering sites staged alive
+            ds_check::instance_solve::BoundAnswer::Frame => {
+                if lens_bound {
+                    return Err(LowerError::unsupported(
+                        what,
+                        "a bound dispatch over the copy's substituted element",
+                        "the substituted type's bound has no unique serving instance at this                          site; runtime evidence resolves one body per bound",
+                    ));
+                }
+                return Ok(None);
+            },
+        };
+        let member = self.analyzed.package.method(method).name.clone();
+        let Some(&impl_site) = self.analyzed.decls.instance_impls.get(&instance) else {
+            return Ok(None);
+        };
+        // the serving body: the per-shape instance the discovery planned
+        // under the lensed receiver, or the monomorphic member body —
+        // both claim the substituted span whole. A generic member whose
+        // per-shape body never planned falls to its ONE Raw-word body,
+        // and a trait's declared default claims `Self` as one Raw word:
+        // a substitution wider than that word refuses here, the same
+        // boundary chain_for guards at its own entries.
+        let index = if let Some(generic) = self.plan.generic_member(impl_site, &member) {
+            let clause = self.member_call_clause(call)?.unwrap_or_default();
+            if let Some(index) =
+                self.plan
+                    .member_target(generic.impl_site, &member, lensed, Rc::new(clause))
+            {
+                index
+            } else {
+                let Some(index) = self.plan.impl_body(impl_site, &member) else {
+                    return Ok(None);
+                };
+                self.guard_one_word_instantiation(
+                    self.members(lensed),
+                    "a re-seated bound dispatch",
+                    what,
+                )?;
+                index
+            }
+        } else if let Some(index) = self.plan.impl_body(impl_site, &member) {
+            index
+        } else if let Some(index) = self.plan.default_body(*def, &member) {
+            self.guard_one_word_instantiation(
+                self.members(lensed),
+                "a re-seated bound dispatch",
+                what,
+            )?;
+            index
+        } else {
+            return Ok(None);
+        };
+        let bounds = self.reseated_bounds(instance, lensed);
+        self.plan.mark_exercised(instance.index());
+        Ok(Some(TraitDispatch::Static {
+            index,
+            call: TraitCall {
+                method,
+                trait_id,
+                instance,
+                impl_site: Some(impl_site),
+                recv: lensed,
+                bounds,
+                member_table: None,
+            },
+        }))
+    }
+
+    /// The re-seated dispatch's per-bound evidence record: the serving
+    /// instance's declared bounds answered under the lensed receiver —
+    /// the per-bound record a checker-recorded dispatch carries, rebuilt
+    /// at the seat the checker's expansion left in scratch. A bound the
+    /// step cannot answer keeps no row, its staging refusing honestly
+    /// rather than guessing one instance.
+    fn reseated_bounds(&self, instance: InstanceId, recv: Ty) -> InherentCallBounds {
+        let Ok(conditions) = self.analyzed.decls.instances.conditions(instance) else {
+            return Vec::new();
+        };
+        let universe = self.universe();
+        let members = universe.members(recv);
+        let mut out = Vec::new();
+        for cond in conditions {
+            let [var] = universe.members(cond.ty) else {
+                continue;
+            };
+            let Some(param) = crate::shape::var_param_name(universe, *var) else {
+                continue;
+            };
+            let Some((_, Some(next))) = ds_check::instance_solve::evidence_step(
+                universe,
+                &self.analyzed.decls.instances,
+                instance,
+                members,
+                Some(param.as_str()),
+                cond.trait_id,
+            ) else {
+                continue;
+            };
+            out.push((
+                *var,
+                cond.trait_id,
+                ds_check::instance_solve::BoundAnswer::One(next),
+            ));
+        }
+        out
     }
 
     /// The body one baked chain names, with whether the per-shape

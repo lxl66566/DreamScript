@@ -1,0 +1,15 @@
+// purpose: the keyed tier's floor beside the lift — a concrete payloaded
+// union substitution re-seats into the member-keyed cover, whose chain
+// stages the receiver as its one Tag word; the staged span exceeding it
+// refuses at the staging, naming the seam (the variable-named seats keep
+// the ONE-body belt pinned across the generic refusals family).
+// items:
+// shout: stage: run
+// main: stage: run
+
+fn shout[t: show](x: t) -> string { x.show() }
+
+fn main() -> () {
+  const u: int | none = 1
+  println(shout(u))
+}

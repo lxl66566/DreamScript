@@ -106,21 +106,6 @@ fn omitted_defaulted_dispatches_into_the_declared_default_body() {
 #[test]
 fn dispatches_stage_serving_bodies_and_the_instance_word() {
     let lowered = lower_probe();
-    let int_name = i64::from(
-        lowered
-            .function_index("shows#int#name")
-            .expect("the int member body is planned"),
-    );
-    let string_name = i64::from(
-        lowered
-            .function_index("shows#string#name")
-            .expect("the string member body is planned"),
-    );
-    let list_name = i64::from(
-        lowered
-            .function_index("shows#list[u]#name")
-            .expect("the generic member body is planned"),
-    );
     let main = lowered.function_index("main").expect("main is planned");
     let placed = lowered.placed("main").expect("main lowers");
     let pool = &lowered.module().functions()[main as usize].constants();
@@ -148,23 +133,19 @@ fn dispatches_stage_serving_bodies_and_the_instance_word() {
         vec![1, 1, 1, 1, 1],
         "each dispatch names the receiver alone as its real argument"
     );
-    // each staged span is one chain word per the entered body's demand
-    // plus the declared instance; the resets default body demands
-    // nothing, so its dispatch stages the instance alone
-    let chains = lowered.module().chains();
+    // each staged span is one word per the entered body's demand plus
+    // the declared instance; the resets default body demands nothing, so
+    // its dispatch stages the instance alone
     assert_eq!(evidence.len(), 5, "one staged span per dispatch");
-    let expected_bodies = [
-        Some(int_name),
-        Some(string_name),
-        Some(list_name),
-        Some(list_name),
-        None,
-    ];
     let expected_instances = [0i64, 1, 2, 2, 3];
     // the first site's receiver is a scalar literal the staging writes
     // straight into the overlay, so its own Kimm rides the span ahead of
-    // the evidence words; every span ends chain-word-then-instance
+    // the evidence words; every span ends pair-word-then-instance
     let expected_lens = [3usize, 2, 2, 2, 2];
+    // the entered default instances re-seat their nested demands
+    // statically, so every pair word stages the dead sentinel — the
+    // staged count keeps the ONE body's widest-pair reservation, and no
+    // entering site's slot word names a chain object
     for (site, span) in evidence.iter().enumerate() {
         assert_eq!(
             span.last(),
@@ -176,38 +157,14 @@ fn dispatches_stage_serving_bodies_and_the_instance_word() {
             expected_lens[site],
             "site {site} stages its receiver word, then the evidence words"
         );
-        let Some(&expected) = expected_bodies[site].as_ref() else {
-            continue;
-        };
-        let chain = chains
-            .get(usize::try_from(span[span.len() - 2]).expect("chain index fits usize"))
-            .expect("the staged word names a chain object");
-        assert_eq!(
-            i64::from(chain.func),
-            expected,
-            "site {site} stages the chain of its demand's serving body"
-        );
+        if site < 4 {
+            assert_eq!(
+                span[span.len() - 2],
+                -1,
+                "site {site}'s pair word stages the dead sentinel"
+            );
+        }
     }
-    // the third dispatch's chain (into the generic list name body)
-    // carries the tail chain the nested dispatch slides, ending at the
-    // concrete body; the fourth's walks one level deeper, sharing it
-    let shallow = &chains[usize::try_from(evidence[2][0]).expect("chain index fits usize")];
-    let deep = &chains[usize::try_from(evidence[3][0]).expect("chain index fits usize")];
-    assert_eq!(
-        shallow.next.len(),
-        1,
-        "the generic body's own demand rides one tail chain"
-    );
-    assert_eq!(
-        i64::from(chains[shallow.next[0] as usize].func),
-        int_name,
-        "the shallow tail chain ends at the concrete int body"
-    );
-    assert_eq!(
-        i64::from(chains[deep.next[0] as usize].func),
-        list_name,
-        "the deep tail chain names the list body again"
-    );
 }
 
 /// The default body's nested sibling call dispatches at runtime through
@@ -292,10 +249,10 @@ fn the_dispatch_targets_the_planned_default_body() {
             .all(|name| name.starts_with("shows#show@")),
         "every show dispatch names its per-shape default instance: {show_names:?}"
     );
-    assert_eq!(
+    assert_ne!(
         show_names[2], show_names[3],
-        "the two list shapes share the default's list instance: the body bakes only the Raw \
-         receiver word (every shape decision rides the staged evidence)"
+        "the two list shapes take distinct default instances: the re-seated nested demands bake \
+         their own substitution's serving bodies"
     );
     assert_ne!(
         show_names[0], show_names[1],
@@ -564,30 +521,22 @@ fn a_default_body_calling_an_omitted_sibling_chains_the_siblings_default() {
     let (asts, analyzed) = check_clean(name, source);
     let lowered = lower(name, Hash128::compute(source.as_bytes()), &asts, &analyzed)
         .expect("the sibling chain lowers");
-    // the chain staged for `a`'s Self demand names `b`'s default body,
-    // whose own tail names `c`'s — never `b`'s own entry again
-    let body_b = i64::from(
-        lowered
-            .function_index("chain3#b")
-            .expect("b's default body is planned"),
-    );
+    // the entering site's Self-demand word stages the dead sentinel (the
+    // per-shape `a` instance re-seats its sibling call), and the re-seated
+    // sibling dispatch stages the serving body's own demand as the one
+    // chain, naming `c`'s default — never `b`'s own entry again
     let body_c = i64::from(
         lowered
             .function_index("chain3#c")
             .expect("c's default body is planned"),
     );
     let chains = lowered.module().chains();
-    let [outer, inner] = chains else {
-        panic!("the sibling chain builds two chain objects, found {chains:?}")
+    let [only] = chains else {
+        panic!("the re-seated sibling dispatch builds one chain object, found {chains:?}")
     };
-    assert_eq!(i64::from(outer.func), body_b, "the outer chain serves b");
+    assert_eq!(i64::from(only.func), body_c, "the sibling chain serves c");
     assert_eq!(
-        i64::from(chains[outer.next[0] as usize].func),
-        body_c,
-        "the tail chain serves c"
-    );
-    assert_eq!(
-        inner.next,
+        only.next,
         Vec::<u32>::new(),
         "the concrete default demands nothing"
     );
@@ -605,10 +554,10 @@ fn a_default_body_calling_an_omitted_sibling_chains_the_siblings_default() {
 }
 
 /// A concrete substitution no instance serves keeps its honest refusal:
-/// the trait demands its bound at the substituted type, and the chain
-/// build resolves one body per bound.
+/// the trait demands its bound at the substituted type, and the re-seat
+/// resolves one body per bound at the site's own span.
 #[test]
-fn an_unserved_concrete_substitution_refuses_at_the_chain_build() {
+fn an_unserved_concrete_substitution_refuses_at_the_re_seat() {
     refuse_lowering(
         "tells_unserved.ds",
         &format!(
@@ -623,39 +572,54 @@ fn an_unserved_concrete_substitution_refuses_at_the_chain_build() {
                 "}\n",
             )
         ),
-        "the trait variable's substituted type has no serving instance at this site",
+        "no unique serving instance",
     );
 }
 
 /// The trait's variable mapping to an impl variable the impl never
-/// bounds keeps its honest refusal naming the impl's own bound: nothing
-/// serves the demand the default body makes.
+/// bounds resolves per substitution: the demand's serving body answers
+/// at the re-seated seat, the same resolve the plan's instance key ran.
 #[test]
-fn an_unbounded_impl_var_substitution_refuses_naming_the_impls_bound() {
-    refuse_lowering(
-        "tells_unbounded.ds",
-        &format!(
-            "{}{}",
-            GENERIC_STORY,
-            concat!(
-                "impl[u] tells[u] for list[u] {\n",
-                "}\n",
-                "fn main() -> int {\n",
-                "  println([3].tell(4))\n",
-                "  0\n",
-                "}\n",
-            )
-        ),
-        "the impl's own bound on the trait variable's substitution has no unique serving instance \
-         at this site",
+fn an_unbounded_impl_var_substitution_resolves_per_substitution() {
+    let source = format!(
+        "{}{}",
+        GENERIC_STORY,
+        concat!(
+            "impl[u] tells[u] for list[u] {\n",
+            "}\n",
+            "fn main() -> int {\n",
+            "  println([3].tell(4))\n",
+            "  0\n",
+            "}\n",
+        )
+    );
+    let name = "tells_unbounded.ds";
+    let (asts, analyzed) = check_clean(name, &source);
+    let lowered = lower(name, Hash128::compute(source.as_bytes()), &asts, &analyzed)
+        .expect("the impl-var substitution lowers through the re-seated demand");
+    let mut vm = run_lowered(&lowered, &source);
+    assert_eq!(
+        vm.run(name, "main", &[]),
+        Ok(FrameAnswer::one(Value::I64(0))),
+        "main returns its declared int"
+    );
+    assert_eq!(
+        vm.captured_output(),
+        "int!\n".as_bytes(),
+        "the demand resolves per substitution, the serving show body answered directly"
+    );
+    assert!(
+        vm.objects().is_empty(),
+        "the heap drains when the run ends ({} live)",
+        vm.objects().len()
     );
 }
 
-/// A trait variable substituting to a compound type over the impl's
-/// variables refuses: the seam resolves the next level per variable
-/// alone, so an argument shaped `list[u]` names no single bound.
+/// A substituted bound no instance serves refuses at the re-seated seat:
+/// the copy's pair word staged dead, so the demand resolves one body per
+/// bound at the site's own span instead of reading the slot at run.
 #[test]
-fn a_compound_trait_var_substitution_refuses_at_the_chain_build() {
+fn a_compound_trait_var_substitution_refuses_at_the_re_seat() {
     refuse_lowering(
         "tells_compound.ds",
         &format!(
@@ -670,16 +634,16 @@ fn a_compound_trait_var_substitution_refuses_at_the_chain_build() {
                 "}\n",
             )
         ),
-        "the trait variable substitutes to a compound type over the impl's variables",
+        "no unique serving instance",
     );
 }
 
-/// A substituted concrete type spanning more than one word keeps the
-/// one-word instantiation boundary: the default body lowers the trait
-/// variable's value to a single Raw word, so the argument itself refuses
-/// where the type is concrete.
+/// A substituted concrete type spanning more than one word rides the
+/// default instance the site plans: the instance's receiver claims the
+/// substituted span whole, its nested demand re-seats statically, and
+/// the run answers through the serving body.
 #[test]
-fn a_multiword_substituted_argument_refuses_at_the_one_word_boundary() {
+fn a_multiword_substituted_argument_runs_re_seated() {
     let source = concat!(
         "tag int\n",
         "tag string\n",
@@ -701,9 +665,24 @@ fn a_multiword_substituted_argument_refuses_at_the_one_word_boundary() {
         "  0\n",
         "}\n",
     );
-    refuse_lowering(
-        "tells_multiword.ds",
-        source,
-        "the substituted type spans more than one word",
+    let name = "tells_multiword.ds";
+    let (asts, analyzed) = check_clean(name, source);
+    let lowered = lower(name, Hash128::compute(source.as_bytes()), &asts, &analyzed)
+        .expect("the multiword substitution lowers through the default instance");
+    let mut vm = run_lowered(&lowered, source);
+    assert_eq!(
+        vm.run(name, "main", &[]),
+        Ok(FrameAnswer::one(Value::I64(0))),
+        "main returns its declared int"
+    );
+    assert_eq!(
+        vm.captured_output(),
+        "p\n".as_bytes(),
+        "the two-word argument rides the default instance's whole-span receiver"
+    );
+    assert!(
+        vm.objects().is_empty(),
+        "the heap drains when the run ends ({} live)",
+        vm.objects().len()
     );
 }

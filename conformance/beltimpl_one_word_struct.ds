@@ -1,0 +1,32 @@
+// purpose: a single-word record (one field) through the same generic
+// body: the copy's variable-typed binder place reads at the struct's
+// layout, the re-seated dispatch staging the word the serving body
+// claims.
+// items:
+// wrap: stage: run
+// impl-show-wrap: stage: run
+// render_all: stage: run
+// main: stage: run
+
+struct wrap {
+  name: string
+}
+
+impl show for wrap {
+  fn show(self) -> string { "w(${self.name})" }
+}
+
+fn render_all[t: show](xs: list[t]) -> string {
+  var out = ""
+  for v in xs {
+    out = "${out}${v.show()};"
+  }
+  out
+}
+
+fn main() -> () {
+  var xs = list[wrap]()
+  xs.push(wrap { name: "a" })
+  xs.push(wrap { name: "b" })
+  println(render_all(xs))
+}

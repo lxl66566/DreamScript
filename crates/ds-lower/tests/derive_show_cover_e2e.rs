@@ -147,14 +147,12 @@ fn covered_union_dispatch_renders_per_member() {
     );
 }
 
-/// A derived show over a recursive enum refuses at the show dispatch's
-/// one-word gate: the derived body renders the self-list through the
-/// ambient container face, whose element bound takes the enum's two-word
-/// case union — the same face the lowering belt refused before the gate
-/// landed (the belt wording itself stays pinned by the free-generic
-/// faces the gate does not cover).
+/// A derived show over a recursive enum runs whole: the container face's
+/// element dispatch re-seats statically inside the per-instance copy
+/// (the gate stood down for the substitutions the site concretizes),
+/// so the two-word case union renders through the derived body.
 #[test]
-fn recursive_derive_refuses_at_the_inner_element_gate() {
+fn recursive_derive_runs_through_the_re_seated_element() {
     let probe = concat!(
         "#[derive(show)]\n",
         "enum shape { circle(float), group(list[shape]) }\n",
@@ -165,18 +163,10 @@ fn recursive_derive_refuses_at_the_inner_element_gate() {
         "  0\n",
         "}\n",
     );
-    let mut files = Files::new();
-    let diags = check_diags(probe, &mut files);
     assert_eq!(
-        diags.len(),
-        1,
-        "the gate carries the one refusal: {diags:?}"
-    );
-    assert!(
-        diags[0].starts_with(
-            "DS2001: error[DS2001]: the `show` dispatch renders through one generic body"
-        ) && diags[0].contains("`circle | group` spans more than one word"),
-        "the element gate names the substituted span: {diags:?}"
+        runs("recursive_derive_re_seated", probe),
+        "group([circle(1.0)])",
+        "the recursive render answers through the re-seated element dispatch"
     );
 }
 
@@ -393,13 +383,13 @@ fn payloadfree_union_list_renders_through_the_one_head() {
     );
 }
 
-/// A wider union element refuses at the gate: the bound proves
-/// member-wise at check, and the substituted type the container body
-/// stages as its single word refuses there instead of at the entering
-/// site's lower boundary — `int | none` spans the tag word plus the
-/// payload word.
+/// A wider union element renders through the re-seated container copy:
+/// the element's member-keyed cover dispatches on the live tag at the
+/// keyed tier, the one-Tag-word floor guarding the staging — `int |
+/// none` spans the tag word plus the payload word, so the keyed seat
+/// keeps its refusal at the staging while the payload-free members run.
 #[test]
-fn wider_union_element_refuses_at_the_check_gate() {
+fn wider_union_element_keeps_the_keyed_floor() {
     let probe = concat!(
         "fn main() -> int {\n",
         "  const xs: list[int | none] = [1, none]\n",
@@ -407,18 +397,10 @@ fn wider_union_element_refuses_at_the_check_gate() {
         "  0\n",
         "}\n",
     );
-    let mut files = Files::new();
-    let diags = check_diags(probe, &mut files);
-    assert_eq!(
-        diags.len(),
-        1,
-        "the gate carries the one refusal: {diags:?}"
-    );
+    let err = refuses_at_lower("wider_union_keyed_floor", probe);
     assert!(
-        diags[0].starts_with(
-            "DS2001: error[DS2001]: the `show` dispatch renders through one generic body"
-        ) && diags[0].contains("`none | int` spans more than one word"),
-        "the substitution gate names the element span: {diags:?}"
+        err.contains("a member-keyed union dispatch") && err.contains("spans more than one word"),
+        "the keyed tier's floor names the staged span: {err}"
     );
 }
 

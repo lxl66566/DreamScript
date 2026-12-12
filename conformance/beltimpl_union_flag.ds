@@ -1,0 +1,34 @@
+// purpose: the one-word union element through a generic body keeps its
+// one-word staging green beside the lift — the payload-free enum rides
+// the ONE body's Raw word, the belt's own tier.
+// items:
+// flag: stage: run
+// impl-show-flag: stage: run
+// render_all: stage: run
+// main: stage: run
+
+enum flag { on, off }
+
+impl show for flag {
+  fn show(self) -> string {
+    match self {
+      flag::on => "on"
+      flag::off => "off"
+    }
+  }
+}
+
+fn render_all[t: show](xs: list[t]) -> string {
+  var out = ""
+  for v in xs {
+    out = "${out}${v.show()};"
+  }
+  out
+}
+
+fn main() -> () {
+  var xs = list[flag]()
+  xs.push(flag::on)
+  xs.push(flag::off)
+  println(render_all(xs))
+}

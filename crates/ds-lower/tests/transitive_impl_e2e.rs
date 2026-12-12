@@ -379,55 +379,20 @@ fn lands(source: &str, stdout: &[u8]) {
     );
 }
 
-/// The chain-table pin over the fixture: the serialized module carries
-/// one chain object per staged word, the direct `[[1]].show()` site's
-/// chain naming the generic serving body whose own tail names the
-/// concrete int body — the shape a nested dispatch walks one hop at a
-/// time.
+/// The staged-word pin over the fixture: the entering sites' pair words
+/// stage the dead sentinel — the per-instance copies re-seat their
+/// nested dispatches statically, so no concrete site builds a chain
+/// object and the ONE body's widest-pair reservation keeps its count.
 #[test]
-fn the_module_carries_the_evidence_chain_table() {
+fn the_module_stages_dead_words_over_the_re_seated_copies() {
     let lowered = lower_probe();
-    let show_list = lowered
-        .function_index("shows#list[t]#show")
-        .expect("the generic show body is planned");
     let bytes = write(lowered.module());
     let module = read_checked(&bytes, SOURCE.as_bytes()).expect("the module round-trips");
     let chains = module.chains();
-    // the `[[1]].show()` and `[[[1]]].show()` sites stage the chain whose
-    // serving body is the generic list body; its one tail chain ends at
-    // the concrete int body, and the deeper site's chain shares both
-    // entries through the walk's memo
-    let generic: Vec<u32> = chains
-        .iter()
-        .enumerate()
-        .filter(|(_, chain)| chain.func == show_list)
-        .map(|(index, _)| u32::try_from(index).expect("chain index fits u32"))
-        .collect();
     assert!(
-        generic.len() >= 2,
-        "the depth-1 and depth-2 entering sites each stage a chain over the generic body"
+        chains.is_empty(),
+        "no concrete site builds a chain: the re-seated copies stage dead words ({chains:?})"
     );
-    for index in generic {
-        // walk the chain to its end: one tail per the body's one demand,
-        // each hop naming the level's serving body, the concrete int body
-        // last
-        let mut hop = index;
-        let mut hops = 0;
-        while !chains[hop as usize].next.is_empty() {
-            assert_eq!(
-                chains[hop as usize].next.len(),
-                1,
-                "the generic body's one demand rides one tail chain"
-            );
-            hop = chains[hop as usize].next[0];
-            hops += 1;
-            assert!(hops < 8, "the chain terminates");
-        }
-        assert_ne!(
-            chains[hop as usize].func, show_list,
-            "the walked chain ends at a concrete serving body"
-        );
-    }
 }
 
 /// A transitive chain deeper than any fixed frame area: the table read

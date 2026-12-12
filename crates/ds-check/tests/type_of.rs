@@ -3078,54 +3078,24 @@ fn check_shows(source: &str) -> Vec<String> {
     check(&format!("{SHOW_FAMILY}{source}"))
 }
 
-/// The show dispatch's one-word gate: a solved dispatch whose serving
-/// body stages a substituted type as its single Raw word refuses at the
-/// site's own span when that substitution certainly spans more — the
-/// generic body's element read (the container carriers) and the keyed
-/// union chain's receiver word (the anonymous union holes). Every tier
-/// the width face cannot decide keeps the lowerer's own voice; every
-/// served render keeps checking clean.
+/// The show dispatch's one-word gate, stood down for the substitutions
+/// the site concretizes: those enter the lowerer's per-instance copy
+/// route, whose static re-seat answers the body's bound dispatches, so
+/// the container faces over a wide element keep checking clean through
+/// the hole, the str conversion, and the written member call. The
+/// keyed-union receiver keeps the gate — the member-keyed tier's own
+/// floor, which no per-instance re-seat serves — and every tier the
+/// width face cannot decide keeps the lowerer's voice.
 #[test]
-fn the_show_dispatch_over_a_wide_span_refuses_at_its_own_site() {
-    // the substitution face: the generic container body reads its
-    // element variable as one word, and the struct element spans its
-    // fields' two words
-    assert_eq!(
-        check_shows("const xs: list[wide] = [wide { a: 1, b: \"x\" }]\nconst s = \"${xs}\"\n"),
-        [
-            "DS2001 the `show` dispatch renders through one generic body that stages the element \
-             as a single word; `wide` spans more than one word"
-        ],
-        "the list carrier refuses at the hole"
-    );
-    // the same face through the explicit conversion and the written
-    // member call: one site, one diagnostic
-    assert_eq!(
-        check_shows("const xs: list[wide] = [wide { a: 1, b: \"x\" }]\nconst s = str(xs)\n"),
-        [
-            "DS2001 the `show` dispatch renders through one generic body that stages the element \
-             as a single word; `wide` spans more than one word"
-        ],
-        "the str conversion shares the hole's dispatch"
-    );
-    assert_eq!(
-        check_shows("const xs: list[wide] = [wide { a: 1, b: \"x\" }]\nconst s = xs.show()\n"),
-        [
-            "DS2001 the `show` dispatch renders through one generic body that stages the element \
-             as a single word; `wide` spans more than one word"
-        ],
-        "the written member call refuses at its own span"
-    );
-    // a union element spans a tag word beside its payload; the element
-    // bound rides its own member-keyed cover
-    let union_element =
-        check_shows("const xs: list[int | none] = [1, none]\nconst s = \"${xs}\"\n");
-    assert_eq!(union_element.len(), 1, "one diagnostic: {union_element:?}");
-    assert!(
-        union_element[0].starts_with("DS2001 the `show` dispatch renders through one generic body")
-            && union_element[0].contains("spans more than one word"),
-        "{union_element:?}"
-    );
+fn the_show_dispatch_over_a_wide_span_keeps_only_the_keyed_seat() {
+    // the re-seated faces: the generic container body's element read
+    // re-seats inside the per-instance copy, whatever the call spelling
+    clean_shows("const xs: list[wide] = [wide { a: 1, b: \"x\" }]\nconst s = \"${xs}\"\n");
+    clean_shows("const xs: list[wide] = [wide { a: 1, b: \"x\" }]\nconst s = str(xs)\n");
+    clean_shows("const xs: list[wide] = [wide { a: 1, b: \"x\" }]\nconst s = xs.show()\n");
+    // a union element rides its member-keyed cover through the same
+    // re-seated copy
+    clean_shows("const xs: list[int | none] = [1, none]\nconst s = \"${xs}\"\n");
     // the keyed-union face: the anonymous union hole's receiver spans a
     // tag word beside its payload
     let union_hole = check_shows("const x: int | none = 5\nconst s = \"${x}\"\n");

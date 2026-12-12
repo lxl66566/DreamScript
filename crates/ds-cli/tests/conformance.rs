@@ -1625,11 +1625,11 @@ fn the_handler_over_a_plain_receiver_refuses_at_the_check_not_the_run() {
 /// DS4009 door is unreachable. The served renders keep running: the
 /// direct tuple hole and the tuple carrier over one-word parts.
 #[test]
-fn the_wide_element_container_show_refuses_at_the_check_not_the_run() {
+fn the_wide_element_container_seat_refuses_at_the_re_seat() {
     let dir = support::guarded_dir("ds-cli-showwide-parity-");
-    let refused = dir.join("list_tuple_show.ds");
+    let re_seated = dir.join("list_tuple_show.ds");
     fs::write(
-        &refused,
+        &re_seated,
         concat!(
             "fn main() -> int {\n",
             "  const xs: list[(int, string)] = [(1, \"a\"), (2, \"b\")]\n",
@@ -1639,28 +1639,27 @@ fn the_wide_element_container_show_refuses_at_the_check_not_the_run() {
         ),
     )
     .expect("the fixture writes");
-    for verb in ["check", "run"] {
-        let out = ds()
-            .arg(verb)
-            .arg(&refused)
-            .output()
-            .expect("the binary runs");
-        assert_eq!(out.status.code(), Some(1), "{verb} refuses");
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            stderr.contains("error[DS2001]")
-                && stderr.contains(
-                    "the `show` dispatch renders through one generic body that stages the element \
-                     as a single word; `(int, string)` spans more than one word",
-                )
-                && stderr.contains("list_tuple_show.ds:3:12"),
-            "{verb} reports the gate at the render's own span: {stderr}"
-        );
-        assert!(
-            !stderr.contains("DS4009"),
-            "{verb} never reaches the lowering door: {stderr}"
-        );
-    }
+    // the concrete substitution checks clean (the gate stood down for
+    // the per-instance copy route); the container's element dispatch
+    // re-seats into the tuple face's generic member, whose per-shape
+    // body the ambient's assumption seat never anticipated — the copy's
+    // dead pair word makes the seat refuse at its own span rather than
+    // read it at run
+    let out = ds()
+        .arg("run")
+        .arg(&re_seated)
+        .output()
+        .expect("the binary runs");
+    assert_eq!(out.status.code(), Some(1), "the seat refuses honestly");
+    assert_eq!(out.stdout, [] as [u8; 0], "stdout stays empty");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("error[DS4009]")
+            && stderr.contains("a re-seated bound dispatch")
+            && stderr.contains("spans more than one word")
+            && !stderr.contains("DS2001"),
+        "the moved voice names the re-seated seat: {stderr}"
+    );
 
     // the keyed-union face: the anonymous union hole's receiver spans a
     // tag word beside its payload, the keyed chain stages it as one word
@@ -1722,21 +1721,19 @@ fn the_wide_element_container_show_refuses_at_the_check_not_the_run() {
     );
 }
 
-/// The free-call face's check/run parity: a free generic fn call whose
-/// serving body dispatches over the bound variable stages the
-/// substitution as the body's single Raw word, so a wide argument
-/// checked clean and refused at the lower with DS4009's "the checker
-/// accepted it" voice; the demand gate refuses at the check now, both
-/// verbs report the one diagnostic at the call's own span, and the
-/// DS4009 door is unreachable. The demandless shapes keep running: the
-/// wrapper body over a wide struct and the boundless fn over a wide
-/// tuple.
+/// The free-call face's re-seat: a free generic fn call whose serving
+/// body dispatches over the bound variable re-seats that dispatch inside
+/// the per-instance copy the concrete site plans, so the wide argument
+/// renders through the serving body directly. The keyed-union face keeps
+/// the keyed tier's floor (pinned beside the container face), and the
+/// demandless shapes keep running: the wrapper body over a wide struct
+/// and the boundless fn over a wide tuple.
 #[test]
-fn the_free_generic_wide_argument_refuses_at_the_check_not_the_run() {
+fn the_free_generic_wide_argument_runs_re_seated() {
     let dir = support::guarded_dir("ds-cli-freewide-parity-");
-    let refused = dir.join("free_wide_call.ds");
+    let re_seated = dir.join("free_wide_call.ds");
     fs::write(
-        &refused,
+        &re_seated,
         concat!(
             "struct w { a: int, b: int }\n",
             "trait shows { fn show(self) -> string }\n",
@@ -1749,28 +1746,17 @@ fn the_free_generic_wide_argument_refuses_at_the_check_not_the_run() {
         ),
     )
     .expect("the fixture writes");
-    for verb in ["check", "run"] {
-        let out = ds()
-            .arg(verb)
-            .arg(&refused)
-            .output()
-            .expect("the binary runs");
-        assert_eq!(out.status.code(), Some(1), "{verb} refuses");
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            stderr.contains("error[DS2001]")
-                && stderr.contains(
-                    "the `shout` call enters one generic body that stages the bound element as a \
-                     single word; `w` spans more than one word",
-                )
-                && stderr.contains("free_wide_call.ds:6:11"),
-            "{verb} reports the gate at the call's own span: {stderr}"
-        );
-        assert!(
-            !stderr.contains("DS4009"),
-            "{verb} never reaches the lowering door: {stderr}"
-        );
-    }
+    let out = ds()
+        .arg("run")
+        .arg(&re_seated)
+        .output()
+        .expect("the binary runs");
+    assert_eq!(out.status.code(), Some(0), "the re-seated call runs");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "w\n",
+        "the wide argument renders through the re-seated dispatch"
+    );
 
     // the demandless shapes keep running: the wrapper body declares the
     // bound and never dispatches over the variable, the boundless fn

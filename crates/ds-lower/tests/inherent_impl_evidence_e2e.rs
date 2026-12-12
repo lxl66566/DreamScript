@@ -142,17 +142,11 @@ fn entering_sites_stage_the_evidence_words_ahead_of_plain_call() {
     let main = lowered.function_index("main").expect("main is planned");
     let placed = lowered.placed("main").expect("main lowers");
     let pool = &lowered.module().functions()[main as usize].constants();
-    let int_body = lowered
-        .function_index("shows#int#show")
-        .expect("the int member body is planned");
-    let string_body = lowered
-        .function_index("shows#string#show")
-        .expect("the string member body is planned");
     // the staged evidence words immediately before each member CALL: one
-    // chain word per entering site, in call order (describe int,
-    // describe string, render int, render string) — each chain names the
-    // concrete serving body and carries no tail (the concrete body
-    // demands nothing)
+    // pair word per entering site, in call order (describe int,
+    // describe string, render int, render string) — the entered
+    // instances re-seat their nested dispatches statically, so every
+    // word stages the dead sentinel and no chain object exists
     let mut evidence: Vec<i64> = Vec::new();
     let mut pending: Vec<i64> = Vec::new();
     for op in placed {
@@ -172,22 +166,17 @@ fn entering_sites_stage_the_evidence_words_ahead_of_plain_call() {
         pending.is_empty(),
         "no staged word survives past its call: {pending:?}"
     );
+    assert_eq!(evidence.len(), 4, "one pair word per entering site");
+    assert!(
+        evidence.iter().all(|&word| word == -1),
+        "every pair word stages the dead sentinel: the entered instances re-seat their nested \
+         dispatches statically ({evidence:?})"
+    );
     let chains = lowered.module().chains();
-    assert_eq!(evidence.len(), 4, "one chain word per entering site");
-    for (site, word) in evidence.iter().enumerate() {
-        let chain = chains
-            .get(usize::try_from(*word).expect("chain index fits usize"))
-            .expect("the staged word names a chain object");
-        let expected = if site % 2 == 0 { int_body } else { string_body };
-        assert_eq!(
-            chain.func, expected,
-            "site {site} stages the chain of its demand's serving body"
-        );
-        assert!(
-            chain.next.is_empty(),
-            "the concrete serving body demands nothing"
-        );
-    }
+    assert!(
+        chains.is_empty(),
+        "no concrete site builds a chain ({chains:?})"
+    );
     // no dispatch uop exists at an inherent site
     let main_shape = shape(&lowered, "main");
     assert!(
@@ -196,10 +185,10 @@ fn entering_sites_stage_the_evidence_words_ahead_of_plain_call() {
     );
 }
 
-/// The member body claims the pair's evidence word as a trailing
-/// parameter: the declared receiver, then one I64 word per recorded
-/// demand, and the nested runtime dispatch reads the slot word from its
-/// frame through the sentinel CALLG.
+/// The member instance body claims the pair's evidence word as a
+/// trailing parameter: the declared receiver, then one I64 word per
+/// recorded demand — and the nested element dispatch re-seats
+/// statically, reading no slot word at run.
 #[test]
 fn the_member_body_claims_its_evidence_parameter() {
     let (_, lowered) = lower_probe();
@@ -239,11 +228,9 @@ fn the_member_body_claims_its_evidence_parameter() {
             _ => None,
         })
         .collect();
-    assert_eq!(
-        dispatched,
-        vec![1],
-        "the nested element call dispatches from the frame's evidence slot (word 1, past the \
-         receiver)"
+    assert!(
+        dispatched.is_empty(),
+        "the re-seated nested element call reads no evidence slot: {dispatched:?}"
     );
 }
 

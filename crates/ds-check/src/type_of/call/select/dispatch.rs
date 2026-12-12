@@ -41,7 +41,10 @@ impl Bodies<'_> {
                 };
                 match resolution {
                     Resolution::CoveredMembers(_) => {
-                        // the keyed chain stages the receiver as its one word
+                        // the keyed chain stages the receiver as its one
+                        // word — the member-keyed tier's own floor, the
+                        // keyed chain no per-instance re-seat serves, so
+                        // the gate keeps its seat here
                         if super::width::spans_one_word(self.decls, recv) == Some(false) {
                             let diag = Diagnostic::error(
                                 ErrorCode::TypeMismatch,
@@ -183,19 +186,14 @@ impl Bodies<'_> {
         self.wide_demands(&demanded, subst, span, member)
     }
 
-    /// The free generic call's one-word gate: a solved call whose
-    /// serving body stages a demanded bound's substitution as its single
-    /// Raw word refuses at the call's own span when that substitution
-    /// certainly spans more — the demand face the member dispatch's gate
-    /// seats, the declaration's own bounds answering for the callee's ONE
-    /// body instead of an impl head's conditions. A bound is a demand
-    /// exactly where the written body dispatches over the variable (the
-    /// same scan the member gate reads), so a wrapper body that never
-    /// reads the variable as a value keeps serving its wide shapes; the
-    /// width face's undecided tiers keep the lowerer's voice. Returns
-    /// whether the site refused (the diagnostic is already pushed), so
-    /// the caller records no instantiation and no bound answers — the
-    /// lowering door is unreachable.
+    /// The free generic call's one-word gate, stood down for the
+    /// substitutions the site concretizes: those enter the lowerer's
+    /// per-instance copy route, whose static re-seat answers the body's
+    /// bound dispatches, so the gate keeps no refusal of its own — the
+    /// genuinely variable-named entering site keeps the lowerer's voice
+    /// (the ONE body's staged word, the chain seat's guard). The demand
+    /// scan stays: a wrapper body that never reads the variable as a
+    /// value demanded nothing before and demands nothing now.
     pub(in crate::type_of) fn wide_free_call_gate(
         &mut self,
         def: DefId,
@@ -216,7 +214,17 @@ impl Bodies<'_> {
             let demanded = arms
                 .iter()
                 .any(|&trait_id| self.expr_demands_bound(&param.name, trait_id, lambda));
-            if demanded && super::width::spans_one_word(self.decls, ty) == Some(false) {
+            // the belt's stand-down: a substitution the site concretizes
+            // is the per-instance copy route's own — the lowerer plans a
+            // per-instance body there and re-seats the body's bound
+            // dispatches statically — so the wide substitution stops
+            // refusing here, and a genuinely variable-named entering
+            // site keeps the lowerer's voice (the ONE body's staged
+            // word, the chain seat's own guard)
+            if demanded
+                && !names_no_variable(&self.decls.universe, ty)
+                && super::width::spans_one_word(self.decls, ty) == Some(false)
+            {
                 self.error(
                     ErrorCode::TypeMismatch,
                     format!(
@@ -468,7 +476,17 @@ impl Bodies<'_> {
                 continue;
             };
             let target = self.decls.universe.set_ty(bound);
-            if super::width::spans_one_word(self.decls, target) == Some(false) {
+            // the stand-down twin: the receiver concretizes this bound's
+            // substitution, so the per-instance copy route owns the seam
+            // and the lowerer's re-seat answers it
+            if !names_no_variable(&self.decls.universe, target)
+                && super::width::spans_one_word(self.decls, target) == Some(false)
+            {
+                eprintln!(
+                    "DBG wide-demands refuse target={} concrete={}",
+                    self.decls.universe.render(target),
+                    names_no_variable(&self.decls.universe, target)
+                );
                 let head = if member == "show" {
                     format!(
                         "the `show` dispatch renders through one generic body that stages the \

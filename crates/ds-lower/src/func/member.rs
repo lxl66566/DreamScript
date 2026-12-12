@@ -572,6 +572,7 @@ impl Plan {
             Some(&(scope.clone(), args)),
             None,
         )?;
+        let key = instance::reseat_key(key, &generic.pairs, args, &found.analyzed.decls.universe);
         let mut planned = false;
         let index = if let Some(&index) =
             self.member_instances

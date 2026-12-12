@@ -1,0 +1,32 @@
+// purpose: the bound-dispatch belt lift end to end — generic algorithms
+// dispatch on records through a bound: render_all over a two-word
+// record re-seats its element dispatch statically inside the
+// per-instance copy, and the ord-routed faces (sort, max) keep their
+// landed seams over the same records.
+// items:
+// point: stage: run
+// render_all: stage: run
+// main: stage: run
+
+#[derive(show, ord)]
+struct point {
+  x: int
+  y: int
+}
+
+fn render_all[t: show](xs: list[t]) -> string {
+  var out = ""
+  for v in xs {
+    out = "${out}${v.show()};"
+  }
+  out
+}
+
+fn main() -> () {
+  println(render_all([point { x: 1, y: 2 }]))
+  var xs = list[point]()
+  xs.push(point { x: 2, y: 9 })
+  xs.push(point { x: 1, y: 0 })
+  println(render_all(xs.sort()))
+  println(max(point { x: 1, y: 0 }, point { x: 2, y: 9 }).show())
+}

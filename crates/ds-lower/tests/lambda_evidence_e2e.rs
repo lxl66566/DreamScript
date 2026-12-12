@@ -183,32 +183,26 @@ fn the_capture_block_carries_the_lambda_evidence_word() {
             _ => pending.clear(),
         }
     }
-    let int_body = lowered
-        .function_index("shows#int#show")
-        .expect("the int member body is planned");
-    let string_body = lowered
-        .function_index("shows#string#show")
-        .expect("the string member body is planned");
     let instance = i64::from(2); // shows int, shows string, shows list[t]
     assert_eq!(evidence.len(), 2, "one staged span per entering site");
     let chains = lowered.module().chains();
-    for (site, span) in evidence.iter().enumerate() {
+    for span in &evidence {
         assert_eq!(
             span.len(),
             2,
-            "the chain word then the instance trail the receiver"
+            "the pair word then the instance trail the receiver"
         );
         assert_eq!(span[1], instance, "the declared instance rides last");
-        let chain = chains
-            .get(usize::try_from(span[0]).expect("chain index fits usize"))
-            .expect("the staged word names a chain object");
-        let expected = if site == 0 { int_body } else { string_body };
-        assert_eq!(chain.func, expected, "the chain names the serving body");
-        assert!(
-            chain.next.is_empty(),
-            "the concrete serving body demands nothing"
-        );
+        // the member instance re-seats its element dispatch statically,
+        // so the pair word stages the dead sentinel — the serving body's
+        // own lambda keeps the capture-carried slot alive only under the
+        // ONE body, which no site here enters
+        assert_eq!(span[0], -1, "the pair word stages the dead sentinel");
     }
+    assert!(
+        chains.is_empty(),
+        "no concrete site builds a chain: the re-seated copy stages dead words ({chains:?})"
+    );
     // the lambda body dispatches from its trailing capture slot: the
     // parameter at word 0, the evidence word at word 1
     let lambda = the_lambda(&lowered, "shows#list[t]#show");
@@ -285,18 +279,24 @@ fn a_filter_predicate_demands_evidence_through_its_own_lambda() {
         "one filter predicate and one map lambda per element shape (table: {:?})",
         lowered.functions()
     );
-    let mut slots = lambdas
-        .iter()
-        .map(|lambda| evidence_slot(&lowered, lambda))
-        .collect::<Vec<u32>>();
-    slots.sort_unstable();
-    slots.dedup();
-    assert_eq!(
-        slots,
-        vec![1],
-        "every sibling lambda reads its own trailing capture slot (the raw parameter at word 0, \
-         the evidence word at word 1)"
-    );
+    // every sibling lambda re-seats its element dispatch statically, so
+    // no sentinel CALLG remains: the serving bodies answer directly
+    for lambda in &lambdas {
+        let index = lowered
+            .function_index(lambda)
+            .expect("the lambda is planned");
+        let pool = &lowered.module().functions()[index as usize].constants();
+        let sentinels = pool.iter().any(|constant| {
+            matches!(
+                constant,
+                Constant::FuncRef { key: FuncRefKey::Native(module), .. } if module == "$evidence"
+            )
+        });
+        assert!(
+            !sentinels,
+            "the re-seated lambda keeps no evidence sentinel: {lambda}"
+        );
+    }
 }
 
 /// Nested lambdas stage the evidence transitively: the outer lambda's

@@ -155,6 +155,23 @@ impl FnLower<'_, '_, '_> {
                     slot_ty: *classified,
                 }])
             },
+            // a one-word struct over a word-classified place: the
+            // binder's single word carries the whole struct span once
+            // the copy's lens concretizes it — the re-seated bound
+            // dispatch's receiver — the struct's own word kind telling
+            // the call slide the truth; a wider struct keeps the
+            // representation refusal
+            (Shape::Struct(_), PlaceShape::Word(_)) => {
+                let words = self.shapes.words(ty)?;
+                let [slot_ty] = words.as_ref() else {
+                    return Err(mismatch("this value's representation"));
+                };
+                Ok(vec![WordAddr {
+                    name: None,
+                    slot: place.base,
+                    slot_ty: *slot_ty,
+                }])
+            },
             _ => Err(mismatch("this value's representation")),
         }
     }

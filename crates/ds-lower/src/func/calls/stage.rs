@@ -171,7 +171,10 @@ impl FnLower<'_, '_, '_> {
             {
                 return self.computed_callee_call(callee, ty, args, trailing.as_deref(), tail);
             }
-            match self.res().get(name.span) {
+            // the selection clones out: the dispatch resolution below
+            // needs &mut self, and the borrow of the resolution table
+            // must end first
+            match self.res().get(name.span).cloned() {
                 Some(Res::Handler) => {
                     // the `.err`/`.ok` handlers: tag dispatch plus an
                     // inlined handler body
@@ -195,7 +198,7 @@ impl FnLower<'_, '_, '_> {
                     }
                 },
                 Some(Res::Dot(DotRes::Free { func, fed_param })) => {
-                    if *fed_param != 0 {
+                    if fed_param != 0 {
                         return Err(LowerError::unsupported(
                             name.span,
                             "a dot-call past a capability parameter",
@@ -243,7 +246,7 @@ impl FnLower<'_, '_, '_> {
                         }
                     } else {
                         (
-                            Some(*func),
+                            Some(func),
                             name.span,
                             std::iter::once(&**recv)
                                 .chain(args.iter().map(|arg| &arg.value))
@@ -267,7 +270,7 @@ impl FnLower<'_, '_, '_> {
                             call_span,
                             name.span,
                             Some(recv),
-                            candidates,
+                            &candidates,
                         )?;
                         (
                             None,
@@ -286,7 +289,7 @@ impl FnLower<'_, '_, '_> {
                 // word, no evidence words, no dispatch uop).
                 Some(Res::Dot(DotRes::Static { candidates })) => {
                     let dispatch =
-                        self.resolve_method_dispatch(call_span, name.span, None, candidates)?;
+                        self.resolve_method_dispatch(call_span, name.span, None, &candidates)?;
                     (
                         None,
                         name.span,
@@ -299,7 +302,7 @@ impl FnLower<'_, '_, '_> {
                 // recorded def is the linked package's function, a plain
                 // def call through the import's link facts.
                 Some(Res::Dot(DotRes::Module { func })) => (
-                    Some(*func),
+                    Some(func),
                     name.span,
                     args.iter().map(|arg| &arg.value).collect(),
                     None,
@@ -1667,40 +1670,55 @@ impl FnLower<'_, '_, '_> {
         if let Some(TraitDispatch::Static { index, call }) = &trait_dispatch {
             let pairs = self.plan.functions()[*index as usize].evidence.clone();
             self.guard_staged_count(staged.len() + pairs.len() + 1)?;
+            // an instance target re-seats every bound seat over its
+            // variables statically (the lens answers each written
+            // receiver), so its pair words stage the dead sentinel — no
+            // dispatch reads them, and the pair count keeps the ONE
+            // body's widest-pair reservation
+            let instance_dead = self.plan.functions()[*index as usize].instance.is_some();
             for pair in pairs.iter() {
-                let words =
-                    if self.plan.is_default_body(*index) || self.plan.is_default_instance(*index) {
-                        // the entered body is the trait's declared default:
-                        // every demand keys by the trait's own variables —
-                        // `Self` names the receiver (the chain starts at its
-                        // member set under the site's own solved instance),
-                        // every other names a trait generic the impl behind
-                        // that instance substitutes through its trait
-                        // reference — the declared bounds record answers
-                        // neither shape
-                        vec![EvidenceSrc::Const(self.default_pair_chain(
-                            call.method,
-                            call.instance,
-                            Some(self.members(call.recv)),
-                            pair,
-                            "a trait-method call into a declared default body",
-                            callee_span,
-                        )?)]
-                    } else {
-                        self.member_evidence_words(
-                            pair,
-                            &call.bounds,
-                            EvidenceSite {
-                                entered: Some(call.instance),
-                                inherent_site: None,
-                                recv: Some(call.recv),
-                                written_recv: self.written_trait_call(call_span).map(|tc| tc.recv),
-                            },
-                            call_span,
-                            "a trait-method call into a generic impl body",
-                            callee_span,
-                        )?
-                    };
+                let words = if instance_dead {
+                    vec![EvidenceSrc::Dead]
+                } else if self.plan.is_default_body(*index) || self.plan.is_default_instance(*index)
+                {
+                    // the entered body is the trait's declared default:
+                    // every demand keys by the trait's own variables —
+                    // `Self` names the receiver (the chain starts at its
+                    // member set under the site's own solved instance),
+                    // every other names a trait generic the impl behind
+                    // that instance substitutes through its trait
+                    // reference — the declared bounds record answers
+                    // neither shape
+                    vec![EvidenceSrc::Const(self.default_pair_chain(
+                        call.method,
+                        call.instance,
+                        Some(self.members(call.recv)),
+                        pair,
+                        "a trait-method call into a declared default body",
+                        callee_span,
+                    )?)]
+                } else {
+                    self.member_evidence_words(
+                        pair,
+                        &call.bounds,
+                        EvidenceSite {
+                            entered: Some(call.instance),
+                            inherent_site: None,
+                            recv: Some(call.recv),
+                            // a re-seated dispatch records no checker
+                            // row, so the staged receiver's own (lensed,
+                            // concrete) type answers — the same concrete
+                            // form a recorded site's row carries
+                            written_recv: self
+                                .written_trait_call(call_span)
+                                .map(|tc| tc.recv)
+                                .or(receiver_ty),
+                        },
+                        call_span,
+                        "a trait-method call into a generic impl body",
+                        callee_span,
+                    )?
+                };
                 trait_evidence.extend(words);
             }
             // The instance word is a per-branch id: a union-receiver
@@ -1739,20 +1757,27 @@ impl FnLower<'_, '_, '_> {
             if !pairs.is_empty() {
                 self.guard_staged_count(staged.len() + pairs.len())?;
                 let inherent_site = self.analyzed.decls.inherent_impls.get(method).copied();
+                // the instance target's dead pair words, the trait arm's
+                // own: the per-shape body re-seats its bound seats
+                let instance_dead = self.plan.functions()[*index as usize].instance.is_some();
                 for pair in pairs.iter() {
-                    let words = self.member_evidence_words(
-                        pair,
-                        bounds,
-                        EvidenceSite {
-                            entered: None,
-                            inherent_site,
-                            recv: receiver_ty,
-                            written_recv: written_receiver_ty,
-                        },
-                        call_span,
-                        "an inherent method call into a generic impl body",
-                        callee_span,
-                    )?;
+                    let words = if instance_dead {
+                        vec![EvidenceSrc::Dead]
+                    } else {
+                        self.member_evidence_words(
+                            pair,
+                            bounds,
+                            EvidenceSite {
+                                entered: None,
+                                inherent_site,
+                                recv: receiver_ty,
+                                written_recv: written_receiver_ty,
+                            },
+                            call_span,
+                            "an inherent method call into a generic impl body",
+                            callee_span,
+                        )?
+                    };
                     member_evidence.extend(words);
                 }
                 for _ in 0..pairs.len() {
@@ -1795,13 +1820,23 @@ impl FnLower<'_, '_, '_> {
                     ));
                 };
                 self.guard_staged_count(staged.len() + pairs.len())?;
+                // an instance target re-seats every bound seat over its
+                // variables statically (the lens answers each written
+                // receiver), so the slot word no dispatch reads stages
+                // the dead sentinel — the pair count, and with it the
+                // widest-pair reservation, stays the ONE body's own
+                let dead = self.plan.functions()[index as usize].instance.is_some();
                 for pair in pairs.iter() {
-                    let words = self.free_evidence_words(
-                        pair,
-                        &record,
-                        "a call into a free generic fn's body",
-                        callee_span,
-                    )?;
+                    let words = if dead {
+                        vec![EvidenceSrc::Dead]
+                    } else {
+                        self.free_evidence_words(
+                            pair,
+                            &record,
+                            "a call into a free generic fn's body",
+                            callee_span,
+                        )?
+                    };
                     free_evidence.extend(words);
                 }
                 for _ in 0..pairs.len() {

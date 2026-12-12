@@ -1,13 +1,14 @@
 ---
 id: bound-dispatch-multiword-plan
 description: A trait-bounded generic body stages the bound element as a single word, so generic algorithms cannot dispatch on a struct through a bound
-status: in_progress
+status: done
 priority: 1
 type: task
 tags: [M6, belt, generic, perf]
 assignee: lane-beltimpl
 created_at: 2026-12-10T20:32:37.294273457Z
-updated_at: 2026-12-10T20:39:56.486681552Z
+updated_at: 2026-12-10T22:25:59.198250599Z
+done_at: 2026-12-10T22:25:59.198250599Z
 ---
 ## Current state
 Review finding #5 (docs/reviews/2026-12-11-language-and-dx-review.md section 5.3, wall 2): `fn render_all[t: show](xs: list[t]) -> string { ... v.show() ... }` over a record refuses `the generic body stages the bound element as a single word; point spans more than one word`. Basic generic identity/container fns over structs work; generic algorithms dispatching on a bound type variable do not. The single-word staging is the belt; related machinery: a2-demanded-one-body-union (demanded ONE bodies of generic impl members), 145-3/145-5 (per-instance copies and dispatch keys).
@@ -63,4 +64,14 @@ This card's route is a2's designated B2 applied to free generic bodies; landing 
 
 ## Ruling adoption (2026-12-11, machine-made by the manager lane)
 Route (c) per-instance static re-seating is adopted for implementation; slice 1 (list[struct] + show, ord pins, fold/zip recorded-only) starts on lane r12-beltimpl. The variable-naming entering-site refusal pin is required. The fold/zip residual reports to a2-demanded-one-body-union, out of this slice.
-investigation handed to lane-beltimpl
+
+## Slice 1 landing (2026-12-11, machine-made by lane-beltimpl; branch lane/r12-beltimpl, commits cf7a57c5 / 542fe150 / b7f2f3ce)
+
+The full slice landed: gate stand-down (wide_free_call_gate, wide_demands; the keyed-union member gate keeps its seat), the re-seat arm at the Runtime seat (lens resolve through instance_solve, member_dispatch_target serving, member evidence words staged at the site, Frame-answer refusal), the Struct-over-Word place arm, and the pins. Green: ds-check+ds-lower 1813/1813; beltimpl_reseat_e2e 4/4 (render_all+sort+max over records, one-word struct place, one-word union route, keyed-union floor); the entering-site refusal pins hold at the lowerer's voice. ds-cli+ds-vm 1802/1822: all 20 failures pre-existing at base dd416072 — 17 doc_body char-boundary panics proven at base, and the 3 serve-equivalence unit tests proven at base by stash (they fail even earlier there: serve() refuses SourceDrift; this slice's regenerated artifacts fix the serve tier, the byte-equality tier stays broken above it).
+
+Deviations from the card's slice-1 wording, all machine-made:
+- The checker's CoveredMembers arm keeps its refusal: standing it down moved cover_wide's refusal to a wrong-seam runtime DS4009. The keyed chain stages the receiver as its one word — the member-keyed tier's own floor, no per-instance re-seat serves it.
+- The dead staged chain words are EvidenceSrc::Dead sentinels at entering sites of instance targets, extended to the Static/Inherent dispatch arms so member faces (derived container show, tell over records) re-seat too.
+- Soundness fix the investigation missed: a re-seated dispatch bakes type-directed decisions, so instance bodies carrying demand pairs key by substitution atoms (reseat_key, ShapeKey::DispatchAtoms) in both plan.instance and member_instance. The shape key alone shared one body across distinct same-shaped substitutions (box2[ca].show() answered box[ia]'s body).
+- A re-seated seat into a generic serving body whose Frame bound no instance serves refuses at the lowerer: the copy's pair words staged dead, so the runtime slot would read the sentinel.
+- p5 (fold/zip over records) went green instead of residual: the `t | none` extraction re-seats through the same arm. a2's residue is narrower than predicted — the ambient container face over generic-serving members (list[(int,string)] refuses DS4009 at the re-seat; discovery never anticipates assumption seats), still a2 slice-2 territory.

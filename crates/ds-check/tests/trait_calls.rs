@@ -2196,44 +2196,44 @@ const TELL_BODY: &str = concat!(
     "}\n",
 );
 
-/// The gate's every-member seat: a non-show member's dispatch into a
-/// generic trait body that renders each element through the bound
-/// member refuses when the substitution certainly spans more than the
-/// one word the body's own member call stages — here a tuple element, a
-/// word per part. The refusal lands at the call's own span, the
-/// checker's gate owning the seam the DS4009 door opened alone before.
+/// The wide member seat checks clean: the substitution the site
+/// concretizes is the per-instance copy route's own, so the dispatch
+/// records the solved instance whose per-bound answers the lowerer's
+/// static re-seat reads — the gate keeping no refusal of its own.
 #[test]
-fn a_tell_dispatch_over_a_tuple_element_refuses_at_the_gate() {
+fn a_tell_dispatch_over_a_tuple_element_records_the_re_seat() {
     let source = format!(
         "{TELL_DECLS}{TELL_BODY}{}\n",
         "fn probe() -> string { \"${[(1, \"a\"), (2, \"b\")].tell()}\" }\n",
     );
     let (_ast, analyzed) = analyze_beside_ambient("tell_tuple.ds", &source);
-    assert_eq!(
-        analyzed.checked.diags.len(),
-        1,
-        "one refusal: {:?}",
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the wide element checks clean for the re-seat: {:?}",
         analyzed.checked.diags
     );
-    let diag = &analyzed.checked.diags[0];
-    assert_eq!(diag.code.as_str(), "DS2001");
+    let site = analyzed
+        .checked
+        .trait_calls
+        .values()
+        .next()
+        .expect("the wide element's dispatch records");
     assert!(
-        diag.message.contains(
-            "`tell` dispatch enters one generic body that stages the bound element as a single \
-             word"
-        ) && diag
-            .message
-            .contains("`(int, string)` spans more than one word"),
-        "the refusal names the member and the element: {}",
-        diag.message
+        matches!(
+            site.bounds.last(),
+            Some((_, _, ds_check::instance_solve::BoundAnswer::One(_)))
+        ),
+        "the per-bound answer names the serving instance: {:?}",
+        site.bounds
     );
 }
 
-/// The same seat over a union element: the union's tag word beside its
-/// payload spans more than the staged word, whatever the render order
-/// of its members.
+/// The same seat over a union element checks clean: the concrete
+/// substitution rides the per-instance copy route, and the dispatch
+/// records the member-keyed cover its element dispatch re-seats into —
+/// the keyed tier's one-Tag-word floor staying the lowerer's own.
 #[test]
-fn a_tell_dispatch_over_a_union_element_refuses_at_the_gate() {
+fn a_tell_dispatch_over_a_union_element_records_the_cover() {
     let source = format!(
         "{TELL_DECLS}{TELL_BODY}{}\n",
         concat!(
@@ -2244,57 +2244,64 @@ fn a_tell_dispatch_over_a_union_element_refuses_at_the_gate() {
         )
     );
     let (_ast, analyzed) = analyze_beside_ambient("tell_union.ds", &source);
-    assert_eq!(
-        analyzed.checked.diags.len(),
-        1,
-        "one refusal: {:?}",
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the union element checks clean for the re-seat: {:?}",
         analyzed.checked.diags
     );
-    let diag = &analyzed.checked.diags[0];
-    assert_eq!(diag.code.as_str(), "DS2001");
+    let site = analyzed
+        .checked
+        .trait_calls
+        .values()
+        .next()
+        .expect("the union element's dispatch records");
     assert!(
-        diag.message.contains(
-            "`tell` dispatch enters one generic body that stages the bound element as a single \
-             word"
-        ) && diag.message.contains("spans more than one word"),
-        "the refusal names the member: {}",
-        diag.message
+        matches!(
+            site.bounds.last(),
+            Some((_, _, ds_check::instance_solve::BoundAnswer::Members(_)))
+        ),
+        "the per-bound answer names the member-keyed cover: {:?}",
+        site.bounds
     );
 }
 
-/// The same seat over a wide struct element: the struct spans its
-/// fields' two words.
+/// The same seat over a wide struct element checks clean: the struct's
+/// two-word span rides the per-instance copy route, the dispatch
+/// recording the serving instance the re-seat dispatches directly.
 #[test]
-fn a_tell_dispatch_over_a_wide_struct_element_refuses_at_the_gate() {
+fn a_tell_dispatch_over_a_wide_struct_element_records_the_re_seat() {
     let source = format!(
         "{TELL_DECLS}{TELL_BODY}{}\n",
         "fn probe() -> string { \"${[w { a: 1, b: 2 }].tell()}\" }\n",
     );
     let (_ast, analyzed) = analyze_beside_ambient("tell_wide.ds", &source);
-    assert_eq!(
-        analyzed.checked.diags.len(),
-        1,
-        "one refusal: {:?}",
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the wide struct checks clean for the re-seat: {:?}",
         analyzed.checked.diags
     );
-    let diag = &analyzed.checked.diags[0];
-    assert_eq!(diag.code.as_str(), "DS2001");
+    let site = analyzed
+        .checked
+        .trait_calls
+        .values()
+        .next()
+        .expect("the wide struct's dispatch records");
     assert!(
-        diag.message.contains(
-            "`tell` dispatch enters one generic body that stages the bound element as a single \
-             word"
-        ) && diag.message.contains("`w` spans more than one word"),
-        "the refusal names the member and the struct: {}",
-        diag.message
+        matches!(
+            site.bounds.last(),
+            Some((_, _, ds_check::instance_solve::BoundAnswer::One(_)))
+        ),
+        "the per-bound answer names the serving instance: {:?}",
+        site.bounds
     );
 }
 
-/// The inherent arm's every-member seat: a generic inherent impl body
-/// that renders its field through the bound member refuses the wide
-/// substitution the same way — the field read and the nested member
-/// call each carry the bound's one staged word.
+/// The inherent arm's seat checks clean the same way: the generic
+/// inherent impl's per-bound record rides the site's own span, the
+/// per-instance body the lowerer plans re-seating the field's bound
+/// member call statically.
 #[test]
-fn an_inherent_tell_dispatch_over_a_wide_substitution_refuses_at_the_gate() {
+fn an_inherent_tell_dispatch_over_a_wide_substitution_records_the_re_seat() {
     let source = format!(
         "{TELL_DECLS}{}\n{}\n",
         concat!(
@@ -2311,21 +2318,23 @@ fn an_inherent_tell_dispatch_over_a_wide_substitution_refuses_at_the_gate() {
         )
     );
     let (_ast, analyzed) = analyze_beside_ambient("inherent_wide.ds", &source);
-    assert_eq!(
-        analyzed.checked.diags.len(),
-        1,
-        "one refusal: {:?}",
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the wide substitution checks clean for the re-seat: {:?}",
         analyzed.checked.diags
     );
-    let diag = &analyzed.checked.diags[0];
-    assert_eq!(diag.code.as_str(), "DS2001");
+    let bounds = analyzed
+        .checked
+        .inherent_call_bounds
+        .values()
+        .next()
+        .expect("the inherent dispatch records its per-bound answers");
     assert!(
-        diag.message.contains(
-            "`tell` dispatch enters one generic body that stages the bound element as a single \
-             word"
-        ) && diag.message.contains("`w` spans more than one word"),
-        "the refusal names the member and the substitution: {}",
-        diag.message
+        matches!(
+            bounds.last(),
+            Some((_, _, ds_check::instance_solve::BoundAnswer::One(_)))
+        ),
+        "the per-bound answer names the serving instance: {bounds:?}"
     );
 }
 
@@ -2388,12 +2397,12 @@ fn a_wide_element_sort_stays_clean_under_the_bodiless_ambient_member() {
 // substitution refuses at the call's own span — the seats the lowerer's
 // free-evidence door opened alone before.
 
-/// The direct seat: the callee's parameter is the bound variable itself
-/// and the argument is a two-word struct whose impl answers the bound.
-/// The refusal names the callee and the substitution at the call's own
-/// span.
+/// The direct seat checks clean: the callee's parameter is the bound
+/// variable itself and the argument a two-word struct whose impl
+/// answers the bound — the call records the solved substitution the
+/// per-instance copy re-seats under, keyed at the call's own span.
 #[test]
-fn a_free_call_over_a_wide_struct_argument_refuses_at_the_gate() {
+fn a_free_call_over_a_wide_struct_argument_records_the_re_seat() {
     let source = concat!(
         "trait shows { fn show(self) -> string }\n",
         "struct w { a: int, b: int }\n",
@@ -2402,37 +2411,29 @@ fn a_free_call_over_a_wide_struct_argument_refuses_at_the_gate() {
         "fn probe() -> string { shout(w { a: 1, b: 2 }) }\n",
     );
     let (ast, analyzed) = analyze_beside_ambient("free_wide_struct.ds", source);
-    assert_eq!(
-        analyzed.checked.diags.len(),
-        1,
-        "one refusal: {:?}",
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the wide argument checks clean for the re-seat: {:?}",
         analyzed.checked.diags
     );
-    let diag = &analyzed.checked.diags[0];
-    assert_eq!(diag.code.as_str(), "DS2001");
-    assert!(
-        diag.message.contains(
-            "the `shout` call enters one generic body that stages the bound element as a single \
-             word"
-        ) && diag.message.contains("`w` spans more than one word"),
-        "the refusal names the callee and the substitution: {}",
-        diag.message
-    );
-    let primary = diag
-        .labels
-        .iter()
-        .find(|label| label.style == LabelStyle::Primary)
-        .expect("the refusal carries a primary label");
     let calls = call_spans(&ast);
     let call = calls.last().expect("the probe body carries the one call");
-    assert_eq!(primary.span, *call, "the call's own span");
+    let solved = analyzed
+        .checked
+        .generic_calls
+        .get(call)
+        .expect("the call records its solved substitution at its own span");
+    assert!(
+        !solved.is_empty(),
+        "the solved arguments record: {solved:?}"
+    );
 }
 
 /// The peeled seat: the bound variable rides inside the parameter's
 /// constructor (`list[t]`), whose argument stays one Ref word while the
 /// substitution the body's element dispatch stages spans more.
 #[test]
-fn a_free_call_over_a_wide_element_refuses_at_the_gate() {
+fn a_free_call_over_a_wide_element_records_the_re_seat() {
     let source = concat!(
         "trait shows { fn show(self) -> string }\n",
         "struct w { a: int, b: int }\n",
@@ -2446,60 +2447,37 @@ fn a_free_call_over_a_wide_element_refuses_at_the_gate() {
         ),
     );
     let (_ast, analyzed) = analyze_beside_ambient("free_wide_element.ds", source);
-    assert_eq!(
-        analyzed.checked.diags.len(),
-        1,
-        "one refusal: {:?}",
-        analyzed.checked.diags
-    );
-    let diag = &analyzed.checked.diags[0];
-    assert_eq!(diag.code.as_str(), "DS2001");
     assert!(
-        diag.message.contains(
-            "the `first_of` call enters one generic body that stages the bound element as a \
-             single word"
-        ) && diag.message.contains("`w` spans more than one word"),
-        "the refusal names the callee and the element: {}",
-        diag.message
+        analyzed.checked.diags.is_empty(),
+        "the wide element checks clean for the re-seat: {:?}",
+        analyzed.checked.diags
     );
 }
 
-/// The tuple seat: the direct parameter over the bound variable fed a
-/// tuple argument whose own impl serves the bound — the shape the
-/// lowerer's free-evidence door refused alone before, now the checker's.
+/// The tuple seat checks clean: the tuple argument's own impl serves
+/// the bound, the per-instance copy the site plans re-seating the
+/// body's member call over the tuple's whole span.
 #[test]
-fn a_free_call_over_a_tuple_argument_refuses_at_the_gate() {
+fn a_free_call_over_a_tuple_argument_records_the_re_seat() {
     let source = format!(
         "{TELL_DECLS}{}\n{}\n",
         "fn shout[t: shows] (x: t) -> string { x.show() }\n",
         "fn probe() -> string { shout((1, \"a\")) }\n",
     );
     let (_ast, analyzed) = analyze_beside_ambient("free_wide_tuple.ds", &source);
-    assert_eq!(
-        analyzed.checked.diags.len(),
-        1,
-        "one refusal: {:?}",
-        analyzed.checked.diags
-    );
-    let diag = &analyzed.checked.diags[0];
-    assert_eq!(diag.code.as_str(), "DS2001");
     assert!(
-        diag.message.contains(
-            "the `shout` call enters one generic body that stages the bound element as a single \
-             word"
-        ) && diag
-            .message
-            .contains("`(int, string)` spans more than one word"),
-        "the refusal names the callee and the tuple: {}",
-        diag.message
+        analyzed.checked.diags.is_empty(),
+        "the tuple argument checks clean for the re-seat: {:?}",
+        analyzed.checked.diags
     );
 }
 
-/// The union seat: a union substitution lays its tag word beside the
-/// payloaded member's own words, so a demanded free call over it refuses
-/// the same way the struct seat does.
+/// The union seat checks clean at the checker: the concrete union
+/// substitution rides the per-instance copy route, and the bound
+/// answers the member-keyed cover — the keyed tier's one-Tag-word
+/// floor staying the lowerer's own voice at the staging.
 #[test]
-fn a_free_call_over_a_union_argument_refuses_at_the_gate() {
+fn a_free_call_over_a_union_argument_records_the_cover() {
     let source = format!(
         "{TELL_DECLS}{}\n{}\n",
         "fn shout[t: shows] (x: t) -> string { x.show() }\n",
@@ -2510,24 +2488,22 @@ fn a_free_call_over_a_union_argument_refuses_at_the_gate() {
             "}\n",
         )
     );
-    let (_ast, analyzed) = analyze_beside_ambient("free_wide_union.ds", &source);
-    assert_eq!(
-        analyzed.checked.diags.len(),
-        1,
-        "one refusal: {:?}",
+    let (ast, analyzed) = analyze_beside_ambient("free_wide_union.ds", &source);
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the union argument checks clean for the re-seat: {:?}",
         analyzed.checked.diags
     );
-    let diag = &analyzed.checked.diags[0];
-    assert_eq!(diag.code.as_str(), "DS2001");
+    let calls = call_spans(&ast);
+    let call = calls.last().expect("the probe body carries the one call");
+    let solved = analyzed
+        .checked
+        .generic_calls
+        .get(call)
+        .expect("the call records its solved substitution at its own span");
     assert!(
-        diag.message.contains(
-            "the `shout` call enters one generic body that stages the bound element as a single \
-             word"
-        ) && diag
-            .message
-            .contains("`none | int` spans more than one word"),
-        "the refusal names the callee and the union: {}",
-        diag.message
+        !solved.is_empty(),
+        "the solved arguments record: {solved:?}"
     );
 }
 
