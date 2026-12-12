@@ -57,9 +57,35 @@ impl Vm {
         // the key's own fact and the value span and its optional stamp:
         // the key's fact leads behind its marker, the value's trails —
         // the staged words strip down to the spans the store takes
-        let mut words = (map.staged_prefix_words()..usize::from(nargs))
+        let words = (map.staged_prefix_words()..usize::from(nargs))
             .map(|index| control_word(&self.stack, fp, caller, index))
             .collect::<Result<Vec<_>, Trap>>()?;
+        self.map_store(map, Value::Ref(receiver), key, words, version, module)
+    }
+
+    /// One hooked map store over the staged span: the receiver and the
+    /// key read already checked (the frame slot's kinds interpreted-side,
+    /// the page's packed kinds word compiled-side), the staged span the
+    /// strip takes. The key's own fact and the value span's optional
+    /// stamp strip into their rows — the hook fact minting from the
+    /// calling frame's own context, the version row and module id the
+    /// interpreted frame carries and the compiled seam's context faces
+    /// stamp — then the receiver's copy-before-write door, the hooked
+    /// store, and the refused fire on a store refusal. The answer is the
+    /// receiver's post-mutation word, exactly the interpreted store arm's
+    /// overlay write.
+    pub(super) fn map_store(
+        &mut self,
+        map: MapNative,
+        receiver: Value,
+        key: Value,
+        mut words: Vec<Value>,
+        version: VersionIdx,
+        module: u32,
+    ) -> Result<NativeResult, Trap> {
+        let Value::Ref(receiver) = receiver else {
+            return Err(Trap::UnknownObject { obj: 0 });
+        };
         let key_hook = take_key_stamp(&self.registry, &mut words, version, module)?;
         let hook = take_hook_stamp(&self.registry, &mut words, version, module)?;
         let refused_key = key_hook.clone();

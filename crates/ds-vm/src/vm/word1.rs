@@ -45,13 +45,15 @@
 use ds_abi::{
     native::{
         BUILTIN_ABS, BUILTIN_ATAN2, BUILTIN_BOX_EQ, BUILTIN_BOX_READ, BUILTIN_CELL_EQ,
-        BUILTIN_COLLECT, BUILTIN_CONCAT, BUILTIN_CONS, BUILTIN_FILTER, BUILTIN_FIRST,
-        BUILTIN_FLOOR, BUILTIN_LEN, BUILTIN_LIST_CONCAT, BUILTIN_LIST_COUNT, BUILTIN_LIST_EQ,
-        BUILTIN_LIST_GET, BUILTIN_LIST_LEN, BUILTIN_LIST_NEW, BUILTIN_LIST_PUSH,
-        BUILTIN_LIST_PUSH_UNIQUE, BUILTIN_MAP, BUILTIN_MAP_COUNT, BUILTIN_MAP_GET,
-        BUILTIN_MAP_KEYS, BUILTIN_MAP_LEN, BUILTIN_MAX, BUILTIN_MIN, BUILTIN_PARTITION,
-        BUILTIN_SORT, BUILTIN_SORT_BY, BUILTIN_SQRT, BUILTIN_STR_BYTE_LEN, BUILTIN_STR_ENDS_WITH,
-        BUILTIN_STR_STARTS_WITH, BUILTIN_TAIL, BUILTIN_TO_FLOAT,
+        BUILTIN_CHAR_AT, BUILTIN_COLLECT, BUILTIN_CONCAT, BUILTIN_CONS, BUILTIN_FILTER,
+        BUILTIN_FIRST, BUILTIN_FLOOR, BUILTIN_INDEX_OF, BUILTIN_LEN, BUILTIN_LIST_CONCAT,
+        BUILTIN_LIST_COUNT, BUILTIN_LIST_EQ, BUILTIN_LIST_GET, BUILTIN_LIST_LEN, BUILTIN_LIST_NEW,
+        BUILTIN_LIST_PUSH, BUILTIN_LIST_PUSH_UNIQUE, BUILTIN_MAP, BUILTIN_MAP_COUNT,
+        BUILTIN_MAP_GET, BUILTIN_MAP_KEYS, BUILTIN_MAP_LEN, BUILTIN_MAP_NEW, BUILTIN_MAP_SET,
+        BUILTIN_MAX, BUILTIN_MIN, BUILTIN_PARSE_INT, BUILTIN_PARTITION, BUILTIN_REPLACE,
+        BUILTIN_SORT, BUILTIN_SORT_BY, BUILTIN_SPLIT, BUILTIN_SQRT, BUILTIN_STR_BYTE_LEN,
+        BUILTIN_STR_ENDS_WITH, BUILTIN_STR_STARTS_WITH, BUILTIN_SUBSTRING, BUILTIN_TAIL,
+        BUILTIN_TO_FLOAT,
     },
     word1::{self, Ctx},
 };
@@ -1365,11 +1367,11 @@ macro_rules! stamp_native_shims {
             $ctx = $ctx.with_shim(
                 ds_abi::word1::native_call::slot($row)
                     .expect("the stamped row is on the covered list"),
-                // the row's calling class: the span rows ride the span
-                // stencil's shim, the register rows the two-register one
-                // (the class folds at compile time, the stamp runs once
-                // per entry)
-                if ds_abi::word1::native_call::span_row($row) {
+                // the row's calling class: the window rows ride the
+                // window stencil's shim, the register rows the
+                // two-register one (the class folds at compile time, the
+                // stamp runs once per entry)
+                if ds_abi::word1::native_call::window_row($row) {
                     shim_native_call_span::<{ $row }>
                 } else {
                     shim_native_call::<{ $row }>
@@ -1482,7 +1484,15 @@ pub(super) fn word1_ctx(
         BUILTIN_STR_ENDS_WITH,
         BUILTIN_STR_BYTE_LEN,
         BUILTIN_LIST_PUSH,
-        BUILTIN_LIST_PUSH_UNIQUE
+        BUILTIN_LIST_PUSH_UNIQUE,
+        BUILTIN_PARSE_INT,
+        BUILTIN_CHAR_AT,
+        BUILTIN_INDEX_OF,
+        BUILTIN_MAP_NEW,
+        BUILTIN_SUBSTRING,
+        BUILTIN_REPLACE,
+        BUILTIN_SPLIT,
+        BUILTIN_MAP_SET
     );
     stamp_generic_shims!(
         ctx,
@@ -1724,16 +1734,25 @@ unsafe extern "C" fn native_call_body<const ROW: u32>(
             // SAFETY: the span base and end bound the seam's buffer
             unsafe { native_marshal(out, &words, end) }
         },
+        // the checked and fallible rows' honest answer: the ok or
+        // `none`/`parse_err` discriminant beside the payload, the same
+        // two-word span the interpreted overlay write answers
+        Ok(NativeResult::Tag { tag, payload }) => {
+            let words = [Value::Tag(tag), payload];
+            // SAFETY: the span base and end bound the seam's buffer
+            unsafe { native_marshal(out, &words, end) }
+        },
         Err(Trap::UnknownObject { obj }) => {
             // SAFETY: the calling stencil owns the span base
             unsafe { *out = u64::from(obj) };
             TrapKind::UnknownObject as u64
         },
-        // the covered shapes ride one word and the discriminant-free
-        // span, and a covered row's body refuses with `UnknownObject`
-        // alone: any other answer or variant is the corrupted-row class
-        // the audit excludes, named by the same record kind with the zero
-        // payload, never a silent answer
+        // the covered shapes ride one word, the discriminant-free span,
+        // and the checked rows' honest tag span, and a covered row's
+        // body refuses with `UnknownObject` alone: any other answer or
+        // variant is the corrupted-row class the audit excludes, named
+        // by the same record kind with the zero payload, never a silent
+        // answer
         _ => {
             // SAFETY: the calling stencil owns the span base
             unsafe { native_tripwire(out) }
@@ -1782,21 +1801,25 @@ unsafe extern "C" fn shim_native_call<const ROW: u32>(
     }
 }
 
-/// The covered span rows' call-out body: one body per row, the row baked
-/// into the instantiation. The staged span arrives parked in the page's
-/// own scratch window — the window's base address in the first operand
-/// register, the span's word count in the second, and the kinds word the
-/// writer packed from the staged words' kinds trailing the span — so the
-/// body decodes each word by its packed kind and runs the same hooked
-/// store the interpreted dispatch arm runs: the element's hook fact
-/// mints against the context's version and module faces, the calling
-/// frame's own context exactly, the receiver's copy-before-write door and
-/// the refused fire included. The answer is the receiver's post-mutation
-/// word, marshaled back bounds-checked like every call-out's. The trap
-/// surface is the span rows' audit: a corrupted receiver rides
-/// `UnknownObject` with its payload; the remaining arms (the stride and
-/// stamp facts being lowering-proven, corrupted bytecode alone) name the
-/// zero-payload tripwire, never a silent answer.
+/// The covered window rows' call-out body: one body per row, the row
+/// baked into the instantiation. The staged words arrive parked in the
+/// page's own scratch window — the window's base address in the first
+/// operand register, the staged word count in the second, and the kinds
+/// word the writer packed from the staged words' kinds trailing them —
+/// so the body decodes each word by its packed kind. The hooked stores
+/// (the list pushes and the map store) run the same hooked store the
+/// interpreted dispatch arm runs: the stored side's hook fact mints
+/// against the context's version and module faces, the calling frame's
+/// own context exactly, the receiver's copy-before-write door and the
+/// refused fire included. The fixed str rows run the builtin table's own
+/// body over the reconstructed faces, the staged words validated against
+/// the row's named kinds first. The answer flattens to its words and
+/// marshals back bounds-checked like every call-out's. The trap surface
+/// is the window rows' audit: a corrupted receiver rides `UnknownObject`
+/// with its payload, the claimed map's copy refusal `ClaimCopy` beside
+/// it; the remaining arms (the stride, stamp, and arity facts being
+/// lowering-proven, corrupted bytecode alone) name the zero-payload
+/// tripwire, never a silent answer.
 ///
 /// # Safety
 ///
@@ -1836,41 +1859,118 @@ unsafe extern "C" fn native_call_span_body<const ROW: u32>(
             },
         }
     }
-    let list = match ROW {
-        BUILTIN_LIST_PUSH => crate::native::ListNative::Push,
-        BUILTIN_LIST_PUSH_UNIQUE => crate::native::ListNative::PushUnique,
-        _ => {
-            // SAFETY: the calling stencil owns the span base
-            return unsafe { native_tripwire(out) };
-        },
-    };
     let Ok(version) = u32::try_from(faces.word(word1::ctx::VERSION)) else {
         // SAFETY: the calling stencil owns the span base
         return unsafe { native_tripwire(out) };
     };
-    // the driving VM is the store faces' owner: the mint runs the same
-    // hooked store the interpreted dispatch arm runs over the same `&mut`,
-    // and the seam's live field borrows across this call (the registry,
-    // the stack) name fields the store family never writes
-    let vm = unsafe { &mut *(faces.word(word1::ctx::VM) as *mut Vm) };
-    let end = faces.word(word1::ctx::SCRATCH_END) as *mut u64;
     #[allow(clippy::cast_possible_truncation)]
     let module = faces.word(word1::ctx::MODULE) as u32;
-    match vm.list_store(
-        list,
-        staged[0],
-        None,
-        staged[1..].to_vec(),
-        VersionIdx(version),
-        module,
-    ) {
+    let end = faces.word(word1::ctx::SCRATCH_END) as *mut u64;
+    // the hooked stores drive the same hooked store the interpreted
+    // dispatch arm runs over the driving VM's own `&mut` (the mint's
+    // version and module faces the calling frame stamps); the seam's
+    // live field borrows across this call (the registry, the stack) name
+    // fields the store family never writes
+    let answer = match ROW {
+        BUILTIN_LIST_PUSH => {
+            let vm = unsafe { &mut *(faces.word(word1::ctx::VM) as *mut Vm) };
+            vm.list_store(
+                crate::native::ListNative::Push,
+                staged[0],
+                None,
+                staged[1..].to_vec(),
+                VersionIdx(version),
+                module,
+            )
+        },
+        BUILTIN_LIST_PUSH_UNIQUE => {
+            let vm = unsafe { &mut *(faces.word(word1::ctx::VM) as *mut Vm) };
+            vm.list_store(
+                crate::native::ListNative::PushUnique,
+                staged[0],
+                None,
+                staged[1..].to_vec(),
+                VersionIdx(version),
+                module,
+            )
+        },
+        BUILTIN_MAP_SET => {
+            let vm = unsafe { &mut *(faces.word(word1::ctx::VM) as *mut Vm) };
+            vm.map_store(
+                crate::native::MapNative::Set,
+                staged[0],
+                staged[1],
+                staged[2..].to_vec(),
+                VersionIdx(version),
+                module,
+            )
+        },
+        // the fixed window rows (the str rows whose operand lists the two
+        // registers cannot carry): the builtin table's own body over the
+        // reconstructed faces, the staged words validated against the
+        // row's named kinds first — the writer checked them statically,
+        // so a mismatch names corrupted bytecode
+        _ => {
+            let Some(row) = ds_abi::native::NATIVES
+                .iter()
+                .find(|r| r.module == ds_abi::NativeModule::Builtin && r.index == ROW)
+            else {
+                // SAFETY: the calling stencil owns the span base
+                return unsafe { native_tripwire(out) };
+            };
+            if row.variadic || staged.len() != row.params.len() {
+                // SAFETY: the calling stencil owns the span base
+                return unsafe { native_tripwire(out) };
+            }
+            if row
+                .params
+                .iter()
+                .zip(staged.iter())
+                .any(|(&want, word)| want != SlotType::Raw && want != word.slot_type())
+            {
+                // SAFETY: the calling stencil owns the span base
+                return unsafe { native_tripwire(out) };
+            }
+            let current = unsafe { &mut *(faces.word(word1::ctx::OBJECTS) as *mut Objects) };
+            let fibers = unsafe {
+                std::slice::from_raw_parts_mut(
+                    faces.word(word1::ctx::FIBERS) as *mut Fiber,
+                    faces.pool_len(),
+                )
+            };
+            let claims = unsafe {
+                std::slice::from_raw_parts_mut(
+                    faces.word(word1::ctx::CLAIMS) as *mut ClaimTable,
+                    faces.pool_len(),
+                )
+            };
+            let sink = unsafe { &mut *(faces.word(word1::ctx::OUT) as *mut OutputSink) };
+            let mut heaps = Heaps::new(faces.current(), current, fibers, claims, faces.ctx_live());
+            let body = crate::native::builtin_body(ROW);
+            body(&mut heaps, sink, &staged)
+        },
+    };
+    match answer {
         Ok(NativeResult::Word(word)) => {
             // SAFETY: the span base and end bound the seam's buffer
             unsafe { native_marshal(out, std::slice::from_ref(&word), end) }
         },
-        // the corrupted receiver rides the record with its payload; a
-        // push never parks, spans, or tags, and its remaining arms name
-        // corrupted bytecode alone (the stride and stamp facts are
+        Ok(NativeResult::Total { words }) => {
+            // SAFETY: the span base and end bound the seam's buffer
+            unsafe { native_marshal(out, &words, end) }
+        },
+        // the checked and fallible rows' honest answer: the ok or
+        // `none`/`parse_err` discriminant beside the payload, the same
+        // two-word span the interpreted overlay write answers
+        Ok(NativeResult::Tag { tag, payload }) => {
+            let words = [Value::Tag(tag), payload];
+            // SAFETY: the span base and end bound the seam's buffer
+            unsafe { native_marshal(out, &words, end) }
+        },
+        // the corrupted receiver rides the record with its payload; the
+        // claimed map's copy-before-write refusal the claimed-copy kind
+        // beside it; the remaining arms (the stride, the stamp, the
+        // arity) name corrupted bytecode alone (the facts are
         // lowering-proven), so every other answer is the corrupted-row
         // class the audit excludes, named by the zero payload, never a
         // silent one
@@ -1878,6 +1978,11 @@ unsafe extern "C" fn native_call_span_body<const ROW: u32>(
             // SAFETY: the calling stencil owns the span base
             unsafe { *out = u64::from(obj) };
             TrapKind::UnknownObject as u64
+        },
+        Err(Trap::ClaimCopy { obj }) => {
+            // SAFETY: the calling stencil owns the span base
+            unsafe { *out = u64::from(obj) };
+            TrapKind::ClaimCopy as u64
         },
         Ok(_) | Err(_) => {
             // SAFETY: the calling stencil owns the span base

@@ -2178,6 +2178,123 @@ mod ctx_probe {
 /// destination slot, and an uncovered row beside it refuses with the
 /// instruction kinds. A covered row's tail transfer refuses with the
 /// same kinds — the span-shaped case.
+/// The fixed window rows stage their named kinds: a staged word whose
+/// static kind disagrees with the row's own operand list refuses with
+/// the slot kinds (the same corrupted-module face the generic rows'
+/// named check answers), the honest shape compiling whole through the
+/// parked window — the checked slice's two-word span answered beside it.
+#[test]
+fn a_fixed_window_row_stages_its_named_kinds_or_refuses() {
+    if !stencils() {
+        return;
+    }
+    let record = |name: &str, honest: bool| {
+        let f = Function::new(
+            name,
+            FrameLayout::new(
+                vec![
+                    SlotType::Ref,  // 0: s
+                    SlotType::Tag,  // 1: the tag word (the Bool's source)
+                    SlotType::Bool, // 2: the staged flag and the answer
+                    SlotType::Raw,  // 3: overlay head
+                    SlotType::Raw,  // 4
+                    SlotType::Raw,  // 5
+                ],
+                1,
+                3,
+            )
+            .expect("fixture layout"),
+            vec![
+                Constant::NativeCall {
+                    key: FuncRefKey::Native("builtin".to_owned()),
+                    func: ds_abi::native::BUILTIN_SUBSTRING,
+                    answer: vec![SlotType::Tag, SlotType::Ref],
+                },
+                Constant::Str("ab".to_owned()),
+                Constant::I64(1),
+            ],
+            if honest {
+                vec![
+                    Uop::Funcf { frame_slots: 6 }, // 0
+                    Uop::KstrBorrow {
+                        dst: 0,
+                        kidx: ConstIdx(1),
+                    }, // 1
+                    Uop::TagNew { dst: 1, tag: 5 }, // 2
+                    Uop::Mov { dst: 3, src: 0 },   // 3: stage s
+                    Uop::Kimm {
+                        dst: 4,
+                        kidx: ConstIdx(2),
+                    }, // 4: start 1
+                    Uop::Kimm {
+                        dst: 5,
+                        kidx: ConstIdx(2),
+                    }, // 5: end 1
+                    Uop::Call {
+                        callee: ConstIdx(0),
+                        nargs: 3,
+                    }, // 6: the miss answers [none, 0]
+                    Uop::TagTest {
+                        dst: 2,
+                        src: 1,
+                        tag: 5,
+                    }, // 7: the answer re-typed off the tag word
+                    Uop::Ret { src: 2 },           // 8
+                ]
+            } else {
+                vec![
+                    Uop::Funcf { frame_slots: 6 }, // 0
+                    Uop::KstrBorrow {
+                        dst: 0,
+                        kidx: ConstIdx(1),
+                    }, // 1
+                    Uop::TagNew { dst: 1, tag: 5 }, // 2
+                    Uop::TagTest {
+                        dst: 2,
+                        src: 1,
+                        tag: 5,
+                    }, // 3: the Bool staged word
+                    Uop::Mov { dst: 3, src: 0 },   // 4
+                    Uop::Kimm {
+                        dst: 4,
+                        kidx: ConstIdx(2),
+                    }, // 5
+                    Uop::Mov { dst: 5, src: 2 },   // 6: the Bool where the row names I64
+                    Uop::Call {
+                        callee: ConstIdx(0),
+                        nargs: 3,
+                    }, // 7
+                    Uop::Ret { src: 2 },           // 8
+                ]
+            },
+        )
+        .expect("fixture function");
+        Module::new(name, TargetClass::Bytecode, Hash128::ZERO).with_function(f)
+    };
+    let lowered = lower(&record("w1wrowok", true)).expect("the honest body lowers");
+    let compiled = word1::compile(
+        lowered.function(0).expect("the function lowered"),
+        0,
+        TEST_MODULE_ID,
+    );
+    assert!(
+        compiled.is_ok(),
+        "the honest fixed window row compiles: {:?}",
+        compiled.err()
+    );
+    let lowered = lower(&record("w1wrowno", false)).expect("the mismatched body still lowers");
+    assert_eq!(
+        word1::compile(
+            lowered.function(0).expect("the function lowered"),
+            0,
+            TEST_MODULE_ID
+        )
+        .err(),
+        Some(word1::Refused::SlotKind),
+        "a fixed window row stages its named kinds or refuses by name"
+    );
+}
+
 #[test]
 fn a_covered_native_call_compiles_and_an_uncovered_one_refuses() {
     if !stencils() {

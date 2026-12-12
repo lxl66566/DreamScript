@@ -1,12 +1,13 @@
 ---
 id: jit-tier2-real-body-faces
 description: "Per-face refusals that keep real kernel bodies off tier 2: callable rows, arena brackets, the closure pair, map rows, str rows, and the UndefSlotRead diagnosis"
-status: open
+status: in_progress
 priority: 2
 type: task
 tags: [perf, jit, tier2]
+assignee: lane-t2rows
 created_at: 2026-12-08T21:00:15.553233231Z
-updated_at: 2026-12-09T07:57:49.191860396Z
+updated_at: 2026-12-09T20:45:56.942190094Z
 ---
 ## Measured evidence (lane/perf-survey, 2026-12-09, harness over the `ds run` chain in /tmp/tier-ab; wall ratios from benchmarks/README.md 2026-12-09)
 
@@ -55,3 +56,13 @@ The arena bracket face is landed whole; the callable rows, the closure pair, the
 - Fixture note for the next lane: tier_switch's migrated refuse fixture mints a `FuncRefKey::Dep(0)` pointing at the refused body itself (the CLOSURE_NEW stand-in); if that mint validation tightens, swap the fixture to a simpler refuse face.
 
 lane t2-arena-resume 2026-12-09: the arena bracket face is landed whole (the card's Ruling and Landing sections record the implementation, the parked-window supersession of the fifth-operand spelling, the 5018-green suite, and the kernel sweep medians; evidence in the merge commit on main and pitfalls/coordination's stencil-calling-class entry). Remaining faces in the card: the callable rows (combinators), the closure pair CLOSURE_NEW (closures, nursery, the .ok/.err lambdas), the map make/set rows, and the str row set. Next slice: jit-tier2-recursion (the fib self-recursion loop), then the map and str rows, then the closure pair.
+
+## Landing (2026-12-10, machine-made, lane-t2rows)
+
+The str row set and the map make/set rows landed whole on lane/t2-rows commit 54e41409; the callable rows, the closure pair, the scratch budget, and the claiming loads stay open below.
+
+- Ruling (machine-made, 2026-12-10): the eight rows ride the two landed calling classes, no new stencil and no new trap kind. The register class gains the checked and fallible reads whose fixed operands fit the two registers (parse_int, char_at, index_of, map_new); the window class gains the str rows whose fixed operand lists the two registers cannot carry (substring, replace, split - the writer packs the kinds word and checks the fixed kinds against the row table, Raw admitting every kind) and the map store's hooked span (map_set, the stack-free `Vm::map_store` face beside the list pushes', the copy-before-write door and the refused fire included). The honest answers flatten to one and two word spans (the ok/none and ok/parse_err discriminants beside their payloads), the trap surface stays UnknownObject plus the claimed map's ClaimCopy, and the existing arena gate already refuses every call shape carrying an arena operand, so the exactness rules hold for the new rows unchanged.
+- One pre-pass fix rode the slice: the call-site walk skipped Ins::CallSpan, so window rows answering spans never recorded their kinds word and the emitter consumed past the list; the walk now stages CallSpan sites (no tail transfer, no evidence) beside Call and CallGeneric.
+- Landing facts: ds-abi appends the eight rows past the window pushes (the slot pin extended, every baked offset stable), ds-jit routes the span-answer call-outs through the window paste for window rows, ds-vm stamps the eight shims and marshals the tag spans through the register and window bodies, the interp models the six str rows beside the byte length, and the differential pins the str rows' page (hit and miss per row, the separator union's split, fold 499) and the map rows' page (the maps kernel's make/set/get/len shape, fold 43). The word1 pin names the fixed window rows' kind check: a staged Bool where the row names I64 refuses SlotKind, the honest shape compiles whole. ds-abi + ds-jit + ds-vm run 1055 green; clippy -D warnings and cargo fmt clean over the three.
+- Kernel sweep re-baseline (7-rep medians over the stripped modules, the /tmp/t2rows-ab probe): strings tier1 41.2ms / tier2 42.2ms, maps 65.5 / 66.2, outputs equal on every tier (both mains interpret, so the per-tier equality is the invariant the pair pins; the absolute walls ran beside concurrent lanes' compiles, weaker than the idle-machine protocol the earlier /tmp/t2arena-ab numbers rode - read the equality, not the deltas).
+- The kernel probe facts (a temporary install-time read over the built artifacts, deleted after): both kernels' mains refuse the .ok/.err closure pair at the SSA lowering face - NoAnswerPath over the lifted lambdas' empty slots, the CLOSURE_NEW form word1-calls' scope owns - and the earlier survey's maps note (arena pair plus the map rows) missed that maps' mains carry the same lambdas. Behind the closure pair: the scratch budget (ScratchOverflow on lambda-free strings bodies too - the budget growth slice the records note named) and the claiming loads (ClaimedLoad, word1-kstr-claim's own scope). A lambda-free map make/set/get/len body compiles whole, so the map face is closed at the page level: the remaining faces per kernel are strings = closure pair, then budget, then claiming loads; maps = closure pair, then budget. The callable rows stay word1-calls' named remainder.

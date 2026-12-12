@@ -622,6 +622,9 @@ fn call_sites(f: &SsaFunction, links: &[Option<Link>], func: u32) -> Result<Call
                 Ins::Call {
                     callee, tail, args, ..
                 } => (*callee, *tail, &args[..], &[][..]),
+                // the span-answer site stages no tail transfer (its
+                // callee answers whole) and stages no evidence words
+                Ins::CallSpan { callee, args, .. } => (*callee, false, &args[..], &[][..]),
                 Ins::CallGeneric {
                     callee,
                     tail,
@@ -652,22 +655,45 @@ fn call_sites(f: &SsaFunction, links: &[Option<Link>], func: u32) -> Result<Call
                 // call-out slot: the stencil calls the row's shim like
                 // every heap op, staging nothing past the page's own
                 // scratch. A native tail transfer and every uncovered row
-                // stay the interpreter's. A span row stages one element's
-                // whole inline span: its parked window carries the staged
-                // words plus the kinds word trailing them, and a staged
-                // kind the span convention does not carry keeps the
-                // function interpreted
+                // stay the interpreter's. A window row stages its whole
+                // argument list: its parked window carries the staged
+                // words plus the kinds word trailing them, a staged kind
+                // the span convention does not carry or a fixed row
+                // whose operand kinds disagree with the row table keeps
+                // the function interpreted
                 Callee::Native(index) => {
                     if tail || ds_abi::word1::native_call::slot(index).is_none() {
                         return Err(Refused::Instruction);
                     }
-                    if ds_abi::word1::native_call::span_row(index) {
+                    if ds_abi::word1::native_call::window_row(index) {
+                        let row = ds_abi::native::NATIVES
+                            .iter()
+                            .find(|r| r.module == ds_abi::NativeModule::Builtin && r.index == index)
+                            .ok_or(Refused::Instruction)?;
                         if args.is_empty() || args.len() > ds_abi::word1::span::MAX_WORDS {
+                            return Err(Refused::Instruction);
+                        }
+                        // the fixed window rows stage exactly the row's
+                        // own operand list: a count drift or a staged
+                        // word whose static kind disagrees with the
+                        // row's named kind (`Raw` admits every kind) is
+                        // the corrupted module tier 1 traps at runtime,
+                        // so the refusal keeps the tiers identical. The
+                        // variadic stores stage one whole span: the
+                        // kinds word carries whatever the site staged.
+                        if !row.variadic && args.len() != row.params.len() {
                             return Err(Refused::Instruction);
                         }
                         let mut kinds = 0u64;
                         for (at, v) in args.iter().enumerate() {
-                            let Some(code) = ds_abi::word1::span::kind_code(f.ty(*v)) else {
+                            let found = f.ty(*v);
+                            if !row.variadic {
+                                let want = row.params[at];
+                                if found != want && want != ds_abi::SlotType::Raw {
+                                    return Err(Refused::SlotKind);
+                                }
+                            }
+                            let Some(code) = ds_abi::word1::span::kind_code(found) else {
                                 return Err(Refused::SlotKind);
                             };
                             kinds |= code << ds_abi::word1::span::nibble(at);
@@ -1460,16 +1486,16 @@ impl Emitter<'_> {
         );
     }
 
-    /// The covered span row's call-out paste: the staged span parks into
-    /// the window's consecutive words first (the sources are vreg words,
-    /// the window past every vreg word, so the copies cannot interfere),
-    /// the kinds word the sites pass packed trails them, and the stencil
-    /// passes the window's base address and the span's word count through
-    /// the shim class's registers. The payload word rides its own hole
-    /// (the destination slot again), so no address constant lives across
-    /// the shim call — a constant live across it would sit in a
-    /// callee-saved register, whose save the terminal computed gotos
-    /// drop.
+    /// The covered window row's call-out paste: the staged words park
+    /// into the window's consecutive words first (the sources are vreg
+    /// words, the window past every vreg word, so the copies cannot
+    /// interfere), the kinds word the sites pass packed trails them, and
+    /// the stencil passes the window's base address and the staged word
+    /// count through the shim class's registers. The payload word rides
+    /// its own hole (the destination slot again), so no address constant
+    /// lives across the shim call — a constant live across it would sit
+    /// in a callee-saved register, whose save the terminal computed
+    /// gotos drop.
     fn paste_span_callout(&mut self, index: u32, args: &[Vreg], dst: usize, pc: u32) {
         for (at, v) in args.iter().enumerate() {
             let src = self.scratch_of[v.0 as usize];
@@ -1615,9 +1641,9 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// One covered native call site: the answer word lands in the
-    /// destination slot the shim writes through; a span row parks its
-    /// staged span first, a register row passes its two words directly.
+    /// One covered native call site: the answer words land in the
+    /// destination run the shim writes through; a window row parks its
+    /// staged words first, a register row passes its two words directly.
     fn native_call_site(
         &mut self,
         index: u32,
@@ -1629,7 +1655,7 @@ impl Emitter<'_> {
             return Err(Refused::Instruction);
         }
         let dst = self.scratch_of[dst.0 as usize];
-        if ds_abi::word1::native_call::span_row(index) {
+        if ds_abi::word1::native_call::window_row(index) {
             self.paste_span_callout(index, args, dst, pc);
         } else {
             self.paste_callout(
@@ -1873,11 +1899,15 @@ impl Emitter<'_> {
                 pc,
             } => {
                 // the span answer's call-out: the shim writes the
-                // discriminant-free words contiguously from the span's
-                // base, so the overlay registers must sit in one run —
-                // the lowering defines them together and the scratch map
-                // assigns consecutive words to consecutive fresh vregs;
-                // the check names the drift instead of trusting it
+                // answer words contiguously from the run's base, so the
+                // overlay registers must sit in one run — the lowering
+                // defines them together and the scratch map assigns
+                // consecutive words to consecutive fresh vregs; the
+                // check names the drift instead of trusting it. A window
+                // row parks its staged words first (the checked and
+                // fallible rows whose operand lists the two registers
+                // cannot carry), the register rows pass their two words
+                // directly.
                 if ds_abi::word1::native_call::slot(index).is_none() {
                     return Err(Refused::Instruction);
                 }
@@ -1887,13 +1917,17 @@ impl Emitter<'_> {
                         return Err(Refused::AnswerShape);
                     }
                 }
-                self.paste_callout(
-                    index,
-                    base,
-                    args.first().map_or(0, |v| self.scratch_of[v.0 as usize]),
-                    args.get(1).map_or(0, |v| self.scratch_of[v.0 as usize]),
-                    pc,
-                );
+                if ds_abi::word1::native_call::window_row(index) {
+                    self.paste_span_callout(index, args, base, pc);
+                } else {
+                    self.paste_callout(
+                        index,
+                        base,
+                        args.first().map_or(0, |v| self.scratch_of[v.0 as usize]),
+                        args.get(1).map_or(0, |v| self.scratch_of[v.0 as usize]),
+                        pc,
+                    );
+                }
             },
             Ins::CallGeneric {
                 ref dsts,

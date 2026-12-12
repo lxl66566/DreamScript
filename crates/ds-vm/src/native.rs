@@ -928,9 +928,12 @@ mod tests {
     /// The page-covered rows are servable: the abi covered list's every
     /// row is a served builtin body no dispatch marker intercepts, fixed
     /// arity of at most two against no wildcard kind, and a
-    /// discriminant-free result shape — the audit behind the call-out
-    /// shim's trap contract and the two-register staging. A row the list
-    /// gains without passing this pin calls out of a page unserved.
+    /// discriminant-free result shape; the window rows: the hooked
+    /// stores' variadic spans and the str rows' fixed operand lists the
+    /// two registers cannot carry, the honest answers one and two word
+    /// spans. The audit behind the call-out shims' trap contract and the
+    /// staging. A row the list gains without passing this pin calls out
+    /// of a page unserved.
     #[test]
     fn the_page_covered_rows_are_servable() {
         let fns = builtin_module();
@@ -945,49 +948,72 @@ mod tests {
             assert_eq!(slot.channel, None, "index {index} carries no channel step");
             assert_eq!(slot.timer, None, "index {index} carries no timer race");
             assert_eq!(slot.cell, None, "index {index} mints no cell hook");
-            assert_eq!(slot.map, None, "index {index} mints no map hook");
             assert_eq!(slot.arena, None, "index {index} mints no arena hook");
             let row = ds_abi::native::NATIVES
                 .iter()
                 .find(|row| row.module == NativeModule::Builtin && row.index == index)
                 .unwrap_or_else(|| panic!("index {index} is a builtin row"));
-            if ds_abi::word1::native_call::span_row(index) {
-                // the span rows: the list store's hooked pushes. The
-                // dispatch marker names a store that never parks, the
-                // staged span is one element's whole inline span beside
-                // the receiver (the wildcard kinds are the staged words',
-                // the packed kinds word carries them), and the answer is
-                // the receiver's own word. The runtime trap surface over
-                // honest programs is the corrupted-receiver arm alone —
-                // the stride and stamp facts are lowering-proven — so the
-                // record's one payload word carries it verbatim.
-                let want = if index == BUILTIN_LIST_PUSH {
-                    ListNative::Push
-                } else {
-                    ListNative::PushUnique
-                };
-                assert_eq!(
-                    slot.list,
-                    Some(want),
-                    "index {index} rides the list store's hooked seam"
-                );
-                assert!(
-                    slot.variadic,
-                    "index {index} stages one element's whole span"
-                );
+            if ds_abi::word1::native_call::window_row(index) {
+                // the window rows: the hooked stores (the list pushes and
+                // the map store) and the str rows' fixed operand lists.
+                // The dispatch marker names a store that never parks, the
+                // staged words park whole (the wildcard kinds are the
+                // staged words', the packed kinds word carries them), and
+                // the answers flatten to one and two word spans. The
+                // runtime trap surface over honest programs is the
+                // corrupted-receiver arm (the claimed map's copy refusal
+                // beside it) — the stride, stamp, and arity facts are
+                // lowering-proven — so the record's one payload word
+                // carries the trap verbatim.
+                match index {
+                    BUILTIN_LIST_PUSH => {
+                        assert_eq!(
+                            slot.list,
+                            Some(ListNative::Push),
+                            "index {index} rides the list store's hooked seam"
+                        );
+                    },
+                    BUILTIN_LIST_PUSH_UNIQUE => {
+                        assert_eq!(
+                            slot.list,
+                            Some(ListNative::PushUnique),
+                            "index {index} rides the list store's hooked seam"
+                        );
+                    },
+                    BUILTIN_MAP_SET => {
+                        assert_eq!(
+                            slot.map,
+                            Some(MapNative::Set),
+                            "index {index} rides the map store's hooked seam"
+                        );
+                    },
+                    _ => {
+                        assert_eq!(slot.list, None, "index {index} mints no list hook");
+                        assert_eq!(slot.map, None, "index {index} mints no map hook");
+                        assert!(
+                            !row.variadic && row.params.len() > 2,
+                            "{} stages the fixed list the two registers cannot carry",
+                            row.name
+                        );
+                    },
+                }
                 assert_eq!(
                     slot.params.first(),
                     Some(&SlotType::Ref),
                     "index {index} stages the receiver first"
                 );
                 assert!(
-                    matches!(row.shape, NativeShape::Total(SlotType::Ref)),
-                    "{} answers the receiver's own word",
+                    matches!(
+                        row.shape,
+                        NativeShape::Total(SlotType::Ref) | NativeShape::Checked
+                    ),
+                    "{} answers one and two word spans",
                     row.name
                 );
                 continue;
             }
             assert_eq!(slot.list, None, "index {index} mints no list hook");
+            assert_eq!(slot.map, None, "index {index} mints no map hook");
             assert!(!slot.variadic, "index {index} stages a fixed span");
             assert!(
                 slot.params.len() <= 2,
@@ -1007,8 +1033,14 @@ mod tests {
                 );
             }
             assert!(
-                matches!(row.shape, NativeShape::Total(_) | NativeShape::Borrowed),
-                "{} answers a discriminant-free span",
+                matches!(
+                    row.shape,
+                    NativeShape::Total(_)
+                        | NativeShape::Borrowed
+                        | NativeShape::Checked
+                        | NativeShape::Fallible { .. }
+                ),
+                "{} answers one and two word spans",
                 row.name
             );
         }

@@ -133,34 +133,46 @@ pub mod ctx {
 
 /// The builtin rows a compiled page calls out to, and the context slots
 /// their shims occupy. A row here is the whole coverage contract: builtin
-/// core, a served body, and a total or borrowed result shape whose answer
-/// words carry no discriminant. The rows split into two calling classes:
-/// the register rows stage at most two fixed-kind words through the shim
-/// class's two registers (no dispatch marker intercepts them), and the
-/// span rows — the list store's hooked pushes, whose hook fact mint runs
-/// through the context's version and module faces — stage one element's
-/// whole inline word span beside the receiver, parking the span into
-/// consecutive scratch words with a trailing kinds word the writer packs.
-/// The VM stamps one shim pointer per row and the writer refuses any
-/// `Callee::Native` site whose row misses the list, so the two can only
-/// drift apart by a function staying interpreted.
+/// core, a served body, and a total, checked, or fallible result shape
+/// whose honest answers flatten to one and two word spans. The rows split
+/// into two calling classes: the register rows stage at most two
+/// fixed-kind words through the shim class's two registers (no dispatch
+/// marker intercepts them), and the window rows stage their whole
+/// argument list — one element's whole inline word span beside the
+/// receiver for the hooked stores (the list pushes and the map store,
+/// whose hook fact mint runs through the context's version and module
+/// faces), the fixed operand list the two registers cannot carry for the
+/// str rows — parking the staged words into consecutive scratch words
+/// with a trailing kinds word the writer packs. The VM stamps one shim
+/// pointer per row and the writer refuses any `Callee::Native` site whose
+/// row misses the list, so the two can only drift apart by a function
+/// staying interpreted.
 ///
 /// The register rows' audit: every row's body raises at most
 /// `Trap::UnknownObject` over a corrupted word (the scalar and float rows
 /// raise nothing at all), so the record's one payload word carries the
-/// trap verbatim.
+/// trap verbatim. The checked and fallible rows the class serves
+/// (`parse_int`, `char_at`, `index_of`) answer honest tag spans — the ok
+/// or `none`/`parse_err` discriminant beside the payload — and raise the
+/// same single trap over a corrupted receiver, the arg-read mismatch arms
+/// unreachable behind the writer's static kinds.
 ///
-/// The span rows' audit: the list store's pushes raise `UnknownObject`
-/// over a corrupted receiver in every honest program — the remaining arms
-/// (`ElementStride`, `MalformedHookStamp`) name corrupted bytecode alone,
-/// the stride and the stamp being lowering-proven facts — and those arms
-/// ride the shim's zero-payload tripwire rather than a silent answer.
+/// The window rows' audit: the hooked stores raise `UnknownObject` over a
+/// corrupted receiver in every honest program, the claimed map's
+/// copy-before-write refusal the `ClaimCopy` record beside it — the
+/// remaining arms (`ElementStride`, `MalformedHookStamp`, the arity
+/// mismatch) name corrupted bytecode alone, the stride, the stamp, and
+/// the arity being lowering-proven facts — and those arms ride the
+/// shim's zero-payload tripwire rather than a silent answer. The fixed
+/// str rows raise `UnknownObject` over a corrupted receiver and answer
+/// honest tag spans or one word (the checked slice, the char read, the
+/// search's miss, the parse failure, the split, the replacement).
 /// The store rows that trap at runtime over honest input (`list_set`'s
 /// and `list_insert`'s `ListIndex`, whose payload carries the index and
 /// length beside the object id) stay off the list until the record's
 /// payload spelling grows, as do the dispatch rows that park (the
 /// control, channel, and timer seams) and the hooked stores outside the
-/// list family (the map's key-side stamp, the box and arena seams).
+/// list and map families (the box and arena seams).
 pub mod native_call {
     use crate::native;
 
@@ -184,6 +196,19 @@ pub mod native_call {
         native::BUILTIN_STR_BYTE_LEN,
         native::BUILTIN_LIST_PUSH,
         native::BUILTIN_LIST_PUSH_UNIQUE,
+        // the str rows and the map make/set pair: the register class
+        // gains the checked and fallible reads whose fixed operands fit
+        // the two registers, the window class the str rows' wider fixed
+        // operand lists and the map store's hooked span (the strings and
+        // maps kernels' named faces)
+        native::BUILTIN_PARSE_INT,
+        native::BUILTIN_CHAR_AT,
+        native::BUILTIN_INDEX_OF,
+        native::BUILTIN_MAP_NEW,
+        native::BUILTIN_SUBSTRING,
+        native::BUILTIN_REPLACE,
+        native::BUILTIN_SPLIT,
+        native::BUILTIN_MAP_SET,
     ];
 
     /// The covered rows' builtin-table indices, the list the VM's shim
@@ -198,15 +223,24 @@ pub mod native_call {
     /// append past this.
     pub const WORDS: usize = BASE + ROW_IDS.len();
 
-    /// Whether the row stages one element's whole inline span through the
-    /// span calling stencil (the list store's hooked pushes) rather than
-    /// the two-register calling stencil. The writer picks the stencil and
-    /// the shim body's decode by this answer.
+    /// Whether the row stages its whole argument list through the window
+    /// calling stencil rather than the two-register calling stencil: the
+    /// hooked stores (the list pushes and the map store, whose hook fact
+    /// mint needs the context's version and module faces) and the str
+    /// rows whose fixed operand lists the two registers cannot carry
+    /// (`substring`, `replace`, `split`). The writer picks the stencil,
+    /// packs the kinds word, and checks the fixed rows' operand kinds
+    /// against the row table by this answer.
     #[must_use]
-    pub const fn span_row(row: u32) -> bool {
+    pub const fn window_row(row: u32) -> bool {
         matches!(
             row,
-            native::BUILTIN_LIST_PUSH | native::BUILTIN_LIST_PUSH_UNIQUE
+            native::BUILTIN_LIST_PUSH
+                | native::BUILTIN_LIST_PUSH_UNIQUE
+                | native::BUILTIN_MAP_SET
+                | native::BUILTIN_SUBSTRING
+                | native::BUILTIN_REPLACE
+                | native::BUILTIN_SPLIT
         )
     }
 
@@ -610,21 +644,35 @@ mod tests {
         assert_eq!(ctx::WORDS, ctx::STRCAT_DOMAIN + 1);
     }
 
-    /// The span rows' classification: the list store's hooked pushes ride
-    /// the span calling stencil (their hook fact mint needs the context's
-    /// version and module faces), the register rows answer false, and an
-    /// uncovered row is neither.
+    /// The window rows' classification: the hooked stores and the str
+    /// rows' wider fixed operand lists ride the window calling stencil
+    /// (their hook fact mint and fixed staging decode need the parked
+    /// window), the register rows answer false, and an uncovered row is
+    /// neither.
     #[test]
-    fn the_span_rows_name_the_list_pushes() {
-        assert!(native_call::span_row(native::BUILTIN_LIST_PUSH));
-        assert!(native_call::span_row(native::BUILTIN_LIST_PUSH_UNIQUE));
+    fn the_window_rows_name_the_hooked_stores_and_the_str_rows() {
+        assert!(native_call::window_row(native::BUILTIN_LIST_PUSH));
+        assert!(native_call::window_row(native::BUILTIN_LIST_PUSH_UNIQUE));
+        assert!(native_call::window_row(native::BUILTIN_MAP_SET));
+        assert!(native_call::window_row(native::BUILTIN_SUBSTRING));
+        assert!(native_call::window_row(native::BUILTIN_REPLACE));
+        assert!(native_call::window_row(native::BUILTIN_SPLIT));
+        assert!(!native_call::window_row(native::BUILTIN_PARSE_INT));
+        assert!(!native_call::window_row(native::BUILTIN_CHAR_AT));
+        assert!(!native_call::window_row(native::BUILTIN_INDEX_OF));
+        assert!(!native_call::window_row(native::BUILTIN_MAP_NEW));
         assert_eq!(
             native_call::slot(native::BUILTIN_LIST_PUSH),
             Some(ctx::NATIVE_BASE + 13),
             "the pushes append past the register rows"
         );
+        assert_eq!(
+            native_call::slot(native::BUILTIN_MAP_SET),
+            Some(ctx::NATIVE_BASE + native_call::ROWS.len() - 1),
+            "the map store closes the rows' run"
+        );
         for &row in native_call::ROWS {
-            if !native_call::span_row(row) {
+            if !native_call::window_row(row) {
                 let served = native::NATIVES
                     .iter()
                     .find(|r| r.module == crate::NativeModule::Builtin && r.index == row)

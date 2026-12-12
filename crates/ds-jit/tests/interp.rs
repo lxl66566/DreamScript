@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 
-use ds_abi::native::{PLATFORM_IO_OK, PLATFORM_NONE};
+use ds_abi::native::{PLATFORM_IO_OK, PLATFORM_NONE, PLATFORM_PARSE_ERR};
 use ds_jit::{Bin, Callee, Cvt, Ins, LoweredModule, SsaFunction, Term, Vreg};
 
 /// The builtin row indices the modeled natives occupy.
@@ -26,6 +26,14 @@ mod rows {
     pub const MAP_SET: u32 = ds_abi::native::BUILTIN_MAP_SET;
     pub const MAP_LEN: u32 = ds_abi::native::BUILTIN_MAP_LEN;
     pub const MAP_CONTAINS: u32 = ds_abi::native::BUILTIN_MAP_CONTAINS;
+    /// The str rows: the checked reads, the parse, and the splits.
+    pub const SUBSTRING: u32 = ds_abi::native::BUILTIN_SUBSTRING;
+    pub const PARSE_INT: u32 = ds_abi::native::BUILTIN_PARSE_INT;
+    pub const SPLIT: u32 = ds_abi::native::BUILTIN_SPLIT;
+    pub const CHAR_AT: u32 = ds_abi::native::BUILTIN_CHAR_AT;
+    pub const INDEX_OF: u32 = ds_abi::native::BUILTIN_INDEX_OF;
+    pub const REPLACE: u32 = ds_abi::native::BUILTIN_REPLACE;
+    pub const STR_BYTE_LEN: u32 = ds_abi::native::BUILTIN_STR_BYTE_LEN;
     /// `coll_len`, the one body per instance the evidence word selects.
     pub const COLL_LEN: u32 = ds_abi::native::BUILTIN_LEN;
 }
@@ -705,6 +713,156 @@ impl Machine {
                 };
                 Ok(Answer::One(Value::Bool(hit)))
             },
+            // the str rows: the checked reads answering the ok/none span,
+            // the parse its ok/parse_err span, the split and the
+            // replacement one word — the same surfaces the builtin
+            // bodies serve, over the model heap's own strings
+            rows::STR_BYTE_LEN => {
+                let Obj::Str(text) = Self::obj(&self.heap, &args[0])? else {
+                    return Err(Trap::Type);
+                };
+                Ok(Answer::One(Value::I64(
+                    i64::try_from(text.len()).map_err(|_| Trap::Overflow)?,
+                )))
+            },
+            rows::SUBSTRING => {
+                let Value::I64(start) = args[1] else {
+                    return Err(Trap::Type);
+                };
+                let Value::I64(end) = args[2] else {
+                    return Err(Trap::Type);
+                };
+                let Obj::Str(text) = Self::obj(&self.heap, &args[0])? else {
+                    return Err(Trap::Type);
+                };
+                let chars: Vec<char> = text.chars().collect();
+                let n = i64::try_from(chars.len()).map_err(|_| Trap::Overflow)?;
+                if !(0 <= start && start <= end && end <= n) {
+                    return Ok(Answer::Span(vec![
+                        Value::Tag(PLATFORM_NONE),
+                        Value::I64(start),
+                    ]));
+                }
+                let part: String = chars[usize::try_from(start).map_err(|_| Trap::Type)?
+                    ..usize::try_from(end).map_err(|_| Trap::Type)?]
+                    .iter()
+                    .collect();
+                Ok(Answer::Span(vec![
+                    Value::Tag(PLATFORM_IO_OK),
+                    self.alloc(Obj::Str(part)),
+                ]))
+            },
+            rows::PARSE_INT => {
+                let Obj::Str(text) = Self::obj(&self.heap, &args[0])? else {
+                    return Err(Trap::Type);
+                };
+                Ok(match text.parse::<i64>() {
+                    Ok(v) => Answer::Span(vec![Value::Tag(PLATFORM_IO_OK), Value::I64(v)]),
+                    Err(_) => Answer::Span(vec![
+                        Value::Tag(PLATFORM_PARSE_ERR),
+                        Value::I64(int_stop(text.as_str())),
+                    ]),
+                })
+            },
+            rows::CHAR_AT => {
+                let Value::I64(index) = args[1] else {
+                    return Err(Trap::Type);
+                };
+                let Obj::Str(text) = Self::obj(&self.heap, &args[0])? else {
+                    return Err(Trap::Type);
+                };
+                let chars: Vec<char> = text.chars().collect();
+                if index < 0 || usize::try_from(index).unwrap_or(usize::MAX) >= chars.len() {
+                    return Ok(Answer::Span(vec![
+                        Value::Tag(PLATFORM_NONE),
+                        Value::I64(index),
+                    ]));
+                }
+                let code = i64::from(u32::from(
+                    chars[usize::try_from(index).map_err(|_| Trap::Type)?],
+                ));
+                Ok(Answer::Span(vec![
+                    Value::Tag(PLATFORM_IO_OK),
+                    Value::I64(code),
+                ]))
+            },
+            rows::INDEX_OF => {
+                let Obj::Str(needle) = Self::obj(&self.heap, &args[1])? else {
+                    return Err(Trap::Type);
+                };
+                let Obj::Str(haystack) = Self::obj(&self.heap, &args[0])? else {
+                    return Err(Trap::Type);
+                };
+                Ok(match haystack.find(needle.as_str()) {
+                    Some(byte) => Answer::Span(vec![
+                        Value::Tag(PLATFORM_IO_OK),
+                        Value::I64(
+                            i64::try_from(haystack[..byte].chars().count())
+                                .map_err(|_| Trap::Overflow)?,
+                        ),
+                    ]),
+                    None => Answer::Span(vec![Value::Tag(PLATFORM_NONE), Value::I64(0)]),
+                })
+            },
+            rows::REPLACE => {
+                let Obj::Str(needle) = Self::obj(&self.heap, &args[1])? else {
+                    return Err(Trap::Type);
+                };
+                let Obj::Str(with) = Self::obj(&self.heap, &args[2])? else {
+                    return Err(Trap::Type);
+                };
+                let Obj::Str(haystack) = Self::obj(&self.heap, &args[0])? else {
+                    return Err(Trap::Type);
+                };
+                Ok(Answer::One(self.alloc(Obj::Str(
+                    haystack.replace(needle.as_str(), with.as_str()),
+                ))))
+            },
+            rows::SPLIT => {
+                // the separator union's staged span: exactly one region
+                // word holds each kind (the text Ref and the code point
+                // I64, either order), the char member's own tag id
+                // trailing — the model reads the live member the way the
+                // builtin body does
+                let (text_at, code) = match (&args[2], &args[3]) {
+                    (Value::Ref(_), Value::I64(code)) => (2, *code),
+                    (Value::I64(code), Value::Ref(_)) => (3, *code),
+                    _ => return Err(Trap::Type),
+                };
+                let Value::I64(char_tag) = args[4] else {
+                    return Err(Trap::Type);
+                };
+                #[allow(clippy::match_like_matches_macro)]
+                let is_char = match &args[1] {
+                    Value::Tag(tag) => i64::from(*tag) == char_tag,
+                    _ => false,
+                };
+                let Obj::Str(borrowed) = Self::obj(&self.heap, &args[0])? else {
+                    return Err(Trap::Type);
+                };
+                let text = borrowed.clone();
+                let sep: String = if is_char {
+                    char::from_u32(u32::try_from(code).map_err(|_| Trap::Type)?)
+                        .ok_or(Trap::Type)?
+                        .to_string()
+                } else {
+                    let Obj::Str(sep) = Self::obj(&self.heap, &args[text_at])? else {
+                        return Err(Trap::Type);
+                    };
+                    sep.clone()
+                };
+                let parts: Vec<Value> = if sep.is_empty() {
+                    // the empty separator splits per char
+                    text.chars()
+                        .map(|c| self.alloc(Obj::Str(c.to_string())))
+                        .collect()
+                } else {
+                    text.split(sep.as_str())
+                        .map(|part| self.alloc(Obj::Str(part.to_owned())))
+                        .collect()
+                };
+                Ok(Answer::One(self.alloc(Obj::List(parts))))
+            },
             _ => Err(Trap::UnknownNative),
         }
     }
@@ -766,6 +924,23 @@ impl Default for Machine {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// The position an integer reader gives up at, the builtin body's own
+/// rule: the sign passes, the digit run consumes, the stop names the
+/// first refused byte (a byte index over ASCII spellings, the position
+/// the fixtures' clean digits keep at the text's end).
+fn int_stop(text: &str) -> i64 {
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    if i < bytes.len() && (bytes[i] == b'-' || bytes[i] == b'+') {
+        i += 1;
+    }
+    let digits = bytes[i..].iter().take_while(|b| b.is_ascii_digit()).count();
+    if digits == 0 {
+        return i64::try_from(i).unwrap_or(0);
+    }
+    i64::try_from(i + digits).unwrap_or(0)
 }
 
 fn int2(

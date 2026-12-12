@@ -1,12 +1,13 @@
 ---
 id: startup-ambient-decode-lazy
 description: One flat or lazy-section decode seam over the ambient artifact family (.dsi 15.8%, .ast 14.8%, dsmod splice 4.9% of a cold run's Ir)
-status: open
+status: done
 priority: 2
 type: task
 tags: [perf, startup]
 created_at: 2026-12-08T21:26:06.225403117Z
-updated_at: 2026-12-08T22:20:37.552407155Z
+updated_at: 2026-12-09T20:17:35.967714274Z
+done_at: 2026-12-09T20:17:35.967714274Z
 ---
 ## Design survey 2026-12-09 (lane-amblazy; callgrind on this host, exclusive flock)
 

@@ -74,6 +74,16 @@ mod rows {
     pub const LIST_MAP: u32 = ds_abi::native::BUILTIN_MAP;
     /// The page-covered rows the call-out legs drive.
     pub const SQRT: u32 = ds_abi::native::BUILTIN_SQRT;
+    /// The str rows and the map make/set pair: the strings and maps
+    /// kernels' named faces, the window rows beside the register rows.
+    pub const SUBSTRING: u32 = ds_abi::native::BUILTIN_SUBSTRING;
+    pub const PARSE_INT: u32 = ds_abi::native::BUILTIN_PARSE_INT;
+    pub const SPLIT_ROW: u32 = ds_abi::native::BUILTIN_SPLIT;
+    pub const CHAR_AT: u32 = ds_abi::native::BUILTIN_CHAR_AT;
+    pub const INDEX_OF: u32 = ds_abi::native::BUILTIN_INDEX_OF;
+    pub const REPLACE: u32 = ds_abi::native::BUILTIN_REPLACE;
+    pub const MAP_NEW_ROW: u32 = ds_abi::native::BUILTIN_MAP_NEW;
+    pub const MAP_SET_ROW: u32 = ds_abi::native::BUILTIN_MAP_SET;
     pub const TO_FLOAT: u32 = ds_abi::native::BUILTIN_TO_FLOAT;
     pub const STR_BYTE_LEN: u32 = ds_abi::native::BUILTIN_STR_BYTE_LEN;
     pub const STR_CONCAT: u32 = ds_abi::native::BUILTIN_CONCAT;
@@ -8055,4 +8065,447 @@ fn tier_pair_the_sort_page_answers_identically() {
         Some(&[NWord::I(246)]),
         &["ord", "sortp", "drive"],
     );
+}
+
+// ---- lane-t2rows: the str row set and the map make/set rows ----
+//
+// The strings and maps kernels' named tier-2 faces: the six str rows
+// (split, index_of, replace, parse_int, char_at, substring) and the map
+// make/set pair, one page over each kernel's body shape. The str rows
+// ride their two calling classes — the register rows' two words, the
+// window rows' parked lists the writer packs a kinds word for — and the
+// map pair rides the window class's hooked store (the map store's own
+// face beside the list pushes'). The `.ok/.err` closure pair stays out
+// of scope (word1-calls' named remainder): every fixture here folds its
+// checked answers through scalar adds, never a staged lambda.
+
+/// The str rows' page: the checked slice, the parse, the char read, the
+/// search, the replacement, and the separator-union split in one body,
+/// every honest answer folded into one scalar — 499, the terms 2, 5,
+/// 413, 0, 59, 9, 1, 0, 6, and 4. The misses ride the answer span like
+/// the hits: the `none` and `parse_err` discriminants and their
+/// payloads fold too, so a lost word moves the total.
+#[allow(clippy::too_many_lines)]
+#[test]
+fn tier_pair_the_str_rows_answer_their_pages() {
+    let page = fix(
+        "str_rows",
+        &[
+            SlotType::Ref, // 0: s
+            SlotType::Ref, // 1: needle
+            SlotType::Ref, // 2: with
+            SlotType::Ref, // 3: lit (the pool strings)
+            SlotType::Tag, // 4: the separator union's tag word
+            SlotType::Ref, // 5: the text member's inert region word
+            SlotType::I64, // 6: r
+            SlotType::Ref, // 7: part
+            SlotType::Raw, // 8: overlay head
+            SlotType::Raw, // 9
+            SlotType::Raw, // 10
+            SlotType::Raw, // 11
+            SlotType::Raw, // 12: the split's fifth staged word
+        ],
+        3,
+        5,
+        vec![
+            Pool::NativeCallBuiltin(rows::SUBSTRING, &[SlotType::Tag, SlotType::Ref]), // 0
+            Pool::Builtin(rows::PARSE_INT),                                            // 1
+            Pool::NativeCallBuiltin(rows::CHAR_AT, &[SlotType::Tag, SlotType::I64]),   // 2
+            Pool::NativeCallBuiltin(rows::INDEX_OF, &[SlotType::Tag, SlotType::I64]),  // 3
+            Pool::Builtin(rows::REPLACE),                                              // 4
+            Pool::Builtin(rows::SPLIT_ROW),                                            // 5
+            Pool::Builtin(rows::STR_BYTE_LEN),                                         // 6
+            Pool::Builtin(rows::COLL_LEN),                                             // 7
+            Pool::Str("413"),                                                          // 8
+            Pool::Str("z"),                                                            // 9
+            Pool::Int(1),                                                              // 10
+            Pool::Int(3),                                                              // 11
+            Pool::Int(5),                                                              // 12
+            Pool::Int(9),                                                              // 13
+            Pool::Int(59),                                                             // 14
+            Pool::Int(203),                                                            // 15
+            Pool::Int(0),                                                              // 16
+            Pool::Int(LIST_INSTANCE),                                                  // 17
+            Pool::NativeCallBuiltin(rows::SUBSTRING, &[SlotType::Tag, SlotType::I64]), /* 18: the miss site */
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 13 }, // 0
+            kimm(6, 16),                    // 1: r = 0
+            mov(8, 0),                      // 2
+            kimm(9, 10),                    // 3
+            kimm(10, 11),                   // 4
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 3,
+            }, // 5: substring hit [1,3)
+            mov(7, 9),                      // 6: the part
+            mov(8, 7),                      // 7
+            Uop::Call {
+                callee: ConstIdx(6),
+                nargs: 1,
+            }, // 8: byte_len(";b") = 2
+            Uop::AddI64 {
+                dst: 6,
+                lhs: 6,
+                rhs: 8,
+            }, // 9: r = 2
+            mov(8, 0),                      // 10
+            kimm(9, 12),                    // 11
+            kimm(10, 13),                   // 12
+            Uop::Call {
+                callee: ConstIdx(18),
+                nargs: 3,
+            }, // 13: substring miss [5,9), the int-payload site
+            Uop::AddI64 {
+                dst: 6,
+                lhs: 6,
+                rhs: 9,
+            }, // 14: the none payload 5 rides, r = 7
+            Uop::KstrBorrow {
+                dst: 3,
+                kidx: ConstIdx(8),
+            }, // 15: "413"
+            mov(8, 3),                      // 16
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }, // 17: parse ok
+            Uop::AddI64 {
+                dst: 6,
+                lhs: 6,
+                rhs: 9,
+            }, // 18: r = 420
+            mov(8, 1),                      // 19: the needle ";"
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }, // 20: parse miss (the stop 0)
+            Uop::AddI64 {
+                dst: 6,
+                lhs: 6,
+                rhs: 9,
+            }, // 21: r = 420
+            mov(8, 0),                      // 22
+            kimm(9, 10),                    // 23
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 2,
+            }, // 24: char_at hit (';' = 59)
+            Uop::AddI64 {
+                dst: 6,
+                lhs: 6,
+                rhs: 9,
+            }, // 25: r = 479
+            mov(8, 0),                      // 26
+            kimm(9, 13),                    // 27
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 2,
+            }, // 28: char_at miss (the 9)
+            Uop::AddI64 {
+                dst: 6,
+                lhs: 6,
+                rhs: 9,
+            }, // 29: r = 488
+            mov(8, 0),                      // 30
+            mov(9, 1),                      // 31
+            Uop::Call {
+                callee: ConstIdx(3),
+                nargs: 2,
+            }, // 32: index_of hit (char 1)
+            Uop::AddI64 {
+                dst: 6,
+                lhs: 6,
+                rhs: 9,
+            }, // 33: r = 489
+            Uop::KstrBorrow {
+                dst: 3,
+                kidx: ConstIdx(9),
+            }, // 34: "z"
+            mov(8, 0),                      // 35
+            mov(9, 3),                      // 36
+            Uop::Call {
+                callee: ConstIdx(3),
+                nargs: 2,
+            }, // 37: index_of miss (the 0)
+            Uop::AddI64 {
+                dst: 6,
+                lhs: 6,
+                rhs: 9,
+            }, // 38: r = 489
+            mov(8, 0),                      // 39
+            mov(9, 1),                      // 40
+            mov(10, 2),                     // 41
+            Uop::Call {
+                callee: ConstIdx(4),
+                nargs: 3,
+            }, // 42: replace
+            mov(7, 8),                      // 43
+            mov(8, 7),                      // 44
+            Uop::Call {
+                callee: ConstIdx(6),
+                nargs: 1,
+            }, // 45: byte_len("aXbXcX") = 6
+            Uop::AddI64 {
+                dst: 6,
+                lhs: 6,
+                rhs: 8,
+            }, // 46: r = 495
+            Uop::KstrBorrow {
+                dst: 5,
+                kidx: ConstIdx(9),
+            }, // 47: the inert text member word
+            Uop::TagNew { dst: 4, tag: 203 }, // 48: the char member's tag
+            mov(8, 0),                      // 49
+            mov(9, 4),                      // 50
+            mov(10, 5),                     // 51
+            kimm(11, 14),                   // 52: the ';' code point
+            kimm(12, 15),                   // 53: the char member's tag id
+            Uop::Call {
+                callee: ConstIdx(5),
+                nargs: 5,
+            }, // 54: split
+            mov(7, 8),                      // 55: the parts list
+            mov(8, 7),                      // 56
+            kimm(9, 17),                    // 57: the list evidence
+            Uop::Callg {
+                callee: ConstIdx(7),
+                nargs: 1,
+            }, // 58: coll_len = 4
+            Uop::AddI64 {
+                dst: 6,
+                lhs: 6,
+                rhs: 8,
+            }, // 59: r = 499
+            ret(6),                         // 60
+        ],
+    );
+    let entry = fix(
+        "str_drive",
+        &[
+            SlotType::Ref, // 0: s
+            SlotType::Ref, // 1: needle
+            SlotType::Ref, // 2: with
+            SlotType::I64, // 3: the answer, re-typed off the raw overlay
+            SlotType::Raw, // 4: overlay head
+            SlotType::Raw, // 5
+            SlotType::Raw, // 6
+        ],
+        0,
+        3,
+        vec![
+            Pool::Str("a;b;c;"),      // 0
+            Pool::Str(";"),           // 1
+            Pool::Str("X"),           // 2
+            Pool::Callee("str_rows"), // 3
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 7 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }, // 1: "a;b;c;"
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(1),
+            }, // 2: ";"
+            Uop::KstrBorrow {
+                dst: 2,
+                kidx: ConstIdx(2),
+            }, // 3: "X"
+            mov(4, 0),                     // 4
+            mov(5, 1),                     // 5
+            mov(6, 2),                     // 6
+            Uop::Call {
+                callee: ConstIdx(3),
+                nargs: 3,
+            }, // 7: the page answers
+            mov(3, 4),                     // 8: the answer re-typed
+            ret(3),                        // 9
+        ],
+    );
+    let defs = vec![page, entry];
+    assert_same(
+        MODULE,
+        &defs,
+        "str_drive",
+        &[],
+        Some(&[NWord::I(499)]),
+        false,
+    );
+    // the page compiles whole; the drive's raw-answer register keeps its
+    // own dispatch interpreted (the same shape the checked reads' driver
+    // rides), the tier-1 call seam entering the compiled leaf
+    assert_tier_pair(MODULE, &defs, "str_drive", &[], Some(&[NWord::I(499)]), &[
+        "str_rows",
+    ]);
+}
+
+/// The map rows' page: the maps kernel's body shape — the constructor,
+/// three set pairs over string keys by content, checked gets folding
+/// their payloads, an overwrite re-stored and re-read, and the length —
+/// one scalar (11 + 22 + 7 + 3). The set's staged window carries the
+/// receiver, the key Ref, and the one-word value span; the hooked store
+/// behind it is the same `map_store` face the interpreted dispatch arm
+/// runs, the count moves and the copy-before-write door included.
+#[allow(clippy::too_many_lines)]
+#[test]
+fn tier_pair_the_map_rows_build_and_store_through_the_page() {
+    let page = fix(
+        "map_rows",
+        &[
+            SlotType::Ref, // 0: m
+            SlotType::Ref, // 1: lit (the key strings)
+            SlotType::I64, // 2: r
+            SlotType::I64, // 3: n
+            SlotType::Raw, // 4: overlay head
+            SlotType::Raw, // 5
+            SlotType::Raw, // 6
+            SlotType::Raw, // 7: the evidence slots' tail
+        ],
+        0,
+        4,
+        vec![
+            Pool::Builtin(rows::MAP_NEW_ROW), // 0
+            Pool::Builtin(rows::MAP_SET_ROW), // 1
+            Pool::NativeCallBuiltin(rows::MAP_GET, &[SlotType::Tag, SlotType::I64]), // 2
+            Pool::Builtin(rows::MAP_LEN),     // 3
+            Pool::Str("k0"),                  // 4
+            Pool::Str("k1"),                  // 5
+            Pool::Str("k2"),                  // 6
+            Pool::Int(0),                     // 7
+            Pool::Int(11),                    // 8
+            Pool::Int(22),                    // 9
+            Pool::Int(33),                    // 10
+            Pool::Int(7),                     // 11
+            Pool::Int(MAP_INSTANCE),          // 12
+            Pool::Int(INT_INSTANCE),          // 13
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 8 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1: the empty map
+            mov(0, 4),                     // 2
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(4),
+            }, // 3: "k0"
+            mov(4, 0),                     // 4
+            mov(5, 1),                     // 5
+            kimm(6, 8),                    // 6
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 3,
+            }, // 7: set k0 11
+            mov(0, 4),                     // 8
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(5),
+            }, // 9: "k1"
+            mov(4, 0),                     // 10
+            mov(5, 1),                     // 11
+            kimm(6, 9),                    // 12
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 3,
+            }, // 13: set k1 22
+            mov(0, 4),                     // 14
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(6),
+            }, // 15: "k2"
+            mov(4, 0),                     // 16
+            mov(5, 1),                     // 17
+            kimm(6, 10),                   // 18
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 3,
+            }, // 19: set k2 33
+            mov(0, 4),                     // 20
+            kimm(2, 7),                    // 21: r = 0
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(4),
+            }, // 22: "k0"
+            mov(4, 0),                     // 23
+            mov(5, 1),                     // 24
+            kimm(6, 12),                   // 25
+            kimm(7, 13),                   // 25b: the value instance
+            Uop::Callg {
+                callee: ConstIdx(2),
+                nargs: 2,
+            }, // 26: get k0 → 11
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 5,
+            }, // 27: r = 11
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(5),
+            }, // 28: "k1"
+            mov(4, 0),                     // 29
+            mov(5, 1),                     // 30
+            kimm(6, 12),                   // 31
+            kimm(7, 13),                   // 31b: the value instance
+            Uop::Callg {
+                callee: ConstIdx(2),
+                nargs: 2,
+            }, // 32: get k1 → 22
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 5,
+            }, // 33: r = 33
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(5),
+            }, // 34: "k1" again
+            mov(4, 0),                     // 35
+            mov(5, 1),                     // 36
+            kimm(6, 11),                   // 37
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 3,
+            }, // 38: overwrite k1 → 7
+            mov(0, 4),                     // 39
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(5),
+            }, // 40: "k1"
+            mov(4, 0),                     // 41
+            mov(5, 1),                     // 42
+            kimm(6, 12),                   // 43
+            kimm(7, 13),                   // 43b: the value instance
+            Uop::Callg {
+                callee: ConstIdx(2),
+                nargs: 2,
+            }, // 44: re-get k1 → 7
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 5,
+            }, // 45: r = 40
+            mov(4, 0),                     // 46
+            kimm(5, 12),                   // 47
+            kimm(6, 13),                   // 47b: the value instance
+            Uop::Callg {
+                callee: ConstIdx(3),
+                nargs: 1,
+            }, // 48: map_len = 3
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 4,
+            }, // 49: r = 43
+            ret(2),                        // 50
+        ],
+    );
+    let defs = vec![page];
+    assert_same(MODULE, &defs, "map_rows", &[], Some(&[NWord::I(43)]), false);
+    assert_tier_pair(MODULE, &defs, "map_rows", &[], Some(&[NWord::I(43)]), &[
+        "map_rows",
+    ]);
 }
