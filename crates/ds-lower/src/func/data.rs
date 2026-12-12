@@ -204,6 +204,28 @@ impl FnLower<'_, '_, '_> {
                 self.transfer_claims(target.base + field.word, v.place.base, v.ty)?;
             }
             if addrs.len() != field.width() {
+                // A subset union over a wider span (the checker's is-narrow
+                // keeps the declared place, so the value's addrs count the
+                // wider layout) stores the value's own layout when it fits
+                // the field word for word: the field's type is the value's,
+                // so the regions pair directly.
+                let subset = match &*self.shapes.shape(v.ty)? {
+                    Shape::Union(u) if u.words.len() == field.width() => {
+                        Some(u.words.iter().enumerate().map(|(offset, slot)| {
+                            WordAddr {
+                                name: None,
+                                slot: v.place.base
+                                    + u8::try_from(offset).expect("span width fits u8"),
+                                slot_ty: *slot,
+                            }
+                        }).collect::<Vec<_>>())
+                    },
+                    _ => None,
+                };
+                if let Some(addrs) = subset {
+                    self.store_field_span(target.base, field, &addrs);
+                    continue;
+                }
                 // A member value into a union-typed field re-spans
                 // through the field's own region; anything else is the
                 // honest mismatch.

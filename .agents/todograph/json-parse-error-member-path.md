@@ -7,7 +7,7 @@ type: task
 tags: [std, diag]
 assignee: lane-jsonpath
 created_at: 2026-12-10T20:32:06.239800969Z
-updated_at: 2026-12-11T05:25:26.801178525Z
+updated_at: 2026-12-11T19:36:37.752154398Z
 done_at: 2026-12-11T05:25:26.801178525Z
 ---
 Review finding #26 (lane CLI probe): JSON shape failures report only `parse at 0`, not the failing member path, which makes large config debugging slow. This card is the json module's parse and shape-error path reporting; the derive side's part-dispatch spans have their own card (derive-driver-part-spans). P3.
@@ -18,4 +18,4 @@ Leak finding (2026-12-11, machine): the widened Ref word exposed a pre-existing 
 
 Frame-budget note: the wider failure member costs +1 body slot per decode walk (the fail binder's empty-path literal), which recalibrated the derive family's frame-cap fixtures (from_json_derive's outer lost its redundant `port: int?` field; the frame probe's crossing field moved to `cols`). The derive walk's own member-path threading stays on json-walk-member-path.
 
-Landed commits (lane/r13-jsonpath): `fix(ds-lower): the borrow classification forks with the branch arms and rejoins by the arm rule` (6ecddfe2), `feat(std): parse failures carry the member path beside the position` (dbecafa8).
+Landed commits (lane/r13-jsonpath): `fix(ds-lower): the borrow classification forks with the branch arms and rejoins by the arm rule` (6ecddfe2), `feat(std): parse failures carry the member path beside the position` (dbecafa8).2026-12-12 integration: the lane's two commits landed linearly after the r13-http landing and the nursery merge; main advanced mid-rebase (1ae9f2c1, the tier-diff pin re-seat) and the branch rebased a second time with no conflicts. The `ambient.ds` conflict kept both sides — main's `net_err` show face and the widened `parse_err { pos, path }` — and `std_identity.rs` plus all six artifact blobs regenerated over the merged tree (identity d0d72d12 -> 4d55f4e0). Rebased commits 7791a223/d49ad4a8 ff-merged to main at d49ad4a8. Post-merge suites: ds-lower + ds-vm + ds-stdlib 1973 green (1 skipped), the ds-cli chan/net/json/negative_goldens/test_cmd/package/identity/drift/toml/derive/verdict/frame batch 127 green.

@@ -155,7 +155,7 @@ fn toml_eol(text: string, at: int) -> int | parse_err {
   }
   if i >= text.len() { return i }
   const c = text.char_at(i).unwrap_or('\0')
-  if c == '\n' { i + 1 } else { parse_err(pos: i) }
+  if c == '\n' { i + 1 } else { parse_err(pos: i, path: "") }
 }
 
 fn toml_hex_digit(c: char | none) -> int | none {
@@ -170,7 +170,7 @@ fn toml_hex(text: string, at: int, n: int) -> int | parse_err {
   var i = 0
   while i < n {
     const d = toml_hex_digit(text.char_at(at + i))
-    if d is none { return parse_err(pos: at + i) }
+    if d is none { return parse_err(pos: at + i, path: "") }
     code = code * 16 + d
     i += 1
   }
@@ -189,16 +189,16 @@ fn toml_simple_escape(e: char) -> string | none {
 fn toml_unescape(text: string, i: int, parts: list[string], multiline: bool) -> toml_scan | parse_err {
   var out = parts
   const e = text.char_at(i + 1)
-  if e is none { return parse_err(pos: i + 1) }
+  if e is none { return parse_err(pos: i + 1, path: "") }
   if e == 'u' {
     const code = toml_hex(text, i + 2, 4)?
-    const ch = char_of(code).ok_or(parse_err(pos: i + 2))?
+    const ch = char_of(code).ok_or(parse_err(pos: i + 2, path: ""))?
     out.push("$ch")
     ()
     toml_scan { parts: out, next: i + 6 }
   } else if e == 'U' {
     const code = toml_hex(text, i + 2, 8)?
-    const ch = char_of(code).ok_or(parse_err(pos: i + 2))?
+    const ch = char_of(code).ok_or(parse_err(pos: i + 2, path: ""))?
     out.push("$ch")
     ()
     toml_scan { parts: out, next: i + 10 }
@@ -217,13 +217,13 @@ fn toml_unescape(text: string, i: int, parts: list[string], multiline: bool) -> 
           closing = false
           ()
         } else {
-          return parse_err(pos: j)
+          return parse_err(pos: j, path: "")
         }
       } else {
         closing = false
       }
     }
-    if !ended { return parse_err(pos: i + 1) }
+    if !ended { return parse_err(pos: i + 1, path: "") }
     var skipping = true
     while skipping {
       if j < text.len() {
@@ -236,7 +236,7 @@ fn toml_unescape(text: string, i: int, parts: list[string], multiline: bool) -> 
     toml_scan { parts: out, next: j }
   } else {
     const d = toml_simple_escape(e)
-    if d is none { return parse_err(pos: i + 1) }
+    if d is none { return parse_err(pos: i + 1, path: "") }
     out.push(d)
     ()
     toml_scan { parts: out, next: i + 2 }
@@ -253,7 +253,7 @@ fn toml_basic(text: string, at: int) -> toml_text | parse_err {
   var start = at
   while i < text.len() {
     const c = text.char_at(i)
-    if c is none { return parse_err(pos: i) }
+    if c is none { return parse_err(pos: i, path: "") }
     if c == '"' {
       if i > start {
         parts.push(text.substring(start, i).unwrap_or(""))
@@ -271,12 +271,12 @@ fn toml_basic(text: string, at: int) -> toml_text | parse_err {
       i = step.next
       start = i
     } else if c == '\n' || c == '\r' {
-      return parse_err(pos: i)
+      return parse_err(pos: i, path: "")
     } else {
       i += 1
     }
   }
-  parse_err(pos: text.len())
+  parse_err(pos: text.len(), path: "")
 }
 
 // One literal string's content, `at` past the opening quote: raw text
@@ -285,12 +285,12 @@ fn toml_literal(text: string, at: int) -> toml_text | parse_err {
   var i = at
   while i < text.len() {
     const c = text.char_at(i)
-    if c is none { return parse_err(pos: i) }
+    if c is none { return parse_err(pos: i, path: "") }
     if c == '\'' { return toml_text { value: text.substring(at, i).unwrap_or(""), next: i + 1 } }
-    if c == '\n' || c == '\r' { return parse_err(pos: i) }
+    if c == '\n' || c == '\r' { return parse_err(pos: i, path: "") }
     i += 1
   }
-  parse_err(pos: text.len())
+  parse_err(pos: text.len(), path: "")
 }
 
 // One multiline basic string's content, `at` past the opening three
@@ -310,11 +310,11 @@ fn toml_ml_basic(text: string, at: int) -> toml_text | parse_err {
   var start = i
   while i < text.len() {
     const c = text.char_at(i)
-    if c is none { return parse_err(pos: i) }
+    if c is none { return parse_err(pos: i, path: "") }
     if c == '"' {
       var run = 0
       while i + run < text.len() && text.char_at(i + run).unwrap_or('\0') == '"' { run += 1 }
-      if run >= 6 { return parse_err(pos: i) }
+      if run >= 6 { return parse_err(pos: i, path: "") }
       if run >= 3 {
         if i + run - 3 > start {
           parts.push(text.substring(start, i + run - 3).unwrap_or(""))
@@ -337,7 +337,7 @@ fn toml_ml_basic(text: string, at: int) -> toml_text | parse_err {
       i += 1
     }
   }
-  parse_err(pos: text.len())
+  parse_err(pos: text.len(), path: "")
 }
 
 // One multiline literal string's content, `at` past the opening three
@@ -354,18 +354,18 @@ fn toml_ml_literal(text: string, at: int) -> toml_text | parse_err {
   var start = i
   while i < text.len() {
     const c = text.char_at(i)
-    if c is none { return parse_err(pos: i) }
+    if c is none { return parse_err(pos: i, path: "") }
     if c == '\'' {
       var run = 0
       while i + run < text.len() && text.char_at(i + run).unwrap_or('\0') == '\'' { run += 1 }
-      if run >= 6 { return parse_err(pos: i) }
+      if run >= 6 { return parse_err(pos: i, path: "") }
       if run >= 3 { return toml_text { value: text.substring(start, i + run - 3).unwrap_or(""), next: i + run } }
       i += run
     } else {
       i += 1
     }
   }
-  parse_err(pos: text.len())
+  parse_err(pos: text.len(), path: "")
 }
 
 // The bare-key character set: letters, digits, underscore, hyphen.
@@ -377,7 +377,7 @@ fn toml_bare_char(c: char) -> bool {
 // string.
 fn toml_key(text: string, at: int) -> toml_text | parse_err {
   const c = text.char_at(at)
-  if c is none { return parse_err(pos: at) }
+  if c is none { return parse_err(pos: at, path: "") }
   if c == '"' {
     const s = toml_basic(text, at + 1)
     if s is parse_err { return s }
@@ -395,7 +395,7 @@ fn toml_key(text: string, at: int) -> toml_text | parse_err {
         if k is char && toml_bare_char(k) { i += 1 } else { scanning = false }
       } else { scanning = false }
     }
-    if i == at { return parse_err(pos: at) }
+    if i == at { return parse_err(pos: at, path: "") }
     toml_text { value: text.substring(at, i).unwrap_or(""), next: i }
   }
 }
@@ -472,15 +472,15 @@ fn toml_descend(at: map[string, toml], seg: string, seg_path: string, tracked: l
   if existing is none {
     map[string, toml]()
   } else if existing is t_table {
-    if toml_rule_has(tracked, 'O', seg_path) { existing.fields } else { parse_err(pos: pos) }
+    if toml_rule_has(tracked, 'O', seg_path) { existing.fields } else { parse_err(pos: pos, path: "") }
   } else if existing is t_array {
     if toml_rule_has(tracked, 'A', seg_path) {
       const items = existing.items
       const last = items.get(items.len() - 1).unwrap_or(t_str(""))
-      if last is t_table { last.fields } else { parse_err(pos: pos) }
-    } else { parse_err(pos: pos) }
+      if last is t_table { last.fields } else { parse_err(pos: pos, path: "") }
+    } else { parse_err(pos: pos, path: "") }
   } else {
-    parse_err(pos: pos)
+    parse_err(pos: pos, path: "")
   }
 }
 
@@ -518,7 +518,7 @@ fn toml_set(mut at: map[string, toml], path: list[string], i: int, pos: int, val
       at.set(seg, value)
       at
     } else {
-      parse_err(pos: pos)
+      parse_err(pos: pos, path: "")
     }
   } else {
     var child = toml_descend(at, seg, seg_path, tracked, pos)
@@ -556,10 +556,10 @@ fn toml_header(mut at: map[string, toml], path: list[string], i: int, pos: int, 
           at.set(seg, t_arr(existing.items.concat([t_tab(map[string, toml]())])))
           at
         } else {
-          parse_err(pos: pos)
+          parse_err(pos: pos, path: "")
         }
       } else {
-        parse_err(pos: pos)
+        parse_err(pos: pos, path: "")
       }
     } else {
       if existing is none {
@@ -569,10 +569,10 @@ fn toml_header(mut at: map[string, toml], path: list[string], i: int, pos: int, 
         if toml_rule_has(tracked, 'O', seg_path) && !toml_rule_has(tracked, 'E', seg_path) && !toml_rule_has(tracked, 'D', seg_path) {
           at
         } else {
-          parse_err(pos: pos)
+          parse_err(pos: pos, path: "")
         }
       } else {
-        parse_err(pos: pos)
+        parse_err(pos: pos, path: "")
       }
     }
   }
@@ -703,7 +703,7 @@ fn toml_radix(text: string, at: int, base: int) -> toml_step | parse_err {
         if d is none {
           scanning = false
         } else {
-          if value > (max - d) / base { return parse_err(pos: i) }
+          if value > (max - d) / base { return parse_err(pos: i, path: "") }
           value = value * base + d
           count += 1
           i += 1
@@ -713,7 +713,7 @@ fn toml_radix(text: string, at: int, base: int) -> toml_step | parse_err {
       scanning = false
     }
   }
-  if count == 0 { return parse_err(pos: at) }
+  if count == 0 { return parse_err(pos: at, path: "") }
   toml_step { value: t_int(value), next: i }
 }
 
@@ -731,7 +731,7 @@ fn toml_number(text: string, at: int) -> toml_step | parse_err {
   if s < text.len() && (text.char_at(s).unwrap_or('\0') == '+' || text.char_at(s).unwrap_or('\0') == '-') { s += 1 }
   const w = text.substring(s, s + 3).unwrap_or("")
   if w == "inf" || w == "nan" {
-    const f = map_err(text.substring(at, s + 3).unwrap_or("").parse_float(), (e: parse_err) => parse_err(pos: at))?
+    const f = map_err(text.substring(at, s + 3).unwrap_or("").parse_float(), (e: parse_err) => parse_err(pos: at, path: ""))?
     toml_step { value: t_float(f), next: s + 3 }
   } else if s == at && text.char_at(at).unwrap_or('\0') == '0' {
     const c1 = text.char_at(at + 1).unwrap_or('\0')
@@ -752,17 +752,17 @@ fn toml_number(text: string, at: int) -> toml_step | parse_err {
 // The decimal token's own case, `at` the first char of the number.
 fn toml_decimal(text: string, at: int) -> toml_step | parse_err {
   const end = toml_number_end(text, at)
-  if end == at { return parse_err(pos: at) }
+  if end == at { return parse_err(pos: at, path: "") }
   var start = at
   if text.char_at(at).unwrap_or('\0') == '+' { start = at + 1 }
   const token = strip_underscores(text.substring(start, end).unwrap_or(""))
   if toml_has_dot_exp(token) {
-    const f = map_err(token.parse_float(), (e: parse_err) => parse_err(pos: at + e.pos))?
+    const f = map_err(token.parse_float(), (e: parse_err) => parse_err(pos: at + e.pos, path: ""))?
     toml_step { value: t_float(f), next: end }
   } else {
     match token.parse_int() {
       parse_err => {
-        const f = map_err(token.parse_float(), (e: parse_err) => parse_err(pos: at + e.pos))?
+        const f = map_err(token.parse_float(), (e: parse_err) => parse_err(pos: at + e.pos, path: ""))?
         toml_step { value: t_float(f), next: end }
       }
       n => toml_step { value: t_int(n), next: end }
@@ -772,7 +772,7 @@ fn toml_decimal(text: string, at: int) -> toml_step | parse_err {
 
 // One literal word (`true`, `false`), answering the position past it.
 fn toml_word(text: string, at: int, lit: string, v: toml) -> toml_step | parse_err {
-  if text.substring(at, at + lit.len()).unwrap_or("") == lit { toml_step { value: v, next: at + lit.len() } } else { parse_err(pos: at) }
+  if text.substring(at, at + lit.len()).unwrap_or("") == lit { toml_step { value: v, next: at + lit.len() } } else { parse_err(pos: at, path: "") }
 }
 
 // One array's body, `at` past the opening bracket: blanks and
@@ -800,7 +800,7 @@ fn toml_array_body(text: string, at: int, depth: int) -> toml_step | parse_err {
         done = true
         i = i + 1
       }
-    } else { return parse_err(pos: i) }
+    } else { return parse_err(pos: i, path: "") }
   }
   toml_step { value: t_arr(items), next: i }
 }
@@ -824,7 +824,7 @@ fn toml_inline_body(text: string, at: int, depth: int) -> toml_step | parse_err 
     const k = toml_keys(text, i)
     if k is parse_err { return k }
     i = toml_gap(text, k.next)
-    if i >= text.len() || text.char_at(i).unwrap_or('\0') != '=' { return parse_err(pos: i) }
+    if i >= text.len() || text.char_at(i).unwrap_or('\0') != '=' { return parse_err(pos: i, path: "") }
     const v = toml_value(text, toml_gap(text, i + 1), depth)
     if v is parse_err { return v }
     const set = toml_set(members, k.path, 0, row, v.value, "", tracked)
@@ -847,7 +847,7 @@ fn toml_inline_body(text: string, at: int, depth: int) -> toml_step | parse_err 
       i = i + 1
     } else if i < text.len() && text.char_at(i).unwrap_or('\0') == ',' {
       i = toml_gap(text, i + 1)
-    } else { return parse_err(pos: i) }
+    } else { return parse_err(pos: i, path: "") }
   }
   toml_step { value: t_tab(members), next: i }
 }
@@ -884,10 +884,10 @@ fn toml_string(text: string, at: int, c: char) -> toml_step | parse_err {
 // interpreter stack (every recursion carries its depth and a
 // past-budget document answers parse_err, never a stack trap).
 fn toml_value(text: string, at: int, depth: int) -> toml_step | parse_err {
-  if depth > 256 { return parse_err(pos: at) }
-  if at >= text.len() { return parse_err(pos: at) }
+  if depth > 256 { return parse_err(pos: at, path: "") }
+  if at >= text.len() { return parse_err(pos: at, path: "") }
   const c = text.char_at(at)
-  if c is none { return parse_err(pos: at) }
+  if c is none { return parse_err(pos: at, path: "") }
   if c == '"' || c == '\'' {
     toml_string(text, at, c)
   } else if c == '{' {
@@ -902,7 +902,7 @@ fn toml_value(text: string, at: int, depth: int) -> toml_step | parse_err {
     const d = toml_date_end(text, at)
     match d {
       none => {
-        if toml_is_digit(c) || c == '+' || c == '-' || c == 'i' || c == 'n' { toml_number(text, at) } else { parse_err(pos: at) }
+        if toml_is_digit(c) || c == '+' || c == '-' || c == 'i' || c == 'n' { toml_number(text, at) } else { parse_err(pos: at, path: "") }
       }
       end => toml_step { value: t_str(text.substring(at, end).unwrap_or("")), next: end }
     }
@@ -916,8 +916,8 @@ fn toml_header_row(text: string, at: int) -> toml_head | parse_err {
   const array = at + 1 < text.len() && text.char_at(at + 1).unwrap_or('\0') == '['
   const k = toml_keys(text, if array { at + 2 } else { at + 1 })
   if k is parse_err { return k }
-  if k.next >= text.len() || text.char_at(k.next).unwrap_or('\0') != ']' { return parse_err(pos: k.next) }
-  if array && (k.next + 1 >= text.len() || text.char_at(k.next + 1).unwrap_or('\0') != ']') { return parse_err(pos: k.next + 1) }
+  if k.next >= text.len() || text.char_at(k.next).unwrap_or('\0') != ']' { return parse_err(pos: k.next, path: "") }
+  if array && (k.next + 1 >= text.len() || text.char_at(k.next + 1).unwrap_or('\0') != ']') { return parse_err(pos: k.next + 1, path: "") }
   const eol = toml_eol(text, if array { k.next + 2 } else { k.next + 1 })
   if eol is parse_err { return eol }
   toml_head { path: k.path, array: array, next: eol }
@@ -984,7 +984,7 @@ pub fn parse_toml(text: string) -> toml | parse_err {
     } else {
       const k = toml_keys(text, i)
       if k is parse_err { return k }
-      if k.next >= text.len() || text.char_at(k.next).unwrap_or('\0') != '=' { return parse_err(pos: k.next) }
+      if k.next >= text.len() || text.char_at(k.next).unwrap_or('\0') != '=' { return parse_err(pos: k.next, path: "") }
       const v = toml_value(text, toml_gap(text, k.next + 1), 0)
       if v is parse_err { return v }
       const eol = toml_eol(text, v.next)
@@ -1286,7 +1286,7 @@ fn toml_sections(path: list[string], members: map[string, toml], acc: list[strin
 pub fn to_toml(v: toml) -> string | parse_err {
   match v {
     t_table { fields } => toml_join(toml_sections(list[string](), fields, list[string]()))
-    _ => parse_err(pos: 0)
+    _ => parse_err(pos: 0, path: "")
   }
 }
 
@@ -1298,11 +1298,11 @@ pub fn to_toml(v: toml) -> string | parse_err {
 // only the number shape.
 
 fn toml_as_table(v: toml) -> map[string, toml] | parse_err {
-  match v { t_table { fields } => fields, _ => parse_err(pos: 0) }
+  match v { t_table { fields } => fields, _ => parse_err(pos: 0, path: "") }
 }
 
 fn toml_as_array(v: toml) -> list[toml] | parse_err {
-  match v { t_array { items } => items, _ => parse_err(pos: 0) }
+  match v { t_array { items } => items, _ => parse_err(pos: 0, path: "") }
 }
 
 // The width-bridging readers: a toml number reads as a byte (0-255) or
@@ -1316,9 +1316,9 @@ fn toml_as_byte(v: toml) -> byte | parse_err {
   match v {
     t_int { ival } => {
       const b = byte_of(ival)
-      if b is none { parse_err(pos: 0) } else { b }
+      if b is none { parse_err(pos: 0, path: "") } else { b }
     }
-    _ => parse_err(pos: 0)
+    _ => parse_err(pos: 0, path: "")
   }
 }
 
@@ -1356,19 +1356,19 @@ impl decoder for toml {
   }
   /// Reads the document as a string, or parse_err.
   fn dec_string(self) -> string | parse_err {
-    match self { t_string { text } => text, _ => parse_err(pos: 0) }
+    match self { t_string { text } => text, _ => parse_err(pos: 0, path: "") }
   }
   /// Reads the document as an int, or parse_err.
   fn dec_int(self) -> int | parse_err {
-    match self { t_int { ival } => ival, _ => parse_err(pos: 0) }
+    match self { t_int { ival } => ival, _ => parse_err(pos: 0, path: "") }
   }
   /// Reads the document as a float, or parse_err.
   fn dec_float(self) -> float | parse_err {
-    match self { t_float { fval } => fval, _ => parse_err(pos: 0) }
+    match self { t_float { fval } => fval, _ => parse_err(pos: 0, path: "") }
   }
   /// Reads the document as a bool, or parse_err.
   fn dec_bool(self) -> bool | parse_err {
-    match self { t_bool { flag } => flag, _ => parse_err(pos: 0) }
+    match self { t_bool { flag } => flag, _ => parse_err(pos: 0, path: "") }
   }
   /// Reads the document as a byte, or parse_err.
   fn dec_byte(self) -> byte | parse_err { toml_as_byte(self) }
@@ -1377,9 +1377,9 @@ impl decoder for toml {
     match self {
       t_int { ival } => {
         const u = u32_of(ival)
-        if u is none { parse_err(pos: 0) } else { u }
+        if u is none { parse_err(pos: 0, path: "") } else { u }
       }
-      _ => parse_err(pos: 0)
+      _ => parse_err(pos: 0, path: "")
     }
   }
   /// Reads the document as a char, or parse_err.
@@ -1388,10 +1388,10 @@ impl decoder for toml {
       t_string { text } => {
         if text.len() == 1 {
           const c = text.char_at(0)
-          if c is none { parse_err(pos: 0) } else { c }
-        } else { parse_err(pos: 0) }
+          if c is none { parse_err(pos: 0, path: "") } else { c }
+        } else { parse_err(pos: 0, path: "") }
       }
-      _ => parse_err(pos: 0)
+      _ => parse_err(pos: 0, path: "")
     }
   }
   /// Reads the document as bytes, or parse_err.

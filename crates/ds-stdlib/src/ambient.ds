@@ -1198,10 +1198,16 @@ pub enum json {
 // the path they failed on, and the OS message string rides the
 // `*_other` floors alone. Signatures spell the enum; `?` checks
 // membership by set containment. `parse_err` carries the position the
-// parse gave up at (the offset into the input document; a shape failure
-// over an already-decoded value answers 0, no position existing there),
-// and `utf8_err` stays one bare tag. never parse_err for the bytes
-// decode bridge — it names document shape failures alone.
+// parse gave up at (the offset into the input document) beside the
+// member path the reader sat in — the json grammar walk composes it
+// from the member keys and array indices it descends through (an
+// object member's nested item reading `a.b[2]`, the document top the
+// empty path), and the string parses answer the empty path with their
+// position alone. A shape failure over an already-decoded value
+// answers 0 and the empty path — no position exists there, and the
+// decode walks' member-path sites are a queued round. never parse_err
+// for the bytes decode bridge — it names document shape failures
+// alone.
 /// The io failure union the fsys natives answer: one class case per
 /// failure kind, the path classes carrying the path they failed on.
 /// The class labels stay type-directed: an `is` test or a bare match
@@ -1260,8 +1266,9 @@ impl show for net_err {
   }
 }
 
-/// A parse failure carrying the offset it gave up at.
-pub tag parse_err { pos: int }
+/// A parse failure carrying the offset it gave up at beside the
+/// member path the reader sat in (empty at the document top).
+pub tag parse_err { pos: int, path: string }
 /// A UTF-8 validation failure.
 pub tag utf8_err
 

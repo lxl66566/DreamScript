@@ -1458,7 +1458,7 @@ const ROW_SET_PAIR_SOURCE: &str = concat!(
     "tag string\n",
     "tag json\n",
     "tag toml\n",
-    "tag parse_err { pos: int }\n",
+    "tag parse_err { pos: int, path: string }\n",
     "trait encodes[d] {\n",
     "  fn encode(self, doc: d) -> d\n",
     "}\n",
@@ -1470,9 +1470,9 @@ const ROW_SET_PAIR_SOURCE: &str = concat!(
     "impl encodes[json] for string { fn encode(self, doc: json) -> json { doc } }\n",
     "impl encodes[toml] for string { fn encode(self, doc: toml) -> toml { doc } }\n",
     "impl decodes[json] for int { fn decode(self, doc: json) -> int | parse_err { parse_err(pos: \
-     0) } }\n",
+     0, path: \"\") } }\n",
     "impl decodes[toml] for int { fn decode(self, doc: toml) -> int | parse_err { parse_err(pos: \
-     0) } }\n",
+     0, path: \"\") } }\n",
     "fn rows(x: int, s: string, j: json, t: toml) -> () {\n",
     "  x.encode(j)\n",
     "  x.encode(t)\n",

@@ -458,20 +458,31 @@ pub(super) fn trait_type(mint: &mut Mint<'_>, name: &str) -> Type {
     }
 }
 
-/// A `parse_err` construction at its zero position: the decode walks
-/// read already-decoded values, so no source position exists to name.
+/// A `parse_err` construction at its zero position and empty path:
+/// the decode walks read already-decoded values, so no source position
+/// or member exists to name until the walk's member-path sites land.
 pub(super) fn parse_err_expr(mint: &mut Mint<'_>) -> Expr {
     Expr::Call {
         span: mint.span(),
         callee: Box::new(path_expr("parse_err", mint.span())),
-        args: vec![CallArg {
-            span: mint.span(),
-            name: Some(Ident {
+        args: vec![
+            CallArg {
                 span: mint.span(),
-                name: "pos".to_owned(),
-            }),
-            value: int_answer(mint, "0"),
-        }],
+                name: Some(Ident {
+                    span: mint.span(),
+                    name: "pos".to_owned(),
+                }),
+                value: int_answer(mint, "0"),
+            },
+            CallArg {
+                span: mint.span(),
+                name: Some(Ident {
+                    span: mint.span(),
+                    name: "path".to_owned(),
+                }),
+                value: key_literal(mint, ""),
+            },
+        ],
         trailing: None,
         selection: None,
     }

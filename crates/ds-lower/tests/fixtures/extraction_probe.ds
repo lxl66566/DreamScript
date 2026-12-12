@@ -30,7 +30,7 @@ extern fn map_err[t, e, e2] (x: t | e, f: fn(e) -> e2) -> t | e2
 
 tag missing
 tag bad_port
-tag parse_err { pos: int }
+tag parse_err { pos: int, path: string }
 
 // unwrap_or: the eager fallback picks the payload word or the fallback
 fn port_of(present: bool) -> int {
@@ -154,7 +154,7 @@ fn remap(present: bool) -> int | bad_port {
   const x = if present {
     80
   } else {
-    parse_err(pos: 1)
+    parse_err(pos: 1, path: "")
   }
   x.map_err((e) => bad_port)
 }

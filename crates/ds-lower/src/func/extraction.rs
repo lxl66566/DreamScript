@@ -568,7 +568,7 @@ impl FnLower<'_, '_, '_> {
         let fields = match &*self.shapes.shape(src_ty)? {
             Shape::Union(u) => u.member(member).map(|m| m.fields.clone()),
             // the source type is the member itself: a payloaded tag's own
-            // value (`parse_err(pos: 7)`) reaches the tail without an
+            // value (`parse_err(pos: 7, path: "")`) reaches the tail without an
             // enclosing union, and its fields are the type's own
             Shape::Struct(s) if self.members(src_ty) == [member] => Some(s.fields.clone()),
             _ => None,
@@ -625,6 +625,118 @@ impl FnLower<'_, '_, '_> {
                 });
                 self.rc.read(&mut self.code, &[prefix_word, message]);
                 self.rc.produced_strcat(text);
+            },
+            // the parse position with the member path behind it: the
+            // position renders through the int renderer, the path
+            // composing in parentheses past it when the failure names
+            // one (the grammar walk's composed path; a shape failure
+            // over an already-decoded value answers the empty path and
+            // keeps the plain position line)
+            [pos, path] if pos.slot() == SlotType::I64 && path.slot() == SlotType::Ref => {
+                // the renderer's argument stages on the outgoing overlay:
+                // the word's type joins the overlay's set like every call
+                // site's, which also reserves the word — a frame whose only
+                // call is this renderer has no other site to reserve it
+                self.overlay_site(&[SlotType::I64], &[]);
+                self.emit(Op::Mov {
+                    dst: Slot::overlay(0),
+                    src: Slot::body(src.base + pos.word),
+                });
+                let render = crate::native::lookup("str_int").expect("the int renderer is covered");
+                let kidx = self.pool(self.funcref_const(Callee::Builtin(render)));
+                self.rc.native_open();
+                self.emit(Op::Call {
+                    callee: kidx,
+                    nargs: 1,
+                });
+                self.rc.native_done(&mut self.code);
+                let message = self.temp_word(SlotType::Ref)?;
+                self.emit(Op::Mov {
+                    dst: Slot::body(message),
+                    src: Slot::overlay(0),
+                });
+                self.rc.produced(message);
+                let head = self.temp_word(SlotType::Ref)?;
+                self.emit(Op::Data {
+                    op: DataOp::StrCat,
+                    dst: Slot::body(head),
+                    lhs: Slot::body(prefix_word),
+                    rhs: Slot::body(message),
+                });
+                self.rc.read(&mut self.code, &[prefix_word, message]);
+                self.rc.produced_strcat(head);
+                // the path's emptiness picks the suffix's constant ends:
+                // the empty path keeps the plain position line, a named
+                // one composes in parentheses past it. The branch picks
+                // between two constant loads of one slot each — both
+                // borrow-kind — so the unconditional concatenations
+                // below stay production-uniform per slot and the
+                // placement pass's borrow and arena classes hold on
+                // every path
+                let sep = self.temp_word(SlotType::Ref)?;
+                let close = self.temp_word(SlotType::Ref)?;
+                let empty_kidx = self.pool_str("");
+                self.kstr(sep, empty_kidx);
+                self.kstr(close, empty_kidx);
+                let empty = self.temp_word(SlotType::Ref)?;
+                self.kstr(empty, empty_kidx);
+                let same = self.temp_word(SlotType::Bool)?;
+                self.emit(Op::Data {
+                    op: DataOp::EqStr,
+                    dst: Slot::body(same),
+                    lhs: Slot::body(src.base + path.word),
+                    rhs: Slot::body(empty),
+                });
+                // the tested path word is a borrow across the render
+                // (it reads again past the branch); the constant dies
+                // at its use, its count balanced per pass
+                self.rc.read(&mut self.code, &[empty]);
+                let plain = self.label();
+                self.emit(Op::Jmpif {
+                    cond: Slot::body(same),
+                    target: plain,
+                });
+                let open_kidx = self.pool_str(" (");
+                self.kstr(sep, open_kidx);
+                let close_kidx = self.pool_str(")");
+                self.kstr(close, close_kidx);
+                self.bind_label(plain);
+                let named = self.temp_word(SlotType::Ref)?;
+                self.emit(Op::Data {
+                    op: DataOp::StrCat,
+                    dst: Slot::body(named),
+                    lhs: Slot::body(sep),
+                    rhs: Slot::body(src.base + path.word),
+                });
+                self.rc.read(&mut self.code, &[sep]);
+                self.rc.produced_strcat(named);
+                let suffix = self.temp_word(SlotType::Ref)?;
+                self.emit(Op::Data {
+                    op: DataOp::StrCat,
+                    dst: Slot::body(suffix),
+                    lhs: Slot::body(named),
+                    rhs: Slot::body(close),
+                });
+                self.rc.read(&mut self.code, &[named, close]);
+                self.rc.produced_strcat(suffix);
+                self.emit(Op::Data {
+                    op: DataOp::StrCat,
+                    dst: Slot::body(text),
+                    lhs: Slot::body(head),
+                    rhs: Slot::body(suffix),
+                });
+                self.rc.read(&mut self.code, &[head, suffix]);
+                self.rc.produced_strcat(text);
+                // the member's path claim releases at the render: a
+                // word whose use is its death decs through the read
+                // (a call answer's first consumption, a bound value's
+                // last use), and a staged tail answer — the halt never
+                // returns, so no scope end releases it — decs as an
+                // unnamed owned word. The pair is idempotent: whichever
+                // fires first removes the word from the ownership map
+                // and the other skips
+                self.rc.read(&mut self.code, &[src.base + path.word]);
+                self.rc.drop_unnamed(&mut self.code, &[src.base + path.word]);
             },
             // a bare member renders its own name
             _ => {

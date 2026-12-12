@@ -385,10 +385,11 @@ pub tag int
 
 #### `parse_err`
 
-A parse failure carrying the offset it gave up at.
+A parse failure carrying the offset it gave up at beside the
+member path the reader sat in (empty at the document top).
 
 ```ds
-pub tag parse_err { pos: int }
+pub tag parse_err { pos: int, path: string }
 ```
 
 #### `race_err`
@@ -2441,8 +2442,8 @@ pub fn par_reduce[t](xs: list[t], init: t, f: fn(t, t) -> t) -> t
 
 #### `parse_json`
 
-One document's typed value, or parse_err carrying the offset
-the parse gave up at.
+One document's typed value, or parse_err carrying the offset and
+member path the parse gave up at.
 
 ```ds
 pub fn parse_json(text: string) -> json | parse_err

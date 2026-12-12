@@ -92,9 +92,8 @@ fn a_frame_past_the_ceiling_refuses_spanned_with_the_budget() {
 }
 
 /// The derive path shares the seam: the synthesized `outer#from_json`
-/// decode member's walk crosses the ceiling on the seventh field's
-/// container readers and refuses under the same DS4032 at the crossing
-/// field's own span.
+/// decode member's walk crosses the ceiling on its container readers
+/// and refuses under the same DS4032 at the crossing field's own span.
 #[test]
 fn a_seven_field_from_json_derive_past_the_ceiling_refuses_the_same_way() {
     let source = concat!(
@@ -104,7 +103,7 @@ fn a_seven_field_from_json_derive_past_the_ceiling_refuses_the_same_way() {
         "struct outer {\n",
         "  i: inner,\n",
         "  kind: string,\n",
-        "  port: int?,\n",
+        "  port: int,\n",
         "  xs: list[int],\n",
         "  grid: list[list[int]],\n",
         "  cols: list[list[int]],\n",
@@ -125,7 +124,7 @@ fn a_seven_field_from_json_derive_past_the_ceiling_refuses_the_same_way() {
         "the synthesized decode member's budget line:\n{stderr}"
     );
     assert!(
-        stderr.contains("grid: list[list[int]]"),
+        stderr.contains("cols: list[list[int]]"),
         "the span names the crossing field:\n{stderr}"
     );
 }

@@ -19,7 +19,7 @@ pub enum io_err {
   unexpected_eof
   io_other { msg: string }
 }
-tag parse_err { pos: int }
+tag parse_err { pos: int, path: string }
 
 extern fn println (s: string) -> ()
 extern fn str_concat (a: string, b: string) -> string
@@ -52,7 +52,7 @@ fn spell(path: string) -> string {
     timed_out => "io",
     unexpected_eof => "io",
     io_other { msg } => "io",
-    parse_err { pos } => "parse",
+    parse_err { pos, path } => "parse",
     n => "count ${n}"
   }
 }

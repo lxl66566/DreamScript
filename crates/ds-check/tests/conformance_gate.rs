@@ -35,7 +35,7 @@ const TYPES_AMBIENT: &str = concat!(
     "pub extern fn fields (t: type) -> list[field]\n",
     "pub extern fn type_name (t: type) -> string\n",
     "pub extern fn read_file (path: string) -> string | io_err\n",
-    "pub tag parse_err { pos: int }\n",
+    "pub tag parse_err { pos: int, path: string }\n",
     "pub enum json {\n",
     "  json_null\n",
     "  json_bool { value: bool }\n",

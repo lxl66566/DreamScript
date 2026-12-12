@@ -27,7 +27,7 @@ fn report(r: string | box_err) -> string {
   if r is box_err {
     match r.payload {
       not_found => "missing (${r.msg})"
-      parse_err { pos } => "malformed at ${str(pos)} (${r.msg})"
+      parse_err { pos, path } => "malformed at ${str(pos)} (${r.msg})"
       utf8_err => "bad bytes (${r.msg})"
       io_other { msg } => "floor: ${msg} (${r.msg})"
       _ => "failed (${r.msg})"

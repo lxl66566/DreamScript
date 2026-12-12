@@ -1,0 +1,9 @@
+// purpose: the json grammar walk's member-path reporting in source: a
+// nested wrong literal fails under the composed member path (the
+// object keys and the array indices the walk descends through), and
+// the failure's payload fields read like any tag's.
+const j = parse_json("{\"a\": {\"b\": [1, 2, {\"c\": tru}]}}")
+match j {
+  parse_err { pos, path } => println("at ${path} position ${pos}"),
+  doc => println("parsed: ${to_json(doc)}")
+}

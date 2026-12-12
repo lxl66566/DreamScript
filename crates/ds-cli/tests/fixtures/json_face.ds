@@ -36,11 +36,11 @@ enum turn { left, right, spin { times: int } }
 // missing member or a wrong shape answering parse_err.
 fn spot_from_json(v: json) -> spot | parse_err {
   const name_j = json_member(v, "name")
-  if name_j is none { return parse_err(pos: 0) }
+  if name_j is none { return parse_err(pos: 0, path: "") }
   const x_j = json_member(v, "x")
-  if x_j is none { return parse_err(pos: 0) }
+  if x_j is none { return parse_err(pos: 0, path: "") }
   const y_j = json_member(v, "y")
-  if y_j is none { return parse_err(pos: 0) }
+  if y_j is none { return parse_err(pos: 0, path: "") }
   spot { name: json_as_string(name_j)?, x: json_as_int(x_j)?, y: json_as_int(y_j)? }
 }
 
@@ -48,12 +48,12 @@ fn spot_from_json(v: json) -> spot | parse_err {
 // the payloaded case from the member its payload declares.
 fn turn_from_json(v: json) -> turn | parse_err {
   if v is json_string {
-    if v.value == "left" { left } else if v.value == "right" { right } else { parse_err(pos: 0) }
+    if v.value == "left" { left } else if v.value == "right" { right } else { parse_err(pos: 0, path: "") }
   } else if v is json_object {
     const times_j = json_member(v, "times")
-    if times_j is none { return parse_err(pos: 0) }
+    if times_j is none { return parse_err(pos: 0, path: "") }
     spin(times: json_as_int(times_j)?)
-  } else { parse_err(pos: 0) }
+  } else { parse_err(pos: 0, path: "") }
 }
 
 fn readers() -> () {
@@ -71,9 +71,12 @@ fn readers() -> () {
   if a is parse_err { println("parse_err") } else { println("array: ${a.len()}") }
   const o = json_as_object(one("{\"k\":1}"))
   if o is parse_err { println("parse_err") } else { println("object: ${o.len()}") }
-  // The width readers (2026-11-19): byte and u32 as numbers (the encode
-  // helper prints the number back, the widths carrying no literal
-  // spelling), char as a one-character string, bytes as a number array.
+}
+
+// The width readers (2026-11-19): byte and u32 as numbers (the encode
+// helper prints the number back, the widths carrying no literal
+// spelling), char as a one-character string, bytes as a number array.
+fn readers_width() -> () {
   const by = json_as_byte(one("200"))
   if by is parse_err { println("parse_err") } else { println("byte: ${to_json(json_of_byte(by))}") }
   const by_bad = json_as_byte(one("256"))
@@ -147,6 +150,7 @@ fn main () -> () {
   println(spell("1 2"))
   println(spell("{\"k\"}"))
   readers()
+  readers_width()
   members()
   targets()
 }

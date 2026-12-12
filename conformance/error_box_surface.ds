@@ -19,7 +19,7 @@ fn parse_port(text: string) -> string | box_err {
   if doc is json_int {
     str(doc.value)
   } else {
-    box_err.of(parse_err(pos: 0), "port not an int")
+    box_err.of(parse_err(pos: 0, path: ""), "port not an int")
   }
 }
 
@@ -39,7 +39,7 @@ fn report(r: string | box_err) -> string {
   if r is box_err {
     match r.payload {
       utf8_err => "bytes (${r.msg})"
-      parse_err { pos } => "text at ${str(pos)} (${r.msg})"
+      parse_err { pos, path } => "text at ${str(pos)} (${r.msg})"
       _ => "boxed (${r.msg})"
     }
   } else {

@@ -588,7 +588,7 @@ fn the_admitted_generic_families_meet_their_runtime_doors() {
         "tag int\n",
         "tag string\n",
         "struct map[k, v]\n",
-        "tag parse_err { pos: int }\n",
+        "tag parse_err { pos: int, path: string }\n",
         "enum json { jnull, jint { v: int } }\n",
         "impl json {\n",
         "  fn default() -> json { jnull }\n",
@@ -599,7 +599,7 @@ fn the_admitted_generic_families_meet_their_runtime_doors() {
         "  fn dec_int(self) -> int | parse_err\n",
         "}\n",
         "impl decoder for json {\n",
-        "  fn dec_object(self) -> map[string, json] | parse_err { parse_err(pos: 0) }\n",
+        "  fn dec_object(self) -> map[string, json] | parse_err { parse_err(pos: 0, path: \"\") }\n",
         "  fn dec_member(self, key: string) -> json | none { none }\n",
         "  fn dec_int(self) -> int | parse_err { 0 }\n",
         "}\n",
@@ -623,7 +623,7 @@ fn the_admitted_generic_families_meet_their_runtime_doors() {
         "tag int\n",
         "tag string\n",
         "struct map[k, v]\n",
-        "tag parse_err { pos: int }\n",
+        "tag parse_err { pos: int, path: string }\n",
         "enum json { jnull, jint { v: int } }\n",
         "impl[k, v] map[k, v] {\n",
         "  fn set (mut self, key: k, value: v) -> map[k, v]\n",
@@ -1143,7 +1143,8 @@ fn the_from_json_family_refuses_its_carve_outs() {
         "from_json.ds",
         concat!(
             "tag int\n",
-            "tag parse_err { pos: int }\n",
+            "tag string\n",
+            "tag parse_err { pos: int, path: string }\n",
             "trait encodes[d] {\n",
             "  fn encode(self, doc: d) -> d\n",
             "}\n",
@@ -1166,7 +1167,7 @@ fn the_from_json_family_refuses_its_carve_outs() {
         .iter()
         .flat_map(|b| b.items.iter())
         .count();
-    assert_eq!(grown, 8, "the consumed derive appends its two impls");
+    assert_eq!(grown, 9, "the consumed derive appends its two impls");
     // The optional list field derives clean: the expansion appends its
     // impl beside the declaration, the statement-position member row
     // carrying the array walk the value-position else never could.
@@ -1175,7 +1176,8 @@ fn the_from_json_family_refuses_its_carve_outs() {
         "from_json_soft.ds",
         concat!(
             "tag int\n",
-            "tag parse_err { pos: int }\n",
+            "tag string\n",
+            "tag parse_err { pos: int, path: string }\n",
             "struct list[t]\n",
             "trait encodes[d] {\n",
             "  fn encode(self, doc: d) -> d\n",
@@ -1200,8 +1202,8 @@ fn the_from_json_family_refuses_its_carve_outs() {
         .flat_map(|b| b.items.iter())
         .count();
     assert_eq!(
-        grown, 9,
-        "the consumed derive appends its two impls beside the seven written items"
+        grown, 10,
+        "the consumed derive appends its two impls beside the eight written items"
     );
 }
 
@@ -1221,8 +1223,9 @@ fn the_json_families_host_an_empty_enum() {
         "from_json_empty.ds",
         concat!(
             "tag int\n",
+            "tag string\n",
             "tag json\n",
-            "tag parse_err { pos: int }\n",
+            "tag parse_err { pos: int, path: string }\n",
             "#[derive(from_json)]\n",
             "enum never { }\n",
             "fn main() -> int { 0 }\n",
@@ -1237,8 +1240,8 @@ fn the_json_families_host_an_empty_enum() {
         .flat_map(|b| b.items.iter())
         .count();
     assert_eq!(
-        grown, 6,
-        "the consumed derive appends its one impl beside the five written items"
+        grown, 7,
+        "the consumed derive appends its one impl beside the six written items"
     );
     let analyzed = analyze(&files, &asts);
     assert!(
@@ -1406,7 +1409,7 @@ fn the_trait_families_host_an_empty_enum() {
 /// The decode walk's own frame ceiling: a wide target (a nested-derive
 /// member, a string, an optional member, two lists, two nested lists,
 /// and an optional list) synthesizes a `from_json` body whose frame
-/// needs 259 slots — three past the uop format's 256-slot cap — so
+/// needs 265 slots — nine past the uop format's 256-slot cap — so
 /// lowering refuses with the standard frame-cap diagnostic while the
 /// checker stays clean (the width is a lowering fact, never a check
 /// error). The json face rides the episode-local vocabulary (bodied
@@ -1417,7 +1420,7 @@ fn a_decode_walk_past_the_frame_cap_refuses_at_lowering() {
     let source = concat!(
         "tag int\n",
         "tag string\n",
-        "tag parse_err { pos: int }\n",
+        "tag parse_err { pos: int, path: string }\n",
         "struct list[t]\n",
         "struct map[k, v]\n",
         "enum json {\n",
@@ -1454,25 +1457,25 @@ fn a_decode_walk_past_the_frame_cap_refuses_at_lowering() {
         "fn json_as_int (v: json) -> int | parse_err {\n",
         "  match v {\n",
         "    json_int { value } => value,\n",
-        "    _ => parse_err(pos: 0),\n",
+        "    _ => parse_err(pos: 0, path: \"\"),\n",
         "  }\n",
         "}\n",
         "fn json_as_string (v: json) -> string | parse_err {\n",
         "  match v {\n",
         "    json_string { value } => value,\n",
-        "    _ => parse_err(pos: 0),\n",
+        "    _ => parse_err(pos: 0, path: \"\"),\n",
         "  }\n",
         "}\n",
         "fn json_as_array (v: json) -> list[json] | parse_err {\n",
         "  match v {\n",
         "    json_array { items } => items,\n",
-        "    _ => parse_err(pos: 0),\n",
+        "    _ => parse_err(pos: 0, path: \"\"),\n",
         "  }\n",
         "}\n",
         "fn json_as_object (v: json) -> map[string, json] | parse_err {\n",
         "  match v {\n",
         "    json_object { fields } => fields,\n",
-        "    _ => parse_err(pos: 0),\n",
+        "    _ => parse_err(pos: 0, path: \"\"),\n",
         "  }\n",
         "}\n",
         "trait decoder {\n",
@@ -1541,10 +1544,10 @@ fn a_decode_walk_past_the_frame_cap_refuses_at_lowering() {
         name.contains("from_json"),
         "the refusing frame is the synthesized decode member: {name}"
     );
-    assert_eq!(need, 259, "the measured walk's slot count");
+    assert_eq!(need, 265, "the measured walk's slot count");
     assert_eq!(
         (body, staging),
-        (259, 0),
+        (265, 0),
         "the budget line decomposes the frame's areas"
     );
     assert!(
@@ -1595,7 +1598,7 @@ fn an_encode_walk_past_the_frame_cap_refuses_at_lowering() {
         "  fn enc_object (self, fields: map[string, json]) -> json { json_object(fields: fields) \
          }\n",
         "}\n",
-        "tag parse_err { pos: int }\n",
+        "tag parse_err { pos: int, path: string }\n",
         "trait encodes[d] {\n",
         "  fn encode(self, doc: d) -> d\n",
         "}\n",
@@ -1726,7 +1729,8 @@ fn the_to_json_family_refuses_its_carve_outs() {
         "to_json.ds",
         concat!(
             "tag int\n",
-            "tag parse_err { pos: int }\n",
+            "tag string\n",
+            "tag parse_err { pos: int, path: string }\n",
             "struct list[t]\n",
             "trait encodes[d] {\n",
             "  fn encode(self, doc: d) -> d\n",
@@ -1754,7 +1758,7 @@ fn the_to_json_family_refuses_its_carve_outs() {
         .flat_map(|b| b.items.iter())
         .count();
     assert_eq!(
-        grown, 10,
-        "the consumed derive appends its two impls beside the eight written items"
+        grown, 11,
+        "the consumed derive appends its two impls beside the nine written items"
     );
 }

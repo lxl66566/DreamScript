@@ -839,7 +839,10 @@ impl FnLower<'_, '_, '_> {
     /// ambient failure-taxonomy member it lands on; a bare member adopts
     /// no word, a one-field member adopts word 1 as its payload — the
     /// `io_other`/`net_other` message `Ref`, the `parse_err` position
-    /// `I64`). The union must carry every class member plus exactly one
+    /// `I64` — and a member whose payload word carries string fields
+    /// after it adopts word 1 and defaults the strings empty: the parse
+    /// position beside the member path). The union must carry every
+    /// class member plus exactly one
     /// success member holding the native's one payload word (the unit
     /// value over the native's inert unit word, `net_send`'s `()`) —
     /// except a result-type-keyed native, whose success members are the
@@ -867,7 +870,8 @@ impl FnLower<'_, '_, '_> {
             return Err(mismatch("a fallible native's union result"));
         };
         // the class members the mapping names, each bare or carrying
-        // exactly the failure payload's one word
+        // the failure payload's word (string fields after it — the
+        // parse member path — defaulting empty)
         let class_members = self.class_members_of(u, fail_payload, classes)?;
         let success_len = match success {
             SuccessShape::Payload { .. } | SuccessShape::Bare { .. } => 1,
@@ -960,6 +964,23 @@ impl FnLower<'_, '_, '_> {
                     });
                     if field.slot() == SlotType::Ref {
                         self.rc.produced(result.base + field.word);
+                    }
+                },
+                // the class's payload word with string members after
+                // it: the parse position adopted off the overlay, the
+                // trailing strings — the member path — defaulting empty
+                // where the platform span carries none
+                [field, rest @ ..] if rest.iter().all(|f| f.slot() == SlotType::Ref) => {
+                    self.emit(Op::Mov {
+                        dst: Slot::body(result.base + field.word),
+                        src: Slot::overlay(1),
+                    });
+                    if field.slot() == SlotType::Ref {
+                        self.rc.produced(result.base + field.word);
+                    }
+                    for extra in rest {
+                        let kidx = self.pool_str("");
+                        self.kstr(result.base + extra.word, kidx);
                     }
                 },
                 // a bare member: the native-born message count has no
@@ -1080,12 +1101,19 @@ impl FnLower<'_, '_, '_> {
             match member.fields.as_slice() {
                 [] => {},
                 [field] if field.slot() == fail_payload => {},
+                // the class's failure payload word first with string
+                // members after it: the parse position beside the
+                // member path, the trailing strings defaulting empty
+                // where the reader names none
+                [field, rest @ ..] if field.slot() == fail_payload
+                    && rest.iter().all(|f| f.slot() == SlotType::Ref) => {},
                 _ => {
                     return Err(LowerError::unsupported(
                         no_span(),
                         "a fallible native call",
-                        "every class member is a bare tag, or carries exactly the class's one \
-                         failure payload word (the *_other message, the parse position)",
+                        "every class member is a bare tag, or carries the class's failure \
+                         payload word first with string members after it (the *_other message, \
+                         the parse position beside the member path)",
                     ));
                 },
             }

@@ -35,7 +35,7 @@ const AMBIENT: &str = concat!(
     // the json face the driver pair's synthesized walks read: the
     // document type with its default and the object seam as signature
     // stubs, plus the value-tier delegation traits
-    "pub tag parse_err { pos: int }\n",
+    "pub tag parse_err { pos: int, path: string }\n",
     "pub enum json { json_null }\n",
     "pub struct map[k, v]\n",
     "impl json {\n",

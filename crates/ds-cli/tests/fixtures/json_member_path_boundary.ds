@@ -1,0 +1,6 @@
+// purpose: the json grammar walk's member path at the script boundary:
+// the nested wrong literal's parse_err reaches the tail, the boundary
+// line renders the position with the composed member path behind it,
+// and the halt answers the parse discriminant the host classifies.
+const j = parse_json("{\"a\": {\"b\": [1, 2, {\"c\": tru}]}}")?
+println("reached past the failed parse")

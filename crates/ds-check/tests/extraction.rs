@@ -17,7 +17,7 @@ const AMBIENT: &str = concat!(
     "pub tag bool\n",
     "pub tag missing\n",
     "pub tag bad_port\n",
-    "pub tag parse_err { pos: int }\n",
+    "pub tag parse_err { pos: int, path: string }\n",
     "pub enum io_err { not_found }\n",
     "pub extern fn take_int(v: int) -> ()\n",
     "pub extern fn list_get[t] (xs: list[t], i: int) -> t | none\n",
@@ -169,7 +169,7 @@ fn map_err_keeps_the_ok_side_on_the_unannotated_handler() {
         // the body reads the parameter at the mapped face alone: the
         // re-walk binds `e` at parse_err, so the payload field reads
         "pub fn f(x: int | parse_err) -> int | parse_err {\n  const p = x.map_err((e) => \
-         parse_err(pos: e.pos))\n  p\n}\n",
+         parse_err(pos: e.pos, path: e.path))\n  p\n}\n",
         // the taxonomy face includes an enum's case members: io_err's
         // not_found maps beside parse_err and int survives
         "pub fn f(x: int | io_err | parse_err, s: string) -> string | bad_port {\n  const v = \
@@ -188,7 +188,7 @@ fn map_err_keeps_the_ok_side_on_the_unannotated_handler() {
     assert_eq!(
         check(
             "pub extern fn fetch() -> string | parse_err\nfn load() -> () {\n  const text = \
-             fetch().map_err((e) => parse_err(pos: 0))?\n  ()\n}\n"
+             fetch().map_err((e) => parse_err(pos: 0, path: \"\"))?\n  ()\n}\n"
         ),
         [
             "DS2008 `?` on `string | parse_err` has nowhere to propagate: the return type `()` \

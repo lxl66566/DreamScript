@@ -22,7 +22,7 @@ const PRELUDE: &str = concat!(
     "tag int\n",
     "tag string\n",
     "tag net_err\n",
-    "tag parse_err { pos: int }\n",
+    "tag parse_err { pos: int, path: string }\n",
     "tag utf8_err\n",
     "enum io_err {\n",
     "  not_found { path: string }\n",
@@ -115,7 +115,7 @@ fn an_expression_at_the_tail_halts_on_its_family() {
 fn a_position_payload_renders_through_the_int_renderer() {
     assert_halts(
         "tail_position",
-        "parse_err(pos: 7)\n",
+        "parse_err(pos: 7, path: \"\")\n",
         native::PLATFORM_PARSE_ERR,
         "parse error: at position 7\n",
     );
