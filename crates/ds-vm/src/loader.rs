@@ -361,6 +361,11 @@ fn map_function(
                 resolve_funcref(registry, own_module, own_id, local_len, deps, &key, func)
                     .map_err(|()| unresolved(&key_name(&key, own_module, deps), func))?,
             ),
+            // the callable-call site's own shape: the dispatch reads the
+            // staged count, and the answer span rides the entry inert in
+            // tier 1 — the typed lowering's fact, the callable-call
+            // analogue of the NativeCall entry's carried span
+            ds_mod::Constant::CallsSpan { nargs, answer } => Const::CallsSpan { nargs, answer },
             ds_mod::Constant::Bound {
                 module,
                 index,

@@ -500,6 +500,9 @@ struct Pool {
     self_kidx: Option<u16>,
     /// A Kconst Fn word naming the lowest function; loop-free bodies only.
     fn_kidx: Option<u16>,
+    /// The callable-call site's span entry: (kidx, the callee's staged
+    /// count) — the pool entry the spanned CALLS names.
+    calls_span: Option<(u16, u8)>,
     /// Two direct builtin entries: (kidx, index, params).
     natives: [(u16, u32, usize); 2],
     /// The CALLG entry: (kidx, index, params, evidence words).
@@ -649,6 +652,16 @@ fn build_pool(rng: &mut Stream, plans: &[Plan], plan: &Plan, garbage: bool, shap
     }
     let self_kidx = (plan.index == 0 && !plan.has_loop).then(|| push(&mut constants, "", 0));
     let fn_kidx = (!plan.has_loop).then(|| push(&mut constants, "", 0));
+    let calls_span = (!plan.has_loop).then(|| {
+        let nargs = u8::try_from(plans.first().map_or(0, |callee| callee.params))
+            .expect("worker params are tiny");
+        let kidx = u16::try_from(constants.len()).expect("pools are tiny");
+        constants.push(Constant::CallsSpan {
+            nargs,
+            answer: vec![SlotType::I64],
+        });
+        (kidx, nargs)
+    });
     let n1 = NATIVES[plan.native1_index];
     let n2 = NATIVES[rng.below(NATIVES.len())];
     let natives = [
@@ -757,6 +770,7 @@ fn build_pool(rng: &mut Stream, plans: &[Plan], plan: &Plan, garbage: bool, shap
         down,
         self_kidx,
         fn_kidx,
+        calls_span,
         natives,
         generic,
         std,
@@ -2426,6 +2440,21 @@ fn emit_calls(
     } else {
         u8::try_from(rng.below(3)).expect("rng bounds are tiny")
     };
+    // the site's own answer span rides a pool entry beside the
+    // producer's real spelling; the plain op keeps the hand-written
+    // stream's form
+    if let Some((kidx, _)) = pool.calls_span
+        && rng.below(2) == 0
+    {
+        code.push(
+            Uop::CallsSpan {
+                callee_slot: u8::try_from(slot).expect("slot indices are tiny"),
+                span: ConstIdx(kidx),
+            }
+            .into(),
+        );
+        return;
+    }
     code.push(
         Uop::Calls {
             callee_slot: u8::try_from(slot).expect("slot indices are tiny"),

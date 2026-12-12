@@ -14,13 +14,14 @@ use super::{
     },
     Uop::{
         self, AddF64, AddI64, ArenaMark, ArenaRestore, BitAndI64, BitOrI64, BitXorI64,
-        Call as UCall, Callg as UCallg, Calls as UCalls, Callt, Calltg as UCalltg,
-        CaptureStore as UCaptureStore, ClosureNew as UClosureNew, CvtF2I, CvtI2F, DivF64, DivI64,
-        EqBool, EqF64, EqI64, EqStr, ErrMark as UErrMark, Funcf, GeF64, GeI64, GtF64, GtI64,
-        Halt as UHalt, Jmp, Jmpif, JmpifNot, Kconst as UKconst, Kimm as UKimm, Kstr as UKstr,
-        KstrBorrow as UKstrBorrow, LeF64, LeI64, LtF64, LtI64, ModI64, Mov as UMov, MulF64, MulI64,
-        NeqBool, NeqF64, NeqI64, NeqStr, Ret, RetSpan, ShlI64, ShrI64, StrCat, StrCatArena, SubF64,
-        SubI64, TagNew, TagTest, TagTestNot, WrapAddI64, WrapMulI64, WrapSubI64,
+        Call as UCall, Callg as UCallg, Calls as UCalls, CallsSpan as UCallsSpan, Callt,
+        Calltg as UCalltg, CaptureStore as UCaptureStore, ClosureNew as UClosureNew, CvtF2I,
+        CvtI2F, DivF64, DivI64, EqBool, EqF64, EqI64, EqStr, ErrMark as UErrMark, Funcf, GeF64,
+        GeI64, GtF64, GtI64, Halt as UHalt, Jmp, Jmpif, JmpifNot, Kconst as UKconst, Kimm as UKimm,
+        Kstr as UKstr, KstrBorrow as UKstrBorrow, LeF64, LeI64, LtF64, LtI64, ModI64, Mov as UMov,
+        MulF64, MulI64, NeqBool, NeqF64, NeqI64, NeqStr, Ret, RetSpan, ShlI64, ShrI64, StrCat,
+        StrCatArena, SubF64, SubI64, TagNew, TagTest, TagTestNot, WrapAddI64, WrapMulI64,
+        WrapSubI64,
     },
 };
 
@@ -267,6 +268,10 @@ impl Uop {
                         nargs: a,
                     })
                 },
+                7 => Ok(UCallsSpan {
+                    callee_slot: a,
+                    span: ConstIdx(d),
+                }),
                 2 => {
                     cx(d == 0)?;
                     Ok(Ret { src: a })
@@ -370,7 +375,7 @@ impl Uop {
             | WrapAddI64 { .. }
             | UCaptureStore { .. } => 5,
             WrapSubI64 { .. } | UCalls { .. } => 6,
-            WrapMulI64 { .. } => 7,
+            UCallsSpan { .. } | WrapMulI64 { .. } => 7,
             ShlI64 { .. } => 8,
             ShrI64 { .. } => 9,
             BitAndI64 { .. } => 10,
@@ -434,6 +439,7 @@ impl Uop {
             | UCallg { nargs, .. }
             | UCalltg { nargs, .. }
             | UCalls { nargs, .. } => nargs,
+            UCallsSpan { callee_slot, .. } => callee_slot,
             UCaptureStore { src, .. }
             | Ret { src }
             | RetSpan { src, .. }
@@ -457,6 +463,7 @@ impl Uop {
                 b: callee_slot,
                 c: 0,
             },
+            UCallsSpan { span, .. } => Bc::Wide(span.0),
             Funcf { frame_slots } => {
                 if frame_slots > MAX_FRAME_SLOTS {
                     return Err(EncodeError::FrameSlotsExceedCap { frame_slots });

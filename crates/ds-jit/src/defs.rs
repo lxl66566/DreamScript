@@ -160,8 +160,12 @@ impl OverlayMustDefs {
 /// The overlay words one body word writes: a `dst` over the argument area,
 /// or a call's answer span (the site width the pool entry carries). A site
 /// the tables cannot size writes nothing here — the walk refuses it with
-/// its own typed error. The dynamic dispatch (`CALLS`) writes nothing too:
-/// its answer width rides the runtime word, so a read past one refuses.
+/// its own typed error. The plain dynamic dispatch (`CALLS`) writes nothing
+/// too: its answer width rides the runtime word, so a read past one
+/// refuses. The spanned form (`CALLS_SPAN`) vouches the span its pool
+/// entry carries — the same width the lowering's dsts take, the producer
+/// guaranteeing the entry and the callee's plan agree, so the must-def
+/// admission and the walk stay word-for-word aligned.
 fn overlay_writes(
     pc: usize,
     inst: Inst,
@@ -238,6 +242,10 @@ fn overlay_writes(
             | Uop::ArenaRestore { .. }
             | Uop::CaptureStore { .. }
             | Uop::Calls { .. } => Vec::new(),
+            Uop::CallsSpan { span: kidx, .. } => match pool.get(usize::from(kidx.0)) {
+                Some(PoolConst::CallsSpan { answer, .. }) => span(answer.len()),
+                _ => Vec::new(),
+            },
             Uop::Kimm { dst, .. }
             | Uop::Kconst { dst, .. }
             | Uop::Kstr { dst, .. }

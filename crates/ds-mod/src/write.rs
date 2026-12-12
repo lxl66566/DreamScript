@@ -369,6 +369,14 @@ fn put_constant<S: Sink>(out: &mut S, constant: &Constant) {
                 out.push(slot_tag(*slot));
             }
         },
+        Constant::CallsSpan { nargs, answer } => {
+            out.push(7);
+            out.uleb(u64::from(*nargs));
+            out.uleb(uleb64(answer.len()));
+            for slot in answer {
+                out.push(slot_tag(*slot));
+            }
+        },
     }
 }
 

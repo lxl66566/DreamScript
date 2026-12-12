@@ -2649,3 +2649,52 @@ fn a_callable_mint_compiles_and_the_parameter_word_refuses() {
          closure Ref, a shape the kinds word cannot spell"
     );
 }
+
+/// The spanned callable site's answer boundary: the trip shim's marshal
+/// spells scalar, `Ref`, and span words back into the page, but a
+/// callable answer word cannot ride it (the callee's mint resolution is
+/// the entry seam's own face, not a word the shim could bake), so the
+/// site's `Fn`-kind answer word refuses at the slot kinds and the
+/// function stays the interpreter's.
+#[test]
+fn a_callable_answer_word_refuses_the_writer() {
+    if !stencils() {
+        return;
+    }
+    let record = Function::new(
+        "canswer",
+        FrameLayout::new(vec![SlotType::Fn, SlotType::I64, SlotType::Fn], 1, 1)
+            .expect("fixture layout"),
+        vec![Constant::I64(5), Constant::CallsSpan {
+            nargs: 0,
+            answer: vec![SlotType::Fn],
+        }],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            Uop::CallsSpan {
+                callee_slot: 0,
+                span: ConstIdx(1),
+            }, // 1: the site whose answered word is callable-kind
+            Uop::Kimm {
+                dst: 1,
+                kidx: ConstIdx(0),
+            }, // 2
+            Uop::Ret { src: 1 },           // 3
+        ],
+    )
+    .expect("fixture function");
+    let lowered = lower(
+        &Module::new("w1canswer", TargetClass::Bytecode, Hash128::ZERO).with_function(record),
+    )
+    .expect("the spanned site lowers: the entry's answer span is a record fact");
+    assert_eq!(
+        word1::compile(
+            lowered.function(0).expect("the function lowered"),
+            0,
+            TEST_MODULE_ID
+        )
+        .err(),
+        Some(word1::Refused::SlotKind),
+        "the callable answer word refuses the writer"
+    );
+}

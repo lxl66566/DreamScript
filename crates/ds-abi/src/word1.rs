@@ -136,12 +136,36 @@ pub mod ctx {
     /// answers the fresh Ref. The same parked-window calling shape as
     /// [`STRCAT_ARENA`].
     pub const CLOSURE_NEW: usize = ARENA + 6;
+    /// The callable-word call trip shim (`Ins::Calls`'s op, the CALLS
+    /// dynamic-dispatch point): the parked window holds the callee word
+    /// then the staged arguments with a trailing kinds word (the generic
+    /// rows' own convention, the callee word's kind at nibble 0), and the
+    /// shim drives the resolved callee through the hosted call seam —
+    /// a scalar mint word directly, a closure word through its staged
+    /// capture block — marshaling the answer over the site's overlay
+    /// under the packed immediate's width bound. A trapped drive rides
+    /// the hosted-trap face, the guarded trip's own report shape.
+    pub const CALLS_TRIP: usize = ARENA + 7;
+    /// The installed platform's native table, the covered platform rows'
+    /// serving face: the shim slots below route their bodies through the
+    /// entry at their own op index. Zero when the host installed no
+    /// platform under the reserved name — the loader then refuses a std
+    /// pool callee at install, so a page reaching a slot reads the zero
+    /// as the corrupted-module class it names.
+    pub const PLATFORM_TABLE: usize = ARENA + 8;
+    /// The covered platform rows' shim slots' base, past the platform
+    /// face: one slot per row of [`super::platform_call::ROWS`], in the
+    /// same order. Unconditional stamps: the shims exist whether or not
+    /// a platform serves the row, the table word naming the runtime
+    /// truth.
+    pub const PLATFORM_BASE: usize = PLATFORM_TABLE + 1;
     /// The context's word count: the faces, the two call-out faces, the
     /// covered rows' shim slots, the mint faces, the generic rows'
     /// slots, the arena face with its bracket pair and the domain
-    /// concat shims, the guarded self-call's trip shim, and the
-    /// closure construction appended past them.
-    pub const WORDS: usize = ARENA + 7;
+    /// concat shims, the guarded self-call's trip shim, the closure
+    /// construction, the callable-word call trip, the platform face,
+    /// and the covered platform rows' slots appended past them.
+    pub const WORDS: usize = super::platform_call::WORDS;
 }
 
 /// The builtin rows a compiled page calls out to, and the context slots
@@ -258,6 +282,66 @@ pub mod native_call {
     }
 
     /// The context slot the row's shim pointer occupies, or `None` when
+    /// the row is not page-covered and the writer refuses the site.
+    #[must_use]
+    pub const fn slot(row: u32) -> Option<usize> {
+        let mut at = 0;
+        while at < ROW_IDS.len() {
+            if ROW_IDS[at] == row {
+                return Some(BASE + at);
+            }
+            at += 1;
+        }
+        None
+    }
+}
+
+/// The covered platform rows a compiled page calls out to, and the
+/// context slots their shims occupy. A row here rides the same register
+/// coverage contract as the builtin rows' plain list — the caller
+/// stages at most two fixed-kind words through the shim class's two
+/// registers — with one difference the layout owns: the shim cannot
+/// bake the row's body, because the platform's table is the host's
+/// runtime choice, so the row's slot holds a routing shim that reads
+/// the installed table's entry at the row's own op index through the
+/// context's platform face. The VM stamps one routing shim per row and
+/// the writer refuses any `Callee::Platform` site whose row misses the
+/// list, so the two can only drift apart by a function staying
+/// interpreted.
+///
+/// The covered rows' audit: the console pair answers one total i64 word
+/// (the unit word the tail contract returns), raises `UnknownObject`
+/// over a corrupted receiver whose payload rides the answer word, and
+/// over honest input its only other trap is a failed sink write — a
+/// class the record names by its variant alone, the one-word payload
+/// too narrow to spell an io error's own kind. The loader's serving
+/// fence keeps an unserved row's call sites from ever loading, so a
+/// page reaching its slot reads a served entry; the span-shaped world
+/// ops (the fallible io reads) and the park-shaped ones stay off the
+/// list until their answers' spans and the record's payload spelling
+/// grow.
+pub mod platform_call {
+    use crate::native;
+
+    /// The covered rows, platform-table order. The VM's shim stamping
+    /// and the writer's slot lookup read the same list; a row added
+    /// here needs its ds-vm audit pin and its differential leg
+    /// together. Appends only: a row's slot is its position, and pages
+    /// bake it.
+    const ROW_IDS: &[u32] = &[native::OP_PRINTLN, native::OP_PRINT];
+
+    /// The covered rows' platform-table indices, the list the VM's shim
+    /// stamping iterates and the audit pin reads.
+    pub const ROWS: &[u32] = ROW_IDS;
+
+    /// The call-out slots' base: [`crate::word1::ctx::PLATFORM_BASE`].
+    pub const BASE: usize = crate::word1::ctx::PLATFORM_BASE;
+
+    /// The context's word count through the rows' slots: the platform
+    /// face, then one routing-shim slot per covered row.
+    pub const WORDS: usize = BASE + ROW_IDS.len();
+
+    /// The context slot the row's routing shim occupies, or `None` when
     /// the row is not page-covered and the writer refuses the site.
     #[must_use]
     pub const fn slot(row: u32) -> Option<usize> {
@@ -555,7 +639,7 @@ impl Ctx {
 
 #[cfg(test)]
 mod tests {
-    use super::{Ctx, Shim, ctx, generic_call, native_call, span};
+    use super::{Ctx, Shim, ctx, generic_call, native_call, platform_call, span};
     use crate::{SlotType, native};
 
     /// A shim round-trips through the word array at its named index, so
@@ -708,7 +792,36 @@ mod tests {
             ctx::REC_TRIP + 1,
             "the closure construction appends past the guarded trip, the baked offsets stable"
         );
-        assert_eq!(ctx::WORDS, ctx::CLOSURE_NEW + 1);
+        assert_eq!(
+            ctx::CALLS_TRIP,
+            ctx::CLOSURE_NEW + 1,
+            "the callable-word call trip appends past the closure construction"
+        );
+        assert_eq!(
+            ctx::PLATFORM_TABLE,
+            ctx::CALLS_TRIP + 1,
+            "the platform face appends past the callable trip, the baked offsets stable"
+        );
+        assert_eq!(ctx::PLATFORM_BASE, ctx::PLATFORM_TABLE + 1);
+        assert_eq!(ctx::PLATFORM_BASE, ctx::PLATFORM_TABLE + 1);
+        assert_eq!(platform_call::BASE, ctx::PLATFORM_BASE);
+        for (at, &row) in platform_call::ROWS.iter().enumerate() {
+            assert_eq!(
+                platform_call::slot(row),
+                Some(ctx::PLATFORM_BASE + at),
+                "platform row {row}'s slot is its list position"
+            );
+        }
+        assert_eq!(
+            platform_call::slot(native::OP_READ_FILE),
+            None,
+            "the span-shaped world ops are not page-covered"
+        );
+        assert_eq!(
+            ctx::WORDS,
+            ctx::PLATFORM_BASE + platform_call::ROWS.len(),
+            "the context closes over the covered platform rows' slots"
+        );
     }
 
     /// The window rows' classification: the hooked stores and the str

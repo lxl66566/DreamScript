@@ -200,6 +200,14 @@ fn call_samples() -> Vec<Uop> {
             callee_slot: 255,
             nargs: 255,
         },
+        CallsSpan {
+            callee_slot: 0,
+            span: ConstIdx(0),
+        },
+        CallsSpan {
+            callee_slot: 255,
+            span: ConstIdx(u16::MAX),
+        },
     ]
 }
 
@@ -615,6 +623,13 @@ fn documented_call_opcodes() -> Vec<(Uop, u8)> {
             },
             0xa6,
         ),
+        (
+            CallsSpan {
+                callee_slot: 0,
+                span: ConstIdx(0),
+            },
+            0xa7,
+        ),
     ]
 }
 
@@ -777,6 +792,13 @@ fn field_map_matches_the_module_doc_table() {
             },
             0xa611_2200,
         ),
+        (
+            CallsSpan {
+                callee_slot: 0x11,
+                span: ConstIdx(0xab_cd),
+            },
+            0xa711_abcd,
+        ),
         (Ret { src: 0x11 }, 0xa211_0000),
         (RetSpan { src: 0x11, n: 0x33 }, 0xa311_0033),
         (
@@ -795,7 +817,7 @@ fn field_map_matches_the_module_doc_table() {
         0x15 WrapAddI64, 0x16 WrapSubI64, 0x17 WrapMulI64, 0x18 ShlI64, 0x19 ShrI64,
         0x1A BitAndI64, 0x1B BitXorI64, 0x1C BitOrI64,
     ]);
-    assert_eq!(cases.len(), 61, "one sentinel per variant");
+    assert_eq!(cases.len(), 62, "one sentinel per variant");
     for (uop, word) in cases {
         assert_eq!(uop.encode(0), Ok(word), "field map drift: {uop:?}");
     }
@@ -1060,6 +1082,23 @@ fn malformed_encodings_are_rejected() {
         .encode(0),
         Ok(0xa6_01_02_00)
     );
+    // the spanned form keeps the callee slot in `a` and the span entry in
+    // the wide field; it re-encodes to itself
+    assert_eq!(
+        Uop::decode(0, 0xa7_02_ab_cd),
+        Ok(CallsSpan {
+            callee_slot: 2,
+            span: ConstIdx(0xab_cd),
+        })
+    );
+    assert_eq!(
+        CallsSpan {
+            callee_slot: 2,
+            span: ConstIdx(0xab_cd),
+        }
+        .encode(0),
+        Ok(0xa7_02_ab_cd)
+    );
     // a nonzero `c` is not canonical
     assert_eq!(
         Uop::decode(0, 0xa6_01_02_01),
@@ -1133,7 +1172,7 @@ fn effects_are_consistent_with_slot_operands() {
             CaptureStore { src, obj, .. } => vec![src, obj],
             Ret { src } | RetSpan { src, .. } | ArenaRestore { src } => vec![src],
             Halt { slot } => vec![slot],
-            Calls { callee_slot, .. } => vec![callee_slot],
+            Calls { callee_slot, .. } | CallsSpan { callee_slot, .. } => vec![callee_slot],
             Jmp { .. }
             | Funcf { .. }
             | ErrMark
@@ -1204,6 +1243,7 @@ fn effects_are_consistent_with_slot_operands() {
                 | Call { .. }
                 | Callg { .. }
                 | Calls { .. }
+                | CallsSpan { .. }
                 | Callt { .. }
                 | Calltg { .. }
                 | CaptureStore { .. }
@@ -1268,6 +1308,7 @@ fn purity_table_is_exact() {
                 | Call { .. }
                 | Callg { .. }
                 | Calls { .. }
+                | CallsSpan { .. }
                 | Callt { .. }
                 | Calltg { .. }
                 | Ret { .. }

@@ -1,13 +1,12 @@
 ---
 id: jit-tier2-real-body-faces
 description: "Per-face refusals that keep real kernel bodies off tier 2: callable rows, arena brackets, the closure pair, map rows, str rows, and the UndefSlotRead diagnosis"
-status: in_progress
+status: open
 priority: 2
 type: task
 tags: [perf, jit, tier2]
-assignee: lane-t2closure
 created_at: 2026-12-08T21:00:15.553233231Z
-updated_at: 2026-12-09T22:37:52.33052669Z
+updated_at: 2026-12-10T05:32:34.18750168Z
 ---
 ## Measured evidence (lane/perf-survey, 2026-12-09, harness over the `ds run` chain in /tmp/tier-ab; wall ratios from benchmarks/README.md 2026-12-09)
 
@@ -82,3 +81,13 @@ The closure pair face landed whole on lane/t2-closure commit af183095; the std-b
 - ds-abi + ds-jit + ds-vm + ds-lower run 2132 passed / 0 failed under the lock; clippy -D warnings and cargo fmt clean over ds-abi/ds-jit/ds-vm/ds-cli (the ds-lower dead-code note from the arena landing no longer reproduces on this base).
 
 One inherited red beside the landing, not this face: ds-cli's `carded_gaps_stay_carded` fails identically on the pristine base ab3f0aef (verified in a throwaway base worktree, its target since removed) - `probes/lane-checkprobe2/a10b_list_get_linear_run.ds` now answers CheckRefused where `carded()` still pins the check-list-linear-get-ds4009 gap; the entry leaves in the fix lane's own commit.
+reassigned to lane-t2tail (boundary-tail face)
+## Landing (2026-12-10, machine-made, lane-t2tail: the boundary-tail face)
+
+- The two-layer refusal chain is discharged (a3045143): `FuncRefKey::Native("std")` resolves by op index to the new `PoolConst::Platform`/`Callee::Platform` (the `PoolCalleeUnsupported ForeignNative` layer gone), and `answer_shape` takes the decoded body so a trailing CALLT/CALLTG derives its width from the callee's own record — builtin/generic rows, `NativeCall` spans, and platform rows by declared shape; module callees derive nothing and keep `NoAnswerPath` (honest width, no fabrication). The site emits the return the answer words name, so the trailing tail is the frame's exit exactly as tier 1 returns at a transfer. Writer: `call_sites` admits tail transfers to covered register rows (builtin window rows still refuse), the `Callee::Platform` arm emits TAIL_COUNT + register call-out with the block's own return answering the page; no stencil C change (x86_64.c/build.rs only gained the `OutputWrite` trap kind).
+- The platform covered rows (append-only `platform_call` list: println/print, the console pair) ride `ctx::PLATFORM_TABLE`/`ctx::PLATFORM_BASE` with routing shims reading the installed platform's table entry, `PLATFORM_TABLE` zero where no platform is installed (the loader already refuses std callees there), a sink-failure trap kind `OutputWrite` (zero payload — the record's one word cannot spell an io error's kind), plus the ds-vm stamping and audit pin (`the_platform_rows_stamp_their_shim_slots`) and the ds-abi slot pin. The interp model captures the printed stream and answers the unit i64 aligned with `println_fn`'s real answer. Legs: `std_tail_main_answers_identically` (a std-tail main flips Compiled, both tiers print the same line, answer the same unit word, SSA walk agrees), coverage pins for the std tail, its builtin twin, the plain std call, and the unnamed-row/generic-std refusals.
+- No kernel main compiled yet — each surfaced its next pre-existing face, previously masked by the two-layer refusal: strings/maps mains lower whole and refuse at the writer's arena closure gate (`Refused::Instruction`, the claiming-loads/arena face, the t2rows chain); records main lowers and refuses at call-site coverage (uncovered str/checked rows — the predicted ScratchOverflow does not fire first); closures main passes pass-1 and refuses pass-2 at `SlotTypeMismatch { pc: 10, expected: Ref, found: I64 }` — `make_adder`'s fn-typed answer reads I64 off its overlay slot kind, the callable answer-kind neighborhood the CALLS-family landing (62499a2b) may unblock; nursery main refuses pass-2 at `IndeterminateAnswerWidth { pc: 31, index: 43 }` (a checked row's call-site-fact width, the t2rows chain).
+- Sweep re-baseline (7-rep medians, samples in /tmp/t2tail-ab/work, the final echo blocked by a foreign shared lock holder so medians computed offline): closures 9491/23049, nursery 4827/4870, strings 327/331, maps 614/617 (t1/t2 ms) — no movement, honestly read: the compiled-page set is unchanged (no main flipped), so the seam-cost win becomes measurable the moment any kernel main's next face clears. The sweep binary contained the full implementation (the only edits after were a semantics-preserving clippy refactor).
+- Suites post-merge: ds-abi + ds-jit + ds-vm + ds-lower + ds-cli 3115 passed / 0 failed / 1 skipped under `flock -s` + nextest -j 4; clippy `-D warnings` and fmt clean (the stencil C gcc register-variable warnings are the build's own). The ds-cli `carded_gaps_stay_carded` inherited red did not reproduce in this run.
+- Next faces on the card, per kernel (the boundary-tail slice is closed): the claiming-loads/arena gate (strings/maps), the uncovered str/checked rows (records, before its ScratchOverflow budget slice), the callable answer-kind face (closures, may ride the CALLS-family landing), the checked widths (nursery).
+the boundary-tail face landed a3045143; kernels' next named faces park manager-held for slicing

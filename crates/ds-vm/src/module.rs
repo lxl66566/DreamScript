@@ -224,6 +224,10 @@ fn content_hash(layout: &ds_abi::FrameLayout, code: &[u32], pool: &[Const]) -> u
                     });
                 }
             },
+            Const::CallsSpan { nargs, answer } => {
+                hasher.write_u8(*nargs);
+                answer.hash(&mut hasher);
+            },
         }
     }
     hasher.finish()
@@ -668,6 +672,7 @@ fn validate_body(def: &FunctionDef) -> Result<(), ModuleBuildError> {
             | Uop::Callt { callee, .. }
             | Uop::Callg { callee, .. }
             | Uop::Calltg { callee, .. } => (callee, &[ConstKind::FuncRef], ConstKind::FuncRef),
+            Uop::CallsSpan { span, .. } => (span, &[ConstKind::CallsSpan], ConstKind::CallsSpan),
             _ => continue,
         };
         let found = def

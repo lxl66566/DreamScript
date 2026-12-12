@@ -2474,12 +2474,36 @@ impl Vm {
                             },
                         }
                     },
-                    OP_CALLS => {
-                        if fc != 0 {
-                            reserved!();
-                        }
-                        let callee_slot = fb;
-                        let nargs = fa;
+                    OP_CALLS | OP_CALLS_SPAN => {
+                        // the two CALLS spellings share one dispatch: the
+                        // plain form packs callee_slot/nargs into fb/fa
+                        // with `c` reserved zero, the spanned form the
+                        // callee slot into fa and the site's shape entry
+                        // into the wide field — the entry's staged count
+                        // the same nargs operand, its answer span the
+                        // typed lowering's site fact, inert here
+                        let (callee_slot, nargs) = if byte == OP_CALLS_SPAN {
+                            // install proved the operand's pool index in
+                            // range and its kind the callable-call shape
+                            // (module.rs's body validation); the kind arm
+                            // is the corrupted-pool tripwire
+                            match &pool[usize::from(fd)] {
+                                Const::CallsSpan { nargs, .. } => (fa, *nargs),
+                                found => {
+                                    let e = Trap::PoolKind {
+                                        kidx: ConstIdx(fd).0,
+                                        expected: ConstKind::CallsSpan,
+                                        found: found.kind(),
+                                    };
+                                    return Err((e, pc));
+                                },
+                            }
+                        } else {
+                            if fc != 0 {
+                                reserved!();
+                            }
+                            (fb, fa)
+                        };
                         // CALLS, the callable-word call form: the callee
                         // operand is a frame slot, the ISA's one dynamic-dispatch
                         // point — the callee word's identity is runtime data by
@@ -2622,12 +2646,12 @@ impl Vm {
                                     pc.0 += 1;
                                     continue;
                                 },
-                                // unreachable past the facts read above: the
-                                // flip stood when the copy-in ran, so the
-                                // page answers
-                                Ok(None) => unreachable!(
-                                    "the flip stood when the copy-in ran, so the page answers"
-                                ),
+                                // the flip stood when the copy-in ran, but the
+                                // entry can still refuse a word it cannot
+                                // stage — a callable-defaulted closure into
+                                // a `Fn` parameter — and the ordinary push
+                                // below answers the call tier 1's own way
+                                Ok(None) => {},
                                 // the page trapped: the routed release burns
                                 // the ledger rows the copy-in took, the same
                                 // words the pushed frame's drain frees

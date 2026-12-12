@@ -49,6 +49,21 @@ pub enum Constant {
         /// span.
         answer: Vec<SlotType>,
     },
+    /// A callable-call site's own shape: the staged argument count and the
+    /// answer words, in overlay order, the site's solved result span. The
+    /// callee word is runtime data (the ISA's one dynamic-dispatch point),
+    /// so the span is a site fact the producer solves from the callee's
+    /// fn type — the callable-call analogue of [`Constant::NativeCall`]'s
+    /// site-sized answer. The `CALLS_SPAN` uop names this entry; the
+    /// plain `CALLS` form carries none, and a static reader that needs
+    /// answer kinds refuses that form honestly.
+    CallsSpan {
+        /// The site's staged argument count.
+        nargs: u8,
+        /// The answer words, in overlay order: the call's solved result
+        /// span.
+        answer: Vec<SlotType>,
+    },
     /// A bound extern's C-ABI callee: the `[artifacts]` name whose
     /// installed library owns the symbol, the symbol's position in that
     /// library's export enumeration, the return's marshaling shape —
@@ -131,6 +146,11 @@ impl core::hash::Hash for Constant {
                 6u8.hash(state);
                 key.hash(state);
                 func.hash(state);
+                answer.hash(state);
+            },
+            Self::CallsSpan { nargs, answer } => {
+                7u8.hash(state);
+                nargs.hash(state);
                 answer.hash(state);
             },
             Self::Bound {

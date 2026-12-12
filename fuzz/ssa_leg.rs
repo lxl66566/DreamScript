@@ -275,6 +275,17 @@ fn check_inst(func: &SsaFunction, inst: &Ins) {
                 ty_of(func, arg);
             }
         },
+        Ins::Calls {
+            callee, args, dsts, ..
+        } => {
+            ty_of(func, *callee);
+            for &dst in dsts {
+                ty_of(func, dst);
+            }
+            for &arg in args {
+                ty_of(func, arg);
+            }
+        },
         Ins::LoadZero { dst } => {
             let kind = ty_of(func, *dst);
             assert!(
@@ -367,6 +378,7 @@ fn check_refusal(error: &LowerError) {
         | LowerError::ConstantNotConst { .. }
         | LowerError::CallableWordUnsupported { .. }
         | LowerError::UnknownBuiltinRow { .. }
+        | LowerError::UnknownPlatformRow { .. }
         | LowerError::IndeterminateAnswerWidth { .. }
         | LowerError::Unsupported { .. }
         | LowerError::UndefSlotRead { .. }

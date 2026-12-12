@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 
-use ds_abi::native::{PLATFORM_IO_OK, PLATFORM_NONE, PLATFORM_PARSE_ERR};
+use ds_abi::native::{OP_PRINT, OP_PRINTLN, PLATFORM_IO_OK, PLATFORM_NONE, PLATFORM_PARSE_ERR};
 use ds_jit::{Bin, Callee, Cvt, Ins, LoweredModule, SsaFunction, Term, Vreg};
 
 /// The builtin row indices the modeled natives occupy.
@@ -118,6 +118,10 @@ pub struct Machine {
     /// restores truncate, and a handle naming a truncated range traps —
     /// the fiber arena's cursor discipline at model scale.
     arena: Vec<u8>,
+    /// The console model's captured stream: the covered platform rows'
+    /// writes, the answer the differential legs compare against the
+    /// tier-1 sink.
+    printed: Vec<u8>,
 }
 
 /// One activation: the function, the walk position, the register values.
@@ -188,7 +192,14 @@ impl Machine {
             heap: Vec::new(),
             interns: HashMap::new(),
             arena: Vec::new(),
+            printed: Vec::new(),
         }
+    }
+
+    /// The console model's captured stream.
+    #[must_use]
+    pub fn printed(&self) -> &[u8] {
+        &self.printed
     }
 
     fn alloc(&mut self, obj: Obj) -> Value {
@@ -310,7 +321,9 @@ impl Machine {
         let at = frame.at.checked_sub(1).ok_or(Trap::Type)?;
         let dsts = match &frame.func.blocks[frame.block as usize].insts[at] {
             Ins::Call { dst, .. } => vec![*dst],
-            Ins::CallSpan { dsts, .. } | Ins::CallGeneric { dsts, .. } => dsts.clone(),
+            Ins::CallSpan { dsts, .. }
+            | Ins::CallGeneric { dsts, .. }
+            | Ins::Calls { dsts, .. } => dsts.clone(),
             _ => return Err(Trap::Type),
         };
         if dsts.len() != results.len() {
@@ -487,6 +500,37 @@ impl Machine {
                     frame.vals[dst.index()] = Some(v);
                 }
             },
+            // the dynamic callable-call: the callee register holds the
+            // word's table index (the reader's frames carry no closures,
+            // so the Ref half of the dispatch stays the real-VM legs'
+            // face), driven like the plain call its minted shape answers
+            Ins::Calls {
+                callee, args, dsts, ..
+            } => {
+                let Value::Fn(index) = frame.reg(*callee) else {
+                    return Err(Trap::Type);
+                };
+                let mut arg_words: Vec<Value> = Vec::with_capacity(args.len());
+                for v in args {
+                    arg_words.push(frame.reg(*v));
+                }
+                let callee_fn = module
+                    .function(usize::try_from(index).expect("index"))
+                    .ok_or(Trap::UnknownNative)?;
+                if arg_words.len() != callee_fn.params_len {
+                    return Err(Trap::Arity);
+                }
+                let words = match self.drive_callee(module, index, &arg_words)? {
+                    Answer::One(v) => vec![v],
+                    Answer::Span(words) => words,
+                };
+                if words.len() != dsts.len() {
+                    return Err(Trap::Type);
+                }
+                for (dst, v) in dsts.iter().zip(words) {
+                    frame.vals[dst.index()] = Some(v);
+                }
+            },
             // the loop-head mark: the cursor is the bump position, the
             // i64 spelling tier 1's mark word carries
             Ins::ArenaMark { dst, .. } => {
@@ -643,6 +687,7 @@ impl Machine {
                 self.drive_callee(module, index, &arg_words)
             },
             Callee::Native(index) => self.native(index, &arg_words),
+            Callee::Platform(index) => self.platform(index, &arg_words),
             Callee::GenericNative(index) => {
                 let ev_words: Vec<Value> = {
                     let mut words = Vec::with_capacity(evidence.len());
@@ -873,6 +918,24 @@ impl Machine {
 
     /// The CALLG rows: the length bodies per their evidence instances, and
     /// the checked reads answering the ok/none span shape.
+    /// The modeled platform rows: the console pair, the tail transfers'
+    /// seam. `println` appends the line to the captured stream, `print`
+    /// the text alone, and both answer the unit word — the same i64 the
+    /// installed platform's console bodies answer.
+    fn platform(&mut self, index: u32, args: &[Value]) -> Result<Answer, Trap> {
+        match index {
+            OP_PRINTLN | OP_PRINT => {
+                let text = self.string_bytes(args.first().ok_or(Trap::Arity)?)?;
+                self.printed.extend_from_slice(&text);
+                if index == OP_PRINTLN {
+                    self.printed.push(b'\n');
+                }
+                Ok(Answer::One(Value::I64(0)))
+            },
+            _ => Err(Trap::UnknownNative),
+        }
+    }
+
     fn generic_native(
         &mut self,
         index: u32,

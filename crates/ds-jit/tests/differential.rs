@@ -23,7 +23,7 @@ use ds_jit::lower::lower;
 use ds_mod::{Constant, FuncRefKey, Hash128, Module, TargetClass};
 use ds_vm::{
     Const, ConstFuncRef, FiberId, FrameAnswer, FramePc, FunctionDef, ModuleRegistry, ModuleVersion,
-    RefId, Trap, Value, Vm,
+    Platform, RefId, Trap, Value, Vm,
 };
 use interp::{Answer, Machine, Value as Word};
 
@@ -102,10 +102,20 @@ enum Pool {
     Callee(&'static str),
     /// A builtin row's table index.
     Builtin(u32),
+    /// A platform world-op's table index (the std surface).
+    Platform(u32),
     /// A builtin row beside the solved answer span its call site sizes:
     /// the `NativeCall` pool entry the tag-less and borrowed widths read
     /// (`Pool::Builtin` floors those to the row shape's own answer).
     NativeCallBuiltin(u32, &'static [SlotType]),
+    /// A callable-call site's own fact: the staged argument count and
+    /// the answer span the site's callee's fn type solves — the
+    /// `CallsSpan` pool entry the producer emits beside every spanned
+    /// CALLS.
+    CallsSpan {
+        nargs: u8,
+        answer: &'static [SlotType],
+    },
 }
 
 struct FnFix {
@@ -181,6 +191,14 @@ fn tier1_pool(defs: &[FnFix], pool: &[Pool]) -> Vec<Const> {
                     func: *index,
                 })
             },
+            Pool::CallsSpan { nargs, answer } => Const::CallsSpan {
+                nargs: *nargs,
+                answer: answer.to_vec(),
+            },
+            Pool::Platform(index) => Const::FuncRef(ConstFuncRef::Named {
+                module: "std".to_owned(),
+                func: *index,
+            }),
         })
         .collect()
 }
@@ -201,9 +219,17 @@ fn mod_pool(defs: &[FnFix], pool: &[Pool]) -> Vec<Constant> {
                 key: FuncRefKey::Native("builtin".to_owned()),
                 func: *index,
             },
+            Pool::Platform(index) => Constant::FuncRef {
+                key: FuncRefKey::Native("std".to_owned()),
+                func: *index,
+            },
             Pool::NativeCallBuiltin(index, answer) => Constant::NativeCall {
                 key: FuncRefKey::Native("builtin".to_owned()),
                 func: *index,
+                answer: answer.to_vec(),
+            },
+            Pool::CallsSpan { nargs, answer } => Constant::CallsSpan {
+                nargs: *nargs,
                 answer: answer.to_vec(),
             },
         })
@@ -2829,6 +2855,128 @@ fn tier_pair_tail_call_answers_identically() {
         Some(&[NWord::I(125)]),
         &["leaf", "entry"],
     );
+}
+
+/// The std boundary tail: a main whose one exit is the trailing CALLT to
+/// the platform println — the kernel mains' shape — lowers whole, its
+/// page answering the caller, and both tiers print the same line and
+/// answer the same unit word. The plain mid-body println rides the same
+/// coverage.
+#[test]
+fn std_tail_main_answers_identically() {
+    let tail_main = fix(
+        "main",
+        &[SlotType::Ref, SlotType::Raw],
+        0,
+        1,
+        vec![
+            Pool::Str("result"),
+            Pool::Platform(ds_abi::native::OP_PRINTLN),
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 2 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }, // 1: the text
+            Uop::Mov { dst: 1, src: 0 },   // 2: stage the argument
+            Uop::Callt {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }, // 3: the trailing println transfer
+        ],
+    );
+    let plain_main = fix(
+        "main",
+        &[SlotType::Ref, SlotType::Raw],
+        0,
+        1,
+        vec![Pool::Str("plain"), Pool::Platform(ds_abi::native::OP_PRINT)],
+        vec![
+            Uop::Funcf { frame_slots: 2 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }, // 1
+            Uop::Mov { dst: 1, src: 0 },   // 2
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }, // 3: the mid-body print
+            Uop::Ret { src: 1 },           // 4: the unit word the row answered
+        ],
+    );
+    for (label, def, line) in [
+        ("the std tail", tail_main, "result\n"),
+        ("the std plain call", plain_main, "plain"),
+    ] {
+        let def = &def;
+        let mut off_reg = ModuleRegistry::new();
+        off_reg.install_platform(Platform::std());
+        let mut off = Vm::new(off_reg);
+        off.install_dsmod(record_module(MODULE, std::slice::from_ref(def)))
+            .expect("the fixture installs");
+        off.capture_output();
+        let off_answer = off.run(MODULE, "main", &[]).expect("the off drive answers");
+
+        let mut on_reg = ModuleRegistry::new();
+        on_reg.install_platform(Platform::std());
+        let mut on = Vm::new(on_reg);
+        on.enable_tier2();
+        let row = on
+            .install_dsmod(record_module(MODULE, std::slice::from_ref(def)))
+            .expect("the fixture installs behind the switch");
+        on.capture_output();
+        let version = on.registry().version(row).expect("the row is live");
+        let flipped = version
+            .functions()
+            .iter()
+            .find(|f| f.name == "main")
+            .expect("main is in the table")
+            .entry
+            .tier();
+        assert_eq!(
+            flipped,
+            if ds_jit::word1::available() { Tier::Compiled } else { Tier::Interpreted },
+            "{label}: main's flip disagrees with the writer's coverage"
+        );
+        let on_answer = on.run(MODULE, "main", &[]).expect("the on drive answers");
+        assert_eq!(
+            vm_words(&off_answer),
+            vm_words(&on_answer),
+            "{label}: the tier states disagree on the answer"
+        );
+        assert_eq!(
+            vm_words(&off_answer),
+            vec![NWord::I(0)],
+            "{label}: the golden drifted"
+        );
+        assert_eq!(
+            off.captured_output(),
+            line.as_bytes(),
+            "{label}: the off print"
+        );
+        assert_eq!(
+            on.captured_output(),
+            line.as_bytes(),
+            "{label}: the on print"
+        );
+        // the SSA walk side: the modeled console answers the same line
+        // and the same unit word
+        let lowered =
+            lower(&record_module(MODULE, std::slice::from_ref(def))).expect("the fixture lowers");
+        let entry = lowered.index_of("main").expect("main is in the module");
+        let mut machine = Machine::new();
+        let ssa = machine
+            .run(&lowered, entry, &[])
+            .expect("the SSA drive answers");
+        assert_eq!(ssa, Answer::One(Word::I64(0)), "{label}: the SSA answer");
+        assert_eq!(
+            machine.printed(),
+            line.as_bytes(),
+            "{label}: the modeled console's line"
+        );
+    }
 }
 
 /// The self tail transfer's fixture: `sum(n, acc)` answers `acc` when `n`
@@ -9173,5 +9321,179 @@ fn tier_pair_the_near_limit_run_traps_honestly_on_both_tiers() {
     assert!(
         matches!(&on_run, Err(Trap::ReentryOverflow { .. })),
         "the compiled chain answers the hosted seam's own reentry bound: {on_run:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The spanned callable-call pairs (lane/t2callable). A CALLS over an
+// unminted word rides its site's own pool entry — `CallsSpan`, the
+// staged count beside the answer span the callee's fn type solved — so
+// the lowering lowers the site onto the dynamic-call instruction and the
+// writer parks the callee word, the staged arguments, and a trailing
+// kinds word, the trip shim resolving the word by its kind and driving
+// the callee through the hosted seam. The plain CALLS without a span
+// keeps its honest refusal (the site's own test above pins it), and a
+// callable answer word keeps the function interpreted (the writer's
+// seam test pins that boundary).
+// ---------------------------------------------------------------------------
+
+/// The callable-parameter fixture: `relay(f, x, y)` calls through its
+/// own parameter's word — runtime data no mint names — its site's pool
+/// entry carrying the leaf's two-word answer span.
+fn spanned_relay() -> FnFix {
+    fix(
+        "relay",
+        &[
+            SlotType::Fn,  // 0: f — the callable parameter
+            SlotType::I64, // 1: x
+            SlotType::I64, // 2: y
+            SlotType::I64, // 3: r
+            SlotType::I64, // 4: o0 (staged argument, then the call's answer)
+            SlotType::I64, // 5: o1
+        ],
+        3,
+        2,
+        vec![Pool::CallsSpan {
+            nargs: 2,
+            answer: &[SlotType::I64],
+        }],
+        vec![
+            Uop::Funcf { frame_slots: 6 }, // 0
+            mov(4, 1),                     // 1: stage x
+            mov(5, 2),                     // 2: stage y
+            Uop::CallsSpan {
+                callee_slot: 0,
+                span: ConstIdx(0),
+            }, // 3: f(x, y) answers the overlay
+            mov(3, 4),                     // 4: r = o0
+            ret(3),                        // 5
+        ],
+    )
+}
+
+/// The spanned callable-parameter pair: `main` mints the leaf's word and
+/// passes it as `relay`'s parameter, so the word crosses the compiled
+/// caller's pasted call as raw bits, the relay page's dynamic call site
+/// trips through the shim, and the hosted seam drives the leaf's page —
+/// the same answer the interpreted drive reads off its own CALLS
+/// dispatch.
+#[test]
+fn tier_pair_a_spanned_callable_parameter_answers_identically() {
+    let main = fix(
+        "main",
+        &[
+            SlotType::I64, // 0: x
+            SlotType::I64, // 1: y
+            SlotType::Fn,  // 2: f — the minted word
+            SlotType::I64, // 3: r
+            SlotType::Raw, // 4: o0 (staged argument, then the call's answer)
+            SlotType::Raw, // 5: o1
+            SlotType::Raw, // 6: o2
+        ],
+        2,
+        3,
+        vec![Pool::Callee("leaf"), Pool::Callee("relay")],
+        vec![
+            Uop::Funcf { frame_slots: 7 }, // 0
+            kconst(2, 0),                  // 1: f = fn leaf
+            mov(4, 2),                     // 2: stage f
+            mov(5, 0),                     // 3: stage x
+            mov(6, 1),                     // 4: stage y
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 3,
+            }, // 5: relay(f, x, y)
+            mov(3, 4),                     // 6: r = the relay's answer
+            ret(3),                        // 7
+        ],
+    );
+    let defs = vec![wrap_leaf(), spanned_relay(), main];
+    // every page compiles: the mint crosses the pasted call, the
+    // dynamic site rides the trip shim, the hosted seam drives the leaf
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "main",
+        &[Value::I64(-2), Value::I64(9)],
+        Some(&[NWord::I(91)]),
+        &["leaf", "relay", "main"],
+    );
+}
+
+/// The spanned closure pair: `entry` builds the closure over its own
+/// parameter — the minted header word and the staged capture riding the
+/// construction site — then calls through the object's Ref word, a count
+/// the scalar half cannot carry. The trip shim reads the header word out
+/// of the object and the hosted seam drives the capturing `adder` page
+/// with the capture block the object carries. The same call stays
+/// interpreted over the plain CALLS (the refusal above pins it); with
+/// the span riding the site the page compiles and the tiers still agree
+/// — the capture's own value read back, a zeroed capture could not
+/// spell 14.
+#[test]
+fn tier_pair_a_spanned_closure_word_answers_identically() {
+    let adder = fix(
+        "adder",
+        &[
+            SlotType::I64, // 0: y
+            SlotType::I64, // 1: k — the capture block's word
+            SlotType::Ref, // 2: the reserved closure word
+            SlotType::I64, // 3: r
+            SlotType::Raw, // 4: overlay head
+        ],
+        1,
+        1,
+        vec![],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            Uop::AddI64 {
+                dst: 3,
+                lhs: 0,
+                rhs: 1,
+            }, // 1: r = y + k
+            ret(3),                        // 2
+        ],
+    );
+    let entry = fix(
+        "entry",
+        &[
+            SlotType::I64, // 0: x
+            SlotType::I64, // 1: r
+            SlotType::Fn,  // 2: f — the minted header word
+            SlotType::Ref, // 3: c — the closure word
+            SlotType::Raw, // 4: overlay head (staged words, then the call's answer)
+        ],
+        1,
+        1,
+        vec![Pool::Callee("adder"), Pool::CallsSpan {
+            nargs: 1,
+            answer: &[SlotType::I64],
+        }],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            kconst(2, 0),                  // 1: f = fn adder
+            mov(4, 0),                     // 2: stage the capture
+            Uop::ClosureNew {
+                dst: 3,
+                func: 2,
+                n: 1,
+            }, // 3: c = the closure over x
+            mov(4, 0),                     // 4: stage x again
+            Uop::CallsSpan {
+                callee_slot: 3,
+                span: ConstIdx(1),
+            }, // 5: r = c(x)
+            mov(1, 4),                     // 6
+            ret(1),                        // 7
+        ],
+    );
+    let defs = vec![adder, entry];
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "entry",
+        &[Value::I64(7)],
+        Some(&[NWord::I(14)]),
+        &["adder", "entry"],
     );
 }

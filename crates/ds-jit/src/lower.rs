@@ -29,11 +29,14 @@
 //! instruction, which no compiled page covers. `CALLS` joins them when
 //! the callable word names its mint: the word's defining load is the
 //! target resolution, the answer kinds read off the resolved function's
-//! plan, and a word no mint names refuses.
+//! plan. A `CALLS_SPAN` site whose word no mint names lowers onto the
+//! dynamic call instruction, the answer kinds read off the site's span
+//! entry; a plain `CALLS` site with no mint and no span refuses — the
+//! honest face the spanned form exists to close.
 
 use ds_abi::{
     ConstIdx, FrameLayout, SlotType,
-    native::{GENERIC_NATIVES, NATIVES, NativeModule, NativeShape},
+    native::{GENERIC_NATIVES, NATIVES, NativeModule, NativeShape, STD_PLATFORM_NAME},
     uop::{Inst, Uop},
 };
 use ds_mod::{Constant, FuncRefKey, Function, Module};
@@ -131,6 +134,16 @@ pub enum LowerError {
         /// The addressed table index.
         index: u32,
     },
+    /// A platform op no row names at the addressed index, or a platform
+    /// op a generic site named: the platform surface rides the plain
+    /// dispatch alone, so the pool entry's index names no row the call
+    /// form serves.
+    UnknownPlatformRow {
+        /// The instruction's pc.
+        pc: u32,
+        /// The addressed platform-table index.
+        index: u32,
+    },
     /// A builtin row whose answer width is a call-site fact the table only
     /// floors and whose pool entry carries no such span: the lowering
     /// refuses instead of guessing a width.
@@ -141,8 +154,9 @@ pub enum LowerError {
         index: u32,
     },
     /// A uop outside this slice's boundary: the arena pair, the arena
-    /// strcat, the closure pair — and a CALLS whose callable word no mint
-    /// names.
+    /// strcat, the closure capture store — and a `CALLS` whose callable
+    /// word no mint names while its site carries no answer span, the
+    /// plain form's honest refusal.
     Unsupported {
         /// The instruction's pc.
         pc: u32,
@@ -269,6 +283,8 @@ pub enum PoolKind {
     Str,
     /// A callee entry.
     FuncRef,
+    /// A callable-call site's shape entry (`CALLS_SPAN`'s operand).
+    CallsSpan,
 }
 
 impl PoolKind {
@@ -278,9 +294,11 @@ impl PoolKind {
             PoolConst::F64(_) => Self::F64,
             PoolConst::Bool(_) => Self::Bool,
             PoolConst::Str(_) => Self::Str,
-            PoolConst::UopFunc(_) | PoolConst::Builtin(_) | PoolConst::NativeCall { .. } => {
-                Self::FuncRef
-            },
+            PoolConst::UopFunc(_)
+            | PoolConst::Builtin(_)
+            | PoolConst::Platform(_)
+            | PoolConst::NativeCall { .. } => Self::FuncRef,
+            PoolConst::CallsSpan { .. } => Self::CallsSpan,
         }
     }
 }
@@ -370,7 +388,7 @@ pub fn lower_partial(module: &Module) -> LoweredModule {
         // decode first, then the answer width: the precedence the direct
         // walk answers, per record
         match decode_body(record)
-            .and_then(|body| answer_shape(record.name(), record).map(|shape| (body, shape)))
+            .and_then(|body| answer_shape(record.name(), record, &body).map(|shape| (body, shape)))
         {
             Ok((body, shape)) => {
                 decoded.push(Some(body));
@@ -426,21 +444,25 @@ fn decode_body(record: &Function) -> Result<Vec<Inst>, LowerError> {
 }
 
 /// The answer width a function's return paths agree on. The opcode byte's
-/// major is free to read: RC words (0xE) carry no terminator, and pass 1
-/// already decoded every remaining word.
-fn answer_shape(name: &str, record: &Function) -> Result<AnswerShape, LowerError> {
+/// major is free to read: RC words (0xE) carry no terminator, and the
+/// body is already decoded.
+///
+/// A body whose exit rides a trailing tail call — the last instruction
+/// word a CALLT/CALLTG — answers the width the callee's own record
+/// declares: a native row's shape, or the span a `NativeCall` entry
+/// carries. A module callee's own width is the callee's own scan, so a
+/// trailing tail naming one derives nothing and keeps the no-answer
+/// refusal. The derived width folds into the same agreement every
+/// explicit return path carries.
+fn answer_shape(name: &str, record: &Function, body: &[Inst]) -> Result<AnswerShape, LowerError> {
     let mut shape: Option<AnswerShape> = None;
-    for (pc, &word) in record.code().iter().enumerate() {
-        if word >> 28 == 0xe {
-            continue;
-        }
-        let pc = u32::try_from(pc).expect("pc fits u32");
-        let Inst::Uop(uop) = Inst::decode(pc, word).expect("pass 1 decoded every word") else {
+    for inst in body {
+        let Inst::Uop(uop) = inst else {
             continue;
         };
         let found = match uop {
             Uop::Ret { .. } | Uop::Halt { .. } => Some(AnswerShape::One),
-            Uop::RetSpan { n, .. } => Some(AnswerShape::Span(n)),
+            Uop::RetSpan { n, .. } => Some(AnswerShape::Span(*n)),
             _ => None,
         };
         if let Some(found) = found {
@@ -457,9 +479,130 @@ fn answer_shape(name: &str, record: &Function) -> Result<AnswerShape, LowerError
             }
         }
     }
+    if let Some((pc, callee, generic)) = tail_call_exit(body)
+        && let Some(found) = tail_answer_width(record, pc, callee, generic)?
+    {
+        match shape {
+            None => shape = Some(found),
+            Some(first) if first != found => {
+                return Err(LowerError::AnswerShapeConflict {
+                    name: name.to_owned(),
+                    first,
+                    second: found,
+                });
+            },
+            Some(_) => {},
+        }
+    }
     shape.ok_or_else(|| LowerError::NoAnswerPath {
         name: name.to_owned(),
     })
+}
+
+/// The body's trailing tail call: the last instruction word when it is a
+/// CALLT/CALLTG — the frame's exit rides the callee's answer. The dead RC
+/// words a producer may park past a transfer never run (tier 1 returns at
+/// the transfer), so they do not count as instructions after it.
+fn tail_call_exit(body: &[Inst]) -> Option<(u32, ConstIdx, bool)> {
+    let (at, inst) = body
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, inst)| !matches!(inst, Inst::Rc { .. }))?;
+    let pc = u32::try_from(at).expect("pc fits u32");
+    let Inst::Uop(uop) = inst else {
+        return None;
+    };
+    match *uop {
+        Uop::Callt { callee, .. } => Some((pc, callee, false)),
+        Uop::Calltg { callee, .. } => Some((pc, callee, true)),
+        _ => None,
+    }
+}
+
+/// The width a trailing tail call's callee declares by itself: the
+/// row's own shape through the same width fold a call site reads, or
+/// the span a `NativeCall` entry carries. A module callee's own width is
+/// the callee's own scan — nothing derivable here — so it answers
+/// `None`.
+fn tail_answer_width(
+    record: &Function,
+    pc: u32,
+    callee: ConstIdx,
+    generic: bool,
+) -> Result<Option<AnswerShape>, LowerError> {
+    let Some(constant) = record.constants().get(usize::from(callee.0)) else {
+        return Err(LowerError::PoolIndexOutOfRange { pc, kidx: callee.0 });
+    };
+    match constant {
+        Constant::FuncRef {
+            key: FuncRefKey::Native(name),
+            func,
+        } if *name == BUILTIN => {
+            let shape = if generic {
+                GENERIC_NATIVES
+                    .iter()
+                    .find(|row| row.module == NativeModule::Builtin && row.index == *func)
+                    .map(|row| row.shape)
+                    .ok_or(LowerError::UnknownBuiltinRow { pc, index: *func })?
+            } else {
+                NATIVES
+                    .iter()
+                    .find(|row| row.module == NativeModule::Builtin && row.index == *func)
+                    .map(|row| row.shape)
+                    .ok_or(LowerError::UnknownBuiltinRow { pc, index: *func })?
+            };
+            Ok(Some(shape_of_width(&answer_width(pc, *func, shape, None)?)))
+        },
+        Constant::FuncRef {
+            key: FuncRefKey::Native(name),
+            func,
+        } if *name == STD_PLATFORM_NAME => {
+            let row = NATIVES
+                .iter()
+                .find(|row| row.module == NativeModule::Platform && row.index == *func)
+                .ok_or(LowerError::UnknownPlatformRow { pc, index: *func })?;
+            Ok(Some(shape_of_width(&answer_width(
+                pc, *func, row.shape, None,
+            )?)))
+        },
+        Constant::NativeCall {
+            key: FuncRefKey::Native(name),
+            func,
+            answer,
+        } if *name == BUILTIN => {
+            let shape = if generic {
+                GENERIC_NATIVES
+                    .iter()
+                    .find(|row| row.module == NativeModule::Builtin && row.index == *func)
+                    .map(|row| row.shape)
+                    .ok_or(LowerError::UnknownBuiltinRow { pc, index: *func })?
+            } else {
+                NATIVES
+                    .iter()
+                    .find(|row| row.module == NativeModule::Builtin && row.index == *func)
+                    .map(|row| row.shape)
+                    .ok_or(LowerError::UnknownBuiltinRow { pc, index: *func })?
+            };
+            Ok(Some(shape_of_width(&answer_width(
+                pc,
+                *func,
+                shape,
+                Some(answer),
+            )?)))
+        },
+        _ => Ok(None),
+    }
+}
+
+/// The answer shape of one width fold: one word answers `One`, a wider
+/// span its own width.
+fn shape_of_width(kinds: &[SlotType]) -> AnswerShape {
+    if kinds.len() == 1 {
+        AnswerShape::One
+    } else {
+        AnswerShape::Span(u8::try_from(kinds.len()).expect("the overlay width fits u8"))
+    }
 }
 
 /// A call site's staged shape: the argument words, the evidence words past
@@ -542,6 +685,10 @@ struct Lowerer<'a> {
     /// them, so the depth carries across block boundaries exactly as the
     /// stream nests; an arena concat reads it as the site's bracket fact.
     brackets: u32,
+    /// The pc of the body's trailing tail call, when the last instruction
+    /// word is one: the frame's exit rides the callee's answer, so the
+    /// site emits the return the answer words name.
+    tail_exit_pc: Option<u32>,
 }
 
 impl Lowerer<'_> {
@@ -677,6 +824,16 @@ impl Lowerer<'_> {
                     answer_width(pc, *index, row.shape, Some(answer))?,
                 ))
             },
+            PoolConst::Platform(index) => {
+                let row = NATIVES
+                    .iter()
+                    .find(|row| row.module == NativeModule::Platform && row.index == *index)
+                    .ok_or(LowerError::UnknownPlatformRow { pc, index: *index })?;
+                Ok((
+                    Callee::Platform(*index),
+                    answer_width(pc, *index, row.shape, None)?,
+                ))
+            },
             entry => Err(LowerError::PoolKindMismatch {
                 pc,
                 kidx: callee.0,
@@ -761,6 +918,9 @@ impl Lowerer<'_> {
                     answer_width(pc, *index, row.shape, Some(answer))?,
                 ))
             },
+            // the platform surface rides the plain dispatch alone: no
+            // generic row names a platform op
+            PoolConst::Platform(index) => Err(LowerError::UnknownPlatformRow { pc, index: *index }),
             entry => Err(LowerError::PoolKindMismatch {
                 pc,
                 kidx: callee.0,
@@ -808,7 +968,7 @@ impl Lowerer<'_> {
         kinds: &[SlotType],
         env: &mut [Option<Vreg>],
         insts: &mut Vec<Ins>,
-    ) -> Result<(), LowerError> {
+    ) -> Result<Vec<Vreg>, LowerError> {
         let SiteShape {
             nargs,
             evidence: ev_count,
@@ -869,7 +1029,7 @@ impl Lowerer<'_> {
             let slot = u8::try_from(base + offset).expect("slot fits u8");
             self.write(env, pc, slot, dst)?;
         }
-        Ok(())
+        Ok(dsts)
     }
 
     /// Lowers one instruction, appending SSA instructions and possibly a
@@ -957,9 +1117,11 @@ impl Lowerer<'_> {
                         insts.push(Ins::LoadFunc { dst: v, func });
                         v
                     },
-                    // a callable word names a function table index; a builtin
+                    // a callable word names a function table index; a native
                     // row has no SSA word of its own
-                    PoolConst::Builtin(index) | PoolConst::NativeCall { index, .. } => {
+                    PoolConst::Builtin(index)
+                    | PoolConst::Platform(index)
+                    | PoolConst::NativeCall { index, .. } => {
                         return Err(LowerError::CallableWordUnsupported { pc, index });
                     },
                     entry => {
@@ -1190,7 +1352,10 @@ impl Lowerer<'_> {
                 self.lower_generic_call(pc, callee, nargs, true, env, insts)
             },
             Uop::Calls { callee_slot, nargs } => {
-                self.lower_calls(pc, callee_slot, nargs, env, insts)
+                self.lower_calls(pc, callee_slot, nargs, None, env, insts)
+            },
+            Uop::CallsSpan { callee_slot, span } => {
+                self.lower_calls_span(pc, callee_slot, span, env, insts)
             },
             // the error trace mark: an ordered effect, no result and no
             // dataflow — the ring record stays tier-1 state, the SSA keeps
@@ -1267,7 +1432,9 @@ impl Lowerer<'_> {
     }
 
     /// A plain CALL/CALLT: resolve the callee, emit the call carrying the
-    /// tail fact.
+    /// tail fact. The body's trailing tail call is the frame's exit —
+    /// the callee's answer rides the frame back — so the site also emits
+    /// the return its answer words name.
     fn lower_plain_call(
         &mut self,
         pc: u32,
@@ -1278,7 +1445,7 @@ impl Lowerer<'_> {
         insts: &mut Vec<Ins>,
     ) -> Result<Option<Term>, LowerError> {
         let (callee, kinds) = self.resolve_plain(pc, callee)?;
-        self.emit_call(
+        let dsts = self.emit_call(
             pc,
             callee,
             SiteShape::plain(nargs, tail),
@@ -1286,11 +1453,12 @@ impl Lowerer<'_> {
             env,
             insts,
         )?;
-        Ok(None)
+        Ok(self.tail_exit_term(pc, tail, &kinds, dsts))
     }
 
-    /// A CALLG/CALLTG: resolve the callee and its evidence count, emit the
-    /// generic call.
+    /// A CALLG/CALLTG: resolve the callee and its evidence count, emit
+    /// the generic call. The trailing CALLTG carries the same exit rule
+    /// the plain tail call does.
     fn lower_generic_call(
         &mut self,
         pc: u32,
@@ -1301,7 +1469,7 @@ impl Lowerer<'_> {
         insts: &mut Vec<Ins>,
     ) -> Result<Option<Term>, LowerError> {
         let (callee, ev_count, kinds) = self.resolve_generic(pc, callee, nargs)?;
-        self.emit_call(
+        let dsts = self.emit_call(
             pc,
             callee,
             SiteShape::generic(nargs, ev_count, tail),
@@ -1309,24 +1477,51 @@ impl Lowerer<'_> {
             env,
             insts,
         )?;
-        Ok(None)
+        Ok(self.tail_exit_term(pc, tail, &kinds, dsts))
+    }
+
+    /// The return a trailing tail call emits: the answer words the call
+    /// defined name the frame's own answer, exactly the value tier 1
+    /// returns from the transfer. A tail call the body continues past
+    /// (its own block holds whatever follows) emits nothing.
+    fn tail_exit_term(
+        &self,
+        pc: u32,
+        tail: bool,
+        kinds: &[SlotType],
+        dsts: Vec<Vreg>,
+    ) -> Option<Term> {
+        if !tail || self.tail_exit_pc != Some(pc) {
+            return None;
+        }
+        Some(if kinds.len() == 1 {
+            Term::Ret { word: dsts[0] }
+        } else {
+            Term::RetSpan { words: dsts }
+        })
     }
 
     /// A CALLS: the callable-word call form, the ISA's one dynamic
     /// dispatch point. Tier 1 resolves the callee word at runtime and
     /// demands the slot's Fn/Ref classification and the word's callable
-    /// kind; the lowering mirrors those demands statically and resolves
-    /// the same word from the mint its defining load carries. A word no
-    /// mint names (a callable parameter, a word across a block edge, a
-    /// call answer) carries its target as runtime data the lowered words
-    /// do not state, and refuses. The resolved target's answer kinds read
-    /// off its own plan, exactly `CALL`'s rule, onto the same call
-    /// instructions.
+    /// kind; the lowering mirrors those demands statically. A word a
+    /// mint names resolves statically — the word's defining load is the
+    /// target resolution — and lowers onto the plain call instruction,
+    /// the answer kinds read off the resolved function's plan, exactly
+    /// `CALL`'s rule. A word no mint names (a callable parameter, a
+    /// closure word, a word across a block edge, a call answer) carries
+    /// its target as runtime data the lowered words do not state: a
+    /// spanned site (whose pool entry carries the answer kinds the
+    /// callee's fn type solved at the site — the frame's overlay slot
+    /// kinds are a cross-site union and cannot spell one site's answer)
+    /// lowers onto the dynamic call instruction, and a plain site
+    /// carrying no span refuses, honestly, instead of guessing a width.
     fn lower_calls(
         &mut self,
         pc: u32,
         callee_slot: u8,
         nargs: u8,
+        span: Option<&[SlotType]>,
         env: &mut [Option<Vreg>],
         insts: &mut Vec<Ins>,
     ) -> Result<Option<Term>, LowerError> {
@@ -1350,12 +1545,10 @@ impl Lowerer<'_> {
         }
         let word = self.read(env, pc, callee_slot, None)?;
         match self.vregs[word.index()] {
-            SlotType::Fn => {},
-            // a closure word rides the capture seam (CLOSURE_NEW and
-            // CAPTURE_STORE still refuse); none can be minted here yet
-            SlotType::Ref => {
-                return Err(LowerError::Unsupported { pc, op: "CALLS" });
-            },
+            // a scalar mint's register, or a value-site closure word: tier 1
+            // reads the Ref's header through the object, and no mint can
+            // name it — only a spanned site covers it
+            SlotType::Fn | SlotType::Ref => {},
             found => {
                 return Err(LowerError::SlotTypeMismatch {
                     pc,
@@ -1364,9 +1557,54 @@ impl Lowerer<'_> {
                 });
             },
         }
-        let Some(func) = self.mints[word.index()] else {
+        if let Some(func) = self.mints[word.index()] {
+            return self.lower_minted_calls(pc, func, nargs, env, insts);
+        }
+        let Some(kinds) = span else {
             return Err(LowerError::Unsupported { pc, op: "CALLS" });
         };
+        let base = self.facts.body_len;
+        // the arguments and the answer share the overlay: whichever
+        // span is wider sizes it
+        let needed = usize::from(nargs).max(kinds.len());
+        if needed > self.facts.arg_area_len {
+            return Err(LowerError::StagingOverflow {
+                pc,
+                needed,
+                arg_area_len: self.facts.arg_area_len,
+            });
+        }
+        let mut args = Vec::with_capacity(usize::from(nargs));
+        for slot in base..base + usize::from(nargs) {
+            let slot = u8::try_from(slot).expect("slot fits u8");
+            args.push(self.read(env, pc, slot, None)?);
+        }
+        let dsts: Vec<Vreg> = kinds.iter().map(|&ty| self.vreg(ty)).collect();
+        insts.push(Ins::Calls {
+            callee: word,
+            args,
+            dsts: dsts.clone(),
+            pc,
+        });
+        for (offset, &dst) in dsts.iter().enumerate() {
+            let slot = u8::try_from(base + offset).expect("slot fits u8");
+            self.write(env, pc, slot, dst)?;
+        }
+        Ok(None)
+    }
+
+    /// A minted CALLS word's static half: the mint names the target, so
+    /// the site lowers onto the plain call instruction, the callee's
+    /// arity demanded where tier 1 resolves the word and the answer
+    /// kinds read off its own plan.
+    fn lower_minted_calls(
+        &mut self,
+        pc: u32,
+        func: u32,
+        nargs: u8,
+        env: &mut [Option<Vreg>],
+        insts: &mut Vec<Ins>,
+    ) -> Result<Option<Term>, LowerError> {
         let at = usize::try_from(func)
             .ok()
             .filter(|&i| i < self.shapes.len())
@@ -1394,6 +1632,32 @@ impl Lowerer<'_> {
             insts,
         )?;
         Ok(None)
+    }
+
+    /// A `CALLS_SPAN` site: the pool entry carries the site's staged
+    /// argument count and answer span — the same demands the plain form
+    /// states as operands — and the shared CALLS walk takes them from
+    /// there.
+    fn lower_calls_span(
+        &mut self,
+        pc: u32,
+        callee_slot: u8,
+        span: ConstIdx,
+        env: &mut [Option<Vreg>],
+        insts: &mut Vec<Ins>,
+    ) -> Result<Option<Term>, LowerError> {
+        let (nargs, kinds) = match self.pool_entry(pc, span)? {
+            PoolConst::CallsSpan { nargs, answer } => (*nargs, answer.clone()),
+            entry => {
+                return Err(LowerError::PoolKindMismatch {
+                    pc,
+                    kidx: span.0,
+                    expected: PoolKind::CallsSpan,
+                    found: PoolKind::of(entry),
+                });
+            },
+        };
+        self.lower_calls(pc, callee_slot, nargs, Some(&kinds), env, insts)
     }
 
     fn binary(
@@ -1622,6 +1886,7 @@ fn lower_function(
         vregs: Vec::new(),
         mints: Vec::new(),
         brackets: 0,
+        tail_exit_pc: tail_call_exit(body).map(|(pc, ..)| pc),
     };
     let overlay_defs = OverlayMustDefs::analyze(
         body,
@@ -1741,7 +2006,7 @@ fn lower_function(
         }
     }
 
-    let answer = answer_shape(record.name(), record)?;
+    let answer = answer_shape(record.name(), record, body)?;
     Ok(SsaFunction {
         name: record.name().to_owned(),
         slot_tys,
@@ -1780,6 +2045,12 @@ fn lower_pool(record: &Function, func_count: usize) -> Result<Vec<PoolConst>, Lo
                         callee: UnsupportedCallee::ForeignModule(*position),
                     }),
                     FuncRefKey::Native(name) if name == BUILTIN => Ok(PoolConst::Builtin(*func)),
+                    // the reserved platform surface: the row table owns
+                    // the signature, the installed platform the body —
+                    // index-addressed exactly as the loader resolves it
+                    FuncRefKey::Native(name) if name == STD_PLATFORM_NAME => {
+                        Ok(PoolConst::Platform(*func))
+                    },
                     FuncRefKey::Native(name) => Err(LowerError::PoolCalleeUnsupported {
                         kidx,
                         callee: UnsupportedCallee::ForeignNative(name.clone()),
@@ -1811,6 +2082,10 @@ fn lower_pool(record: &Function, func_count: usize) -> Result<Vec<PoolConst>, Lo
                 Constant::Bound { module, .. } => Err(LowerError::PoolCalleeUnsupported {
                     kidx,
                     callee: UnsupportedCallee::Bound(module.clone()),
+                }),
+                Constant::CallsSpan { nargs, answer } => Ok(PoolConst::CallsSpan {
+                    nargs: *nargs,
+                    answer: answer.clone(),
                 }),
             }
         })

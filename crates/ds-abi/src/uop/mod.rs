@@ -435,6 +435,22 @@ pub enum Uop {
     /// the read, never a runtime value test. The encoding is locked.
     /// `c` is reserved zero.
     Calls { callee_slot: u8, nargs: u8 },
+    /// `0xA.7` — the CALLS form beside the call site's own answer span: the
+    /// operand layout is CALLS's own callee slot in `a`, and the wide field
+    /// `d` names the pool entry carrying the site's staged argument count
+    /// and answer words in overlay order — the point-resolved span the
+    /// callee's runtime identity cannot give a static reader (the frame's
+    /// overlay slot kinds are a cross-site union, so they cannot spell one
+    /// site's answer). The entry is the callable-call analogue of the
+    /// native call site's `NativeCall` record: the producer solves the
+    /// answer span at the site from the callee's fn type, and a tier that
+    /// needs static answer kinds reads them off the entry. A CALLS site
+    /// carrying no span keeps the plain `0xA.6` form, so a reader that
+    /// cannot resolve a width refuses that site honestly instead of
+    /// guessing. Tier 1 runs both forms identically: the span entry is
+    /// caller-side metadata, and the callee's own return discipline is
+    /// unchanged.
+    CallsSpan { callee_slot: u8, span: ConstIdx },
     /// `0xA.2` — return `slots[src]`; the word overlays slot 0 of the
     /// caller's outgoing-argument area.
     Ret { src: u8 },

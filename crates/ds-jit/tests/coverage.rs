@@ -17,7 +17,7 @@ use ds_abi::{
     uop::{RcOp, Uop},
 };
 use ds_jit::{
-    Ins, LowerError, LoweredModule, PoolKind, SsaFunction, Term,
+    AnswerShape, Ins, LowerError, LoweredModule, PoolKind, SsaFunction, Term,
     lower::{UnsupportedCallee, lower},
 };
 use ds_mod::{Constant, FuncRefKey, Hash128, Module, TargetClass};
@@ -39,10 +39,18 @@ enum Pool {
     Callee(&'static str),
     /// A builtin row's table index.
     Builtin(u32),
+    /// A platform world-op's table index (the std surface).
+    Platform(u32),
     /// A builtin row's table index beside the answer span its call site
     /// sizes.
     NativeCall {
         index: u32,
+        answer: &'static [SlotType],
+    },
+    /// A callable-call site's own shape: the staged argument count and
+    /// the answer span.
+    CallsSpan {
+        nargs: u8,
         answer: &'static [SlotType],
     },
 }
@@ -206,9 +214,17 @@ fn pool_of(defs: &[FnFix], pool: &[Pool]) -> Vec<Constant> {
                 key: FuncRefKey::Native("builtin".to_owned()),
                 func: *index,
             },
+            Pool::Platform(index) => Constant::FuncRef {
+                key: FuncRefKey::Native("std".to_owned()),
+                func: *index,
+            },
             Pool::NativeCall { index, answer } => Constant::NativeCall {
                 key: FuncRefKey::Native("builtin".to_owned()),
                 func: *index,
+                answer: answer.to_vec(),
+            },
+            Pool::CallsSpan { nargs, answer } => Constant::CallsSpan {
+                nargs: *nargs,
                 answer: answer.to_vec(),
             },
         })
@@ -244,6 +260,7 @@ fn ins_name(ins: &Ins) -> &'static str {
         Ins::Call { .. } => "Call",
         Ins::CallSpan { .. } => "CallSpan",
         Ins::CallGeneric { .. } => "CallGeneric",
+        Ins::Calls { .. } => "Calls",
         Ins::LoadZero { .. } => "LoadZero",
         Ins::Rc { .. } => "Rc",
         Ins::ErrMark => "ErrMark",
@@ -279,6 +296,7 @@ fn err_name(error: &LowerError) -> &'static str {
         LowerError::ConstantNotConst { .. } => "ConstantNotConst",
         LowerError::CallableWordUnsupported { .. } => "CallableWordUnsupported",
         LowerError::UnknownBuiltinRow { .. } => "UnknownBuiltinRow",
+        LowerError::UnknownPlatformRow { .. } => "UnknownPlatformRow",
         LowerError::IndeterminateAnswerWidth { .. } => "IndeterminateAnswerWidth",
         LowerError::Unsupported { .. } => "Unsupported",
         LowerError::UndefSlotRead { .. } => "UndefSlotRead",
@@ -305,6 +323,7 @@ fn pc_of(error: &LowerError) -> Option<u32> {
         | LowerError::ConstantNotConst { pc, .. }
         | LowerError::CallableWordUnsupported { pc, .. }
         | LowerError::UnknownBuiltinRow { pc, .. }
+        | LowerError::UnknownPlatformRow { pc, .. }
         | LowerError::IndeterminateAnswerWidth { pc, .. }
         | LowerError::Unsupported { pc, .. }
         | LowerError::UndefSlotRead { pc, .. }
@@ -336,6 +355,7 @@ fn refusal_detail(error: &LowerError) -> Option<&'static str> {
             PoolKind::Bool => "Bool",
             PoolKind::Str => "Str",
             PoolKind::FuncRef => "FuncRef",
+            PoolKind::CallsSpan => "CallsSpan",
         }),
         LowerError::PoolCalleeUnsupported { callee, .. } => Some(match callee {
             UnsupportedCallee::ForeignModule(_) => "ForeignModule",
@@ -594,6 +614,10 @@ fn vocabulary() -> Vec<Uop> {
             callee_slot: 1,
             nargs: 1,
         },
+        Uop::CallsSpan {
+            callee_slot: 1,
+            span: ConstIdx(1),
+        },
         Uop::Ret { src: 0 },
         Uop::RetSpan { src: 0, n: 2 },
         Uop::Funcf { frame_slots: 1 },
@@ -603,7 +627,7 @@ fn vocabulary() -> Vec<Uop> {
 }
 
 /// The vocabulary's size at this pin.
-const VOCABULARY: usize = 62;
+const VOCABULARY: usize = 63;
 
 /// The rows one construct draws. Exhaustive over [`Uop`]: a vocabulary
 /// addition in `ds-abi` fails this file's compilation until the construct's
@@ -978,6 +1002,96 @@ fn cases(uop: Uop) -> Vec<Case> {
                 "Unsupported",
                 Some(2),
                 Some("CALLS"),
+            ));
+            rows
+        },
+        // the spanned callable-call form: the site's pool entry carries
+        // the answer span, so a minted word lowers like the plain form's
+        // and a callable parameter's word lowers onto the dynamic call
+        Uop::CallsSpan { callee_slot, span } => {
+            let mut rows = Case::accepts(
+                vec![
+                    FnFix::new(
+                        "entry",
+                        &[SlotType::I64, SlotType::Fn, SlotType::I64],
+                        2,
+                        1,
+                        vec![Pool::Callee("callee"), Pool::CallsSpan {
+                            nargs: 1,
+                            answer: &[SlotType::I64],
+                        }],
+                        &[
+                            Uop::Kconst {
+                                dst: callee_slot,
+                                kidx: ConstIdx(0),
+                            },
+                            Uop::Mov { dst: 2, src: 0 },
+                            Uop::CallsSpan { callee_slot, span },
+                            Uop::Ret { src: 2 },
+                        ],
+                    ),
+                    FnFix::new(
+                        "callee",
+                        &[SlotType::I64, SlotType::I64],
+                        1,
+                        1,
+                        vec![Pool::Int(5)],
+                        &[
+                            Uop::Kimm {
+                                dst: 1,
+                                kidx: ConstIdx(0),
+                            },
+                            Uop::Ret { src: 1 },
+                        ],
+                    ),
+                ],
+                &["LoadFunc Call->Ret", "LoadI64->Ret"],
+            );
+            // the callable parameter's word: runtime data the lowered words
+            // do not state, its answer span the site's entry carries
+            rows.extend(Case::accepts(
+                vec![FnFix::new(
+                    "entry",
+                    &[SlotType::Fn, SlotType::I64, SlotType::I64],
+                    2,
+                    1,
+                    vec![Pool::CallsSpan {
+                        nargs: 1,
+                        answer: &[SlotType::I64],
+                    }],
+                    &[
+                        Uop::Mov { dst: 2, src: 1 },
+                        Uop::CallsSpan {
+                            callee_slot: 0,
+                            span: ConstIdx(0),
+                        },
+                        Uop::Ret { src: 2 },
+                    ],
+                )],
+                &["Calls->Ret"],
+            ));
+            // a closure word rides the spanned site too: the dynamic call's
+            // Ref half
+            rows.extend(Case::accepts(
+                vec![FnFix::new(
+                    "entry",
+                    &[SlotType::Ref, SlotType::I64, SlotType::I64],
+                    2,
+                    1,
+                    vec![Pool::CallsSpan {
+                        nargs: 1,
+                        answer: &[SlotType::I64],
+                    }],
+                    &[
+                        Uop::Mov { dst: 2, src: 1 },
+                        Uop::CallsSpan {
+                            callee_slot: 0,
+                            span: ConstIdx(0),
+                        },
+                        Uop::Ret { src: 2 },
+                    ],
+                )],
+                &["Calls->Ret"],
             ));
             rows
         },
@@ -1585,4 +1699,186 @@ fn a_builtin_answer_width_split_is_pinned() {
         want: Want::Accepts(vec!["LoadI64 CallGeneric->Ret"]),
     }
     .check("list_partition");
+}
+
+/// The std platform surface lowers: the covered console row both as the
+/// kernel mains' trailing tail — the body's exit, the term the call's
+/// answer words name — and as the plain mid-body call. The trailing
+/// tail's derived width is the row's own declared answer, folded with
+/// every explicit return path's.
+#[test]
+fn the_std_tail_call_lowers() {
+    // the trailing tail: the body ends at the transfer, the frame's
+    // answer the row's declared word
+    Case {
+        defs: vec![FnFix::new(
+            "main",
+            &[SlotType::Ref, SlotType::Raw],
+            0,
+            1,
+            vec![
+                Pool::Str("result"),
+                Pool::Platform(ds_abi::native::OP_PRINTLN),
+            ],
+            &[
+                Uop::KstrBorrow {
+                    dst: 0,
+                    kidx: ConstIdx(0),
+                },
+                Uop::Mov { dst: 1, src: 0 },
+                Uop::Callt {
+                    callee: ConstIdx(1),
+                    nargs: 1,
+                },
+            ],
+        )],
+        want: Want::Accepts(vec!["LoadStr Call->Ret"]),
+    }
+    .check("the std tail");
+    // the plain call: the same row mid-body, its answer a local the
+    // explicit return reads
+    Case {
+        defs: vec![FnFix::new(
+            "main",
+            &[SlotType::Ref, SlotType::Raw],
+            0,
+            1,
+            vec![
+                Pool::Str("result"),
+                Pool::Platform(ds_abi::native::OP_PRINTLN),
+            ],
+            &[
+                Uop::KstrBorrow {
+                    dst: 0,
+                    kidx: ConstIdx(0),
+                },
+                Uop::Mov { dst: 1, src: 0 },
+                Uop::Call {
+                    callee: ConstIdx(1),
+                    nargs: 1,
+                },
+                Uop::Ret { src: 1 },
+            ],
+        )],
+        want: Want::Accepts(vec!["LoadStr Call->Ret"]),
+    }
+    .check("the std plain call");
+    // the trailing tail's answer width: the row declares one total word,
+    // the same width the emitted return names
+    let module = build(&[FnFix::new(
+        "main",
+        &[SlotType::Ref, SlotType::Raw],
+        0,
+        1,
+        vec![
+            Pool::Str("result"),
+            Pool::Platform(ds_abi::native::OP_PRINTLN),
+        ],
+        &[
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            },
+            Uop::Mov { dst: 1, src: 0 },
+            Uop::Callt {
+                callee: ConstIdx(1),
+                nargs: 1,
+            },
+        ],
+    )]);
+    let lowered = lower(&module).expect("the std tail lowers");
+    let func = lowered
+        .functions
+        .first()
+        .and_then(Option::as_ref)
+        .expect("main lowered");
+    assert_eq!(func.answer, AnswerShape::One, "the tail answers one word");
+    // the builtin tail carries the same derivation: a covered row's
+    // declared total word
+    Case {
+        defs: vec![FnFix::new(
+            "main",
+            &[SlotType::I64, SlotType::Raw],
+            0,
+            1,
+            vec![Pool::Int(7), Pool::Builtin(ds_abi::native::BUILTIN_STR_INT)],
+            &[
+                Uop::Kimm {
+                    dst: 0,
+                    kidx: ConstIdx(0),
+                },
+                Uop::Mov { dst: 1, src: 0 },
+                Uop::Callt {
+                    callee: ConstIdx(1),
+                    nargs: 1,
+                },
+            ],
+        )],
+        want: Want::Accepts(vec!["LoadZero LoadI64 Call->Ret"]),
+    }
+    .check("the builtin tail");
+}
+
+/// A platform op no row names refuses at the call site naming the index,
+/// and the platform surface rides the plain dispatch alone: a generic
+/// site naming a std op refuses with the same face.
+#[test]
+fn an_unnamed_platform_row_refuses_at_the_site() {
+    Case {
+        defs: vec![FnFix::new(
+            "main",
+            &[SlotType::Ref, SlotType::Raw],
+            0,
+            1,
+            vec![Pool::Str("result"), Pool::Platform(999)],
+            &[
+                Uop::KstrBorrow {
+                    dst: 0,
+                    kidx: ConstIdx(0),
+                },
+                Uop::Mov { dst: 1, src: 0 },
+                Uop::Call {
+                    callee: ConstIdx(1),
+                    nargs: 1,
+                },
+                Uop::Ret { src: 1 },
+            ],
+        )],
+        want: Want::Refuses {
+            kind: "UnknownPlatformRow",
+            at: Some(3),
+            detail: None,
+        },
+    }
+    .check("the unnamed platform row");
+    Case {
+        defs: vec![FnFix::new(
+            "main",
+            &[SlotType::Ref, SlotType::Raw, SlotType::I64],
+            0,
+            2,
+            vec![
+                Pool::Str("result"),
+                Pool::Platform(ds_abi::native::OP_PRINTLN),
+            ],
+            &[
+                Uop::KstrBorrow {
+                    dst: 0,
+                    kidx: ConstIdx(0),
+                },
+                Uop::Mov { dst: 1, src: 0 },
+                Uop::Calltg {
+                    callee: ConstIdx(1),
+                    nargs: 1,
+                },
+                Uop::Ret { src: 1 },
+            ],
+        )],
+        want: Want::Refuses {
+            kind: "UnknownPlatformRow",
+            at: Some(3),
+            detail: None,
+        },
+    }
+    .check("the generic std site");
 }

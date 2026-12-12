@@ -445,9 +445,18 @@ impl FnLower<'_, '_, '_> {
                 shape: PlaceShape::Word(SlotType::Raw),
             });
         }
-        self.emit(Op::Calls {
+        // the site's own shape entry: the staged argument count and the
+        // answer words the callee's fn type solved here, the span a
+        // static reader needs over a runtime callee — the plain op keeps
+        // no such carrier
+        let nargs = u8::try_from(staged.len()).expect("argument count fits u8");
+        let span = self.pool(Constant::CallsSpan {
+            nargs,
+            answer: result_words.to_vec(),
+        });
+        self.emit(Op::CallsSpan {
             callee_slot: word.slot,
-            nargs: u8::try_from(staged.len()).expect("argument count fits u8"),
+            span,
         });
         self.rc.native_done(&mut self.code);
         if closure {

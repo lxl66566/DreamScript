@@ -755,6 +755,7 @@ const OP_RET_SPAN: u8 = 0xa3;
 const OP_CALLG: u8 = 0xa4;
 const OP_CALLTG: u8 = 0xa5;
 const OP_CALLS: u8 = 0xa6;
+const OP_CALLS_SPAN: u8 = 0xa7;
 const OP_FUNCF: u8 = 0xb0;
 const OP_ERR_MARK: u8 = 0xb1;
 const OP_HALT: u8 = 0xc0;
@@ -772,6 +773,9 @@ const OP_RC_DEC: u8 = 0xe1;
 enum ServedArm {
     /// One `OP_*` constant matched as its own arm.
     One(u8),
+    /// The two CALLS spellings matched as one arm (`OP_CALLS`,
+    /// `OP_CALLS_SPAN`), the one dispatch both forms share.
+    Two(u8, u8),
     /// `OP_SHL_I64..=OP_BITOR_I64`.
     Range(u8, u8),
 }
@@ -831,7 +835,7 @@ const DISPATCH_ARMS: &[ServedArm] = &[
     ServedArm::One(OP_RET_SPAN),
     ServedArm::One(OP_CALLG),
     ServedArm::One(OP_CALLTG),
-    ServedArm::One(OP_CALLS),
+    ServedArm::Two(OP_CALLS, OP_CALLS_SPAN),
     ServedArm::One(OP_FUNCF),
     ServedArm::One(OP_ERR_MARK),
     ServedArm::One(OP_HALT),
@@ -1771,6 +1775,13 @@ mod tests {
             "the quintet is the one span arm"
         );
         assert_eq!(
+            arms.iter()
+                .filter(|arm| matches!(arm, ServedArm::Two(..)))
+                .count(),
+            1,
+            "the CALLS arm is the one two-byte arm, both spellings sharing it"
+        );
+        assert_eq!(
             (OP_SHL_I64, OP_BITOR_I64),
             (0x18, 0x1c),
             "the span arm covers the shift and bitwise quintet"
@@ -1779,6 +1790,10 @@ mod tests {
         for arm in arms {
             match *arm {
                 ServedArm::One(byte) => served.push(byte),
+                ServedArm::Two(a, b) => {
+                    served.push(a);
+                    served.push(b);
+                },
                 ServedArm::Range(lo, hi) => {
                     assert!(lo <= hi, "a span arm runs upward");
                     served.extend(lo..=hi);
@@ -1801,7 +1816,7 @@ mod tests {
             .collect();
         assert!(missing.is_empty(), "no arm serves {missing:#04x?}");
         assert!(stale.is_empty(), "no variant owns {stale:#04x?}");
-        assert_eq!(sorted.len(), canonical.len(), "62 uops plus the RC pair");
+        assert_eq!(sorted.len(), canonical.len(), "63 uops plus the RC pair");
         for byte in EMISSION_LESS {
             assert!(sorted.contains(&byte), "byte {byte:#04x} unserved");
         }

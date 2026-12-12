@@ -220,6 +220,10 @@ pub enum Callee {
     Uop(u32),
     /// A builtin plain native row (the CALL dispatch).
     Native(u32),
+    /// A platform world-op row (the std surface's CALL/CALLT dispatch),
+    /// addressed by its op index — the installed platform's table serves
+    /// the body at runtime.
+    Platform(u32),
     /// A builtin generic row: the one body a CALLG site's evidence words
     /// select.
     GenericNative(u32),
@@ -316,6 +320,23 @@ pub enum Ins {
         evidence: Vec<Vreg>,
         pc: u32,
         tail: bool,
+    },
+    /// CALLS over a callable word no mint names (a callable parameter, a
+    /// closure word, a word across a block edge, a call answer): the
+    /// callee rides `callee` as runtime data, the page resolving the
+    /// target through the word-1 trip seam at the call — tier 1's own
+    /// dynamic-dispatch point, driven whole. `args` stage like every
+    /// call form's. `dsts` take their kinds off the site's span entry
+    /// (the callee's fn type solved at the site): the callee is runtime
+    /// data, so the entry is the one honest width source a static reader
+    /// has, and a `CALLS` site carrying none never lowers to this
+    /// instruction. `pc` is the word index of the call in the tier-1
+    /// stream, the call site a trap report names for this frame.
+    Calls {
+        callee: Vreg,
+        args: Vec<Vreg>,
+        dsts: Vec<Vreg>,
+        pc: u32,
     },
     /// A frame-entry zero word for a local slot: the value stack's grow
     /// default (a zero of the slot's own kind). Reference and callable
@@ -461,12 +482,28 @@ pub enum PoolConst {
     /// A builtin row addressed by its table index; the dispatching opcode
     /// (CALL vs CALLG) picks the plain or the generic table row.
     Builtin(u32),
+    /// A platform world-op row addressed by its op index, the std
+    /// surface's FuncRef spelling: the row table declares the signature,
+    /// the installed platform serves the body.
+    Platform(u32),
     /// A builtin row beside the answer span its call site's result type
     /// sizes: the pool entry the producer emits for the shapes whose row
     /// only floors the width.
     NativeCall {
         /// The row's table index.
         index: u32,
+        /// The answer words, in overlay order.
+        answer: Vec<SlotType>,
+    },
+    /// A callable-call site's own shape, the `CALLS_SPAN` uop's entry:
+    /// the staged argument count and the answer words in overlay order,
+    /// the span the site's callee's fn type solved at record time. The
+    /// callee word is runtime data, so the entry is the one honest width
+    /// source a static reader has — the callable-call analogue of
+    /// [`PoolConst::NativeCall`].
+    CallsSpan {
+        /// The site's staged argument count.
+        nargs: u8,
         /// The answer words, in overlay order.
         answer: Vec<SlotType>,
     },

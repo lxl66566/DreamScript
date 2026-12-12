@@ -17,6 +17,10 @@ pub enum ConstKind {
     /// A string constant loaded by KSTR: the VM materializes it as an
     /// interned heap string reference.
     Str,
+    /// A callable-call site's own shape, loaded by the CALLS_SPAN arm: the
+    /// staged argument count and the answer span the site's callee's fn
+    /// type solved at record time. No constant-loading opcode accepts it.
+    CallsSpan,
 }
 
 /// One constant-pool entry: the single immediate channel. KIMM loads
@@ -39,6 +43,17 @@ pub enum Const {
     /// A string constant riding the pool; KSTR loads it as an interned
     /// heap string reference.
     Str(String),
+    /// A callable-call site's shape, the CALLS_SPAN arm's own entry: the
+    /// staged argument count and the answer words in overlay order. The
+    /// dispatch reads the count exactly where the plain CALLS form reads
+    /// its `nargs` operand; the answer span is the typed lowering's fact,
+    /// inert in tier 1.
+    CallsSpan {
+        /// The site's staged argument count.
+        nargs: u8,
+        /// The answer words, in overlay order.
+        answer: Vec<ds_abi::SlotType>,
+    },
 }
 
 /// The callee half of a pool [`Const::FuncRef`].
@@ -100,6 +115,7 @@ impl Const {
             Self::Bool(_) => ConstKind::Bool,
             Self::FuncRef(_) => ConstKind::FuncRef,
             Self::Str(_) => ConstKind::Str,
+            Self::CallsSpan { .. } => ConstKind::CallsSpan,
         }
     }
 }
@@ -115,6 +131,7 @@ impl ConstKind {
             Self::Bool => 2,
             Self::FuncRef => 3,
             Self::Str => 4,
+            Self::CallsSpan => 5,
         }
     }
 
@@ -128,6 +145,7 @@ impl ConstKind {
             2 => Some(Self::Bool),
             3 => Some(Self::FuncRef),
             4 => Some(Self::Str),
+            5 => Some(Self::CallsSpan),
             _ => None,
         }
     }

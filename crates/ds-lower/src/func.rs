@@ -305,12 +305,16 @@ pub(crate) enum Op {
         callee: u16,
         nargs: u8,
     },
-    /// CALLS (the callable-word call form): the callee operand is a
-    /// frame slot holding the fn word; `nargs` arguments are staged on
-    /// the overlay like every call form.
-    Calls {
+    /// CALLS beside the site's own answer span: the callee operand is a
+    /// frame slot holding the fn word, `nargs` arguments staged on the
+    /// overlay like every call form, and `span` the pool entry carrying
+    /// the site's staged argument count and the answer words the
+    /// callee's fn type solved here — the one honest width source a
+    /// static reader has over a runtime callee. Every emission names its
+    /// entry.
+    CallsSpan {
         callee_slot: u8,
-        nargs: u8,
+        span: u16,
     },
     /// CLOSURE_NEW: the header is the Fn word at `func`, the capture
     /// block the `n` words staged on the overlay; the fresh closure Ref

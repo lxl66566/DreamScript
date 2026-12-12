@@ -53,7 +53,7 @@ use ds_abi::{
         BUILTIN_MAX, BUILTIN_MIN, BUILTIN_PARSE_INT, BUILTIN_PARTITION, BUILTIN_REPLACE,
         BUILTIN_SORT, BUILTIN_SORT_BY, BUILTIN_SPLIT, BUILTIN_SQRT, BUILTIN_STR_BYTE_LEN,
         BUILTIN_STR_ENDS_WITH, BUILTIN_STR_STARTS_WITH, BUILTIN_SUBSTRING, BUILTIN_TAIL,
-        BUILTIN_TO_FLOAT,
+        BUILTIN_TO_FLOAT, OP_PRINT, OP_PRINTLN,
     },
     word1::{self, Ctx},
 };
@@ -185,8 +185,12 @@ pub(super) fn report_frames(
 
 /// Enters a resolved uop callee's compiled page when its descriptor
 /// flipped, staging the arguments from the caller's outgoing-argument
-/// area and answering the leaf's answer word. `None` means the callee
-/// holds no compiled entry and the caller takes the ordinary push. `ctx`
+/// area and answering the leaf's answer word. `None` means the caller
+/// takes the ordinary push: the callee holds no compiled entry, or the
+/// entry refuses to stage a word — a callable-defaulted closure staged
+/// into a `Fn` parameter slot, a shape whose raw bits a page cannot
+/// spell (the page's internal `Fn` words are scalar mints by this
+/// gate, the word-1 callable-call trip's own decode fact). `ctx`
 /// is the heap context the caller built on its own frame; the stamp
 /// copies only its pointer, so the context outlives every page the entry
 /// starts.
@@ -231,6 +235,14 @@ pub(super) fn call(
         let slot = u8::try_from(start + index).expect("slot index fits u8");
         let word = read_value(stack, fp, slot, caller.slots(), body_len)
             .map_err(|trap| seam(trap, None))?;
+        // a callable-defaulted closure staged into a `Fn` slot: the raw
+        // word cannot carry the shape (a page's internal `Fn` words are
+        // scalar mints by the raw_of gate below), so the entry refuses
+        // and the caller runs the ordinary push — the interpreted run
+        // answers the call tier 1's own way
+        if matches!(word, Value::Ref(_)) && kinds[index] == SlotType::Fn {
+            return Ok(None);
+        }
         scratch[TRAP_WORDS + index] =
             raw_of(index, word, kinds[index]).map_err(|trap| seam(trap, None))?;
     }
@@ -377,6 +389,12 @@ pub(super) fn call(
                 class: arena_misuse_of(answer),
             },
             TrapKind::Utf8Content => Trap::Utf8Content,
+            // the covered platform rows' sink failure: the variant crosses,
+            // the io error's own kind rides no word (the record's one-word
+            // payload cannot spell it), so the class reads the generic
+            TrapKind::OutputWrite => Trap::OutputWrite {
+                kind: std::io::ErrorKind::Other,
+            },
             // the ride-end class returns the arm's own door shape
             TrapKind::StopCargoPark => return Err(SeamRefusal::Cargo),
             TrapKind::StopCancelCut => return Err(SeamRefusal::Cancel),
@@ -453,6 +471,13 @@ fn raw_of(index: usize, word: Value, want: SlotType) -> Result<u64, Trap> {
         // `Ref` slots carry: the count discipline stays the placed RC
         // words', the same face the call-out shims route
         (Value::Ref(id), SlotType::Ref) => Ok(ref_word(id.fiber(), id.id())),
+        // the callable word's raw spelling: the baked mint the writer's
+        // `LoadFunc` paste answers, module id in the high half and table
+        // index in the low — the word the callable-call trip resolves
+        // as the scalar half of its kind dispatch
+        (Value::Fn(funcref), SlotType::Fn) => {
+            Ok((u64::from(funcref.module()) << 32) | u64::from(funcref.func()))
+        },
         _ => Err(Trap::CallLayout(SlideError::TypeMismatch {
             index,
             staged: found,
@@ -1562,6 +1587,18 @@ macro_rules! stamp_native_shims {
     };
 }
 
+macro_rules! stamp_platform_shims {
+    ($ctx:ident $(, $row:ident)+) => {
+        $(
+            $ctx = $ctx.with_shim(
+                ds_abi::word1::platform_call::slot($row)
+                    .expect("the stamped platform row is on the covered list"),
+                shim_platform_call::<{ $row }>,
+            );
+        )+
+    };
+}
+
 macro_rules! stamp_generic_shims {
     ($ctx:ident $(, $row:ident)+) => {
         $(
@@ -1608,7 +1645,7 @@ pub(super) fn word1_ctx(
     // confinement's spelling — the store is never concurrently touched
     // while a shim holds it
     let objects: *const Objects = objects;
-    let mut ctx = Ctx::zeroed()
+    let ctx = Ctx::zeroed()
         .with_shim(word1::ctx::INTERN_BORROW, shim_intern_borrow)
         .with_shim(word1::ctx::EQ_STR, shim_str_eq)
         .with_shim(word1::ctx::NEQ_STR, shim_str_neq)
@@ -1622,6 +1659,7 @@ pub(super) fn word1_ctx(
         .with_shim(word1::ctx::STRCAT_DOMAIN, shim_strcat_domain)
         .with_shim(word1::ctx::REC_TRIP, shim_rec_trip)
         .with_shim(word1::ctx::CLOSURE_NEW, shim_closure_new)
+        .with_shim(word1::ctx::CALLS_TRIP, shim_calls_trip)
         .with_word(word1::ctx::POOL, pool.as_ptr() as u64)
         .with_word(word1::ctx::POOL_LEN, pool.len() as u64)
         .with_word(word1::ctx::FIBERS, fibers.as_ptr() as u64)
@@ -1651,6 +1689,16 @@ pub(super) fn word1_ctx(
             ),
         )
         .with_word(word1::ctx::ARENA, arena as u64);
+    // the installed platform's table, the covered rows' serving face: the
+    // routing shims read their row's entry through it. Zero names a host
+    // that installed no platform — the loader then refused a std callee
+    // at install, so a page reading the zero is the corrupted-module class
+    let platform_table = registry
+        .native_table(crate::platform::STD_NAME)
+        .map_or(0, |table| {
+            std::ptr::from_ref(table.as_slice()).addr() as u64
+        });
+    let mut ctx = ctx.with_word(word1::ctx::PLATFORM_TABLE, platform_table);
     stamp_native_shims!(
         ctx,
         BUILTIN_CONCAT,
@@ -1701,6 +1749,7 @@ pub(super) fn word1_ctx(
         BUILTIN_SORT,
         BUILTIN_SORT_BY
     );
+    stamp_platform_shims!(ctx, OP_PRINTLN, OP_PRINT);
     ctx
 }
 
@@ -1901,6 +1950,153 @@ unsafe extern "C" fn shim_rec_trip(ctx: *const Ctx, out: *mut u64, a: u64, b: u6
     #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
     unsafe {
         rec_trip_body(ctx, out, a, b)
+    }
+}
+
+/// The dynamic callable-call trip (`Ins::Calls`'s op, the CALLS
+/// dynamic-dispatch point): the parked window holds the callee word,
+/// then the staged arguments, with the trailing kinds word (the generic
+/// rows' own convention, the callee word's kind at nibble 0), and the
+/// packed word the generic call-out's own shape — the staged word count
+/// in the low half, the site's answer width in the high half. The shim
+/// resolves the callee word by its kind and drives the callee through
+/// the hosted call seam, exactly tier 1's own CALLS arm: a scalar mint
+/// word names the function directly, a `Ref` word names a closure
+/// object whose capture block the drive stages, and the callee's frames
+/// run whole under the value stack's own limit, its calls resolved per
+/// arm (a flipped callee re-enters the compiled path at its own entry).
+/// The answer marshals over the site's overlay run, the width bound
+/// checked against the drive's answer (the entry and the callee's plan
+/// agree in every honest record, so a drift is the corrupted-shape
+/// class the zero-payload tripwire carries), each write bounds-checked
+/// against the seam buffer's end. A trapped drive rides the hosted-trap
+/// face, the guarded trip's own report shape.
+///
+/// # Safety
+///
+/// [`intern_borrow_body`]'s contract: the context is the seam's stamping,
+/// alive, its faces the VM's own. The window is the page's own scratch —
+/// the writer's budget check bounds the staged words inside the seam
+/// buffer — so the reads stay inside by construction.
+#[inline(never)]
+unsafe extern "C" fn calls_trip_body(
+    ctx: *const Ctx,
+    out: *mut u64,
+    window: u64,
+    packed: u64,
+) -> u64 {
+    let faces = unsafe { Faces::of(ctx) };
+    #[allow(clippy::cast_possible_truncation)]
+    let count = (packed & 0xffff_ffff) as usize;
+    #[allow(clippy::cast_possible_truncation)]
+    let width = (packed >> 32) as usize;
+    if count == 0 || count > word1::span::MAX_WORDS || width == 0 {
+        // SAFETY: the calling stencil owns the span base
+        return unsafe { native_tripwire(out) };
+    }
+    // SAFETY: the window is the page's own scratch, bounded by the
+    // writer's budget check
+    let words: &[u64] = unsafe { std::slice::from_raw_parts(window as *const u64, count + 1) };
+    let packed_kinds = words[count];
+    // the callee word resolves by its nibble: a scalar mint names the
+    // function directly, a `Ref` word the closure the drive stages
+    let callee_code = (packed_kinds >> word1::span::nibble(0)) & 0xf;
+    let callee = match word1::generic_call::kind_of(callee_code) {
+        Some(kind @ (SlotType::Fn | SlotType::Ref)) => native_staged_word(kind, words[0]),
+        _ => {
+            // SAFETY: the calling stencil owns the span base
+            return unsafe { native_tripwire(out) };
+        },
+    };
+    let mut args = Vec::with_capacity(count - 1);
+    for (at, &raw) in words[1..count].iter().enumerate() {
+        let code = (packed_kinds >> word1::span::nibble(at + 1)) & 0xf;
+        match word1::generic_call::kind_of(code) {
+            Some(kind) => args.push(native_staged_word(kind, raw)),
+            None => {
+                // SAFETY: the calling stencil owns the span base
+                return unsafe { native_tripwire(out) };
+            },
+        }
+    }
+    // SAFETY: the VM face is the driving machine, the confinement's
+    // spelling the store and observation shims ride; the registry read
+    // below borrows the row the entered page was built from, alive past
+    // the call
+    let vm = unsafe { &mut *(faces.word(word1::ctx::VM) as *mut Vm) };
+    // the hosted-trap face: the snapshot the kept rows pop against, the
+    // frames' counts staying with the trapped fiber's ledgers
+    let (stack_floor, call_floor) = (vm.stack.len(), vm.callinfo.len());
+    let driven = vm.call_hosted(callee, &args);
+    let Ok(answer) = driven else {
+        let trap = driven.expect_err("the drive refused");
+        // the kept reentry frames' report rows, outermost first, each
+        // carrying the tail transfers its frame reused; the frames pop so
+        // the report can rebuild the chain below them
+        let rows = vm.callinfo[call_floor..]
+            .iter()
+            .map(|ci| PageHostedRow {
+                version: ci.module,
+                func: ci.func,
+                elided: match vm.stack[ci.fp] {
+                    Word::Meta(meta) => meta.tail.elided,
+                    Word::Slot(_) => 0,
+                },
+            })
+            .collect();
+        vm.stack.truncate(stack_floor);
+        vm.callinfo.truncate(call_floor);
+        vm.page_hosted = Some(PageHostedTrap { trap, rows });
+        return TrapKind::HostedTrap as u64;
+    };
+    let marshal = answer.as_slice();
+    if marshal.len() != width {
+        // SAFETY: the calling stencil owns the span base
+        return unsafe { native_tripwire(out) };
+    }
+    // SAFETY: the span base and end bound the seam's buffer
+    unsafe {
+        native_marshal(
+            out,
+            marshal,
+            faces.word(word1::ctx::SCRATCH_END) as *mut u64,
+        )
+    }
+}
+
+/// The callable-call trip shim's pointer: the wrapper preserving the
+/// paste's persistent registers around [`calls_trip_body`], one call at
+/// the SysV alignment.
+///
+/// # Safety
+///
+/// [`calls_trip_body`]'s contract.
+unsafe extern "C" fn shim_calls_trip(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    {
+        let code;
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym calls_trip_body,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                out("rax") code,
+            );
+        }
+        code
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    unsafe {
+        calls_trip_body(ctx, out, a, b)
     }
 }
 
@@ -2124,6 +2320,133 @@ unsafe extern "C" fn shim_native_call<const ROW: u32>(
     #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
     unsafe {
         native_call_body::<ROW>(ctx, out, a, b)
+    }
+}
+
+/// The covered platform rows' call-out body: one body per row, the row
+/// baked into the routing instantiation. The platform's table is the
+/// host's runtime choice, so the body reads the installed table's entry
+/// at its own op index through the context's platform face — the same
+/// entry the loader resolved the pool callee against, so the index is
+/// in-bounds wherever the module legitimately reached the site; a null
+/// face names a host that installed no platform and answers the
+/// tripwire, the corrupted-module class. It rebuilds the same faces the
+/// interpreted CALL arm hands a native body, decodes the two staged
+/// words by the entry's parameter kinds, and invokes the entry's body
+/// fn. The answer marshals back over the answer word, bounds-checked
+/// against the seam buffer's end. The trap surface is the covered list's
+/// audit: the corrupted receiver's `UnknownObject` with its payload
+/// riding the answer word, the sink failure's `OutputWrite` with the
+/// zero payload (the record's one word cannot spell an io error's own
+/// kind), and any other variant or wider answer the tripwire names,
+/// never a silent answer.
+///
+/// # Safety
+///
+/// [`intern_borrow_body`]'s contract: the context is the seam's stamping,
+/// alive, its faces the VM's own.
+#[inline(never)]
+unsafe extern "C" fn platform_call_body<const ROW: u32>(
+    ctx: *const Ctx,
+    out: *mut u64,
+    a: u64,
+    b: u64,
+) -> u64 {
+    let faces = unsafe { Faces::of(ctx) };
+    let table = faces.word(word1::ctx::PLATFORM_TABLE) as *const NativeFunction;
+    if table.is_null() {
+        // SAFETY: the calling stencil owns the answer word
+        return unsafe { native_tripwire(out) };
+    }
+    // SAFETY: the loader resolved the pool callee against this same table,
+    // so the covered row's index is inside it
+    let nf = unsafe { &*table.add(ROW as usize) };
+    if nf.params.len() > 2 {
+        // SAFETY: the calling stencil owns the answer word
+        return unsafe { native_tripwire(out) };
+    }
+    let args: Vec<Value> = nf
+        .params
+        .iter()
+        .zip([a, b])
+        .map(|(&kind, word)| native_staged_word(kind, word))
+        .collect();
+    let current = unsafe { &mut *(faces.word(word1::ctx::OBJECTS) as *mut Objects) };
+    let fibers = unsafe {
+        std::slice::from_raw_parts_mut(
+            faces.word(word1::ctx::FIBERS) as *mut Fiber,
+            faces.pool_len(),
+        )
+    };
+    let claims = unsafe {
+        std::slice::from_raw_parts_mut(
+            faces.word(word1::ctx::CLAIMS) as *mut ClaimTable,
+            faces.pool_len(),
+        )
+    };
+    let sink = unsafe { &mut *(faces.word(word1::ctx::OUT) as *mut OutputSink) };
+    let end = faces.word(word1::ctx::SCRATCH_END) as *mut u64;
+    let mut heaps = Heaps::new(faces.current(), current, fibers, claims, faces.ctx_live());
+    match (nf.func)(&mut heaps, sink, &args) {
+        Ok(NativeResult::Word(word)) => {
+            // SAFETY: the answer word and end bound the seam's buffer
+            unsafe { native_marshal(out, std::slice::from_ref(&word), end) }
+        },
+        Err(Trap::UnknownObject { obj }) => {
+            // SAFETY: the calling stencil owns the answer word
+            unsafe { *out = u64::from(obj) };
+            TrapKind::UnknownObject as u64
+        },
+        Err(Trap::OutputWrite { .. }) => {
+            // SAFETY: the calling stencil owns the answer word
+            unsafe { *out = 0 };
+            TrapKind::OutputWrite as u64
+        },
+        _ => {
+            // SAFETY: the calling stencil owns the answer word
+            unsafe { native_tripwire(out) }
+        },
+    }
+}
+
+/// A covered platform row's routing shim: the wrapper preserving the
+/// paste's persistent registers around [`platform_call_body`], one call
+/// at the SysV alignment.
+///
+/// # Safety
+///
+/// [`platform_call_body`]'s contract.
+unsafe extern "C" fn shim_platform_call<const ROW: u32>(
+    ctx: *const Ctx,
+    out: *mut u64,
+    a: u64,
+    b: u64,
+) -> u64 {
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    {
+        let code;
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym platform_call_body::<ROW>,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                out("rax") code,
+            );
+        }
+        code
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    unsafe {
+        platform_call_body::<ROW>(ctx, out, a, b)
     }
 }
 
@@ -2638,6 +2961,18 @@ mod native_call_pins {
             0,
             "the scratch end rides the seam's buffer, not the build"
         );
+        // the callable-call trip rides its own appended slot past the
+        // closure construction, its offset baked by the writer's paste
+        assert_eq!(
+            word1::ctx::CALLS_TRIP,
+            word1::ctx::CLOSURE_NEW + 1,
+            "the trip appends past the closure construction"
+        );
+        assert_ne!(
+            ctx.word(word1::ctx::CALLS_TRIP),
+            0,
+            "the callable-call trip's shim rides its slot"
+        );
         for (at, &covered) in word1::native_call::ROWS.iter().enumerate() {
             let slot =
                 word1::native_call::slot(covered).expect("the abi list's row answers its slot");
@@ -2705,6 +3040,82 @@ mod native_call_pins {
             word1::generic_call::slot(ds_abi::native::BUILTIN_PAR_MAP),
             None,
             "the fork-join pair stays unstamped"
+        );
+    }
+
+    /// The covered platform rows' shim stamping: every abi-list row rides
+    /// a nonzero slot past the platform face — a row the abi list gains
+    /// without its routing instantiation reds here instead of a page
+    /// calling a null pointer — and the platform face itself names the
+    /// host's table where a platform is installed, zero where none is
+    /// (the routing shim then tripwires, the corrupted-module class).
+    #[test]
+    fn the_platform_rows_stamp_their_shim_slots() {
+        let version = ModuleVersion::new("pcpins", vec![FunctionDef {
+            name: "leaf".to_owned(),
+            layout: FrameLayout::new(vec![SlotType::I64], 0, 0).expect("layout"),
+            pool: Vec::new(),
+            code: crate::assemble(&[
+                ds_abi::uop::Uop::Funcf { frame_slots: 1 },
+                ds_abi::uop::Uop::Ret { src: 0 },
+            ])
+            .expect("the pin body encodes"),
+        }])
+        .expect("the pin module builds");
+        let mut registry = ModuleRegistry::new();
+        let row = registry.install(version);
+        let objects = Objects::new(FIBER_ROOT);
+        let fibers = Vec::new();
+        let claims = Vec::new();
+        let mut sink = OutputSink::captured();
+        let ctx = word1_ctx(
+            &registry,
+            &objects,
+            &fibers,
+            &claims,
+            FIBER_ROOT,
+            false,
+            row,
+            0,
+            std::ptr::null::<Vm>(),
+            &mut sink,
+        );
+        assert_eq!(
+            ctx.word(word1::ctx::PLATFORM_TABLE),
+            0,
+            "no platform installed: the face names the absence"
+        );
+        for (at, &covered) in word1::platform_call::ROWS.iter().enumerate() {
+            let slot =
+                word1::platform_call::slot(covered).expect("the abi list's row answers its slot");
+            assert_eq!(
+                slot,
+                word1::ctx::PLATFORM_BASE + at,
+                "platform row {covered}'s slot is its list position"
+            );
+            assert_ne!(
+                ctx.word(slot),
+                0,
+                "platform row {covered}'s shim rides slot {slot}"
+            );
+        }
+        registry.install_platform(crate::platform::Platform::std());
+        let ctx = word1_ctx(
+            &registry,
+            &objects,
+            &fibers,
+            &claims,
+            FIBER_ROOT,
+            false,
+            row,
+            0,
+            std::ptr::null::<Vm>(),
+            &mut sink,
+        );
+        assert_ne!(
+            ctx.word(word1::ctx::PLATFORM_TABLE),
+            0,
+            "the installed platform's table rides the face"
         );
     }
 

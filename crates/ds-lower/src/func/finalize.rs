@@ -374,9 +374,10 @@ impl FnLower<'_, '_, '_> {
                     callee: ConstIdx(callee),
                     nargs,
                 }),
-                Op::Calls { callee_slot, nargs } => {
-                    PlacedOp::Uop(Uop::Calls { callee_slot, nargs })
-                },
+                Op::CallsSpan { callee_slot, span } => PlacedOp::Uop(Uop::CallsSpan {
+                    callee_slot,
+                    span: ConstIdx(span),
+                }),
                 Op::ClosureNew { dst, func, n } => PlacedOp::Uop(Uop::ClosureNew { dst, func, n }),
                 Op::CaptureStore { src, obj, idx } => {
                     PlacedOp::Uop(Uop::CaptureStore { src, obj, idx })

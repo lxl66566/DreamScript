@@ -525,6 +525,33 @@ fn parse_constant(p: &mut Cursor<'_>, dep_count: usize) -> Result<Constant, Read
             }
             Ok(Constant::NativeCall { key, func, answer })
         },
+        7 => {
+            let nargs_at = p.abs();
+            let nargs = p.uleb()?;
+            let nargs = u8::try_from(nargs)
+                .map_err(|_| malformed(nargs_at, "a callable call's argument count exceeds u8"))?;
+            let count_at = p.abs();
+            let count = p.uleb()?;
+            let count = usize::try_from(count)
+                .ok()
+                .filter(|&count| (1..=usize::from(MAX_FRAME_SLOTS)).contains(&count))
+                .ok_or_else(|| {
+                    malformed(
+                        count_at,
+                        "a callable call's answer span is empty or too wide",
+                    )
+                })?;
+            let bytes = p.run(count, 1)?;
+            let mut answer = Vec::with_capacity(count);
+            for (index, &tag) in bytes.iter().enumerate() {
+                answer.push(
+                    slot_from_tag(tag).ok_or_else(|| {
+                        malformed(count_at + 1 + index, "unknown answer word type")
+                    })?,
+                );
+            }
+            Ok(Constant::CallsSpan { nargs, answer })
+        },
         _ => Err(malformed(at, "unknown constant tag")),
     }
 }

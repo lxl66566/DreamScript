@@ -322,6 +322,11 @@ const TRAP_KINDS: &[(&str, u64)] = &[
     // deinit-carrying capture whose trailing stamp the strip cannot
     // decode. Zero payload — the strip answers none.
     ("MalformedHookStamp", 19),
+    // The covered platform rows' sink-write failure: the console pair's
+    // one honest-input trap beside the corrupted-receiver one. Zero
+    // payload — the record's one word cannot spell an io error's own
+    // kind, so the variant alone crosses and the payload reads zero.
+    ("OutputWrite", 20),
 ];
 
 /// The hole immediate a magic occupies: distinct high bits per stencil so

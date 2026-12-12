@@ -58,7 +58,10 @@
 //! name, a uleb symbol index in that module's export enumeration, and
 //! a return-marshaling byte: 0 the absent word, 1 int, 2 float, 3 bool);
 //! 6 = NativeCall (a FuncRef key selector and function index, then a uleb
-//! answer-word count and one compact slot-type byte per answer word).
+//! answer-word count and one compact slot-type byte per answer word);
+//! 7 = CallsSpan (a uleb staged-argument count, then a uleb answer-word
+//! count and one compact slot-type byte per answer word — a callable-call
+//! site's own solved shape).
 //!
 //! Tag 6 is additive inside the locked constants payload, the same
 //! precedent as the slot-type bytes past 5: a reader that predates it
@@ -67,6 +70,11 @@
 //! sizes (the tag-less total, the borrowed total, and the keyed fallible
 //! span — the three shapes the row table only floors); the producer emits
 //! it for those shapes alone, and its consumer is ds-jit's typed lowering.
+//! Tag 7 rides the same additivity: it carries the callable-call site's
+//! staged argument count and the answer span the callee's fn type solves
+//! (the callee word is runtime data, so the span is the site's own fact),
+//! the `CALLS_SPAN` uop names it, and its consumer is ds-jit's typed
+//! lowering too.
 //!
 //! The section directory lists kinds in the writer's canonical order
 //! (blocks, type metadata, effect rows, templates, then

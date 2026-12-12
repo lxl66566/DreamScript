@@ -200,7 +200,10 @@ fn the_loop_carried_factory_copy_out_decs_once_inside_the_body() {
         .rposition(|op| matches!(op, PlacedOp::Rc(RcOp::Dec { .. })))
         .expect("the dec is placed");
     assert!(
-        matches!(placed[dec_at - 1], PlacedOp::Uop(Uop::Calls { .. })),
+        matches!(
+            placed[dec_at - 1],
+            PlacedOp::Uop(Uop::Calls { .. } | Uop::CallsSpan { .. })
+        ),
         "the dec follows the closure's consuming call: {:?}",
         placed[dec_at - 1]
     );

@@ -333,9 +333,10 @@ fn fixture_module(name: &str, defs: &[FunctionDef]) -> Module {
 }
 
 /// Maps one fixture pool entry onto its payload spelling. The pins'
-/// hand-built fixtures carry scalars, strings, and the name-keyed
-/// native callees; the registry-id and bound-artifact forms only arise
-/// from a compiler issue pass, which no pin fixture runs.
+/// hand-built fixtures carry scalars, strings, the name-keyed
+/// native callees, and the callable-call site shapes; the registry-id
+/// and bound-artifact forms only arise from a compiler issue pass,
+/// which no pin fixture runs.
 fn pool_constant(entry: &Const) -> Constant {
     match entry {
         Const::I64(v) => Constant::I64(*v),
@@ -345,6 +346,10 @@ fn pool_constant(entry: &Const) -> Constant {
         Const::FuncRef(ConstFuncRef::Named { module, func }) => Constant::FuncRef {
             key: FuncRefKey::Native(module.clone()),
             func: *func,
+        },
+        Const::CallsSpan { nargs, answer } => Constant::CallsSpan {
+            nargs: *nargs,
+            answer: answer.clone(),
         },
         Const::FuncRef(other) => panic!("the pin fixtures carry no {other:?} pool entries"),
     }

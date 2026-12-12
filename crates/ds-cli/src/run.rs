@@ -1085,6 +1085,7 @@ fn const_words(k: ConstKind) -> &'static str {
         ConstKind::Bool => "a bool constant",
         ConstKind::FuncRef => "a callee entry",
         ConstKind::Str => "a string constant",
+        ConstKind::CallsSpan => "a callable-call site shape",
     }
 }
 

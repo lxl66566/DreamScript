@@ -421,7 +421,8 @@ fn main() -> int { relay(21) }
     let lowered = lower_only("proven_scalar_tail", SOURCE);
     let relay = uop_kinds(&lowered, "relay");
     assert!(
-        relay.iter().any(|k| k == "Callt") && !relay.iter().any(|k| k == "Calls"),
+        relay.iter().any(|k| k == "Callt")
+            && !relay.iter().any(|k| k == "Calls" || k == "CallsSpan"),
         "the proven count-free callee word tail-transfers: {relay:?}"
     );
     let (vm, got) = run_source("proven_scalar_tail", SOURCE);
@@ -447,7 +448,8 @@ fn main() -> int { relay(41) }
     let lowered = lower_only("noncap_lambda_tail", SOURCE);
     let relay = uop_kinds(&lowered, "relay");
     assert!(
-        relay.iter().any(|k| k == "Callt") && !relay.iter().any(|k| k == "Calls"),
+        relay.iter().any(|k| k == "Callt")
+            && !relay.iter().any(|k| k == "Calls" || k == "CallsSpan"),
         "the non-capturing lambda word is the proven scalar: {relay:?}"
     );
     let (vm, got) = run_source("noncap_lambda_tail", SOURCE);
@@ -474,7 +476,8 @@ fn main() -> int { relay(double, 21) }
     let lowered = lower_only("callable_param_tail", SOURCE);
     let relay = uop_kinds(&lowered, "relay");
     assert!(
-        relay.iter().any(|k| k == "Calls") && !relay.iter().any(|k| k == "Callt"),
+        relay.iter().any(|k| k == "Calls" || k == "CallsSpan")
+            && !relay.iter().any(|k| k == "Callt"),
         "the maybe-Ref parameter word keeps the in-place CALLS tail: {relay:?}"
     );
     assert!(
@@ -504,7 +507,8 @@ fn main() -> int { relay(20) }
     let lowered = lower_only("capturing_lambda_tail", SOURCE);
     let relay = uop_kinds(&lowered, "relay");
     assert!(
-        relay.iter().any(|k| k == "Calls") && !relay.iter().any(|k| k == "Callt"),
+        relay.iter().any(|k| k == "Calls" || k == "CallsSpan")
+            && !relay.iter().any(|k| k == "Callt"),
         "the closure's Ref word keeps the in-place CALLS tail: {relay:?}"
     );
     let (vm, got) = run_source("capturing_lambda_tail", SOURCE);

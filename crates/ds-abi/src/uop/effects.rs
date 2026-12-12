@@ -6,8 +6,8 @@ use super::{
     Uop,
     Uop::{
         AddF64, AddI64, ArenaMark, ArenaRestore, BitAndI64, BitOrI64, BitXorI64, Call, Callg,
-        Calls, Callt, Calltg, CaptureStore, ClosureNew, CvtF2I, CvtI2F, DivF64, DivI64, EqBool,
-        EqF64, EqI64, EqStr, ErrMark, Funcf, GeF64, GeI64, GtF64, GtI64, Halt, Jmp, Jmpif,
+        Calls, CallsSpan, Callt, Calltg, CaptureStore, ClosureNew, CvtF2I, CvtI2F, DivF64, DivI64,
+        EqBool, EqF64, EqI64, EqStr, ErrMark, Funcf, GeF64, GeI64, GtF64, GtI64, Halt, Jmp, Jmpif,
         JmpifNot, Kconst, Kimm, Kstr, KstrBorrow, LeF64, LeI64, LtF64, LtI64, ModI64, Mov, MulF64,
         MulI64, NeqBool, NeqF64, NeqI64, NeqStr, Ret, RetSpan, ShlI64, ShrI64, StrCat, StrCatArena,
         SubF64, SubI64, TagNew, TagTest, TagTestNot, WrapAddI64, WrapMulI64, WrapSubI64,
@@ -190,6 +190,7 @@ impl Uop {
             Call { .. }
             | Callg { .. }
             | Calls { .. }
+            | CallsSpan { .. }
             | Callt { .. }
             | Calltg { .. }
             | Ret { .. }
@@ -218,7 +219,9 @@ impl Uop {
             | Callt { .. }
             | Calltg { .. } => SlotList::none(),
             Jmpif { cond, .. } | JmpifNot { cond, .. } => SlotList::new(*cond, &[]),
-            Calls { callee_slot, .. } => SlotList::new(*callee_slot, &[]),
+            Calls { callee_slot, .. } | CallsSpan { callee_slot, .. } => {
+                SlotList::new(*callee_slot, &[])
+            },
             // the capture span reads overlay positions 0..n, a
             // layout-relative effect documented in the module docs
             ClosureNew { func, .. } => SlotList::new(*func, &[]),
@@ -330,6 +333,7 @@ impl Uop {
             | Call { .. }
             | Callg { .. }
             | Calls { .. }
+            | CallsSpan { .. }
             | Callt { .. }
             | Calltg { .. }
             | CaptureStore { .. }
@@ -362,6 +366,7 @@ impl Uop {
                 | Call { .. }
                 | Callg { .. }
                 | Calls { .. }
+                | CallsSpan { .. }
                 | Callt { .. }
                 | Calltg { .. }
                 | Ret { .. }

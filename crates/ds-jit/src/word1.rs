@@ -629,6 +629,14 @@ struct CallSites {
     /// The closure sites' packed capture kinds words, in site order; the
     /// emitter consumes one per construction paste.
     closure_kinds: Vec<u64>,
+    /// The widest dynamic callable-call site's parked window: the callee
+    /// word, the staged argument words, and the kinds word trailing
+    /// them, past every vreg word.
+    calls_words: usize,
+    /// The dynamic callable-call sites' packed kinds words, in site
+    /// order; the emitter consumes one per call-site paste. The callee
+    /// word's kind rides nibble 0, the staged arguments' past it.
+    calls_kinds: Vec<u64>,
 }
 
 /// Walks the call sites: a plain call demands a compiled callee and its
@@ -655,6 +663,8 @@ fn call_sites(
         rec_args: 0,
         closure_words: 0,
         closure_kinds: Vec::new(),
+        calls_words: 0,
+        calls_kinds: Vec::new(),
     };
     // the callable words this body mints (`LoadFunc`), the staged
     // callable word's one honest spelling: a staged `Fn`-kind word the
@@ -684,6 +694,49 @@ fn call_sites(
                     evidence,
                     ..
                 } => (*callee, *tail, &args[..], &evidence[..]),
+                // the dynamic callable-call site (a CALLS whose word no
+                // mint names): the callee word and the staged arguments
+                // park into the window with a trailing kinds word, the
+                // trip shim resolving the word by its kind and driving
+                // the callee through the hosted seam. The callee
+                // register's own kind must be the callable pair — a Fn
+                // word (a scalar mint: the entry seam stages only mint
+                // words into a Fn slot) or a closure Ref — a Raw
+                // wildcard keeps the site the interpreter's. The staged
+                // words must spell kinds the generic convention
+                // carries, and a callable answer word (the marshal
+                // cannot spell a mint back into the page) refuses the
+                // function
+                Ins::Calls {
+                    callee, args, dsts, ..
+                } => {
+                    let callee_kind = f.ty(*callee);
+                    if !matches!(callee_kind, ds_abi::SlotType::Fn | ds_abi::SlotType::Ref) {
+                        return Err(Refused::SlotKind);
+                    }
+                    let staged_len = args.len() + 1;
+                    if staged_len + 1 > ds_abi::word1::span::MAX_WORDS {
+                        return Err(Refused::Instruction);
+                    }
+                    let mut kinds = 0u64;
+                    for (at, v) in std::iter::once(*callee)
+                        .chain(args.iter().copied())
+                        .enumerate()
+                    {
+                        let Some(code) = ds_abi::word1::generic_call::kind_code(f.ty(v)) else {
+                            return Err(Refused::SlotKind);
+                        };
+                        kinds |= code << ds_abi::word1::span::nibble(at);
+                    }
+                    for &dst in dsts {
+                        if f.ty(dst) == ds_abi::SlotType::Fn {
+                            return Err(Refused::SlotKind);
+                        }
+                    }
+                    sites.calls_words = sites.calls_words.max(staged_len + 1);
+                    sites.calls_kinds.push(kinds);
+                    continue;
+                },
                 // the construction site parks its whole block: the
                 // header word, the capture words, and the trailing kinds
                 // word the shim decodes the Ref captures by. A capture
@@ -758,18 +811,22 @@ fn call_sites(
                 // a covered builtin row rides the context's per-row
                 // call-out slot: the stencil calls the row's shim like
                 // every heap op, staging nothing past the page's own
-                // scratch. A native tail transfer and every uncovered row
-                // stay the interpreter's. A window row stages its whole
+                // scratch. A tail transfer admits exactly the register
+                // rows — the tail contract returns the callee's one
+                // word, and a window row would park its staging past the
+                // page's own array — and every uncovered row stays the
+                // interpreter's. A window row stages its whole
                 // argument list: its parked window carries the staged
                 // words plus the kinds word trailing them, a staged kind
                 // the span convention does not carry or a fixed row
                 // whose operand kinds disagree with the row table keeps
                 // the function interpreted
                 Callee::Native(index) => {
-                    if tail || ds_abi::word1::native_call::slot(index).is_none() {
+                    let window = ds_abi::word1::native_call::window_row(index);
+                    if ds_abi::word1::native_call::slot(index).is_none() || (tail && window) {
                         return Err(Refused::Instruction);
                     }
-                    if ds_abi::word1::native_call::window_row(index) {
+                    if window {
                         let row = ds_abi::native::NATIVES
                             .iter()
                             .find(|r| r.module == ds_abi::NativeModule::Builtin && r.index == index)
@@ -868,6 +925,19 @@ fn call_sites(
                     }
                     sites.generic_words = sites.generic_words.max(staged.len() + 1);
                     sites.generic_kinds.push(kinds);
+                },
+                // a covered platform row rides the context's per-row
+                // routing slot, the register class alone: the row's
+                // body is the installed platform's, and the covered
+                // list's audit (the console pair) admits the two-word
+                // staging and the one-word answer both tail and plain
+                // sites need. Every uncovered platform op stays the
+                // interpreter's, the span- and park-shaped world rows
+                // with it
+                Callee::Platform(index) => {
+                    if ds_abi::word1::platform_call::slot(index).is_none() {
+                        return Err(Refused::Instruction);
+                    }
                 },
             }
         }
@@ -1020,6 +1090,9 @@ struct Windows {
     /// The closure sites' window: the header, the capture block, the
     /// trailing kinds word.
     closure: usize,
+    /// The dynamic callable-call sites' window: the callee word, the
+    /// staged arguments, the trailing kinds word.
+    calls: usize,
     /// The guarded self-call's window: the widest site's arguments.
     rec: usize,
 }
@@ -1043,6 +1116,7 @@ impl Windows {
         let span = if sites.span_words > 0 { take(sites.span_words, scratch) } else { 0 };
         let generic = if sites.generic_words > 0 { take(sites.generic_words, scratch) } else { 0 };
         let closure = if sites.closure_words > 0 { take(sites.closure_words, scratch) } else { 0 };
+        let calls = if sites.calls_words > 0 { take(sites.calls_words, scratch) } else { 0 };
         let rec = if sites.rec_args > 0 { take(sites.rec_args, scratch) } else { 0 };
         Self {
             win,
@@ -1053,6 +1127,7 @@ impl Windows {
             span,
             generic,
             closure,
+            calls,
             rec,
         }
     }
@@ -1205,6 +1280,9 @@ fn compile_x64(
         closure: windows.closure,
         closure_kinds: sites.closure_kinds,
         closure_kinds_at: 0,
+        calls: windows.calls,
+        calls_kinds: sites.calls_kinds,
+        calls_kinds_at: 0,
         arena: &arena,
         win: windows.win,
         out: Vec::new(),
@@ -1414,6 +1492,13 @@ struct Emitter<'a> {
     /// the cursor the pastes consume them by.
     closure_kinds: Vec<u64>,
     closure_kinds_at: usize,
+    /// The dynamic callable-call sites' parked window base, past every
+    /// vreg word.
+    calls: usize,
+    /// The dynamic callable-call sites' packed kinds words, in site
+    /// order, with the cursor the pastes consume them by.
+    calls_kinds: Vec<u64>,
+    calls_kinds_at: usize,
     /// The arena words: the registers the arena concat defines, the
     /// operand-domain bits' source. The writer's own pre-pass refused
     /// every use outside the two concats, so the paste reads the set as
@@ -1732,9 +1817,7 @@ impl Emitter<'_> {
     /// constant lives across the shim call — a constant live across it
     /// would sit in a callee-saved register, whose save the terminal
     /// computed gotos drop.
-    fn paste_callout(&mut self, index: u32, base: usize, lhs: usize, rhs: usize, pc: u32) {
-        let slot = ds_abi::word1::native_call::slot(index)
-            .expect("the call sites checked the row's coverage");
+    fn paste_callout(&mut self, slot: usize, base: usize, lhs: usize, rhs: usize, pc: u32) {
         self.paste_trap(
             stencil::NATIVE_CALL,
             &[
@@ -1909,6 +1992,62 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    /// One dynamic callable-call site: the answer overlay's words must
+    /// sit in one run (the shim marshals contiguously from the run's
+    /// base, the same check the generic site runs), and the staged run —
+    /// the callee word first, then the arguments — parks before the
+    /// paste with the trailing kinds word (the callee word's kind at
+    /// nibble 0). The packed immediate carries the staged word count in
+    /// its low half and the answer width in its high half, the generic
+    /// call-out's own shape.
+    fn calls_site(
+        &mut self,
+        callee: Vreg,
+        args: &[Vreg],
+        dsts: &[Vreg],
+        pc: u32,
+    ) -> Result<(), Refused> {
+        let base = self.scratch_of[dsts[0].0 as usize];
+        for (at, v) in dsts.iter().enumerate() {
+            if self.scratch_of[v.0 as usize] != base + at {
+                return Err(Refused::AnswerShape);
+            }
+        }
+        let staged: Vec<Vreg> = std::iter::once(callee)
+            .chain(args.iter().copied())
+            .collect();
+        for (at, v) in staged.iter().enumerate() {
+            let src = self.scratch_of[v.0 as usize];
+            self.paste_slots(stencil::MOVE, &[
+                (Role::Dst, self.calls + at),
+                (Role::Lhs, src),
+            ]);
+        }
+        let kinds = self.calls_kinds[self.calls_kinds_at];
+        self.calls_kinds_at += 1;
+        self.paste_imm(stencil::LOAD_I64, self.calls + staged.len(), kinds);
+        let packed = staged.len() as u64 | ((dsts.len() as u64) << 32);
+        self.paste_trap(
+            stencil::GENERIC_CALL,
+            &[
+                (Role::Dst, base),
+                (Role::SpanBase, self.calls),
+                (Role::Payload, base),
+            ],
+            &[
+                (
+                    Role::Shim,
+                    u64::try_from(ds_abi::word1::ctx::CALLS_TRIP * 8)
+                        .expect("a byte offset fits u64"),
+                ),
+                (Role::Imm, packed),
+                (Role::Pc, u64::from(pc)),
+                (Role::Fn, u64::from(self.func)),
+            ],
+        );
+        Ok(())
+    }
+
     /// One covered native call site: the answer words land in the
     /// destination run the shim writes through; a window row parks its
     /// staged words first, a register row passes its two words directly.
@@ -1919,21 +2058,46 @@ impl Emitter<'_> {
         args: &[Vreg],
         pc: u32,
     ) -> Result<(), Refused> {
-        if ds_abi::word1::native_call::slot(index).is_none() {
+        let Some(slot) = ds_abi::word1::native_call::slot(index) else {
             return Err(Refused::Instruction);
-        }
+        };
         let dst = self.scratch_of[dst.0 as usize];
         if ds_abi::word1::native_call::window_row(index) {
             self.paste_span_callout(index, args, dst, pc);
         } else {
             self.paste_callout(
-                index,
+                slot,
                 dst,
                 args.first().map_or(0, |v| self.scratch_of[v.0 as usize]),
                 args.get(1).map_or(0, |v| self.scratch_of[v.0 as usize]),
                 pc,
             );
         }
+        Ok(())
+    }
+
+    /// One covered platform call site: the register class alone (the
+    /// covered list admits no window row), the routing shim reading the
+    /// installed platform's table entry through the context's platform
+    /// face.
+    fn platform_call_site(
+        &mut self,
+        index: u32,
+        dst: Vreg,
+        args: &[Vreg],
+        pc: u32,
+    ) -> Result<(), Refused> {
+        let Some(slot) = ds_abi::word1::platform_call::slot(index) else {
+            return Err(Refused::Instruction);
+        };
+        let dst = self.scratch_of[dst.0 as usize];
+        self.paste_callout(
+            slot,
+            dst,
+            args.first().map_or(0, |v| self.scratch_of[v.0 as usize]),
+            args.get(1).map_or(0, |v| self.scratch_of[v.0 as usize]),
+            pc,
+        );
         Ok(())
     }
 
@@ -2172,6 +2336,48 @@ impl Emitter<'_> {
             } => {
                 self.native_call_site(index, dst, args, pc)?;
             },
+            // the tail transfer to a covered native row: the hop counts
+            // into the frame it reuses, then the register call-out pastes.
+            // The callee returns to this page — the native's body ends,
+            // unlike the uop hop's jump — and the answer word sits in the
+            // destination slot, the block's own return (the trailing-tail
+            // term the lowering emitted) answering the page with it
+            Ins::Call {
+                dst,
+                callee: Callee::Native(index),
+                ref args,
+                pc,
+                tail: true,
+            } => {
+                self.paste_simple(TAIL_COUNT);
+                self.native_call_site(index, dst, args, pc)?;
+            },
+            // the covered platform row's plain call: the same register
+            // call-out the builtin rows ride, the shim reading the
+            // installed platform's table entry
+            Ins::Call {
+                dst,
+                callee: Callee::Platform(index),
+                ref args,
+                pc,
+                tail: false,
+            } => {
+                self.platform_call_site(index, dst, args, pc)?;
+            },
+            // the tail transfer to a covered platform row: the kernel
+            // mains' exit — the std println tail transfer — riding the
+            // same hop count and register call-out the builtin tail
+            // does, the block's own return answering the page
+            Ins::Call {
+                dst,
+                callee: Callee::Platform(index),
+                ref args,
+                pc,
+                tail: true,
+            } => {
+                self.paste_simple(TAIL_COUNT);
+                self.platform_call_site(index, dst, args, pc)?;
+            },
             Ins::CallSpan {
                 ref dsts,
                 callee: Callee::Native(index),
@@ -2200,8 +2406,10 @@ impl Emitter<'_> {
                 if ds_abi::word1::native_call::window_row(index) {
                     self.paste_span_callout(index, args, base, pc);
                 } else {
+                    let slot = ds_abi::word1::native_call::slot(index)
+                        .expect("the coverage check ran above");
                     self.paste_callout(
-                        index,
+                        slot,
                         base,
                         args.first().map_or(0, |v| self.scratch_of[v.0 as usize]),
                         args.get(1).map_or(0, |v| self.scratch_of[v.0 as usize]),
@@ -2380,16 +2588,30 @@ impl Emitter<'_> {
                     ],
                 );
             },
-            // a CALLTG site answers through a boundary return and a
+            // a CALLTG site answers through a boundary return, a
             // callable-word callee (a user dispatch site) transfers like a
-            // CALL — both shapes stay the interpreter's
+            // CALL, and a span-answer platform row rides no covered
+            // span — all shapes stay the interpreter's
             Ins::Call {
-                callee: Callee::Native(_) | Callee::GenericNative(_),
+                callee: Callee::GenericNative(_),
                 ..
             }
             | Ins::CallGeneric { .. }
             | Ins::CallSpan { .. }
             | Ins::ErrMark => return Err(Refused::Instruction),
+            // the dynamic callable-call site: the callee word and the
+            // staged arguments park into the window with the trailing
+            // kinds word, and the trip shim resolves the word by its
+            // kind and drives the callee through the hosted seam, the
+            // answer marshaling over the site's overlay run
+            Ins::Calls {
+                callee,
+                ref args,
+                ref dsts,
+                pc,
+            } => {
+                self.calls_site(callee, args, dsts, pc)?;
+            },
         }
         Ok(())
     }
