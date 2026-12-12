@@ -64,6 +64,16 @@ impl Vm {
                 let here = self.current;
                 let (payload, hook) =
                     self.chan_hook_stamp(payload, version, module, fp, caller, nargs)?;
+                // the terminal fact refuses the send: the close swept
+                // the receivers the pairing door would serve, so a
+                // sender landing after it names a peer the close's own
+                // discipline let race past the stop; the staged span's
+                // fact queues count-free (the refusal's teardown fires it)
+                // a lookup refusal here is the send's own (the seam's
+                // door queues the fact), so the terminal probe defers it
+                if self.heaps().chan_is_closed(chan).unwrap_or(false) {
+                    return Err(self.refuse_chan_seam(Trap::ChanClosed, hook.as_ref(), &payload));
+                }
                 // a zero-bound channel's only room is a live parked
                 // receiver: the deposit takes the hand-off's edge counts
                 // and the release hands the element straight over, the
@@ -101,8 +111,15 @@ impl Vm {
                     // keeps its own counts), the wake answers the sender
                     // with the unit word, and the immediate pop hands
                     // the span to this frame — no refill, the next
-                    // staged sender has no slot to fill
+                    // staged sender has no slot to fill. The pairing
+                    // door precedes the terminal check: the drain
+                    // discipline keeps a closed channel's staged senders
+                    // deliverable, and `none` answers only the drained
+                    // and closed channel
                     let Some(sender) = self.chan_take_live_sender(chan)? else {
+                        if self.heaps().chan_is_closed(chan).unwrap_or(false) {
+                            return Ok(ChanStep::Answer(none_answer()));
+                        }
                         self.heaps().chan_park_receiver(chan, here)?;
                         return Ok(ChanStep::Park(None));
                     };
@@ -139,6 +156,15 @@ impl Vm {
                 let here = self.current;
                 let (payload, hook) =
                     self.chan_hook_stamp(payload, version, module, fp, caller, nargs)?;
+                // the terminal fact refuses the deadline send at once:
+                // the staged span never enters the channel, the fact the
+                // staging minted fires here, and the parked call answers
+                // its own cut class — the close is a terminal wait loss
+                // the deadline face cannot name
+                if self.heaps().chan_is_closed(chan).unwrap_or(false) {
+                    self.queue_refused_fire(hook.as_ref(), &payload);
+                    return Ok(ChanStep::Answer(timeout_failure_span()));
+                }
                 if !self.chan_send_paired(chan, hook.as_ref(), &payload)? {
                     // the deadline bounds only the wait: a full channel
                     // beside a past deadline answers the failure span at once,
@@ -178,8 +204,14 @@ impl Vm {
                 let nanos = control_i64(&self.stack, fp, caller, 1)?;
                 let here = self.current;
                 let Some(elem) = self.heaps().chan_pop(chan)? else {
+                    // the pairing door precedes the terminal check (the
+                    // drain keeps a closed channel's staged senders
+                    // deliverable); past it a closed channel answers the
+                    // cut at once — no park, the deadline face cannot
+                    // name the close, and `chan_closed` is the
+                    // discriminator a polling worker reads between cuts
                     let Some(sender) = self.chan_take_live_sender(chan)? else {
-                        if nanos <= 0 {
+                        if nanos <= 0 || self.heaps().chan_is_closed(chan).unwrap_or(false) {
                             return Ok(ChanStep::Answer(timeout_failure_span()));
                         }
                         self.heaps().chan_park_receiver(chan, here)?;
@@ -211,6 +243,60 @@ impl Vm {
                 self.chan_refill(chan)?;
                 Ok(ChanStep::Answer(result))
             },
+            ChannelNative::Close => {
+                let Value::Ref(chan) = control_word(&self.stack, fp, caller, 0)? else {
+                    return Err(Trap::UnknownObject { obj: 0 });
+                };
+                // the terminal fact: the first close sweeps the parked
+                // plain receivers — the drain serves each an element
+                // while the buffer holds one, `none` after — and every
+                // later close is the idempotent no-op the shared
+                // handle's copies observe. A close never parks, and no
+                // chan member parks after it: recv answers `none` (the
+                // pairing door first), send refuses, the deadline twins
+                // answer their cut at once — the invisible-park class
+                // the scheduler's wake analysis cannot see ends here
+                if !self.heaps().chan_set_closed(chan)? {
+                    self.chan_close_sweep(chan)?;
+                }
+                Ok(ChanStep::Answer(NativeResult::Word(Value::I64(0))))
+            },
+            ChannelNative::ClosedK => {
+                let Value::Ref(chan) = control_word(&self.stack, fp, caller, 0)? else {
+                    return Err(Trap::UnknownObject { obj: 0 });
+                };
+                Ok(ChanStep::Answer(NativeResult::Word(Value::Bool(
+                    self.heaps().chan_is_closed(chan)?,
+                ))))
+            },
+        }
+    }
+
+    /// The first close's receiver sweep: every parked plain receiver
+    /// wakes now, the buffered drain serving an element (the ok span
+    /// the widened call site overlays) while it holds one and the
+    /// predeclared `none` miss after. Stale entries — a nursery cancel
+    /// cut them, a release door took them — drop; their entry rode no
+    /// count. Staged senders stay parked and pairable: the drain
+    /// discipline keeps their spans deliverable to a later recv, and a
+    /// sender no receiver ever pairs strands into the honest deadlock.
+    fn chan_close_sweep(&mut self, chan: RefId) -> Result<(), Trap> {
+        loop {
+            let Some(receiver) = self.heaps().chan_take_receiver(chan)? else {
+                return Ok(());
+            };
+            if self
+                .pool
+                .get(receiver.index())
+                .is_none_or(|f| f.state != FiberState::WorldParked)
+            {
+                continue;
+            }
+            let result = match self.heaps().chan_pop(chan)? {
+                Some(elem) => self.chan_elem_answer(elem, receiver),
+                None => none_answer(),
+            };
+            self.wake_chan_waiter(receiver, result);
         }
     }
 
@@ -219,11 +305,7 @@ impl Vm {
     /// element's whole span under the same discriminant (the span
     /// channel's shape, the parked call site's own span staging)
     pub(super) fn chan_deadline_answer(&mut self, elem: ChanPop, fiber: FiberId) -> NativeResult {
-        match self.chan_elem_answer(elem, fiber) {
-            NativeResult::Word(word) => ok_tagged(word),
-            NativeResult::Total { words } => ok_spanned(words),
-            other => other,
-        }
+        self.chan_elem_answer(elem, fiber)
     }
 
     /// The channel switch behind a `CALL` site: the step runs, the
@@ -267,14 +349,17 @@ impl Vm {
     /// Stages one popped channel element as the native answer to fiber
     /// `fiber`: each `Ref` word's edge count becomes the fiber's claim
     /// (the ledger transfer, no count mutation), the one-word element a
-    /// word, a wider element the tag-less total of its span.
+    /// word, a wider element the total of its span — both under the ok
+    /// discriminant, the widened `t | none` union's success member the
+    /// call site overlays (the plain and the deadline recv sites answer
+    /// the same shape).
     pub(super) fn chan_elem_answer(&mut self, elem: ChanPop, fiber: FiberId) -> NativeResult {
         match elem {
             ChanPop::One(word) => {
                 if let Value::Ref(payload) = word {
                     self.heaps().adopt_claim(fiber, payload);
                 }
-                NativeResult::Word(word)
+                ok_tagged(word)
             },
             ChanPop::Span(words) => {
                 for word in &words {
@@ -282,7 +367,7 @@ impl Vm {
                         self.heaps().adopt_claim(fiber, *payload);
                     }
                 }
-                NativeResult::Total { words }
+                ok_spanned(words)
             },
         }
     }
@@ -660,6 +745,10 @@ impl Vm {
             .get(fiber.index())
             .is_some_and(|f| f.state == FiberState::WorldParked)
         {
+            // the ok wrap keys on the deadline row alone: the widened
+            // plain sites answer the same tagged span, and the close
+            // wake's `none` miss passes through un-wrapped (it is the
+            // union's own member, never the success payload)
             let result = if self.chan_deadline_parked(fiber) {
                 match result {
                     NativeResult::Word(word) => ok_tagged(word),

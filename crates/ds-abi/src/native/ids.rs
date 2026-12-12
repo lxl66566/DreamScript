@@ -539,8 +539,14 @@ pub const BUILTIN_STR_CHAR_STEP: u32 = 132;
 /// ahead of the argument's. The bytes type's `concat` member lowers here, the byte-string
 /// twin of the string face's own `concat` seam.
 pub const BUILTIN_BYTES_CONCAT: u32 = 133;
+/// `chan_close(ch: chan[t]) -> ()` — the channel's terminal fact: recv drains then answers
+/// `none`, parked receivers wake with an element or `none`, send refuses. Intercepted; the body
+/// never runs from a `CALL` site.
+pub const BUILTIN_CHAN_CLOSE: u32 = 134;
+/// `chan_closed(ch: chan[t]) -> bool` — whether `chan_close` landed on the channel.
+pub const BUILTIN_CHAN_CLOSED: u32 = 135;
 /// The builtin table's length: one entry past the highest reserved index.
-pub const BUILTIN_TABLE_LEN: u32 = BUILTIN_BYTES_CONCAT + 1;
+pub const BUILTIN_TABLE_LEN: u32 = BUILTIN_CHAN_CLOSED + 1;
 
 // The comptime reflection module's rows.
 

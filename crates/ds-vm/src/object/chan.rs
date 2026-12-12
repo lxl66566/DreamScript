@@ -15,6 +15,7 @@ impl Objects {
             hooks: VecDeque::new(),
             senders: VecDeque::new(),
             receivers: VecDeque::new(),
+            closed: false,
         }))
     }
 
@@ -124,6 +125,31 @@ impl Objects {
         }
     }
 
+    /// Lands the channel's terminal fact, answering whether this call
+    /// was the one that set it (the close sweep runs once, on the first
+    /// close; a second close is the idempotent no-op the shared
+    /// handle's copies all observe).
+    ///
+    /// # Errors
+    ///
+    /// [`Trap::UnknownObject`] when the reference names no channel.
+    pub fn chan_set_closed(&mut self, obj: u32) -> Result<bool, Trap> {
+        let header = self.header_of(obj)?;
+        match self.heap.payload_mut::<Object>(header) {
+            Object::Chan(data) => Ok(std::mem::replace(&mut data.closed, true)),
+            _ => Err(Trap::UnknownObject { obj }),
+        }
+    }
+
+    /// Whether the channel's terminal fact stands.
+    ///
+    /// # Errors
+    ///
+    /// [`Trap::UnknownObject`] when the reference names no channel.
+    pub fn chan_is_closed(&self, obj: u32) -> Result<bool, Trap> {
+        Ok(self.payload_chan(obj)?.is_some_and(|data| data.closed))
+    }
+
     /// The channel payload behind `obj`, shared, when the object is a
     /// channel: `None` hands the caller a structured refusal for a
     /// non-channel object, `Err` a freed id.
@@ -171,4 +197,13 @@ pub(crate) struct ChanData {
     pub(crate) senders: VecDeque<ChanSender>,
     /// The parked receivers in park order.
     pub(crate) receivers: VecDeque<FiberId>,
+    /// The channel's terminal fact: `chan_close` landed. recv drains
+    /// the buffered elements and pairs the staged senders first, then
+    /// answers the `none` miss; a fresh send refuses; a close sweeps
+    /// the parked plain receivers (an element where the drain serves
+    /// one, `none` after). Parked senders keep their staged spans
+    /// pairable — the drain discipline's own buffer extension — and a
+    /// sender no receiver ever pairs strands into the honest deadlock
+    /// the stall guard names.
+    pub(crate) closed: bool,
 }

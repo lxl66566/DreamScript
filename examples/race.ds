@@ -21,7 +21,7 @@ fn main() -> () {
     sleep(10000000)
     2
   }]
-  println("first ${race.firstof()}")
+  println("first ${race.firstof().unwrap_or(-1)}")
   const all = race.interleave()
   println("arrival ${at(all, 0)} ${at(all, 1)}")
   println("sum ${[1, 2, 3, 4].sum()}")

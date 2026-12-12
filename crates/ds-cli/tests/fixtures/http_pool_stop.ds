@@ -1,0 +1,57 @@
+// The worker-pool stop fixture: the honest shutdown shape the chan
+// close face enables. Two workers park on the rendezvous channel; the
+// serve loop runs under an accept deadline, hands every accepted
+// connection to the pool, then closes the channel and answers — the
+// parked workers wake with an element or the `none` miss, drain, stop,
+// and the nursery joins. The bound address prints first, "stopped"
+// after the join; the process then exits 0 on its own (the listener's
+// linear deinit closes it at the serve loop's end).
+
+fn worker (conns: chan[net_handle]) -> () {
+  while true {
+    const h = conns.recv()
+    if h is net_handle {
+      const w = send(h, "pool ok\n")
+      w
+    } else {
+      return
+    }
+  }
+}
+
+fn serve_loop (l: net_listener, conns: chan[net_handle]) -> () {
+  var serving = true
+  while serving {
+    const next = accept_deadline(l, 300000000)
+    if next is net_handle {
+      const sent = conns.send(next)
+      sent
+    } else {
+      serving = false
+    }
+  }
+  conns.close()
+}
+
+fn start_pool (l: net_listener) -> int {
+  const conns = chan[net_handle](0)
+  const _ = nursery {
+    spawn { worker(conns) }
+    spawn { worker(conns) }
+    serve_loop(l, conns)
+  }
+  println("stopped")
+  0
+}
+
+fn main () -> int {
+  const l = net_listen("127.0.0.1", 0)
+  if l is net_err {
+    println("listen failed")
+    2
+  } else {
+    println("listening on ${local_addr(l)}")
+    const code = start_pool(l)
+    code
+  }
+}

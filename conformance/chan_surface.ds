@@ -21,7 +21,10 @@ fn delivered() -> int {
   const ch = chan[held](2)
   ch.send(held { id: 1 })
   const got = ch.recv()
-  println("got ${got.id}")
+  match got {
+    none => {}
+    got => println("got ${got.id}")
+  }
   0
 }
 

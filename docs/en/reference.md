@@ -687,8 +687,7 @@ pub extern fn flush_raw(fd: int) -> () | io_err
 
 #### `fs_cwd`
 
-The process's working directory, or its io failure (the failure
-names no path, so every class folds onto the `io_other` floor).
+The process's working directory, or its io failure.
 
 ```ds
 pub extern fn fs_cwd() -> string | io_err
@@ -722,8 +721,7 @@ pub extern fn fs_rename(from: string, to: string) -> () | io_err
 
 #### `fs_sep`
 
-The host's own path separator (`/` on unix, `\` on windows) — the
-fact the @std fs face's path members compose over.
+The host's own path separator (`/` on unix, `\` on windows).
 
 ```ds
 pub extern fn fs_sep() -> string
@@ -2002,34 +2000,40 @@ The channel's member tier.
 ```ds
 impl[t] chan[t] {
   fn send(self, move x: t) -> ()
-  fn recv(self) -> t
+  fn recv(self) -> t | none
   fn send_deadline(self, nanos: int, move x: t) -> () | io_err::timed_out
   fn recv_deadline(self, nanos: int) -> t | io_err::timed_out
+  fn close(self) -> ()
+  fn closed(self) -> bool
 }
 ```
 
-- `send`: Deposits one element, parking the sender on a full buffer; answers unit. The payload is the consuming hand-off: the send spends the element's death (a deinit-carrying payload's hook fact rides the minted stamp into the channel, whose doors fire it at whichever wait-ending edge loses the element).
+- `send`: Deposits one element, parking the sender on a full buffer; answers unit. The payload is the consuming hand-off: the send spends the element's death (a deinit-carrying payload's hook fact rides the minted stamp into the channel, whose doors fire it at whichever wait-ending edge loses the element). A send landed on a closed channel refuses — the run names the refusal, the staged payload's fact firing at it.
 
-- `recv`: Takes the head element, parking the receiver on empty.
+- `recv`: Takes the head element, parking the receiver on empty; answers `none` over the closed and drained channel — the buffered elements and the staged senders deliver first, so a drained worker pool reads `none` exactly when nothing more is coming.
 
-- `send_deadline`: Sends under a deadline: the deposited unit, or timed_out at the cut (the losing payload's death rides the same consuming hand-off).
+- `send_deadline`: Sends under a deadline: the deposited unit, or timed_out at the cut (the losing payload's death rides the same consuming hand-off). A send landed on a closed channel answers the cut at once, its fact firing.
 
-- `recv_deadline`: Receives under a deadline: the head element, or timed_out at the cut.
+- `recv_deadline`: Receives under a deadline: the head element, or timed_out at the cut. The cut answers at once over a closed and drained channel (no park, the cut class standing in for the close the deadline union cannot name) — `closed` is the discriminator a polling worker reads between cuts.
+
+- `close`: The channel's terminal fact and the worker pool's stop: the buffered elements stay deliverable, the parked plain receivers wake with an element or `none`, and every later close is the idempotent no-op the handle's copies observe.
+
+- `closed`: Whether `close` landed on the channel.
 
 The thunk-list race tier: the first arrival, the arrival-order
 collection, and the bounded race.
 
 ```ds
 impl[t] list[fn() -> t] {
-  fn firstof(self) -> t
+  fn firstof(self) -> t | none
   fn interleave(self) -> list[t]
   fn select(self, nanos: int) -> t | race_err
 }
 ```
 
-- `firstof`: Races the thunks in spawned children, answering the first arrival.
+- `firstof`: Races the thunks in spawned children, answering the first arrival. The `none` member never answers at runtime: the bounded answers channel holds every candidate's send (the cap is the candidate count), and the empty race parks into the honest deadlock the signature's miss only names.
 
-- `interleave`: The raced thunks' answers, in arrival order.
+- `interleave`: The raced thunks' answers, in arrival order: the close lands after the join (every send is buffered — the cap is the candidate count), and the walk drains to the `none` miss.
 
 - `select`: The race under one deadline: the first arrival, or `race_err` when no candidate answer lands in time. The losers are cut at their parks with their kept deinits firing; an empty candidate set parks the answers channel into the honest deadlock.
 
@@ -2509,8 +2513,9 @@ pub fn path_join(base: string, name: string) -> string
 #### `path_parent`
 
 The path's parent prefix: the text before the last separator with
-its trailing separators trimmed, the separator itself over a root,
-none over a bare name (no separator) or a path of separators alone.
+its trailing separators trimmed, the separator itself over a root
+(`/x` answers `/` on unix), none over a bare name (no separator) or
+a path of separators alone.
 
 ```ds
 pub fn path_parent(path: string) -> string | none
@@ -2567,7 +2572,11 @@ parsed into `http_req` and answered with the handler's `http_resp`
 listener's life; an accepted connection keeps its HTTP/1.1
 keep-alive across requests until the request asks to close or its
 5-second idle deadline cuts it, and a zero-length read (the peer's
-end of file) always ends the connection's loop.
+end of file) always ends the connection's loop. The shutdown is
+honest: closing the listener ends the accept loop (the closed
+listener's wake answers the net error), the serve loop then closes
+the rendezvous channel, the workers drain the connections still in
+flight and stop at the `none` miss, and the nursery joins.
 
 ```ds
 pub fn serve(l: net_listener, handler: fn(http_req) -> http_resp) -> ()

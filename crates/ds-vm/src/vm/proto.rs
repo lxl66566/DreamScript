@@ -257,6 +257,16 @@ pub(super) fn timeout_failure_span() -> NativeResult {
     }
 }
 
+/// The drained-and-closed recv's miss: the predeclared `none` tag over
+/// the inert unit word — the checked read's own miss answer, the
+/// widened `t | none` union's none member at the call site.
+pub(super) fn none_answer() -> NativeResult {
+    NativeResult::Tag {
+        tag: PLATFORM_NONE,
+        payload: Value::I64(0),
+    }
+}
+
 /// The deadline twins' winner answer: the unit word under the ok
 /// discriminant (the send's union success member).
 pub(super) fn ok_tagged(payload: Value) -> NativeResult {

@@ -649,9 +649,9 @@ const dir = "out"
 if mkdir(dir) is io_err { println("exists") }
 const log = path_join(dir, "run.log")    // out/run.log on unix, out\run.log on windows
 write_file(log, "start\n")
-println(path_file_name(log))             // run.log
-println(path_parent(log))                // out
-if fs_is_dir(dir) { println("a directory") }
+println(path_file_name(log).unwrap_or(""))   // run.log
+println(path_parent(log).unwrap_or(""))      // out
+if fs_is_dir(dir).err((_) => false) { println("a directory") }
 fs_rename(log, path_join(dir, "keep.log"))
 ```
 
@@ -702,7 +702,7 @@ Shared state between fibers is one shape, the bounded channel: no lock, mutex, o
 ```ts
 const ch = chan[int](1)
 const _ = nursery {
-  spawn { println("woke ${ch.recv()}") }   // parks empty; the sibling's send resumes it
+  spawn { println("woke ${ch.recv().unwrap_or(-1)}") }   // parks empty; the sibling's send resumes it
   spawn { ch.send(42) }
 }
 ```
@@ -720,6 +720,25 @@ const _ = nursery {
 }
 ```
 
+The channel's terminal fact is the worker pool's stop: `close()` lands once (every later call is the idempotent no-op the handle's copies observe), `recv` then drains the buffered elements and the staged senders first and answers `none` — the checked read's own miss — the parked receivers waking at the close with an element or `none`, and a send landed after the close refuses outright. A close never parks, and no channel member parks after it, so a pool whose owner closes the channel joins its workers honestly.
+
+```ts
+const jobs = chan[int](0)
+const _ = nursery {
+  spawn {
+    var keep = true
+    while keep {
+      const job = jobs.recv()
+      if job is none { keep = false }      // the close landed and the drain emptied
+      else { println("ran ${job}") }
+    }
+  }
+  jobs.send(1)
+  jobs.send(2)
+  jobs.close()
+}
+```
+
 Cancellation is nursery-scoped and cooperative: an explicit cancel terminates a yielding child at its next resume, so a linear consume is never interrupted mid-flight, and teardown walks the kept frames with each deinit firing exactly once. The timer capability: `time()` the wall clock, `mono()` monotonic nanoseconds against a process-fixed origin (differences measure elapsed), `sleep(nanos)` parking the calling fiber. The @std thunk race sits over the timer capability and the bounded channel: `thunks.firstof()` the first arrival, `thunks.interleave()` the arrival order, `thunks.select(nanos)` bounding the race with one deadline — the first arrival, or the race's own `race_err` when no candidate lands in time, so a thunk honestly answering the io taxonomy's own `timed_out` keeps that member instead of reading as the race's expiry, the losers cut at their parks with their kept deinits firing, an empty candidate set the honest deadlock the stall guard reports.
 
 ```ts
@@ -732,7 +751,7 @@ fn quick() -> string {
   "quick"
 }
 
-println("first ${[slow, quick].firstof()}")            // the first arrival
+println("first ${[slow, quick].firstof().unwrap_or("")}")  // the first arrival
 println("all ${[slow, quick].interleave().join(",")}") // the arrival order
 const bounded = [slow, quick].select(20_000_000)
 println("bounded ${bounded.ok((s: string) => s).err((_) => "race expired")}")

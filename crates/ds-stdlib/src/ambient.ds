@@ -763,17 +763,26 @@ pub tag race_err
 /// collection, and the bounded race.
 impl[t] list[fn() -> t] {
   /// Races the thunks in spawned children, answering the first
-  /// arrival.
-  fn firstof (self) -> t {
+  /// arrival. The `none` member never answers at runtime: the bounded
+  /// answers channel holds every candidate's send (the cap is the
+  /// candidate count), and the empty race parks into the honest
+  /// deadlock the signature's miss only names.
+  fn firstof (self) -> t | none {
     const answers = chan[t](self.len())
     nursery {
       for x in self {
         spawn { answers.send(x()) }
       }
     }
-    answers.recv()
+    // the recv binds before the answer: the widened union's span
+    // re-spans at the call site, and a tail native transfer leaves it
+    // no position
+    const got = answers.recv()
+    got
   }
-  /// The raced thunks' answers, in arrival order.
+  /// The raced thunks' answers, in arrival order: the close lands
+  /// after the join (every send is buffered — the cap is the candidate
+  /// count), and the walk drains to the `none` miss.
   fn interleave (self) -> list[t] {
     const answers = chan[t](self.len())
     nursery {
@@ -781,11 +790,14 @@ impl[t] list[fn() -> t] {
         spawn { answers.send(x()) }
       }
     }
+    answers.close()
     var out = list[t]()
-    var j = 0
-    while j < self.len() {
-      out.push(answers.recv())
-      j += 1
+    var keep = true
+    while keep {
+      match answers.recv() {
+        none => { keep = false }
+        x => { out.push(x) }
+      }
     }
     out
   }
@@ -797,19 +809,27 @@ impl[t] list[fn() -> t] {
     const candidates = self.len()
     const answers = chan[t](candidates)
     if candidates == 0 {
-      return answers.recv()
-    }
-    if nanos <= 0 {
-      return race_err
-    }
-    // the marker rides the bool member: a settled race's answer is
-    // buffered before its cancel lands, so the fallback reads the
-    // deadline's own class
-    const settled = select_race(self, answers, nanos)
-    if settled.unwrap_or(false) {
-      answers.recv()
-    } else {
+      // the miss arm is unreachable at runtime: the empty race parks
+      // the zero-bound answers channel into the honest deadlock
+      match answers.recv() {
+        none => { race_err }
+        x => { x }
+      }
+    } else if nanos <= 0 {
       race_err
+    } else {
+      // the marker rides the bool member: a settled race's answer is
+      // buffered before its cancel lands, so the fallback reads the
+      // deadline's own class
+      const settled = select_race(self, answers, nanos)
+      if settled.unwrap_or(false) {
+        match answers.recv() {
+          none => { race_err }
+          x => { x }
+        }
+      } else {
+        race_err
+      }
     }
   }
 }
@@ -867,30 +887,57 @@ impl list[string] {
 
 // The channel face: the net handle's plain receiver discipline (the
 // word is a shared handle, the mutation the object's own state, the
-// language's one shared-state exception). `send` answers unit, `recv` the payload;
-// both park the calling fiber when the buffer cannot serve it, the
-// wake delivering at the parked call site. The deadline twins bound
-// the same wait: the winner answers the ok unit or the element's word,
-// the deadline-cut loser the io taxonomy's own `timed_out` member (the
-// timer race's loser shape at the parked call), the loser's waiter
-// entry deregistered from the channel's own queue either door.
+// language's one shared-state exception). `send` answers unit, `recv`
+// the element or the `none` miss; both park the calling fiber while
+// the buffer cannot serve it, the wake delivering at the parked call
+// site. The deadline twins bound the same wait: the winner answers the
+// ok unit or the element's word, the deadline-cut loser the io
+// taxonomy's own `timed_out` member (the timer race's loser shape at
+// the parked call), the loser's waiter entry deregistered from the
+// channel's own queue either door. `close` is the channel's terminal
+// fact and the worker pool's stop: the drain serves every buffered
+// element and paired sender first, then `recv` answers `none` — the
+// checked read's own miss — the parked plain receivers waking at the
+// close with an element or `none`, a send landed after the close
+// refusing (the closer stops sending first), a fresh deadline call
+// answering its cut at once, and `closed` reading the fact for a
+// polling worker. `close` is idempotent, never parks, and after it no
+// channel member parks: the last invisible park a scheduler's wake
+// analysis cannot see ends at the close, and a sender no receiver ever
+// pairs strands into the honest deadlock alone.
 /// The channel's member tier.
 impl[t] chan[t] {
   /// Deposits one element, parking the sender on a full buffer;
   /// answers unit. The payload is the consuming hand-off: the send
   /// spends the element's death (a deinit-carrying payload's hook fact
   /// rides the minted stamp into the channel, whose doors fire it at
-  /// whichever wait-ending edge loses the element).
+  /// whichever wait-ending edge loses the element). A send landed on a
+  /// closed channel refuses — the run names the refusal, the staged
+  /// payload's fact firing at it.
   fn send (self, move x: t) -> ()
-  /// Takes the head element, parking the receiver on empty.
-  fn recv (self) -> t
+  /// Takes the head element, parking the receiver on empty; answers
+  /// `none` over the closed and drained channel — the buffered
+  /// elements and the staged senders deliver first, so a drained
+  /// worker pool reads `none` exactly when nothing more is coming.
+  fn recv (self) -> t | none
   /// Sends under a deadline: the deposited unit, or timed_out at
   /// the cut (the losing payload's death rides the same consuming
-  /// hand-off).
+  /// hand-off). A send landed on a closed channel answers the cut at
+  /// once, its fact firing.
   fn send_deadline (self, nanos: int, move x: t) -> () | io_err::timed_out
   /// Receives under a deadline: the head element, or timed_out at
-  /// the cut.
+  /// the cut. The cut answers at once over a closed and drained
+  /// channel (no park, the cut class standing in for the close the
+  /// deadline union cannot name) — `closed` is the discriminator a
+  /// polling worker reads between cuts.
   fn recv_deadline (self, nanos: int) -> t | io_err::timed_out
+  /// The channel's terminal fact and the worker pool's stop: the
+  /// buffered elements stay deliverable, the parked plain receivers
+  /// wake with an element or `none`, and every later close is the
+  /// idempotent no-op the handle's copies observe.
+  fn close (self) -> ()
+  /// Whether `close` landed on the channel.
+  fn closed (self) -> bool
 }
 
 // The arena face (the shared object the read-side aliasing rides): the
@@ -1388,10 +1435,15 @@ extern fn map_entries[k, v] (m: map[k, v]) -> list[(k, v)]
 // collection construction form carries — the payload type never reaches
 // the code), so `chan_new` stays a private seam like `list_new`'s, and
 // `chan_send`/`chan_recv` the private seams behind the member spellings
-// above.
+// above. The recv's widened answer rides the keyed span — the element
+// under the ok discriminant, the drained-and-closed miss the
+// predeclared `none` tag — so a deinit-carrying element keeps the
+// boundary hand-off.
 extern fn chan_new[t] (cap: int) -> chan[t]
 extern fn chan_send[t] (ch: chan[t], move x: t) -> ()
-extern fn chan_recv[t] (ch: chan[t]) -> t
+extern fn chan_recv[t] (ch: chan[t]) -> t | none
+extern fn chan_close[t] (ch: chan[t]) -> ()
+extern fn chan_closed[t] (ch: chan[t]) -> bool
 // The deadline twins behind the member spellings above: the winner
 // rides the ok discriminant, the deadline-cut loser the `timed_out`
 // class span, so the union re-spans at the call exactly the timer

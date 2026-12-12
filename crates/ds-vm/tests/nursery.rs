@@ -243,7 +243,7 @@ fn deadlock_recv_def() -> FunctionDef {
         "deadlock_recv",
         &[Raw, Raw],
         0,
-        1,
+        2,
         vec![
             builtin(BUILTIN_CHAN_NEW),  // k0
             builtin(BUILTIN_CHAN_RECV), // k1
@@ -251,14 +251,16 @@ fn deadlock_recv_def() -> FunctionDef {
         ],
         &[
             Uop::Funcf { frame_slots: 2 },
-            Uop::Kimm { dst: 1, kidx: k(2) }, // the rendezvous bound
+            Uop::Kimm { dst: 0, kidx: k(2) }, // the rendezvous bound
             Uop::Call {
                 callee: k(0),
                 nargs: 1,
             },
+            Uop::Mov { dst: 1, src: 0 }, // re-stage the chan
             Uop::Call {
                 callee: k(1),
                 nargs: 1,
+                // the widened recv overlays two words: the area holds them
             },
             Uop::Ret { src: 0 },
         ],

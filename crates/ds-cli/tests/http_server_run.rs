@@ -15,7 +15,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     process::{Child, Command, Stdio},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 mod support;
@@ -147,6 +147,79 @@ fn round_trip(stream: &mut std::net::TcpStream, request: &str) -> Reply {
 /// One GET request's wire text, keep-alive by default.
 fn get(target: &str) -> String {
     format!("GET {target} HTTP/1.1\r\nHost: ds\r\n\r\n")
+}
+
+/// Spawns the pool-stop fixture the way [`spawn_server`] spawns the
+/// smoke one, answering the child untouched (the pin reads its exit).
+fn spawn_pool_stop() -> Child {
+    Command::new(env!("CARGO_BIN_EXE_ds"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .env("DS_CACHE", support::shared_dir("ds-cli-http-cache-"))
+        .arg("run")
+        .arg("tests/fixtures/http_pool_stop.ds")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the ds binary spawns the pool fixture")
+}
+
+/// The worker-pool stop: one answered round, then the fixture's
+/// bounded accept window expires, the pool owner closes the rendezvous
+/// channel, the parked workers wake with an element or the `none`
+/// miss and stop, and the nursery joins — the process exits 0 on its
+/// own with `stopped` printed, never a hung pool blocking the join.
+#[test]
+fn http_the_worker_pool_stops_when_the_owner_closes_the_channel() {
+    let mut child = spawn_pool_stop();
+    let stdout = child
+        .stdout
+        .take()
+        .expect("the pool fixture's stdout pipes");
+    let mut lines = BufReader::new(stdout).lines();
+    let bound = lines.next().expect("the bound-address line reads");
+    let bound = bound.expect("the bound address spells");
+    let port = bound
+        .strip_prefix("listening on 127.0.0.1:")
+        .and_then(|port| port.parse::<u16>().ok())
+        .expect("the pool fixture's bound address");
+    // the pool's worker answers a raw line over the accepted socket,
+    // the rendezvous hand-off's own proof
+    let mut stream = dial(port);
+    stream.write_all(b"hi\n").expect("the probe writes");
+    let mut raw = Vec::new();
+    let mut byte = [0; 1];
+    while raw.last() != Some(&b'\n') {
+        match stream.read(&mut byte) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => raw.push(byte[0]),
+        }
+    }
+    assert_eq!(
+        String::from_utf8_lossy(&raw),
+        "pool ok\n",
+        "the accepted connection crossed the pool and answered"
+    );
+    // the accept window (300ms) expires with no client behind it; the
+    // bounded wait gives the join six seconds before the pin fails
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let mut tail = String::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "the pool never joined: {tail}");
+        if let Some(status) = child.try_wait().expect("the child's status reads") {
+            assert!(status.success(), "the pool stopped clean: {status} {tail}");
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+        if let Some(line) = lines.by_ref().next() {
+            tail.push_str(&line.expect("the line reads"));
+            tail.push('\n');
+        }
+    }
+    assert!(
+        tail.contains("stopped"),
+        "the join answered after the workers stopped: {tail}"
+    );
 }
 
 /// The plain hello round: the 200 body, the content-length header, and

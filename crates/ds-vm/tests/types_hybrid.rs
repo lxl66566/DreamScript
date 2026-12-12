@@ -1239,9 +1239,17 @@ fn both_native_modules_are_installed_and_resolvable() {
         reg.resolve_native("builtin", 133).is_some(),
         "the bytes concat member's seam (133)"
     );
+    // the channel close face (134, 135): the terminal fact and its
+    // query, the intercepted pair beside the send/recv/construct triple
+    for index in 134..=135 {
+        assert!(
+            reg.resolve_native("builtin", index).is_some(),
+            "the channel close face's intercepted seam {index}"
+        );
+    }
     assert!(
-        reg.resolve_native("builtin", 134).is_none(),
-        "134 table entries: the core's, the list block, the fiber pair, the push, the map
+        reg.resolve_native("builtin", 136).is_none(),
+        "136 table entries: the core's, the list block, the fiber pair, the push, the map
  block, the generic container closes, the reentrant combinators, the nursery seams, the
  join, the partition, the fork-join combinator, the fork-join fold, the float sort key,
  the string, char, and byte sort keys, the string, float, and char content hashes, the
@@ -1250,16 +1258,16 @@ fn both_native_modules_are_installed_and_resolvable() {
  the bytes representation's sort key, content hash, and UTF-8 bridges, the bare trap
  primitive, the list and map collections' content compares, the byte/u32 width bridges,
  the float math family and its completion, the string search triple, the bounded
- channel's intercepted send/recv/construct triple, the ord-routed list sort's reserved
- slot, the collection member round, the arena face's construct/store/remove/read seams,
- the timer race's intercepted timeout seam, the channel deadlines' intercepted
- deadline twin seams, the list membership read, the char conversion's str_char seat,
- the owning container's construct/read/store/take/compare quintet, the comparator sort's
- sort_by seat, the generic minimum's reserved seat, the checked reference's mint and
- borrowed deref, the owning container's claimed-read seam, the numeric width bridges,
- the counting twins' reserved seats, the shared cell's identity compare, the
- construction push's unique door, the string face's byte facts and its walk step, the
- bytes concatenation's fresh block"
+ channel's intercepted send/recv/construct triple and its close/closed pair, the
+ ord-routed list sort's reserved slot, the collection member round, the arena face's
+ construct/store/remove/read seams, the timer race's intercepted timeout seam, the
+ channel deadlines' intercepted deadline twin seams, the list membership read, the char
+ conversion's str_char seat, the owning container's construct/read/store/take/compare
+ quintet, the comparator sort's sort_by seat, the generic minimum's reserved seat, the
+ checked reference's mint and borrowed deref, the owning container's claimed-read seam,
+ the numeric width bridges, the counting twins' reserved seats, the shared cell's
+ identity compare, the construction push's unique door, the string face's byte facts
+ and its walk step, the bytes concatenation's fresh block"
     );
     // the installed platform handler: the dense world-call ABI, every op
     // served by the default platform

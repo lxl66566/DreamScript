@@ -58,6 +58,8 @@ const AMBIENT_MEMBER_SEAMS: &[AmbientMemberSeam] = &[
     AmbientMemberSeam { target: "map", member: "entries", native: "map_entries", window: false, element_first: false },
     AmbientMemberSeam { target: "chan", member: "send", native: "chan_send", window: false, element_first: false },
     AmbientMemberSeam { target: "chan", member: "recv", native: "chan_recv", window: false, element_first: false },
+    AmbientMemberSeam { target: "chan", member: "close", native: "chan_close", window: false, element_first: false },
+    AmbientMemberSeam { target: "chan", member: "closed", native: "chan_closed", window: false, element_first: false },
     AmbientMemberSeam { target: "chan", member: "send_deadline", native: "chan_send_deadline", window: false, element_first: false },
     AmbientMemberSeam { target: "chan", member: "recv_deadline", native: "chan_recv_deadline", window: false, element_first: false },
     AmbientMemberSeam { target: "arena", member: "insert", native: "arena_insert", window: false, element_first: false },
@@ -208,6 +210,11 @@ const NET_UTF8_CLASSES: &[(u8, &str)] = &[
     (ds_abi::native::PLATFORM_UTF8_ERR, "utf8_err"),
 ];
 
+/// The checked read's `none` miss alone: the keyed channel recv's drained-and-closed answer, the
+/// predeclared `none` member of the call's own `t | none` union. A keyed span always re-spans into
+/// the call's own union, so the prefix never prints.
+const NONE_MISS_CLASSES: &[(u8, &str)] = &[(ds_abi::native::PLATFORM_NONE, "none")];
+
 /// The ambient spelling of the family a fallible row answers. A [`FailureClasses::TimedOut`] span
 /// always re-spans into the call's own union, so its prefix never prints.
 pub(crate) const fn failure_spelling(family: FailureClasses) -> FailureSpelling {
@@ -235,6 +242,10 @@ pub(crate) const fn failure_spelling(family: FailureClasses) -> FailureSpelling 
         FailureClasses::NetUtf8 => FailureSpelling {
             err_prefix: "net error: ",
             classes: NET_UTF8_CLASSES,
+        },
+        FailureClasses::NoneMiss => FailureSpelling {
+            err_prefix: "channel closed: ",
+            classes: NONE_MISS_CLASSES,
         },
     }
 }
@@ -371,6 +382,7 @@ mod tests {
             FailureClasses::Utf8 => "utf8",
             FailureClasses::TimedOut => "timed out",
             FailureClasses::NetUtf8 => "net utf8",
+            FailureClasses::NoneMiss => "none miss",
         }
     }
 
@@ -385,6 +397,7 @@ mod tests {
             FailureClasses::Utf8,
             FailureClasses::TimedOut,
             FailureClasses::NetUtf8,
+            FailureClasses::NoneMiss,
         ] {
             let named = family_name(family);
             let spelling = failure_spelling(family);

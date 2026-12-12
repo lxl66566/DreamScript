@@ -202,14 +202,16 @@ fn chan_child_def() -> FunctionDef {
             Uop::Call {
                 callee: k(5),
                 nargs: 1,
-                // recv's payload overlays slot 3
+                // the widened recv answers the ok tag at overlay word 0
+                // and the payload beside it
             },
+            Uop::Mov { dst: 1, src: 4 }, // hold the payload in the body
             Uop::Kimm { dst: 4, kidx: k(2) }, // hundred
             Uop::AddI64 {
                 dst: 0,
-                lhs: 3,
+                lhs: 1,
                 rhs: 4,
-            }, // answer = x + 100
+            }, // answer = payload + 100
             Uop::Ret { src: 0 },
         ],
     )
@@ -384,15 +386,16 @@ fn buffered_recv_child_def() -> FunctionDef {
         "buffered_recv_child",
         &[Ref, Raw, Raw],
         1,
-        1,
+        2,
         vec![Const::I64(7), builtin(BUILTIN_CHAN_RECV)], // k0, k1
         &[
             Uop::Funcf { frame_slots: 3 },
-            Uop::Mov { dst: 2, src: 0 }, // stage c
+            Uop::Mov { dst: 1, src: 0 }, // stage c at the area's first word
             Uop::Call {
                 callee: k(1),
                 nargs: 1,
-            }, // the buffered word overlays slot 2
+            }, /* the widened answer overlays slots 1..3: the ok tag,
+                                          * the word */
             Uop::Kimm { dst: 2, kidx: k(0) },
             Uop::Ret { src: 2 },
         ],

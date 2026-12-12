@@ -46,7 +46,7 @@ const ATOMS: &str = concat!(
     "struct chan[t]\n",
     "extern fn chan_new[t] (cap: int) -> chan[t]\n",
     "extern fn chan_send[t] (ch: chan[t], move x: t) -> ()\n",
-    "extern fn chan_recv[t] (ch: chan[t]) -> t\n",
+    "extern fn chan_recv[t] (ch: chan[t]) -> t | none\n",
     "extern fn chan_send_deadline[t] (ch: chan[t], nanos: int, move x: t) -> () | \
      io_err::timed_out\n",
     "extern fn chan_recv_deadline[t] (ch: chan[t], nanos: int) -> t | io_err::timed_out\n",
@@ -59,7 +59,7 @@ const ATOMS: &str = concat!(
     "\n",
     "impl[t] chan[t] {\n",
     "  fn send (self, move x: t) -> ()\n",
-    "  fn recv (self) -> t\n",
+    "  fn recv (self) -> t | none\n",
     "  fn send_deadline (self, nanos: int, move x: t) -> () | io_err::timed_out\n",
     "  fn recv_deadline (self, nanos: int) -> t | io_err::timed_out\n",
     "}\n",
@@ -232,7 +232,10 @@ fn main() -> int {
   const h = held { id: 1 }
   ch.send(h)
   const got = ch.recv()
-  println("got ${got.id}")
+  match got {
+    none => {}
+    got => println("got ${got.id}")
+  }
   0
 }
 "#,
@@ -258,7 +261,10 @@ fn main() -> int {
   ch.send(a)
   ch.send(b)
   const got = ch.recv()
-  println("got ${got.id}")
+  match got {
+    none => {}
+    got => println("got ${got.id}")
+  }
   0
 }
 "#,
@@ -403,7 +409,10 @@ fn main() -> int {
   const h = held { id: 5 }
   ch.send(h)
   const got = ch.recv()
-  println("got ${got.id}")
+  match got {
+    none => {}
+    got => println("got ${got.id}")
+  }
   0
 }
 "#,
@@ -429,6 +438,7 @@ fn main() -> int {
   ch.send(h)
   const got = ch.recv()
   match got {
+    none => {}
     res { id } => println("got ${id}")
     oops { note } => println("oops ${note}")
   }
@@ -456,6 +466,7 @@ fn main() -> int {
   ch.send(e)
   const got = ch.recv()
   match got {
+    none => {}
     res { id } => println("got ${id}")
     oops { note } => println("oops ${note}")
   }
@@ -639,8 +650,8 @@ fn a_payload_field_claim_delivers_and_fires_once() {
         "chan_payload_field_delivered",
         &source(&format!(
             "{pair}fn main() -> int {{\n  const ch = chan[pair](1)\n  ch.send(pair {{ inner: res \
-             {{ id: 1 }} }})\n  const got = ch.recv()\n  println(\"got ${{got.inner.id}}\")\n  \
-             0\n}}\n"
+             {{ id: 1 }} }})\n  const got = ch.recv()\n  match got {{\n    none => {{}}\n    p => \
+             println(\"got ${{p.inner.id}}\")\n  }}\n  0\n}}\n"
         )),
         "got 1\nres 1 gone\n",
     );
@@ -698,6 +709,7 @@ fn main() -> int {
   ch.send(res { id: 2 })
   const got = ch.recv()
   match got {
+    none => {}
     res { id } => println("got ${id}")
     oops { note } => println("oops ${note}")
   }
@@ -717,6 +729,7 @@ fn main() -> int {
   ch.send(h)
   const got = ch.recv()
   match got {
+    none => {}
     res { id } => println("got ${id}")
     oops { note } => println("oops ${note}")
   }
@@ -746,6 +759,7 @@ fn main() -> int {
   ch.send(gu::picked(res { id: 9 }))
   const got = ch.recv()
   match got {
+    none => {}
     picked(r) => println("got ${r.id}")
     empty => println("empty")
   }
@@ -805,6 +819,7 @@ fn main() -> int {
   pass(ch, a)
   const got = ch.recv()
   match got {
+    none => {}
     res { id } => println("got ${id}")
     oops { note } => println("oops ${note}")
   }
@@ -827,6 +842,7 @@ fn main() -> int {
   tail_send(ch)
   const got = ch.recv()
   match got {
+    none => {}
     res { id } => println("got ${id}")
     oops { note } => println("oops ${note}")
   }
@@ -849,6 +865,7 @@ fn main() -> int {
   ch.send(pick())
   const got = ch.recv()
   match got {
+    none => {}
     res { id } => println("got ${id}")
     oops { note } => println("oops ${note}")
   }
@@ -866,7 +883,10 @@ fn main() -> int {
   const ch = chan[res](2)
   ch.send(res { id: 3 })
   const got = ch.recv()
-  println("got ${got.id}")
+  match got {
+    none => {}
+    got => println("got ${got.id}")
+  }
   0
 }
 "#,
@@ -946,6 +966,7 @@ fn main() -> int {
       ch.send(h)
       const got = ch.recv()
       match got {
+        none => {}
         res { id } => println("got ${id}")
         oops { note } => println("oops ${note}")
       }
@@ -978,6 +999,7 @@ fn main() -> int {
   ch.send(u)
   const got = ch.recv()
   match got {
+    none => {}
     pairing { inner } => match inner {
       res { id } => println("got ${id}")
       oops { note } => println("inner oops ${note}")
@@ -1024,6 +1046,7 @@ fn main() -> int {
   ch.send(u)
   const got = ch.recv()
   match got {
+    none => {}
     pairing { inner } => match inner {
       res { id } => println("got ${id}")
       oops { note } => println("inner oops ${note}")

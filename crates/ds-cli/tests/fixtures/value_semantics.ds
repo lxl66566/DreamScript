@@ -42,7 +42,7 @@ fn main() -> () {
   const ch = chan[int](4)
   const peer = ch
   ch.send(7)
-  println("chan ${peer.recv()}")
+  println("chan ${peer.recv().unwrap_or(-1)}")
 
   var counter: int = 0
   fn bump() -> int {

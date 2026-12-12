@@ -95,6 +95,10 @@ DS2004
 DS2014
 DS2045
 DS4019
+=== modules-and-script-mode/4 run
+run.log
+out
+a directory
 === concurrency/1 run
 refused
 === concurrency/2 run
@@ -102,9 +106,12 @@ woke 42
 === concurrency/3 run
 free 5
 === concurrency/4 run
+ran 1
+ran 2
+=== concurrency/5 run
 first quick
 all quick,slow
 bounded quick
-=== concurrency/5 run
+=== concurrency/6 run
 a b!c
 Payload Too Large

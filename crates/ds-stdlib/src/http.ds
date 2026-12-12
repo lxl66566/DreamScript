@@ -345,12 +345,18 @@ fn http_serve_conn (h: net_handle, handler: fn(http_req) -> http_resp) -> () {
 }
 
 // One worker serve loop: every accepted connection crosses the
-// rendezvous channel whole and answers its requests here.
+// rendezvous channel whole and answers its requests here; the
+// channel's `none` miss (the close landed and the drain emptied) is
+// the worker's stop.
 fn http_worker (conns: chan[net_handle], handler: fn(http_req) -> http_resp) -> () {
   while true {
     const h = conns.recv()
-    const served = http_serve_conn(h, handler)
-    served
+    if h is net_handle {
+      const served = http_serve_conn(h, handler)
+      served
+    } else {
+      return
+    }
   }
 }
 
@@ -361,7 +367,11 @@ fn http_worker (conns: chan[net_handle], handler: fn(http_req) -> http_resp) -> 
 /// listener's life; an accepted connection keeps its HTTP/1.1
 /// keep-alive across requests until the request asks to close or its
 /// 5-second idle deadline cuts it, and a zero-length read (the peer's
-/// end of file) always ends the connection's loop.
+/// end of file) always ends the connection's loop. The shutdown is
+/// honest: closing the listener ends the accept loop (the closed
+/// listener's wake answers the net error), the serve loop then closes
+/// the rendezvous channel, the workers drain the connections still in
+/// flight and stop at the `none` miss, and the nursery joins.
 pub fn serve (l: net_listener, handler: fn(http_req) -> http_resp) -> () {
   const conns = chan[net_handle](0)
   const _ = nursery {
@@ -372,17 +382,19 @@ pub fn serve (l: net_listener, handler: fn(http_req) -> http_resp) -> () {
     while true {
       const next = accept(l)
       match next {
-        timeout => ()
-        reset => ()
-        refused => ()
-        addr_in_use => ()
-        net_other { msg } => ()
+        timeout => break
+        reset => break
+        refused => break
+        addr_in_use => break
+        net_other { msg } => break
         h => {
           const sent = conns.send(h)
           sent
         }
+
       }
     }
+    conns.close()
   }
   ()
 }

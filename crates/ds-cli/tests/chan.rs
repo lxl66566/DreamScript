@@ -18,9 +18,9 @@
 //!   whole, a receive parks until a send pairs directly — both orders, a multi-word span, and the
 //!   answer ordering across a re-parking sender.
 //! - multi-word payloads (the collection span seam): a record and a tuple payload cross at the
-//!   buffer's element stride, the recv answering the tag-less total of the span's words; a parked
-//!   recv wakes to a multi-word claim, a parked multi-word send refills from the drain, and a union
-//!   payload's bare member stages its whole region span.
+//!   buffer's element stride, the recv answering the span's words under the ok discriminant; a
+//!   parked recv wakes to a multi-word claim, a parked multi-word send refills from the drain, and
+//!   a union payload's bare member stages its whole region span.
 //! - the deadline twins (the channel send/recv deadlines round): `send_deadline`/`recv_deadline`
 //!   bound the wait with the io taxonomy's own `timed_out` loser — a past deadline answering at
 //!   once, the win door waking before the deadline with the ok span, the timed-out recv leaving the
@@ -31,6 +31,11 @@
 //! - the lifted deinit seam: a deinit-carrying payload stages with its hook fact — delivery fires
 //!   at the receiving binding's death, a never-delivered buffered element at the channel's own
 //!   death door, a deadline-cut sender at the wait's loss.
+//! - the close face: `close` is the channel's terminal fact — the buffered drain and the staged
+//!   senders deliver first, then `recv` answers the `none` miss; a parked receiver wakes at the
+//!   close with an element or `none` (the nursery joins); a send after the close refuses; a second
+//!   close is the idempotent no-op; the deadline twins answer their cut at once over the closed
+//!   channel, `closed` reading the fact.
 
 use std::{env, fs, path::PathBuf, process::Command};
 
@@ -69,7 +74,7 @@ fn a_parked_recv_wakes_through_the_siblings_send() {
         r#"fn main() -> int {
   const ch = chan[int](1)
   const _ = nursery {
-    spawn { println("woke ${ch.recv()}") }
+    spawn { println("woke ${ch.recv().unwrap_or(-1)}") }
     spawn { ch.send(42) }
   }
   0
@@ -94,8 +99,8 @@ fn a_parked_sender_refills_from_the_draining_sibling() {
       ch.send(2)
     }
     spawn {
-      const a = ch.recv()
-      const b = ch.recv()
+      const a = ch.recv().unwrap_or(-1)
+      const b = ch.recv().unwrap_or(-1)
       println("a=${a} b=${b}")
     }
   }
@@ -118,7 +123,7 @@ fn a_childs_string_crosses_heaps_into_the_parent_owned_buffer() {
   const _ = nursery {
     spawn { ch.send("cross-heap") }
   }
-  println(ch.recv())
+  println(ch.recv().unwrap_or(""))
   0
 }
 "#,
@@ -135,7 +140,7 @@ fn a_recv_with_no_live_sender_traps_the_stall_guard() {
     let (status, _stdout, stderr) = run_source(
         r"fn main() -> int {
   const ch = chan[int](1)
-  ch.recv()
+  ch.recv().unwrap_or(0)
 }
 ",
     );
@@ -155,7 +160,7 @@ fn nursery_deadlock_at_the_root_renders_the_parking_site() {
     let (status, _stdout, stderr) = run_source(
         r"fn main() -> int {
   const ch = chan[int](0)
-  ch.recv()
+  ch.recv().unwrap_or(0)
 }
 ",
     );
@@ -187,7 +192,7 @@ fn nursery_deadlock_inside_the_block_reports_the_deadlock() {
   const xs = nursery {
     spawn {
       const c = chan[int](0)
-      c.recv()
+      c.recv().unwrap_or(0)
     }
     spawn { 41 }
   }
@@ -233,7 +238,7 @@ fn a_rendezvous_sender_parks_until_the_sibling_receives() {
   const ch = chan[int](0)
   const _ = nursery {
     spawn { ch.send(41) }
-    spawn { println("rendez ${ch.recv()}") }
+    spawn { println("rendez ${ch.recv().unwrap_or(-1)}") }
   }
   0
 }
@@ -255,7 +260,7 @@ fn a_rendezvous_receiver_parks_and_the_sibling_send_pairs_directly() {
         r#"fn main() -> int {
   const ch = chan[int](0)
   const _ = nursery {
-    spawn { println("paired ${ch.recv()}") }
+    spawn { println("paired ${ch.recv().unwrap_or(-1)}") }
     spawn { ch.send(77) }
   }
   0
@@ -282,7 +287,7 @@ fn a_rendezvous_answers_in_staged_order_across_a_reparking_sender() {
       ch.send(41)
       ch.send(77)
     }
-    spawn { println("drain ${ch.recv()} ${ch.recv()}") }
+    spawn { println("drain ${ch.recv().unwrap_or(-1)} ${ch.recv().unwrap_or(-1)}") }
   }
   0
 }
@@ -307,7 +312,7 @@ fn main() -> int {
   const _ = nursery {
     spawn { ch.send(pair { a: 41, b: 59 }) }
     spawn {
-      const p = ch.recv()
+      const p = ch.recv().unwrap_or(pair { a: 0, b: 0 })
       println("pair ${p.a} ${p.b}")
     }
   }
@@ -350,7 +355,7 @@ fn the_empty_race_parks_the_rendezvous_answers_channel_into_the_deadlock() {
     // answers the honest deadlock (the degenerate race)
     let (status, _stdout, stderr) = run_source(
         r"fn main() -> int {
-  const x = list[fn() -> int]().firstof()
+  const x = list[fn() -> int]().firstof().unwrap_or(0)
   x
 }
 ",
@@ -372,7 +377,7 @@ fn main() -> int {
   const _ = nursery {
     spawn { ch.send(pair { a: 3, b: 4 }) }
   }
-  const p = ch.recv()
+  const p = ch.recv().unwrap_or(pair { a: 0, b: 0 })
   println("got ${p.a}+${p.b}")
   0
 }
@@ -393,7 +398,7 @@ fn a_tuple_payload_crosses_and_destructures() {
   const _ = nursery {
     spawn { ch.send((42, "answer")) }
   }
-  const (n, label) = ch.recv()
+  const (n, label) = ch.recv().unwrap_or((0, ""))
   println("${label}=${n}")
   0
 }
@@ -415,7 +420,7 @@ fn main() -> int {
   const ch = chan[pair](1)
   const _ = nursery {
     spawn {
-      const p = ch.recv()
+      const p = ch.recv().unwrap_or(pair { a: 0, b: 0 })
       println("woke ${p.a}+${p.b}")
     }
     spawn { ch.send(pair { a: 5, b: 6 }) }
@@ -444,8 +449,8 @@ fn main() -> int {
       ch.send(pair { a: 3, b: 4 })
     }
     spawn {
-      const p = ch.recv()
-      const q = ch.recv()
+      const p = ch.recv().unwrap_or(pair { a: 0, b: 0 })
+      const q = ch.recv().unwrap_or(pair { a: 0, b: 0 })
       println("first=${p.a},${p.b} second=${q.a},${q.b}")
     }
   }
@@ -500,8 +505,10 @@ fn main() -> int {
   const ch = chan[held](1)
   const h = held { id: 1 }
   ch.send(h)
-  const got = ch.recv()
-  println("got ${got.id}")
+  match ch.recv() {
+    none => {}
+    got => println("got ${got.id}")
+  }
   0
 }
 "#,
@@ -629,7 +636,7 @@ fn the_timed_out_recv_leaves_the_next_waiter_the_wake() {
     spawn { println("loser ${ch.recv_deadline(20000000).err((e) => -1)}") }
     spawn {
       sleep(150000000)
-      println("survivor ${ch.recv()}")
+      println("survivor ${ch.recv().unwrap_or(-1)}")
     }
     spawn {
       sleep(250000000)
@@ -668,7 +675,7 @@ fn the_timed_out_senders_staged_payload_never_crosses() {
     }
     spawn {
       sleep(250000000)
-      println("drain ${ch.recv()} ${ch.recv()}")
+      println("drain ${ch.recv().unwrap_or(-1)} ${ch.recv().unwrap_or(-1)}")
     }
   }
   0
@@ -708,7 +715,7 @@ fn main() -> () {
   println("cut ${held}")
   const _ = nursery {
     spawn { ch.send(99) }
-    spawn { println("after ${ch.recv()}") }
+    spawn { println("after ${ch.recv().unwrap_or(-1)}") }
   }
 }
 "#,
@@ -837,8 +844,10 @@ fn main() -> int {
   const ch = chan[held](1)
   const h = held { id: 1 }
   ch.send_deadline(500000000, h).err((e) => 0)
-  const got = ch.recv()
-  println("got ${got.id}")
+  match ch.recv() {
+    none => {}
+    got => println("got ${got.id}")
+  }
   0
 }
 "#,
@@ -847,5 +856,144 @@ fn main() -> int {
     assert_eq!(
         stdout, "got 1\nfreed 1\n",
         "the hook fired once, at the receiver's death"
+    );
+}
+
+/// The close face: `close` is the channel's terminal fact. The buffered
+/// drain serves every element first, then `recv` answers the `none`
+/// miss — a drained reader reads the miss exactly when nothing more is
+/// coming.
+#[test]
+fn the_close_drains_the_buffer_then_answers_none() {
+    let (status, stdout, stderr) = run_source(
+        r#"fn main() -> int {
+  const ch = chan[int](2)
+  ch.send(5)
+  ch.send(7)
+  ch.close()
+  const a = ch.recv().unwrap_or(-1)
+  const b = ch.recv().unwrap_or(-1)
+  const c = ch.recv().unwrap_or(-1)
+  println("drain ${a} ${b} ${c}")
+  0
+}
+"#,
+    );
+    assert!(status.success(), "the drain exits clean: {stderr}");
+    assert!(
+        stdout.contains("drain 5 7 -1"),
+        "the buffered elements delivered, then the miss: {stdout}"
+    );
+}
+
+/// The worker-pool stop (the pair_min shape): two workers park on the
+/// rendezvous channel, the pool owner closes after its last send, the
+/// close sweep wakes each parked worker with an element or the `none`
+/// miss, every worker stops, and the nursery joins — the honest
+/// shutdown the plain recv's permanent park could never reach.
+#[test]
+fn the_close_wakes_the_parked_workers_and_the_pool_joins() {
+    let (status, stdout, stderr) = run_source(
+        r#"fn worker(ch: chan[int]) -> () {
+  while true {
+    const h = ch.recv()
+    if h is none {
+      return
+    }
+    println("served ${h}")
+  }
+}
+
+fn main() -> int {
+  const ch = chan[int](0)
+  const _ = nursery {
+    spawn { worker(ch) }
+    spawn { worker(ch) }
+    ch.send(1)
+    ch.send(2)
+    ch.close()
+  }
+  println("joined")
+  0
+}
+"#,
+    );
+    assert!(status.success(), "the pool joins clean: {stderr}");
+    let lines: Vec<&str> = stdout.lines().filter(|l| !l.is_empty()).collect();
+    assert_eq!(
+        lines.last(),
+        Some(&"joined"),
+        "the nursery joined after the workers stopped: {stdout}"
+    );
+    assert_eq!(lines.len(), 3, "each worker served exactly one: {stdout}");
+    assert!(
+        stdout.contains("served 1") && stdout.contains("served 2"),
+        "both payloads crossed before the stop: {stdout}"
+    );
+}
+
+/// A send landed after the close refuses: the run names the refusal,
+/// the staged payload's fact firing at it.
+#[test]
+fn a_send_after_the_close_refuses() {
+    let (status, _stdout, stderr) = run_source(
+        r"fn main() -> int {
+  const ch = chan[int](1)
+  ch.close()
+  ch.send(1)
+  0
+}
+",
+    );
+    assert_eq!(status.code(), Some(1), "the refusal traps: {status}");
+    assert!(
+        stderr.contains("a send landed on a closed channel"),
+        "the refusal names the terminal fact: {stderr}"
+    );
+}
+
+/// The second close is the idempotent no-op the shared handle's copies
+/// observe, and `closed` reads the fact.
+#[test]
+fn a_double_close_is_the_idempotent_no_op() {
+    let (status, stdout, stderr) = run_source(
+        r#"fn main() -> int {
+  const ch = chan[int](1)
+  ch.close()
+  const again = ch.close()
+  again
+  println("closed ${ch.closed()}")
+  0
+}
+"#,
+    );
+    assert!(status.success(), "the double close exits clean: {stderr}");
+    assert!(
+        stdout.contains("closed true"),
+        "the fact reads through the handle copy: {stdout}"
+    );
+}
+
+/// The deadline twins answer their cut at once over the closed and
+/// drained channel — no park, the cut class standing in for the close
+/// the deadline union cannot name — and `closed` is the discriminator
+/// a polling worker reads between cuts.
+#[test]
+fn the_deadline_twins_answer_their_cut_at_once_over_the_closed_channel() {
+    let (status, stdout, stderr) = run_source(
+        r#"fn main() -> int {
+  const ch = chan[int](1)
+  ch.close()
+  const got = ch.recv_deadline(5000000000).err((_: timed_out) => -1)
+  const sent = ch.send_deadline(5000000000, 5)
+  println("cut ${got} refused=${sent is timed_out} closed=${ch.closed()}")
+  0
+}
+"#,
+    );
+    assert!(status.success(), "the cut answers exit clean: {stderr}");
+    assert!(
+        stdout.contains("cut -1 refused=true closed=true"),
+        "both twins answered at once over the closed channel: {stdout}"
     );
 }

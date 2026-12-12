@@ -29,6 +29,11 @@ use crate::{BuiltinInstance, SlotType, Staging};
 mod generic;
 mod ids;
 mod rows;
+
+/// The rows of one surface, in reserved-index order.
+pub fn rows(module: NativeModule) -> impl Iterator<Item = &'static Native> {
+    NATIVES.iter().filter(move |row| row.module == module)
+}
 #[cfg(test)]
 mod tests;
 
@@ -76,6 +81,10 @@ pub enum FailureClasses {
     /// The net classes beside the `utf8_err` tag: the string recv's set, an invalid-UTF-8 payload
     /// answering the taxonomy's own tag, never a net class.
     NetUtf8,
+    /// The predeclared `none` miss alone: a keyed native whose drained-and-closed answer is the
+    /// checked read's own `none` member (the bounded channel's widened recv), the element the
+    /// union's one success member riding the boundary hand-off.
+    NoneMiss,
 }
 
 /// A native's result shape on the caller's overlay words.
@@ -196,11 +205,6 @@ pub struct GenericNative {
     /// The builtin instances the one body implements: a receiver whose instance sits outside the
     /// set is a lowering error, never a runtime misdispatch.
     pub instances: &'static [BuiltinInstance],
-}
-
-/// The rows of one surface, in reserved-index order.
-pub fn rows(module: NativeModule) -> impl Iterator<Item = &'static Native> {
-    NATIVES.iter().filter(move |row| row.module == module)
 }
 
 /// The row a call name addresses, if any.

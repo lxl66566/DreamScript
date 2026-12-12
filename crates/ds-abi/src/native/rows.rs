@@ -715,8 +715,14 @@ pub const NATIVES: &[Native] = &[
         index: BUILTIN_CHAN_RECV,
         params: &[SlotType::Ref],
         variadic: false,
+        // the widened recv: the element under the ok discriminant, the drained-and-closed miss
+        // the predeclared `none` tag — the keyed span so a deinit-carrying element keeps the
+        // boundary hand-off the checked path refuses
         doors: &[],
-        shape: NativeShape::TotalByResultType,
+        shape: NativeShape::FallibleByResultType {
+            fail_payload: SlotType::I64,
+            family: FailureClasses::NoneMiss,
+        },
     },
     // the in-place element replacement at the index: the element's whole word span stages variadic
     // (`list_push`'s shape), an out-of-range index trapping — the checked read keeps the `t |
@@ -1966,5 +1972,25 @@ pub const NATIVES: &[Native] = &[
         variadic: false,
         doors: &[],
         shape: NativeShape::Total(SlotType::Ref),
+    },
+    Native {
+        name: "chan_close",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Builtin,
+        index: BUILTIN_CHAN_CLOSE,
+        params: &[SlotType::Ref],
+        variadic: false,
+        doors: &[],
+        shape: NativeShape::Total(SlotType::I64),
+    },
+    Native {
+        name: "chan_closed",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Builtin,
+        index: BUILTIN_CHAN_CLOSED,
+        params: &[SlotType::Ref],
+        variadic: false,
+        doors: &[],
+        shape: NativeShape::Total(SlotType::Bool),
     },
 ];

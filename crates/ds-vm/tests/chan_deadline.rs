@@ -156,7 +156,7 @@ fn recv_plain_def() -> FunctionDef {
             callee: k(2),
             nargs: 1,
         },
-        Uop::Ret { src: 1 },
+        Uop::Ret { src: 2 },
     ])
 }
 
@@ -301,7 +301,7 @@ fn sleepy_drain2_def() -> FunctionDef {
             callee: k(2),
             nargs: 1,
         },
-        Uop::Mov { dst: 1, src: 3 },
+        Uop::Mov { dst: 1, src: 4 },
         Uop::Mov { dst: 3, src: 0 },
         Uop::Call {
             callee: k(2),
@@ -319,7 +319,7 @@ fn sleepy_drain2_def() -> FunctionDef {
         Uop::AddI64 {
             dst: 1,
             lhs: 1,
-            rhs: 3,
+            rhs: 4,
         },
         Uop::Ret { src: 1 },
     ])

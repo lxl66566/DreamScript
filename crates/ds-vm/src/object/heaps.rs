@@ -1020,6 +1020,21 @@ impl<'a> Heaps<'a> {
         self.store(chan)?.chan_pop(chan.id())
     }
 
+    /// Lands the channel's terminal fact, routed, answering whether
+    /// this call was the first close (the sweep runs once).
+    pub(crate) fn chan_set_closed(&mut self, chan: RefId) -> Result<bool, Trap> {
+        self.store(chan)?.chan_set_closed(chan.id())
+    }
+
+    /// Whether the channel's terminal fact stands, routed.
+    pub(crate) fn chan_is_closed(&mut self, chan: RefId) -> Result<bool, Trap> {
+        let store = self.store(chan)?;
+        match store.payload_chan(chan.id())? {
+            Some(data) => Ok(data.closed),
+            None => Err(Trap::UnknownObject { obj: chan.id() }),
+        }
+    }
+
     /// Stages one parked sender onto channel `chan`, routed: the fiber
     /// and its payload's whole word span enter the channel's sender
     /// queue with no count traffic (the parked frame keeps its own

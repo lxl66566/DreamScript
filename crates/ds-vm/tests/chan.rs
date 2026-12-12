@@ -114,17 +114,20 @@ fn fast_main_def() -> FunctionDef {
             callee: k(1),
             nargs: 2,
         },
+        // the widened recv answers the ok tag at overlay word 0 and the
+        // payload beside it: the element reads off word 1
         Uop::Mov { dst: 3, src: 1 },
         Uop::Call {
             callee: k(2),
             nargs: 1,
         },
-        Uop::Mov { dst: 2, src: 3 },
+        Uop::Mov { dst: 2, src: 4 },
         Uop::Mov { dst: 3, src: 1 },
         Uop::Call {
             callee: k(2),
             nargs: 1,
         },
+        Uop::Mov { dst: 3, src: 4 },
         // first*100 + second: 41 then 77 answers 4177, order-sensitive
         Uop::Kimm { dst: 4, kidx: k(5) },
         Uop::MulI64 {
@@ -163,7 +166,7 @@ fn recv_child_def() -> FunctionDef {
             callee: k(2),
             nargs: 1,
         },
-        Uop::Ret { src: 1 },
+        Uop::Ret { src: 2 },
     ])
 }
 
@@ -262,12 +265,13 @@ fn recvr2_def() -> FunctionDef {
             callee: k(2),
             nargs: 1,
         },
-        Uop::Mov { dst: 1, src: 2 },
+        Uop::Mov { dst: 1, src: 3 },
         Uop::Mov { dst: 2, src: 0 },
         Uop::Call {
             callee: k(2),
             nargs: 1,
         },
+        Uop::Mov { dst: 2, src: 3 },
         // first*100 + second: 41 then 77 answers 4177 across the park
         Uop::Kimm { dst: 3, kidx: k(5) },
         Uop::MulI64 {
@@ -310,21 +314,24 @@ fn a_parked_sender_refills_from_the_receivers_drain() {
     }
 }
 
-/// `tail_recv(ch) -> int`: the entry frame's own tail call is the recv —
-/// the final-delivery sentinel park, the wake completing the fiber.
+/// `tail_recv(ch) -> int`: one recv at the entry frame — the park
+/// delivers the tagged answer at the parked call site and the payload
+/// returns the fiber's answer (the widened union's span re-spans at the
+/// call site, so the recv is no tail call).
 fn tail_recv_def() -> FunctionDef {
-    def("tail_recv", &[Ref, Raw], 1, 1, &[
-        Uop::Funcf { frame_slots: 2 },
+    def("tail_recv", &[Ref, Raw, Raw], 1, 2, &[
+        Uop::Funcf { frame_slots: 3 },
         Uop::Mov { dst: 1, src: 0 },
-        Uop::Callt {
+        Uop::Call {
             callee: k(2),
             nargs: 1,
         },
+        Uop::Ret { src: 2 },
     ])
 }
 
 #[test]
-fn an_entry_frame_tail_recv_parks_and_completes_with_the_delivered_word() {
+fn an_entry_frame_recv_parks_and_completes_with_the_delivered_word() {
     let mut vm = Vm::new(registry(vec![
         make_def(),
         tail_recv_def(),
@@ -396,7 +403,7 @@ fn str_recv_child_def() -> FunctionDef {
                 callee: k(2),
                 nargs: 1,
             },
-            Uop::Mov { dst: 1, src: 2 },
+            Uop::Mov { dst: 1, src: 3 },
             Uop::Kstr { dst: 3, kidx: k(4) },
             Uop::EqStr {
                 dst: 1,
@@ -716,32 +723,35 @@ fn wide_recv_def() -> FunctionDef {
         &[
             Uop::Funcf { frame_slots: 5 },
             Uop::Mov { dst: 1, src: 0 },
-            Uop::Kimm { dst: 3, kidx: k(7) },
+            Uop::Kimm { dst: 4, kidx: k(8) },
             Uop::Call {
                 callee: k(2),
                 nargs: 1,
             },
-            // the element lands at slots 1..2; the sentinel at slot 3
-            // keeps its own word: payload * 100 + sentinel = 4199
-            Uop::Kimm { dst: 4, kidx: k(8) },
+            // the tagged answer lands at slots 1..3 — the ok tag, the
+            // member tag, the payload word — and the frame's last word
+            // (the radix, staged before the call) keeps its own: the
+            // fold reads the strip leaves the member span exactly
             Uop::MulI64 {
-                dst: 2,
-                lhs: 2,
+                dst: 3,
+                lhs: 3,
                 rhs: 4,
             },
+            Uop::Kimm { dst: 4, kidx: k(4) },
             Uop::AddI64 {
-                dst: 2,
-                lhs: 2,
-                rhs: 3,
+                dst: 3,
+                lhs: 3,
+                rhs: 4,
             },
-            Uop::Ret { src: 2 },
+            Uop::Ret { src: 3 },
         ],
     )
 }
 
 /// `tight_recv(ch: Ref) -> int`: one recv into an overlay area sized
-/// exactly to the value span — an element one word too wide refuses
-/// the overlay write, the trap the e2e's scratch words always swallowed.
+/// exactly to the value span — the widened union's tagged answer needs
+/// the discriminant word beside it, so the exact-fit area refuses the
+/// overlay write (`RetSpanTooWide`).
 fn tight_recv_def() -> FunctionDef {
     eager_def("tight_recv", &[Ref, Raw, Raw], 1, 2, guard_pool(), &[
         Uop::Funcf { frame_slots: 3 },
@@ -768,10 +778,11 @@ fn a_guarded_send_strips_its_stamp_to_the_value_span() {
         "the guarded send answered the unit word"
     );
     // the strip leaves exactly the value span: the recv's answer stops
-    // at the value's last word, the sentinel past it untouched
+    // at the value's last word (payload 41 beside the member tag 7,
+    // folded 41*100 + 7), the frame's own word untouched
     assert_eq!(
         vm.run("ch", "wide_recv", &[ch]),
-        Ok(FrameAnswer::one(Value::I64(4199))),
+        Ok(FrameAnswer::one(Value::I64(4107))),
         "the delivered element spans the two-word value exactly"
     );
 }
@@ -789,13 +800,16 @@ fn a_guarded_send_receives_into_a_tight_frame() {
         Ok(FrameAnswer::one(Value::I64(0))),
         "the guarded send answered the unit word"
     );
-    // the value's payload word answers — an element one word too wide
-    // refuses the overlay write here instead of overwriting past it
-    assert_eq!(
-        vm.run("ch", "tight_recv", &[ch]),
-        Ok(FrameAnswer::one(Value::I64(41))),
-        "the element overlays the value span and nothing more"
-    );
+    // the tagged answer needs the discriminant word beside the value's
+    // span — an area sized to the span alone refuses the overlay write
+    // here instead of overwriting past it
+    match vm.run("ch", "tight_recv", &[ch]) {
+        Err(Trap::RetSpanTooWide {
+            span: 3,
+            caller_area: 2,
+        }) => {},
+        other => panic!("the exact-fit area refuses the tagged answer: {other:?}"),
+    }
 }
 
 #[test]
@@ -811,11 +825,13 @@ fn a_nested_guard_band_strips_every_members_word() {
         Ok(FrameAnswer::one(Value::I64(0))),
         "the nested guarded send answered the unit word"
     );
-    assert_eq!(
-        vm.run("ch", "tight_recv", &[ch]),
-        Ok(FrameAnswer::one(Value::I64(6))),
-        "the two-member band strips whole: the value span alone remains"
-    );
+    match vm.run("ch", "tight_recv", &[ch]) {
+        Err(Trap::RetSpanTooWide {
+            span: 3,
+            caller_area: 2,
+        }) => {},
+        other => panic!("the exact-fit area refuses the tagged answer: {other:?}"),
+    }
 }
 
 #[test]
@@ -1042,13 +1058,14 @@ fn eager_main_def(trapper: Option<u32>) -> FunctionDef {
             callee: k(4),
             nargs: 2,
         },
-        // the joiner parks on the empty channel
+        // the joiner parks on the empty channel; the wake's payload
+        // rides overlay word 1
         Uop::Mov { dst: 5, src: 1 },
         Uop::Call {
             callee: k(2),
             nargs: 1,
         },
-        Uop::Mov { dst: 4, src: 5 },
+        Uop::Mov { dst: 4, src: 6 },
         // the scope-exit join: the failed-children count answers
         Uop::Mov { dst: 5, src: 0 },
         Uop::Call {
@@ -1147,85 +1164,92 @@ fn pair_def(
 /// answer the tag-less total of the element's words. The fold mixes both
 /// words of both elements, so a dropped or reordered word flips it.
 fn pair_main_def() -> FunctionDef {
-    pair_def("pair_main", &[I64, Ref, I64, I64, Raw, Raw, Raw], 1, 3, &[
-        Uop::Funcf { frame_slots: 7 },
-        Uop::Mov { dst: 4, src: 0 },
-        Uop::Call {
-            callee: k(0),
-            nargs: 1,
-        },
-        // slot 1 keeps the channel word across the overlay-clobbering calls
-        Uop::Mov { dst: 1, src: 4 },
-        // send (41, 1): the payload's whole two-word span staged past the
-        // channel word
-        Uop::Mov { dst: 4, src: 1 },
-        Uop::Kimm { dst: 5, kidx: k(3) },
-        Uop::Kimm { dst: 6, kidx: k(5) },
-        Uop::Call {
-            callee: k(1),
-            nargs: 3,
-        },
-        // send (77, 2)
-        Uop::Mov { dst: 4, src: 1 },
-        Uop::Kimm { dst: 5, kidx: k(4) },
-        Uop::Kimm { dst: 6, kidx: k(6) },
-        Uop::Call {
-            callee: k(1),
-            nargs: 3,
-        },
-        // recv one element: the total's two words land on overlay words
-        // 4 and 5, moved out ahead of the next call's staging
-        Uop::Mov { dst: 4, src: 1 },
-        Uop::Call {
-            callee: k(2),
-            nargs: 1,
-        },
-        Uop::Mov { dst: 2, src: 4 },
-        Uop::Mov { dst: 3, src: 5 },
-        // recv the second element
-        Uop::Mov { dst: 4, src: 1 },
-        Uop::Call {
-            callee: k(2),
-            nargs: 1,
-        },
-        // (41*100 + 77) * 1000 + 1*10 + 2 = 4177012: head order, tail
-        // words, and word-in-span all folded (slot 6 the radix scratch,
-        // the second element's tail word at slot 5 kept clear)
-        Uop::Kimm { dst: 6, kidx: k(7) },
-        Uop::MulI64 {
-            dst: 2,
-            lhs: 2,
-            rhs: 6,
-        },
-        Uop::AddI64 {
-            dst: 2,
-            lhs: 2,
-            rhs: 4,
-        },
-        Uop::Kimm { dst: 6, kidx: k(8) },
-        Uop::MulI64 {
-            dst: 2,
-            lhs: 2,
-            rhs: 6,
-        },
-        Uop::Kimm { dst: 6, kidx: k(9) },
-        Uop::MulI64 {
-            dst: 3,
-            lhs: 3,
-            rhs: 6,
-        },
-        Uop::AddI64 {
-            dst: 2,
-            lhs: 2,
-            rhs: 3,
-        },
-        Uop::AddI64 {
-            dst: 2,
-            lhs: 2,
-            rhs: 5,
-        },
-        Uop::Ret { src: 2 },
-    ])
+    pair_def(
+        "pair_main",
+        &[I64, Ref, I64, I64, Raw, Raw, Raw, Raw],
+        1,
+        4,
+        &[
+            Uop::Funcf { frame_slots: 8 },
+            Uop::Mov { dst: 4, src: 0 },
+            Uop::Call {
+                callee: k(0),
+                nargs: 1,
+            },
+            // slot 1 keeps the channel word across the overlay-clobbering calls
+            Uop::Mov { dst: 1, src: 4 },
+            // send (41, 1): the payload's whole two-word span staged past the
+            // channel word
+            Uop::Mov { dst: 4, src: 1 },
+            Uop::Kimm { dst: 5, kidx: k(3) },
+            Uop::Kimm { dst: 6, kidx: k(5) },
+            Uop::Call {
+                callee: k(1),
+                nargs: 3,
+            },
+            // send (77, 2)
+            Uop::Mov { dst: 4, src: 1 },
+            Uop::Kimm { dst: 5, kidx: k(4) },
+            Uop::Kimm { dst: 6, kidx: k(6) },
+            Uop::Call {
+                callee: k(1),
+                nargs: 3,
+            },
+            // recv one element: the tagged answer lands at overlay words
+            // 4..6 — the ok tag, then the total's two words — moved out
+            // ahead of the next call's staging
+            Uop::Mov { dst: 4, src: 1 },
+            Uop::Call {
+                callee: k(2),
+                nargs: 1,
+            },
+            Uop::Mov { dst: 2, src: 5 },
+            Uop::Mov { dst: 3, src: 6 },
+            // recv the second element
+            Uop::Mov { dst: 4, src: 1 },
+            Uop::Call {
+                callee: k(2),
+                nargs: 1,
+            },
+            // (41*100 + 77) * 1000 + 1*10 + 2 = 4177012: head order, tail
+            // words, and word-in-span all folded (slot 7 the radix
+            // scratch, the second element's words at slots 5 and 6)
+            Uop::Kimm { dst: 7, kidx: k(7) },
+            Uop::MulI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 7,
+            },
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 5,
+            },
+            Uop::Kimm { dst: 7, kidx: k(8) },
+            Uop::MulI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 7,
+            },
+            Uop::Kimm { dst: 7, kidx: k(9) },
+            Uop::MulI64 {
+                dst: 3,
+                lhs: 3,
+                rhs: 7,
+            },
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 3,
+            },
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 6,
+            },
+            Uop::Ret { src: 2 },
+        ],
+    )
 }
 
 #[test]
@@ -1261,16 +1285,17 @@ fn pair_send_child_def() -> FunctionDef {
 /// the parking probe's multi-word shape at a plain call, the answer
 /// (41*100 + 77)*1000 + 1 = 4177001 over the delivered total's words.
 fn pair_recv_child_def() -> FunctionDef {
-    pair_def("pair_recv_child", &[Ref, I64, Raw, Raw], 1, 2, &[
-        Uop::Funcf { frame_slots: 4 },
+    pair_def("pair_recv_child", &[Ref, I64, Raw, Raw, Raw], 1, 3, &[
+        Uop::Funcf { frame_slots: 5 },
         Uop::Mov { dst: 2, src: 0 },
         Uop::Call {
             callee: k(2),
             nargs: 1,
         },
-        // overlay words 2 and 3 hold the total: head at 2, tail at 3
-        Uop::Mov { dst: 1, src: 2 },
-        Uop::Mov { dst: 2, src: 3 },
+        // the tagged answer lands at overlay words 2..4: the ok
+        // tag, the total's head at 3, its tail at 4
+        Uop::Mov { dst: 1, src: 3 },
+        Uop::Mov { dst: 2, src: 4 },
         Uop::Kimm { dst: 3, kidx: k(7) },
         Uop::MulI64 {
             dst: 1,
@@ -1354,56 +1379,64 @@ fn pair_sender2_def() -> FunctionDef {
 /// `pair_recvr2(ch) -> int`: two recvs of two-word elements, folded to
 /// 4177012 — the multi-word refiller.
 fn pair_recvr2_def() -> FunctionDef {
-    pair_def("pair_recvr2", &[Ref, I64, I64, Raw, Raw, Raw], 1, 2, &[
-        Uop::Funcf { frame_slots: 6 },
-        Uop::Mov { dst: 4, src: 0 },
-        Uop::Call {
-            callee: k(2),
-            nargs: 1,
-        },
-        Uop::Mov { dst: 1, src: 4 },
-        Uop::Mov { dst: 2, src: 5 },
-        Uop::Mov { dst: 4, src: 0 },
-        Uop::Call {
-            callee: k(2),
-            nargs: 1,
-        },
-        // (41*100 + 77) * 1000 + 1*10 + 2 over both elements' words
-        Uop::Kimm { dst: 3, kidx: k(7) },
-        Uop::MulI64 {
-            dst: 1,
-            lhs: 1,
-            rhs: 3,
-        },
-        Uop::AddI64 {
-            dst: 1,
-            lhs: 1,
-            rhs: 4,
-        },
-        Uop::Kimm { dst: 3, kidx: k(8) },
-        Uop::MulI64 {
-            dst: 1,
-            lhs: 1,
-            rhs: 3,
-        },
-        Uop::Kimm { dst: 3, kidx: k(9) },
-        Uop::MulI64 {
-            dst: 2,
-            lhs: 2,
-            rhs: 3,
-        },
-        Uop::AddI64 {
-            dst: 2,
-            lhs: 2,
-            rhs: 5,
-        },
-        Uop::AddI64 {
-            dst: 1,
-            lhs: 1,
-            rhs: 2,
-        },
-        Uop::Ret { src: 1 },
-    ])
+    pair_def(
+        "pair_recvr2",
+        &[Ref, I64, I64, Raw, Raw, Raw, Raw],
+        1,
+        3,
+        &[
+            Uop::Funcf { frame_slots: 7 },
+            Uop::Mov { dst: 4, src: 0 },
+            Uop::Call {
+                callee: k(2),
+                nargs: 1,
+            },
+            Uop::Mov { dst: 1, src: 5 },
+            Uop::Mov { dst: 2, src: 6 },
+            Uop::Mov { dst: 4, src: 0 },
+            Uop::Call {
+                callee: k(2),
+                nargs: 1,
+            },
+            // (41*100 + 77) * 1000 + 1*10 + 2 over both elements'
+            // words: the second element's tagged answer holds its head
+            // at 5 and its tail at 6
+            Uop::Kimm { dst: 3, kidx: k(7) },
+            Uop::MulI64 {
+                dst: 1,
+                lhs: 1,
+                rhs: 3,
+            },
+            Uop::AddI64 {
+                dst: 1,
+                lhs: 1,
+                rhs: 5,
+            },
+            Uop::Kimm { dst: 3, kidx: k(8) },
+            Uop::MulI64 {
+                dst: 1,
+                lhs: 1,
+                rhs: 3,
+            },
+            Uop::Kimm { dst: 3, kidx: k(9) },
+            Uop::MulI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 3,
+            },
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 6,
+            },
+            Uop::AddI64 {
+                dst: 1,
+                lhs: 1,
+                rhs: 2,
+            },
+            Uop::Ret { src: 1 },
+        ],
+    )
 }
 
 #[test]
@@ -1617,7 +1650,8 @@ fn refuse_nursery_main_def(children: &[(u32, &[Capture])]) -> FunctionDef {
             callee: k(5),
             nargs: 1,
         },
-        Uop::Ret { src: 5 },
+        // the probe recv's payload rides overlay word 1
+        Uop::Ret { src: 6 },
     ]);
     FunctionDef {
         name: "refuse_nursery_main".into(),

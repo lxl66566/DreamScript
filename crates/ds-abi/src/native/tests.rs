@@ -128,7 +128,9 @@ fn the_failure_words_match_their_classes() {
             | FailureClasses::Net
             | FailureClasses::Utf8
             | FailureClasses::NetUtf8 => SlotType::Ref,
-            FailureClasses::Parse | FailureClasses::TimedOut => SlotType::I64,
+            FailureClasses::Parse | FailureClasses::TimedOut | FailureClasses::NoneMiss => {
+                SlotType::I64
+            },
         };
         assert_eq!(fail_payload, want, "{}'s failure word", row.name);
         assert_eq!(row.shape.result_words(), 2, "{}'s span", row.name);

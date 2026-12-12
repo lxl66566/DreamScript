@@ -1588,6 +1588,8 @@ fn describe_trap(trap: &Trap) -> String {
         Trap::ChanCapacity { cap } => {
             format!("chan_new refuses a negative bound: {cap}")
         },
+        Trap::ChanClosed => "a send landed on a closed channel: chan_close ended the channel, so                              no element deposits after it (the closer stops sending first; recv                              answers none once the drain empties)"
+            .to_owned(),
         Trap::DanglingArenaHandle { index, generation } => {
             format!(
                 "an arena handle names slot {index} at generation {generation}, which the arena \

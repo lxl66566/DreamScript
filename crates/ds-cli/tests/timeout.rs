@@ -334,7 +334,7 @@ fn a_racer_parked_on_an_empty_channel_is_cut_at_the_deadline() {
     let (status, stdout, stderr) = run_source(
         r#"fn main() -> () {
   const ch = chan[int](1)
-  const held = timeout(20000000, () => ch.recv()).err((e) => -1)
+  const held = timeout(20000000, () => ch.recv().unwrap_or(-1)).err((e) => -1)
   println("cut ${held}")
 }
 "#,

@@ -480,6 +480,12 @@ pub enum Trap {
         /// The refused bound.
         cap: i64,
     },
+    /// A send onto a closed channel: `chan_close` is the channel's
+    /// terminal fact — recv drains then answers `none`, and a send
+    /// after it names a sender the close's own discipline let race
+    /// past the stop. The staged payload's hook fact fires at the
+    /// refusal, so no element strands.
+    ChanClosed,
     /// An arena handle named no live element (the read-side aliasing
     /// container): the copy carried a retired slot's generation, an
     /// index the arena never held, or a reused slot's old one — the
