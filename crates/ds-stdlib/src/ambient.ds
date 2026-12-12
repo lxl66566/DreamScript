@@ -1764,6 +1764,24 @@ pub extern fn mkdir (path: string) -> () | io_err
 /// Deletes one entry (a directory only once empty); answers unit
 /// or the io failure.
 pub extern fn remove (path: string) -> () | io_err
+// The path facts: the platform's own separator (the one fact no
+// ds-source composition can answer — the @std fs member's path members
+// compose over it), the directory probe (the existence check's twin,
+// the stat its honest face — the fs_list probe's failure classes cannot
+// tell an unreadable file from an unreadable directory), the rename
+// (the OS's own move, an existing destination file replaced), and the
+// process's working directory (its failure names no path, so every
+// class folds onto the io_other floor).
+/// The host's own path separator (`/` on unix, `\` on windows).
+pub extern fn fs_sep () -> string
+/// Whether the path names a directory, or its io failure (a missing
+/// path the false side).
+pub extern fn fs_is_dir (path: string) -> bool | io_err
+/// Moves one entry (an existing destination file replaced, never a
+/// directory); answers unit or the io failure.
+pub extern fn fs_rename (from: string, to: string) -> () | io_err
+/// The process's working directory, or its io failure.
+pub extern fn fs_cwd () -> string | io_err
 /// Opens the path's file, answering the linear handle or its io
 /// failure.
 pub extern fn open_file (path: string) -> file_handle | io_err

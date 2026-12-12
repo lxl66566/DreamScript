@@ -1,0 +1,90 @@
+// The @std fs face's smoke fixture (the fs_face.rs pins read it): the
+// path members' composition facts over the host's own separator, and
+// the fsys operations' happy and failure faces over the working
+// directory the harness hands the process. Every printed fact derives
+// from `fs_sep()`, so the golden stdout is the same on every host —
+// no hardcoded absolute path and no host-shaped literal anywhere.
+
+fn dir_answer (path: string) -> string {
+  const probe = fs_is_dir(path)
+  if probe is io_err {
+    "err"
+  } else {
+    "${probe}"
+  }
+}
+
+// The optional answers narrowed to their print faces: an equality over
+// the bare union against one member's value is outside the lowering
+// contract, so the pins compare the narrowed strings.
+fn parent_of (path: string) -> string {
+  const p = path_parent(path)
+  if p is string { p } else { "<none>" }
+}
+
+fn name_of (path: string) -> string {
+  const n = path_file_name(path)
+  if n is string { n } else { "<none>" }
+}
+
+// The path members over literal spellings: the composition around the
+// host separator, the empty-part pass-throughs, the never-doubled
+// joining edge, the parent and file-name splits.
+fn path_pins () -> () {
+  const sep = fs_sep()
+  println("join ${path_join("dir", "name") == "dir${sep}name"}")
+  println("join-empty ${path_join("", "name") == "name" && path_join("dir", "") == "dir"}")
+  println("join-edge ${path_join("dir${sep}", "name") == "dir${sep}name" && path_join("dir", "${sep}name") == "dir${sep}name"}")
+  println("parent ${parent_of("dir${sep}name") == "dir"}")
+  println("parent-bare ${parent_of("bare") == "<none>"}")
+  println("parent-root ${parent_of("${sep}name") == sep}")
+  println("name ${name_of("dir${sep}name.txt") == "name.txt"}")
+  println("name-bare ${name_of("bare.txt") == "bare.txt"}")
+  println("name-tail ${name_of("dir${sep}") == "dir"}")
+}
+
+// The fs operations over the working directory: mkdir, the probe's
+// three faces (a directory true, a file and a missing path the false
+// side), the rename round, and the missing source's class.
+fn fs_pins () -> () {
+  const dir = "fs-probe.d"
+  const made = mkdir(dir)
+  if made is io_err {
+    println("mkdir err")
+  } else {
+    println("mkdir ok")
+  }
+  println("dir ${dir_answer(dir)}")
+  const file = path_join(dir, "leaf.txt")
+  const wrote = write_file(file, "hello")
+  if wrote is io_err {
+    println("write err")
+  } else {
+    println("write ok")
+  }
+  println("file ${dir_answer(file)}")
+  println("missing ${dir_answer(path_join(dir, "absent.txt"))}")
+  const moved = path_join(dir, "moved.txt")
+  const renamed = fs_rename(file, moved)
+  if renamed is io_err {
+    println("rename err")
+  } else {
+    println("rename ok")
+  }
+  println("moved ${read_file(moved).err((_: io_err) => "gone")}")
+  const again = fs_rename(path_join(dir, "absent.txt"), moved)
+  if again is not_found {
+    println("rename-missing not_found")
+  } else {
+    println("rename-missing unexpected")
+  }
+  const cwd = fs_cwd()
+  if cwd is io_err {
+    println("cwd err")
+  } else {
+    println("cwd-ok ${dir_answer(cwd)}")
+  }
+}
+
+path_pins()
+fs_pins()

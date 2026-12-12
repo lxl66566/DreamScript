@@ -1568,6 +1568,59 @@ pub const NATIVES: &[Native] = &[
             family: FailureClasses::Net,
         },
     },
+    // the fsys path face's platform facts (@std's fs member composes the
+    // string-in/string-out path members over these): the host's separator
+    // (the one fact no ds-source composition can answer), the directory
+    // probe (the existence check's twin, the stat its honest face), and
+    // the rename and cwd rows, each failure landing on its io_err class
+    Native {
+        name: "fs_sep",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Platform,
+        index: OP_FS_SEP,
+        params: &[],
+        variadic: false,
+        shape: NativeShape::Total(SlotType::Ref),
+    },
+    Native {
+        name: "fs_is_dir",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Platform,
+        index: OP_FS_IS_DIR,
+        params: &[SlotType::Ref],
+        variadic: false,
+        shape: NativeShape::Fallible {
+            payload: SlotType::Bool,
+            fail_payload: SlotType::Ref,
+            family: FailureClasses::Io,
+        },
+    },
+    Native {
+        name: "fs_rename",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Platform,
+        index: OP_FS_RENAME,
+        params: &[SlotType::Ref, SlotType::Ref],
+        variadic: false,
+        shape: NativeShape::Fallible {
+            payload: SlotType::I64,
+            fail_payload: SlotType::Ref,
+            family: FailureClasses::Io,
+        },
+    },
+    Native {
+        name: "fs_cwd",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Platform,
+        index: OP_FS_CWD,
+        params: &[],
+        variadic: false,
+        shape: NativeShape::Fallible {
+            payload: SlotType::Ref,
+            fail_payload: SlotType::Ref,
+            family: FailureClasses::Io,
+        },
+    },
     // the owning container's seams: the constructor adopts the value's whole word span into one
     // fresh object (acquiring one count per `Ref` word, the staged words' own counts dying at the
     // call's window flush), the read hands the span out under fresh counts, and the store releases

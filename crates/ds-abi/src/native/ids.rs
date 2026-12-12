@@ -627,5 +627,19 @@ pub const OP_NET_SEND_RAW_DEADLINE: u32 = 51;
 /// accept under a source-supplied bound.
 pub const OP_NET_ACCEPT_DEADLINE: u32 = 52;
 
+/// `fs_sep() -> string` — the host's path separator, the one platform
+/// fact the ds-source path face composes over.
+pub const OP_FS_SEP: u32 = 53;
+
+/// `fs_is_dir(path) -> bool | io_err` — the directory probe, the
+/// existence check's twin.
+pub const OP_FS_IS_DIR: u32 = 54;
+
+/// `fs_rename(from, to) -> () | io_err` — the entry's rename (move).
+pub const OP_FS_RENAME: u32 = 55;
+
+/// `fs_cwd() -> string | io_err` — the process's working directory.
+pub const OP_FS_CWD: u32 = 56;
+
 /// The platform world-call ABI's width: the fixed op table's length.
-pub const OP_COUNT: u32 = 53;
+pub const OP_COUNT: u32 = 57;

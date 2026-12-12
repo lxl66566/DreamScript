@@ -685,12 +685,48 @@ Drains the raw descriptor's buffers, or its io failure.
 pub extern fn flush_raw(fd: int) -> () | io_err
 ```
 
+#### `fs_cwd`
+
+The process's working directory, or its io failure (the failure
+names no path, so every class folds onto the `io_other` floor).
+
+```ds
+pub extern fn fs_cwd() -> string | io_err
+```
+
+#### `fs_is_dir`
+
+Whether the path names a directory, or its io failure (a missing
+path the false side).
+
+```ds
+pub extern fn fs_is_dir(path: string) -> bool | io_err
+```
+
 #### `fs_list`
 
 The directory's entry names, sorted, or its io failure.
 
 ```ds
 pub extern fn fs_list(dir: string) -> list[string] | io_err
+```
+
+#### `fs_rename`
+
+Moves one entry (an existing destination file replaced, never a
+directory); answers unit or the io failure.
+
+```ds
+pub extern fn fs_rename(from: string, to: string) -> () | io_err
+```
+
+#### `fs_sep`
+
+The host's own path separator (`/` on unix, `\` on windows) — the
+fact the @std fs face's path members compose over.
+
+```ds
+pub extern fn fs_sep() -> string
 ```
 
 #### `http_get`
@@ -2447,6 +2483,37 @@ member path the parse gave up at.
 
 ```ds
 pub fn parse_json(text: string) -> json | parse_err
+```
+
+#### `path_file_name`
+
+The path's last component: the text after the last separator, with
+trailing separators trimmed first — a bare name its own file name —
+none over a path of separators alone.
+
+```ds
+pub fn path_file_name(path: string) -> string | none
+```
+
+#### `path_join`
+
+Composes the two parts around the host's own separator:
+`path_join("dir", "name")` answers `dir/name` on unix and
+`dir\name` on windows. An empty part passes the other through, and
+a separator already at the joining edge is never doubled.
+
+```ds
+pub fn path_join(base: string, name: string) -> string
+```
+
+#### `path_parent`
+
+The path's parent prefix: the text before the last separator with
+its trailing separators trimmed, the separator itself over a root,
+none over a bare name (no separator) or a path of separators alone.
+
+```ds
+pub fn path_parent(path: string) -> string | none
 ```
 
 #### `percent_decode`

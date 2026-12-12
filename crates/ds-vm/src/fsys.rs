@@ -53,6 +53,19 @@
 //! `remove_dir` (a non-empty directory refuses on the `io_other` floor,
 //! the walk over `fs_list` emptying it first). Each failure lands on its
 //! `io_err` class like every fsys native.
+//!
+//! # The path facts
+//!
+//! `fs_sep` answers the host's own path separator (the one fact no
+//! ds-source composition can answer — the stdlib's fs member composes
+//! its string-in/string-out path members over it); `fs_is_dir` is the
+//! existence check's twin (the stat the honest face — the `fs_list`
+//! probe's failure classes cannot tell an unreadable file from an
+//! unreadable directory); `fs_rename` moves one entry (the OS's own
+//! semantics: an existing destination file replaced, never a directory);
+//! `fs_cwd` answers the process's working directory, its failure — which
+//! names no path — folding onto the `io_other` floor with the OS
+//! message.
 
 use std::{fs::File, io};
 
@@ -366,6 +379,88 @@ pub(crate) fn mkdir_fn(
     })
 }
 
+/// `fs_sep() -> string`: the host's own path separator — `/` on unix,
+/// `\` on windows — the one platform fact the ds-source path face
+/// composes its string-in/string-out members over.
+#[allow(clippy::unnecessary_wraps)]
+pub(crate) fn fs_sep_fn(
+    heaps: &mut Heaps,
+    _out: &mut OutputSink,
+    _args: &[Value],
+) -> Result<NativeResult, Trap> {
+    let sep = if cfg!(windows) { "\\" } else { "/" };
+    Ok(NativeResult::Word(heaps.new_str(sep.to_owned())))
+}
+
+/// `fs_is_dir(path: string) -> bool | io_err`: the existence check's
+/// twin — a path the process can stat answers its directory-ness (a
+/// symlink followed), an absent path the false side, every other stat
+/// failure its io_err class (the `fs_list` probe cannot honestly
+/// discriminate here: an unreadable file and an unreadable directory
+/// land on different failure shapes per host).
+pub(crate) fn fs_is_dir_fn(
+    heaps: &mut Heaps,
+    _out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    let path = heaps.str_at(ref_arg(args, 0)?)?.to_owned();
+    Ok(match std::fs::metadata(&path) {
+        Ok(meta) => NativeResult::Tag {
+            tag: PLATFORM_IO_OK,
+            payload: Value::Bool(meta.is_dir()),
+        },
+        Err(err) if err.kind() == io::ErrorKind::NotFound => NativeResult::Tag {
+            tag: PLATFORM_IO_OK,
+            payload: Value::Bool(false),
+        },
+        Err(err) => io_err(heaps, "fs_is_dir", &path, &err),
+    })
+}
+
+/// `fs_rename(from: string, to: string) -> () | io_err`: moves one
+/// entry over the OS's own rename — an existing destination file
+/// replaced, never a directory (the non-empty and cross-linkage
+/// refusals folding onto the `io_other` floor). The path classes name
+/// the source they failed on (a missing source the rename's own
+/// refusal).
+pub(crate) fn fs_rename_fn(
+    heaps: &mut Heaps,
+    _out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    let from = heaps.str_at(ref_arg(args, 0)?)?.to_owned();
+    let to = heaps.str_at(ref_arg(args, 1)?)?.to_owned();
+    Ok(match std::fs::rename(&from, &to) {
+        // the payload word is the inert unit word
+        Ok(()) => NativeResult::Tag {
+            tag: PLATFORM_IO_OK,
+            payload: Value::I64(0),
+        },
+        Err(err) => io_err(heaps, "fs_rename", &from, &err),
+    })
+}
+
+/// `fs_cwd() -> string | io_err`: the process's working directory,
+/// native spelling as the host answers it. The failure names no path,
+/// so every class folds onto the `io_other` floor with the OS message.
+#[allow(clippy::unnecessary_wraps)]
+pub(crate) fn fs_cwd_fn(
+    heaps: &mut Heaps,
+    _out: &mut OutputSink,
+    _args: &[Value],
+) -> Result<NativeResult, Trap> {
+    Ok(match std::env::current_dir() {
+        Ok(dir) => NativeResult::Tag {
+            tag: PLATFORM_IO_OK,
+            payload: heaps.new_str(dir.to_string_lossy().into_owned()),
+        },
+        Err(err) => NativeResult::Tag {
+            tag: PLATFORM_IO_OTHER,
+            payload: heaps.new_str(format!("fs_cwd: {err}")),
+        },
+    })
+}
+
 /// `remove(path: string) -> () | io_err`: removes one entry, whatever
 /// it is — the entry itself decides the pair (never a followed link:
 /// a link goes over `remove_file` whatever it names), a directory over
@@ -646,6 +741,80 @@ mod tests {
             };
             assert_eq!(tag, PLATFORM_IO_OTHER);
             let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    /// The path facts: `fs_sep` answers the host's one-char separator,
+    /// `fs_is_dir` reads a directory true / a file / a missing path false
+    /// over the ok side, and `fs_rename` moves the file and answers
+    /// not_found over a missing source.
+    #[test]
+    fn the_path_facts_probe_move_and_answer_the_separator() {
+        with_store(|heaps, out| {
+            let NativeResult::Word(Value::Ref(sep)) =
+                fs_sep_fn(heaps, out, &[]).expect("the call traps nothing")
+            else {
+                panic!("fs_sep answers a word");
+            };
+            let sep = heaps.str_at(sep).expect("the separator reads");
+            assert_eq!(sep.len(), 1, "the separator is one char");
+            assert!(sep == "/" || sep == "\\", "the separator is the host's own");
+
+            let root = probe_path("ds_vm_fsys_facts");
+            let dir = root.with_extension("d");
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = std::fs::remove_file(&root);
+            std::fs::create_dir(&dir).expect("the fixture writes");
+            std::fs::write(&root, b"move me").expect("the fixture writes");
+
+            let dir_word = heaps.new_str(dir.to_str().expect("a UTF-8 temp path").to_owned());
+            let file_word = heaps.new_str(root.to_str().expect("a UTF-8 temp path").to_owned());
+            let missing_word = heaps.new_str(
+                root.with_extension("absent")
+                    .to_str()
+                    .expect("a UTF-8 path")
+                    .to_owned(),
+            );
+            for (word, want) in [
+                (&dir_word, true),
+                (&file_word, false),
+                (&missing_word, false),
+            ] {
+                let NativeResult::Tag { tag, payload } =
+                    fs_is_dir_fn(heaps, out, &[*word]).expect("the call traps nothing")
+                else {
+                    panic!("fs_is_dir answers a span");
+                };
+                assert_eq!(tag, PLATFORM_IO_OK);
+                assert_eq!(payload, Value::Bool(want), "fs_is_dir reads {want}");
+            }
+
+            let moved = root.with_extension("moved");
+            let moved_word = heaps.new_str(moved.to_str().expect("a UTF-8 temp path").to_owned());
+            let NativeResult::Tag { tag, .. } =
+                fs_rename_fn(heaps, out, &[file_word, moved_word]).expect("the call traps nothing")
+            else {
+                panic!("fs_rename answers a span");
+            };
+            assert_eq!(tag, PLATFORM_IO_OK);
+            assert_eq!(
+                std::fs::read(&moved).expect("the moved file reads"),
+                b"move me"
+            );
+            assert!(!root.exists(), "the source left");
+
+            let NativeResult::Tag { tag, .. } =
+                fs_rename_fn(heaps, out, &[file_word, moved_word]).expect("the call traps nothing")
+            else {
+                panic!("fs_rename answers a span");
+            };
+            assert_eq!(
+                tag, PLATFORM_IO_NOT_FOUND,
+                "a missing source lands on its class"
+            );
+
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = std::fs::remove_file(&moved);
         });
     }
 }

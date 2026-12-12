@@ -1,0 +1,164 @@
+// The @std fs face: the path seam over the fsys facts, pure ds source.
+// The face's own separator is the host's (`fs_sep` answers it — the one
+// platform fact no ds composition can answer), and every member splits
+// and composes around that separator with `/` beside it: on windows `\`
+// cannot appear inside a filename, so treating it as a separator is
+// total there, while on unix only `/` splits and a literal `\` inside a
+// name passes through whole. The members are plain string-in/string-out
+// spellings — no path type this slice — and the fs operations beside
+// them (`fs_is_dir` the directory probe, `fs_rename` the move,
+// `fs_cwd` the process's working directory) are the ambient core's own
+// externs, each failure landing on its io_err class with the path it
+// failed on. The private helpers carry the `path_` prefix: generic
+// names collide in the merged ambient.
+
+// The host's separator as a char (the native always answers one char).
+fn path_sep_char () -> char {
+  fs_sep().char_at(0).unwrap_or('/')
+}
+
+// Whether the char splits a path: the host's own separator, with `/`
+// beside it — the same char on unix, the spelling every fs native
+// accepts and no windows filename can carry.
+fn path_is_sep (c: char, sep: char) -> bool {
+  c == sep || c == '/'
+}
+
+// The last separator's char index, none over a path with none.
+fn path_last_sep (path: string, sep: char) -> int | none {
+  var at = -1
+  var i = 0
+  while i < path.len() {
+    const c = path.char_at(i)
+    if c is char {
+      if path_is_sep(c, sep) {
+        at = i
+      }
+    }
+    i += 1
+  }
+  if at < 0 { none } else { at }
+}
+
+// The path with its trailing separators stripped; the empty text over
+// a path of separators alone.
+fn path_trim_tail (path: string, sep: char) -> string {
+  var end = path.len()
+  while end > 0 {
+    const c = path.char_at(end - 1)
+    if c is char {
+      if path_is_sep(c, sep) {
+        end -= 1
+      } else {
+        break
+      }
+    } else {
+      break
+    }
+  }
+  path.substring(0, end).unwrap_or("")
+}
+
+// The path with its leading separators stripped.
+fn path_skip_head (path: string, sep: char) -> string {
+  var start = 0
+  while start < path.len() {
+    const c = path.char_at(start)
+    if c is char {
+      if path_is_sep(c, sep) {
+        start += 1
+      } else {
+        break
+      }
+    } else {
+      break
+    }
+  }
+  path.substring(start, path.len()).unwrap_or("")
+}
+
+// Whether the path opens at a separator; an empty path never does.
+fn path_starts_sep (path: string, sep: char) -> bool {
+  const c = path.char_at(0)
+  if c is char {
+    path_is_sep(c, sep)
+  } else {
+    false
+  }
+}
+
+// Whether the path closes at a separator; an empty path never does.
+fn path_ends_sep (path: string, sep: char) -> bool {
+  const c = path.char_at(path.len() - 1)
+  if c is char {
+    path_is_sep(c, sep)
+  } else {
+    false
+  }
+}
+
+/// Composes the two parts around the host's own separator:
+/// `path_join("dir", "name")` answers `dir/name` on unix and
+/// `dir\name` on windows. An empty part passes the other through, and
+/// a separator already at the joining edge is never doubled.
+pub fn path_join (base: string, name: string) -> string {
+  const sep = path_sep_char()
+  if base.len() == 0 {
+    name
+  } else if name.len() == 0 {
+    base
+  } else if path_ends_sep(base, sep) {
+    if path_starts_sep(name, sep) {
+      base + path_skip_head(name, sep)
+    } else {
+      base + name
+    }
+  } else if path_starts_sep(name, sep) {
+    base + name
+  } else {
+    base + "${sep}" + name
+  }
+}
+
+/// The path's parent prefix: the text before the last separator with
+/// its trailing separators trimmed, the separator itself over a root
+/// (`/x` answers `/` on unix), none over a bare name (no separator) or
+/// a path of separators alone.
+pub fn path_parent (path: string) -> string | none {
+  const sep = path_sep_char()
+  const core = path_trim_tail(path, sep)
+  if core.len() == 0 {
+    none
+  } else {
+    const at = path_last_sep(core, sep)
+    if at is int {
+      const head = path_trim_tail(core.substring(0, at).unwrap_or(""), sep)
+      if head.len() == 0 {
+        // the root: the separator itself stays addressable
+        "${sep}"
+      } else {
+        head
+      }
+    } else {
+      none
+    }
+  }
+}
+
+/// The path's last component: the text after the last separator, with
+/// trailing separators trimmed first — a bare name its own file name —
+/// none over a path of separators alone.
+pub fn path_file_name (path: string) -> string | none {
+  const sep = path_sep_char()
+  const core = path_trim_tail(path, sep)
+  if core.len() == 0 {
+    none
+  } else {
+    const at = path_last_sep(core, sep)
+    if at is int {
+      core.substring(at + 1, core.len()).unwrap_or("")
+    } else {
+      core
+    }
+  }
+}

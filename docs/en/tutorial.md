@@ -640,7 +640,20 @@ for row in rows {
 
 `ds run` folds an entry file's top-level statements into a synthesized `main`; `ds build` records the declared imports into the link table; an `@std` import's selections validate against the exported surface. A linked import binds callables, plain-literal consts, flat struct types over the link vocabulary (ambient scalar and `bytes` words, the list/map/optional containers and positional tuples over it, the member's own linked or re-exported types, a partial case-subset union field included), non-generic enums and aliases (a body over the same vocabulary, an alias chain, a union body), and bodiless structs, seeding the consumer's tag table; a computed or mutable const, a deeper foreign type, a trait member, an impl body, and a generic or defaulted function refuse as the unbindable shape (DS4021).
 
-`@std` is a package split between the shrunk core and the members moved into its own ds source (the json face, the bodied PRNG and fork-join seams); the collection tier, string face, format family, zero-copy view, race triple, and ordering pair are the core's own member tiers. A package compile whose graph declares the dep registers the shrunk core and binds the linked face through its `@std` imports, while every entry session (`ds run`, `ds check`, `ds dev`, the REPL, the LSP) composes the merged ambient, where every migrated name resolves bare and `import @std (...)` binds the ambient's own defs. An `@std/<module>` segment names one of the reserved package's public modules (`io`, `json`, `codec`, `datetime`, `error`, `http`); a segment naming none refuses (DS4019) ahead of its selections, and the csv row above refuses at the import in every front end.
+`@std` is a package split between the shrunk core and the members moved into its own ds source (the json face, the bodied PRNG and fork-join seams); the collection tier, string face, format family, zero-copy view, race triple, and ordering pair are the core's own member tiers. A package compile whose graph declares the dep registers the shrunk core and binds the linked face through its `@std` imports, while every entry session (`ds run`, `ds check`, `ds dev`, the REPL, the LSP) composes the merged ambient, where every migrated name resolves bare and `import @std (...)` binds the ambient's own defs. An `@std/<module>` segment names one of the reserved package's public modules (`io`, `json`, `codec`, `datetime`, `error`, `http`, `fs`); a segment naming none refuses (DS4019) ahead of its selections, and the csv row above refuses at the import in every front end.
+
+The fs face keeps paths plain strings, no path type: the members compose and split around the host's own separator (`fs_sep` answers it — `/` on unix, `\` on windows), and the fs rows beside them answer the io_err classes, so every failure stays branchable.
+
+```ts
+const dir = "out"
+if mkdir(dir) is io_err { println("exists") }
+const log = path_join(dir, "run.log")    // out/run.log on unix, out\run.log on windows
+write_file(log, "start\n")
+println(path_file_name(log))             // run.log
+println(path_parent(log))                // out
+if fs_is_dir(dir) { println("a directory") }
+fs_rename(log, path_join(dir, "keep.log"))
+```
 
 `ds repl` appends declarations as their own blocks and folds statements into a REPL-owned `main`, each submission printing the value, its inferred type, and its effect row. The frame parks between submissions and resumes at the new statement, so prior statements run once; a trapping line rolls back without committing, its deinit-carrying bindings firing once on the drain. `:drop <name>`, `:reset`, and `:quit` fire one live binding's deinit, clear the session, and leave.
 

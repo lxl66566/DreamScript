@@ -38,8 +38,9 @@ pub enum Capability {
     /// The printing surface: `println`, `print`, the stderr twins
     /// `eprintln`/`eprint`, and the stdin read `read_line`.
     Console,
-    /// The file surface: the readers, writers, `fs_list`, and the path
-    /// round (`mkdir`, `remove`) beside the handle face.
+    /// The file surface: the readers, writers, `fs_list`, the path
+    /// round (`mkdir`, `remove`) beside the handle face, and the path
+    /// facts (`fs_sep`, `fs_is_dir`, `fs_rename`, `fs_cwd`).
     Fsys,
     /// The TCP surface: connect/send/recv/close, the listener face
     /// (listen/accept/listener-close), `http_get`.
@@ -103,10 +104,11 @@ pub const EMBED_NAME: &str = "embed";
 // [`ds_abi::native`] rows carry, and the platform ABI's own width.
 pub use ds_abi::native::{
     OP_ARGS, OP_CLOSE_RAW, OP_COUNT, OP_ENV, OP_EPRINT, OP_EPRINTLN, OP_EXIT, OP_FILE_EXISTS,
-    OP_FILE_SIZE, OP_FLUSH_RAW, OP_FS_LIST, OP_HTTP_GET, OP_HTTPS_GET, OP_MKDIR, OP_MONO,
-    OP_NET_ACCEPT, OP_NET_ACCEPT_DEADLINE, OP_NET_ACCEPT_TLS, OP_NET_CLOSE, OP_NET_CONNECT,
-    OP_NET_LISTEN, OP_NET_LISTENER_CLOSE, OP_NET_LOCAL_ADDR, OP_NET_RECV, OP_NET_RECV_DEADLINE,
-    OP_NET_RECV_RAW, OP_NET_RECV_RAW_DEADLINE, OP_NET_SEND, OP_NET_SEND_DEADLINE, OP_NET_SEND_RAW,
+    OP_FILE_SIZE, OP_FLUSH_RAW, OP_FS_CWD, OP_FS_IS_DIR, OP_FS_LIST, OP_FS_RENAME, OP_FS_SEP,
+    OP_HTTP_GET, OP_HTTPS_GET, OP_MKDIR, OP_MONO, OP_NET_ACCEPT, OP_NET_ACCEPT_DEADLINE,
+    OP_NET_ACCEPT_TLS, OP_NET_CLOSE, OP_NET_CONNECT, OP_NET_LISTEN, OP_NET_LISTENER_CLOSE,
+    OP_NET_LOCAL_ADDR, OP_NET_RECV, OP_NET_RECV_DEADLINE, OP_NET_RECV_RAW,
+    OP_NET_RECV_RAW_DEADLINE, OP_NET_SEND, OP_NET_SEND_DEADLINE, OP_NET_SEND_RAW,
     OP_NET_SEND_RAW_DEADLINE, OP_OPEN_FILE, OP_OPEN_WRITE, OP_PRINT, OP_PRINTLN, OP_PROC_CLOSE,
     OP_PROC_CLOSE_IN, OP_PROC_READ, OP_PROC_READ_ERR, OP_PROC_RUN, OP_PROC_SPAWN, OP_PROC_TRY_WAIT,
     OP_PROC_WAIT, OP_PROC_WRITE, OP_READ_FILE, OP_READ_LINE, OP_READ_RAW, OP_REMOVE, OP_SEEK_RAW,
@@ -178,6 +180,10 @@ const OPS: [Op; OP_COUNT as usize] = [
     Op { capability: Capability::Net, func: net::net_recv_raw_deadline_fn },
     Op { capability: Capability::Net, func: net::net_send_raw_deadline_fn },
     Op { capability: Capability::Net, func: net::net_accept_deadline_fn },
+    Op { capability: Capability::Fsys, func: crate::fsys::fs_sep_fn },
+    Op { capability: Capability::Fsys, func: crate::fsys::fs_is_dir_fn },
+    Op { capability: Capability::Fsys, func: crate::fsys::fs_rename_fn },
+    Op { capability: Capability::Fsys, func: crate::fsys::fs_cwd_fn },
 ];
 
 macro_rules! unserved {
@@ -245,6 +251,10 @@ unserved!(unserved_op_49 at 49);
 unserved!(unserved_op_50 at 50);
 unserved!(unserved_op_51 at 51);
 unserved!(unserved_op_52 at 52);
+unserved!(unserved_op_53 at 53);
+unserved!(unserved_op_54 at 54);
+unserved!(unserved_op_55 at 55);
+unserved!(unserved_op_56 at 56);
 
 /// The reserved trap bodies, index-parallel to [`OPS`].
 #[rustfmt::skip]
@@ -263,6 +273,7 @@ const UNSERVED: [NativeFn; OP_COUNT as usize] = [
     unserved_op_44, unserved_op_45, unserved_op_46, unserved_op_47,
     unserved_op_48, unserved_op_49, unserved_op_50, unserved_op_51,
     unserved_op_52,
+    unserved_op_53, unserved_op_54, unserved_op_55, unserved_op_56,
 ];
 
 /// An installed platform handler: the world surface one named platform
@@ -436,6 +447,10 @@ mod tests {
             (OP_MKDIR, "mkdir"),
             (OP_REMOVE, "remove"),
             (OP_UTC_OFFSET, "utc_offset"),
+            (OP_FS_SEP, "fs_sep"),
+            (OP_FS_IS_DIR, "fs_is_dir"),
+            (OP_FS_RENAME, "fs_rename"),
+            (OP_FS_CWD, "fs_cwd"),
         ] {
             let row =
                 ds_abi::native::lookup(name).unwrap_or_else(|| panic!("`{name}` is a tabled op"));

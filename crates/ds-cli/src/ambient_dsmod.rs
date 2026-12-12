@@ -188,11 +188,11 @@ mod tests {
         );
         assert_eq!(
             served.functions.last().map(ds_mod::Function::name),
-            Some("serve$3"),
+            Some("path_file_name"),
             "each struct's deinit plans right after its own item, so a growing module's\ntable \
              ends on its last item's entries and stays append-stable under live-frame swaps (the \
-             merged composition's tail is the @std http face, its last entry the serve body's \
-             fourth spawned worker)",
+             merged composition's tail is the @std fs face, its last entry the path_file_name \
+             body)",
         );
         assert!(
             served

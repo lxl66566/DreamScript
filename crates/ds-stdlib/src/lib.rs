@@ -120,6 +120,10 @@ static WORLD_CAPS: LazyLock<WorldCaps> = LazyLock::new(|| {
         .with("file_size", "fsys")
         .with("mkdir", "fsys")
         .with("remove", "fsys")
+        .with("fs_sep", "fsys")
+        .with("fs_is_dir", "fsys")
+        .with("fs_rename", "fsys")
+        .with("fs_cwd", "fsys")
         .with("net_connect", "net")
         .with("net_send", "net")
         .with("net_recv", "net")
@@ -170,8 +174,9 @@ static WORLD_CAPS: LazyLock<WorldCaps> = LazyLock::new(|| {
 /// world-bearing platform.
 ///
 /// * `console`: the printing pair, the stderr twins, and the stdin read.
-/// * `fsys`: the file readers, writers, the path round (`mkdir`, `remove`), and the handle face
-///   (`open_file`, `read_raw`, `close_raw`).
+/// * `fsys`: the file readers, writers, the path round (`mkdir`, `remove`), the path facts
+///   (`fs_sep`, `fs_is_dir`, `fs_rename`, `fs_cwd`), and the handle face (`open_file`, `read_raw`,
+///   `close_raw`).
 /// * `net`: the TCP surface, its linear handle face (`net_connect` answering `net_handle`, the
 ///   ds-source `send`/`recv`/`close_conn` handlers over it), the server half (`net_listen`
 ///   answering the `net_listener` handle with the ds-source `accept`/`close_listener` handlers over
@@ -301,6 +306,20 @@ pub const HTTP_FILE: &str = "std/http.ds";
 /// ambient-declared net face's own handlers.
 pub const HTTP_SOURCE: &str = include_str!("http.ds");
 
+/// The @std fs face's file name: the path seam over the fsys facts —
+/// the string-in/string-out `path_join`/`path_parent`/`path_file_name`
+/// members composing over the host's own separator (`fs_sep`), beside
+/// the ambient core's `fs_is_dir`/`fs_rename`/`fs_cwd` externs. Rides
+/// as the bundle's own member and composes into the merged ambient (a
+/// tail append — the mint order of existing declarations stays
+/// untouched).
+pub const FS_FILE: &str = "std/fs.ds";
+
+/// The @std fs face's text: the face both the linked surface binds and
+/// the merged ambient composes back, its world touches the
+/// ambient-declared fsys facts.
+pub const FS_SOURCE: &str = include_str!("fs.ds");
+
 /// The @std bundle's core member: the shrunk core with the json face
 /// composed after it, the bundle's own `std/ambient.ds` — the
 /// package's self-contained first member (its own compile registers no
@@ -313,7 +332,8 @@ pub const BUNDLE_CORE_SOURCE: &str =
 /// The ambient package member's text: the stdlib's checked declarations,
 /// the one composition every front end registers — the core composed
 /// with the migrated @std json face, the members, and the bodied
-/// members and module faces after it, so the sources are one namespace
+/// members and module faces after it (the fs face the latest), so the
+/// sources are one namespace
 /// and every entry session (the run path, `ds check`, the REPL, the
 /// LSP) and every undeclaring registration keeps the exact
 /// pre-un-merge surface. A declaring graph's package compile registers
@@ -335,7 +355,9 @@ pub const AMBIENT_SOURCE: &str = concat!(
     "\n",
     include_str!("error.ds"),
     "\n",
-    include_str!("http.ds")
+    include_str!("http.ds"),
+    "\n",
+    include_str!("fs.ds")
 );
 
 /// The two ambient compositions a registration serves: the one table
@@ -421,6 +443,10 @@ pub const STD_MODULES: &[StdModule] = &[
     StdModule {
         name: "http",
         file: HTTP_FILE,
+    },
+    StdModule {
+        name: "fs",
+        file: FS_FILE,
     },
 ];
 
@@ -516,6 +542,7 @@ pub fn std_package() -> ds_pkg::Package {
         ),
         (ERROR_FILE.to_owned(), ERROR_SOURCE.as_bytes().to_vec()),
         (HTTP_FILE.to_owned(), HTTP_SOURCE.as_bytes().to_vec()),
+        (FS_FILE.to_owned(), FS_SOURCE.as_bytes().to_vec()),
         (BODIED_FILE.to_owned(), BODIED_SOURCE.as_bytes().to_vec()),
         (
             STD_MEMBERS_FILE.to_owned(),
@@ -585,6 +612,10 @@ static DECLARED_ROWS: LazyLock<DeclaredRows> = LazyLock::new(|| {
         .with("file_size", error | world)
         .with("mkdir", error | world)
         .with("remove", error | world)
+        .with("fs_sep", world)
+        .with("fs_is_dir", error | world)
+        .with("fs_rename", error | world)
+        .with("fs_cwd", error | world)
         .with("net_connect", error | world)
         .with("net_send", error | world)
         .with("net_recv", error | world)
@@ -1166,9 +1197,9 @@ mod tests {
             .filter(|(path, _)| path.as_str() != ds_pkg::MANIFEST_MEMBER)
             .count();
         assert_eq!(
-            source_members, 7,
+            source_members, 8,
             "the bundle carries the composed core, the codec face, the datetime face, the \
-             error-box face, the http face, the members, and the bodied file"
+             error-box face, the http face, the fs face, the members, and the bodied file"
         );
         assert!(
             package.members().iter().any(
@@ -1223,7 +1254,7 @@ mod tests {
                 .iter()
                 .map(|module| module.name)
                 .collect::<Vec<_>>(),
-            ["io", "json", "codec", "datetime", "error", "http"],
+            ["io", "json", "codec", "datetime", "error", "http", "fs"],
         );
         for module in STD_MODULES {
             assert!(
@@ -1232,7 +1263,8 @@ mod tests {
                     CODEC_FILE,
                     DATETIME_FILE,
                     ERROR_FILE,
-                    HTTP_FILE
+                    HTTP_FILE,
+                    FS_FILE
                 ]
                 .contains(&module.file),
                 "`{}` names a bundle member",
@@ -1254,6 +1286,10 @@ mod tests {
         assert!(
             std_module("http").is_some_and(|module| module.file == HTTP_FILE),
             "the http face rides under its own member file"
+        );
+        assert!(
+            std_module("fs").is_some_and(|module| module.file == FS_FILE),
+            "the fs face rides under its own member file"
         );
     }
 
@@ -1363,6 +1399,8 @@ mod tests {
         let error_ast = ds_parse::parse(&files, error_file).expect("the error-box face parses");
         let http_file = files.add_source(HTTP_FILE, HTTP_SOURCE);
         let http_ast = ds_parse::parse(&files, http_file).expect("the http face parses");
+        let fs_file = files.add_source(FS_FILE, FS_SOURCE);
+        let fs_ast = ds_parse::parse(&files, fs_file).expect("the fs face parses");
         let (pkg_package, _, pkg_diags) = ds_check::resolve_package(&[
             bundle_core_ast,
             codec_ast,
@@ -1370,6 +1408,7 @@ mod tests {
             bodied_ast,
             error_ast,
             http_ast,
+            fs_ast,
         ]);
         assert!(
             pkg_diags.is_empty(),
@@ -1523,6 +1562,12 @@ mod tests {
                 "`{name}` lives in the @std http face beside the core"
             );
         }
+        for name in ["path_join", "path_parent", "path_file_name"] {
+            assert!(
+                pkg_package.lookup_value(name).is_some(),
+                "`{name}` lives in the @std fs face beside the core"
+            );
+        }
 
         // the declaring graph's ambient shape: the core alone, the
         // members' file's, the json face's, and the ordering pair's names
@@ -1674,6 +1719,12 @@ mod tests {
             assert!(
                 core_package.lookup_value(name).is_none(),
                 "`{name}` left the shrunk core (the @std http face's own source)"
+            );
+        }
+        for name in ["path_join", "path_parent", "path_file_name"] {
+            assert!(
+                core_package.lookup_value(name).is_none(),
+                "`{name}` left the shrunk core (the @std fs face's own source)"
             );
         }
         assert!(
@@ -1893,6 +1944,12 @@ mod tests {
                 "the merged reading keeps the http `{name}` (namespace-identical)"
             );
         }
+        for name in ["path_join", "path_parent", "path_file_name"] {
+            assert!(
+                package.lookup_value(name).is_some(),
+                "the merged reading keeps the fs `{name}` (namespace-identical)"
+            );
+        }
         for name in [
             "sqrt",
             "trim",
@@ -1910,7 +1967,7 @@ mod tests {
         }
         // the composition rule the const pins: the merged text is the
         // core, the json face, the members' file, the bodied file,
-        // then the codec, datetime, error-box, and http faces
+        // then the codec, datetime, error-box, http, and fs faces
         let merged_parts = [
             AMBIENT_CORE_SOURCE,
             JSON_SOURCE,
@@ -1920,6 +1977,7 @@ mod tests {
             DATETIME_SOURCE,
             ERROR_SOURCE,
             HTTP_SOURCE,
+            FS_SOURCE,
         ];
         assert_eq!(
             AMBIENT_SOURCE,
