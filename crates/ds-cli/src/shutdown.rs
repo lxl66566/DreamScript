@@ -330,8 +330,13 @@ mod unix_imp {
     }
 
     /// SIG_BLOCK, the pthread_sigmask operation that adds the set to
-    /// the calling thread's mask.
+    /// the calling thread's mask. The Linux libc ABIs (glibc, musl)
+    /// number it 0; the BSD-derived systems (macOS, the *BSDs) number
+    /// it 1, and a 0 lands as an invalid operation there.
+    #[cfg(target_os = "linux")]
     const SIG_BLOCK: c_int = 0;
+    #[cfg(not(target_os = "linux"))]
+    const SIG_BLOCK: c_int = 1;
 
     /// Adds `mask` to this thread's blocked set: 0 on success, the
     /// errno-shaped refusal otherwise. The block inherits to every
