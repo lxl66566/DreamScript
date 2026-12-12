@@ -1,0 +1,12 @@
+// b10: a never-returning arm stays out of the widened result (status contract) —
+// the match's type is int even though one arm calls panic, and this composes with
+// the handler bodies too.
+fn probe(e: io_err) -> int {
+  match e {
+    timed_out => panic("timeout"),
+    _ => 0,
+  }
+}
+fn probe2(u: int | none) -> int {
+  u.ok((v: int) => v * 2).err((_) => panic("was none"))
+}

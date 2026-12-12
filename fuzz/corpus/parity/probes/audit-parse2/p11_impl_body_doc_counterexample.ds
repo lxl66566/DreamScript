@@ -1,0 +1,14 @@
+/// Impl doc: the impl's own run.
+struct gauge {
+    level: int,
+}
+
+impl gauge {
+    fn first(self) -> int {
+        /// body doc: a line comment inside the previous member's body.
+        self.level
+    }
+    fn second(self) -> int {
+        self.level + 1
+    }
+}

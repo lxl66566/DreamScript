@@ -1,0 +1,1 @@
+pub enum a_err { t1, t2 }

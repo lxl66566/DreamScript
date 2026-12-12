@@ -1,0 +1,17 @@
+// Probe (a): two generic impls whose heads both eat the same concrete
+// receiver. A plain call must report the honest ambiguity naming both
+// instance heads, never silently pick one. The pair's answer here is
+// the exclusion: DS2010 with both heads listed.
+
+trait item[e] {
+  fn head(self, w: e) -> e
+}
+impl[e] item[e] for list[int] {
+  fn head(self, w: e) -> e { w }
+}
+impl[e] item[e] for list[e] {
+  fn head(self, w: e) -> e { w }
+}
+fn probe(xs: list[int]) -> int {
+  xs.head(0)
+}

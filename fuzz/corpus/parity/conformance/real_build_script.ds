@@ -1,0 +1,375 @@
+// source: the real-program corpus slice 2 (todo card corpus-real-programs, the 2026-11-27 review 5.3)
+// purpose: a build script over a small ds package graph: it writes the graph (three packages with path deps and real ds sources) under the argv root, validates the declared deps, orders the graph topologically, and builds each package by folding its manifest, sources, and dependency digests into a content digest it stamps into a marker file; three rebuild rounds pin staleness by content (no changes build nothing, an app edit rebuilds app alone, a core edit rebuilds the dependents transitively)
+// items:
+// pkg: stage: run
+// digest: stage: run
+// manifest_of: stage: run
+// core_sources: stage: run
+// net_sources: stage: run
+// app_sources: stage: run
+// bad_sources: stage: run
+// the_graph: stage: run
+// write_package: stage: run
+// write_graph: stage: run
+// check_deps: stage: run
+// topo_order: stage: run
+// pkg_of: stage: run
+// read_text: stage: run
+// digest_of: stage: run
+// marker_path: stage: run
+// build_round: stage: run
+// edit_app: stage: run
+// edit_core: stage: run
+// usage: stage: run
+// main: stage: run
+
+## the package model
+
+// one package: its name, its declared deps, and its member sources as
+// (name, text) pairs
+struct pkg {
+  name: string
+  deps: list[string]
+  sources: list[(string, string)]
+}
+
+// the content digest: FNV-1a over the text's chars, the wrapping ops
+// keeping the fold inside the int word
+fn digest(text: string) -> int {
+  var h = -3780766303436895579
+  var i = 0
+  while i < text.len() {
+    const c = text.char_at(i)
+    match c {
+      none => { i = text.len() }
+      ch => {
+        h = (h ^ code_of(ch)) *% 1099511628211
+      }
+    }
+    i += 1
+  }
+  h
+}
+
+// the manifest text the script writes for one package: the path deps
+// named package-relatively, a no-dep package the plain header alone
+fn manifest_of(p: pkg) -> string {
+  var out = "name = \"${p.name}\"\nversion = \"0.1.0\"\n"
+  for d in p.deps {
+    out = "${out}\n[deps.${d}]\npath = \"../${d}\"\n"
+  }
+  out
+}
+
+## the graph
+
+// the base package: version and the arithmetic helpers the rest build on
+fn core_sources() -> list[(string, string)] {
+  [("lib.ds", r#"fn version () -> int {
+  3
+}
+
+fn bump (n: int) -> int {
+  n + 1
+}"#)]
+}
+
+// the middle package: retries over the base
+fn net_sources() -> list[(string, string)] {
+  [("lib.ds", r#"import @core (bump)
+
+fn attempts (budget: int) -> int {
+  var n = 0
+  var used = 0
+  while used < budget {
+    used = bump(used)
+    n += 1
+  }
+  n
+}"#)]
+}
+
+// the top package: two members, the entry folding the middle package's
+// attempts into its own report
+fn app_sources() -> list[(string, string)] {
+  [("main.ds", r#"import @net (attempts)
+import @core (version)
+
+fn main () -> int {
+  attempts(4) + version()
+}"#), ("report.ds", r#"fn banner (n: int) -> string {
+  "app build ${n}"
+}"#)]
+}
+
+// the broken package: a declared dep no package provides, the leg the
+// dependency validation refuses
+fn bad_sources() -> list[(string, string)] {
+  [("lib.ds", r#"import @ghost (missing)
+
+fn broken () -> int {
+  missing()
+}"#)]
+}
+
+// the whole graph: the three buildable packages beside the broken one
+fn the_graph() -> list[pkg] {
+  [pkg { name: "app", deps: ["net", "core"], sources: app_sources() }, pkg { name: "bad", deps: ["ghost"], sources: bad_sources() }, pkg { name: "core", deps: list[string](), sources: core_sources() }, pkg { name: "net", deps: ["core"], sources: net_sources() }]
+}
+
+## writing the graph
+
+// one package's root: the manifest beside every member source
+fn write_package(root: string, p: pkg) -> () {
+  const dir = "${root}/graph/${p.name}"
+  const made = mkdir(dir)
+  if made is io_err {
+    eprintln("build: cannot create '${p.name}'")
+    exit(1)
+  } else {}
+  const written = write_file("${dir}/ds.pkg", manifest_of(p))
+  if written is io_err {
+    eprintln("build: cannot write '${p.name}/ds.pkg'")
+    exit(1)
+  } else {}
+  for pair in p.sources {
+    const (member, text) = pair
+    const put = write_file("${dir}/${member}", text)
+    if put is io_err {
+      eprintln("build: cannot write '${p.name}/${member}'")
+      exit(1)
+    } else {}
+  }
+}
+
+// the whole graph writes, one line per package with its member count
+fn write_graph(root: string, graph: list[pkg]) -> () {
+  println("== writing the graph")
+  for p in graph {
+    write_package(root, p)
+    println("  ${p.name}: ${p.sources.len()} member(s), ${p.deps.len()} dep(s)")
+  }
+}
+
+## the plan
+
+// every declared dep names a package in the graph: the first unknown
+// name answers its refusal line, none over a closed graph
+fn check_deps(graph: list[pkg]) -> string | none {
+  for p in graph {
+    for d in p.deps {
+      var found = false
+      for q in graph {
+        if q.name == d { found = true } else {}
+      }
+      if !(found) {
+        return "package '${p.name}' depends on unknown '${d}'"
+      } else {}
+    }
+  }
+  none
+}
+
+// the topological order: one pass per level, the alphabetically first
+// package whose deps are all placed goes next; a leftover package
+// answers the cycle line
+fn topo_order(graph: list[pkg]) -> list[string] | string {
+  var order = list[string]()
+  var placed = map[string, bool]()
+  while order.len() < graph.len() {
+    const before = order.len()
+    for p in graph {
+      if !(placed.contains(p.name)) {
+        var ready = true
+        for d in p.deps {
+          if !(placed.contains(d)) { ready = false } else {}
+        }
+        if ready {
+          placed.set(p.name, true)
+          order.push(p.name)
+        } else {}
+      } else {}
+    }
+    if order.len() == before {
+      return "the graph carries a dependency cycle"
+    }
+  }
+  order
+}
+
+## the build
+
+// the package by name, the empty package over a missing name
+fn pkg_of(graph: list[pkg], name: string) -> pkg {
+  for p in graph {
+    if p.name == name {
+      return p
+    } else {}
+  }
+  pkg { name: name, deps: list[string](), sources: list[(string, string)]() }
+}
+
+// the graph directory's text under a fatal read: the build's inputs
+// are the working tree's bytes, never an in-memory copy
+fn read_text(path: string) -> string {
+  const got = read_file(path)
+  if got is io_err {
+    eprintln("build: cannot read '${path}'")
+    exit(1)
+  } else {
+    got
+  }
+}
+
+// one package's content digest: the manifest and every member read
+// back from the working tree, and every dep's digest folded behind
+// them, so a dependency's rebuild re-keys its dependents
+fn digest_of(root: string, graph: list[pkg], name: string) -> int {
+  const p = pkg_of(graph, name)
+  const dir = "${root}/graph/${p.name}"
+  var text = read_text("${dir}/ds.pkg")
+  for pair in p.sources {
+    const (member, body) = pair
+    text = "${text}:${member}:${read_text("${dir}/${member}")}"
+  }
+  for d in p.deps {
+    text = "${text}:${d}:${digest_of(root, graph, d)}"
+  }
+  digest(text)
+}
+
+// the marker file a built package stamps its digest into
+fn marker_path(root: string, name: string) -> string {
+  "${root}/build/${name}.marker"
+}
+
+// one build round over the whole graph in topological order: a package
+// whose marker holds the current digest stays cached, every other
+// package builds (the marker writing first, the stamps a later round
+// reads); each line names the package, its action, and its digest
+fn build_round(root: string, label: string, graph: list[pkg], order: list[string]) -> () {
+  println("== ${label}")
+  const made = mkdir("${root}/build")
+  if made is already_exists {
+    // the build directory carries over between rounds
+  } else {
+    if made is io_err {
+      eprintln("build: cannot create the build directory")
+      exit(1)
+    } else {}
+  }
+  var built = 0
+  var cached = 0
+  for name in order {
+    const want = digest_of(root, graph, name)
+    const marker = marker_path(root, name)
+    const old = read_file(marker)
+    if old is io_err {
+      write_file(marker, "${want.hex()}\n")
+      built += 1
+      println("  build ${name} digest ${want.hex()}")
+    } else {
+      if old == "${want.hex()}\n" {
+        cached += 1
+        println("  cache ${name} digest ${want.hex()}")
+      } else {
+        write_file(marker, "${want.hex()}\n")
+        built += 1
+        println("  build ${name} digest ${want.hex()} (was ${old.trim()})")
+      }
+    }
+  }
+  println("  round: ${built} built ${cached} cached")
+}
+
+## the edits
+
+// the app's member grows: only the app package's digest moves
+fn edit_app(root: string) -> () {
+  const path = "${root}/graph/app/report.ds"
+  const got = read_file(path)
+  if got is io_err {
+    eprintln("build: cannot read the app member")
+    exit(1)
+  } else {
+    const put = write_file(path, "${got}fn footer () -> string {\n  \"rebuilt\"\n}")
+    if put is io_err {
+      eprintln("build: cannot write the app member")
+      exit(1)
+    } else {}
+  }
+}
+
+// the core's member moves: every dependent's digest moves with it
+fn edit_core(root: string) -> () {
+  const path = "${root}/graph/core/lib.ds"
+  const got = read_file(path)
+  if got is io_err {
+    eprintln("build: cannot read the core member")
+    exit(1)
+  } else {
+    const put = write_file(path, "fn version () -> int {\n  4\n}\n\nfn bump (n: int) -> int {\n  n + 1\n}\n")
+    if put is io_err {
+      eprintln("build: cannot write the core member")
+      exit(1)
+    } else {}
+  }
+}
+
+## the driver
+
+fn usage() -> string {
+  r#"build: writes a four-package ds graph under <root>/graph and builds it under <root>/build
+usage: build <root>
+the rounds:
+  1. the initial build (the broken package refused, the rest in dependency order)
+  2. the empty round (every package cached)
+  3. the app edit (one package rebuilds)
+  4. the core edit (the dependents rebuild transitively)
+the digests are content folds, so any root answers identically"#
+}
+
+fn main() -> () {
+  const argv = args()
+  if argv.len() == 0 {
+    println(usage())
+    return
+  }
+  const root = argv.get(0).ok((v: string) => v).err((_: none) => "")
+  const made_root = mkdir(root)
+  if made_root is already_exists {
+    // the caller's root carries over
+  } else {
+    if made_root is io_err {
+      eprintln("build: cannot create the root '${root}'")
+      exit(1)
+    } else {}
+  }
+  const made_graph = mkdir("${root}/graph")
+  if made_graph is io_err {
+    eprintln("build: cannot create the graph directory")
+    exit(1)
+  } else {}
+  const graph = the_graph()
+  write_graph(root, graph)
+  const bad = check_deps(graph)
+  if bad is string {
+    println("dependency check: ${bad}")
+  } else {
+    println("dependency check: closed")
+  }
+  // the broken package never enters the build order: the validation
+  // line above reports it and the order covers the rest
+  const buildable = graph.filter((p) => !(p.deps.contains("ghost")))
+  const order = topo_order(buildable)
+  if order is string {
+    println("plan refused: ${order}")
+    return
+  }
+  build_round(root, "round 1: the initial build", buildable, order)
+  build_round(root, "round 2: no changes", buildable, order)
+  edit_app(root)
+  build_round(root, "round 3: the app member grew", buildable, order)
+  edit_core(root)
+  build_round(root, "round 4: the core member moved", buildable, order)
+}

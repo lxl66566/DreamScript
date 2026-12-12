@@ -1,0 +1,13 @@
+// a16 control: re-initializing a moved var binding before reuse is legal (the a6 note's contract).
+struct res: ~Copyable {
+  id: int
+  deinit { println("bye ${self.id}") }
+}
+fn sink(move r: res) -> int { r.id }
+fn probe() -> int {
+  var r = res { id: 1 }
+  const a = sink(r)
+  r = res { id: 2 }
+  const b = sink(r)
+  a + b
+}

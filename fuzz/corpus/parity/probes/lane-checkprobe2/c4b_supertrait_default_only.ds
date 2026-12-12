@@ -1,0 +1,16 @@
+// c4b: the supertrait default body in isolation — the trait's own default calls the
+// supertrait's member; the supertrait clause must prove the obligation for Self.
+trait show2 {
+  fn sh(self) -> string
+}
+trait rich: show2 {
+  fn richly(self) -> string { self.sh() }
+}
+impl show2 for int {
+  fn sh(self) -> string { str(self) }
+}
+impl rich for int {
+}
+fn probe() -> string {
+  5.richly()
+}

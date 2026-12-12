@@ -129,9 +129,19 @@ name  = "fuzz_dsi_prefix"
 path  = "fuzz_targets/fuzz_dsi_prefix.rs"
 test  = false
 
+[[bin]]
+bench = false
+doc   = false
+name  = "fuzz_parity"
+path  = "fuzz_targets/fuzz_parity.rs"
+test  = false
+
 [dependencies]
 ds-abi        = { path = "../crates/ds-abi" }
 ds-check      = { path = "../crates/ds-check" }
+# the comptime evaluator the parity leg drives between the check gates
+# and the lowering, the CLI compile seam's own order
+ds-comptime   = { path = "../crates/ds-comptime" }
 ds-diag       = { path = "../crates/ds-diag", features = ["json"] }
 ds-dsi        = { path = "../crates/ds-dsi" }
 ds-fmt        = { path = "../crates/ds-fmt" }
@@ -142,6 +152,9 @@ ds-meta       = { path = "../crates/ds-meta" }
 ds-mod        = { path = "../crates/ds-mod" }
 ds-parse      = { path = "../crates/ds-parse" }
 ds-pkg        = { path = "../crates/ds-pkg" }
+# the ambient the parity leg registers: the merged composition the entry
+# session serves, its declared rows and world caps beside it
+ds-stdlib     = { path = "../crates/ds-stdlib" }
 ds-query      = { path = "../crates/ds-query" }
 ds-vm         = { path = "../crates/ds-vm" }
 libfuzzer-sys = "0.4"

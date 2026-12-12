@@ -1,0 +1,4 @@
+// c9b: interpolation over a single-word union (int | bool) with native show on both members.
+fn probe(b: int | bool) -> string {
+  "${b}"
+}

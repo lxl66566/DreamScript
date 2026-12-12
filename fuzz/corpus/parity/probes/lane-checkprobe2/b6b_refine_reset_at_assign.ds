@@ -1,0 +1,14 @@
+// b6b: refinement resets at assignment — a narrowed var loses the narrow once reassigned,
+// so the projection after the assignment refuses while the one before it checks.
+struct a { v: int }
+fn probe(flag: bool) -> int {
+  var x: a | none = a { v: 1 }
+  if x is a {
+    const before = x.v
+    x = none
+    const after = x.v
+    before + after
+  } else {
+    0
+  }
+}

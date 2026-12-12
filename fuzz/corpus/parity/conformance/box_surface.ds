@@ -1,0 +1,141 @@
+// source: item 156, the owning container round 2026-11-27
+// purpose: the `box[t]` owning pointer end to end: the constructor moves one value in, the handle copies and moves linearly, `get` copies the held value out, `set` replaces it in place through the mut window, `unbox` moves the held value out whole-span (the container freeing at the last share, a surviving holder reading a copy), the structural equality and the show face descend into the held value, a recursive chain declared through `box` builds walks and dies with the wrapper's deinit firing, a deinit-carrying held value rides the container as a hook fact firing at the container's death, the store's replaced value, and the take's move-out answer, the guarded union's member arm fires once while the error arm releases silently, and the name stands beside the error box face untouched
+// items:
+// node: stage: run
+// chain: stage: run
+// total: stage: run
+// link: stage: run
+// hold: stage: run
+// twice: stage: run
+// wrapshow: stage: run
+// wrapped: stage: run
+// res: stage: run
+// outcome: stage: run
+// claim-doors: stage: run
+// claim-take: stage: run
+// claim-guard: stage: run
+// main: stage: run
+
+struct node {
+  v: int
+  next: box[node] | none
+}
+
+struct chain: ~Copyable {
+  id: int
+  head: box[node] | none
+  deinit { println("chain ${self.id} dies") }
+}
+
+fn total(head: box[node] | none) -> int {
+  var acc = 0
+  var cur: box[node] | none = head
+  var go = true
+  while go {
+    match cur {
+      none => { go = false }
+      b => {
+        const n = b.get()
+        acc = acc + n.v
+        cur = n.next
+      }
+    }
+  }
+  acc
+}
+
+fn link(tail: box[node] | none, v: int) -> box[node] {
+  box[node](node { v: v, next: tail })
+}
+
+fn hold(n: int) -> box[int] {
+  box[int](n)
+}
+
+fn twice(b: box[int]) -> int {
+  const inner = b.get()
+  inner * 2
+}
+
+#[derive(show)]
+struct wrapshow {
+  n: int
+  b: box[int]
+}
+
+fn wrapped(n: int) -> int | box_err {
+  if n >= 0 {
+    n
+  } else {
+    box_err.of(utf8_err, "negative input")
+  }
+}
+
+struct res: ~Copyable {
+  id: int
+  deinit { println("res ${self.id} gone") }
+}
+
+type outcome = res | io_err
+
+// the store's replaced value fires the displaced held value's hook, and
+// the container's own death fires the surviving one
+fn claim_doors() -> int {
+  var b = box[res](res { id: 1 })
+  b.set(res { id: 2 })
+  println("replaced")
+  0
+}
+
+// the take moves the held value out whole-span: the container's fact dies
+// with the emptied container and the answer's own claim fires at its death
+fn claim_take() -> int {
+  const b = box[res](res { id: 3 })
+  const moved = b.unbox()
+  println("taken ${moved.id}")
+  0
+}
+
+// the guarded union's member arm fires once at the container's death; the
+// error arm stages no hook fact and releases silently
+fn claim_guard() -> int {
+  const ok: outcome = res { id: 4 }
+  const bo = box[outcome](ok)
+  const bad: outcome = io_err::not_found(path: "gone")
+  const be = box[outcome](bad)
+  println("guarded")
+  0
+}
+
+fn main() -> int {
+  const b0 = box[int](3)
+  println("held ${b0.get()}")
+  const kept = b0
+  println("copied ${kept.get()} ${b0.get()}")
+  var movable = hold(10)
+  movable.set(41)
+  println("set ${movable.get()}")
+  println("split ${twice(movable)}")
+  var xs: box[node] | none = none
+  xs = link(xs, 1)
+  xs = link(xs, 2)
+  xs = link(xs, 3)
+  const c = chain { id: 7, head: xs }
+  println("total ${total(c.head)}")
+  const boxed = wrapped(-1)
+  if boxed is box_err {
+    println("boxed ${boxed.msg}")
+  }
+  // the consuming unbox: the last share moves out and frees, a holder
+  // that survives reading a copy
+  println("unbox ${hold(11).unbox()}")
+  const keeps = box[int](5)
+  println("kept ${keeps.unbox()} still ${keeps.get()}")
+  // the structural equality and the show face descend into the held value
+  println("eq ${box[int](2) == box[int](2)} ${[box[int](1)] == [box[int](1)]}")
+  println("show ${box[string]("s")} ${wrapshow { n: 3, b: box[int](4) }}")
+  println("claim ${claim_doors()}")
+  println("take ${claim_take()}")
+  println("guard ${claim_guard()}")
+  0
+}

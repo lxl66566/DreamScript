@@ -1,0 +1,8 @@
+fn main() -> () {
+  // The title_case member: heads uppercase, tails lowercase, spacing
+  // kept.
+  assert_eq_string(title_case("the DREAMSCRIPT corpus SLICE"), "The Dreamscript Corpus Slice", "the mixed case folds to title")
+  assert_eq_string(title_case("one two three"), "One Two Three", "the plain words capitalize")
+  assert_eq_string(title_case("solo"), "Solo", "the single word")
+  assert_eq_string(title_case("a b"), "A B", "the single letters")
+}

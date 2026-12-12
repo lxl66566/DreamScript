@@ -1,0 +1,11 @@
+// b4b control: the same union dispatched with qualified labels — must check clean
+// and the match must exhaust over both declarations' members.
+enum a_err { t1, t2 }
+enum b_err { t1 }
+fn probe(e: a_err | b_err) -> int {
+  match e {
+    a_err::t1 => 0,
+    a_err::t2 => 1,
+    b_err::t1 => 2,
+  }
+}

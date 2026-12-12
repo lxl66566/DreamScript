@@ -1,0 +1,16 @@
+// a19: a ~Copyable value inside an anonymous tuple — the tuple element span carries the claim.
+// Tuples have no positional element access: the read is destructuring. Probe: the destructure
+// moves the element out of the tuple, and a second destructure of the same tuple must refuse.
+// (Scratch note: `t.0`/`t[0]` have no spelling in the grammar — DS1001 "a name, an index" then
+// DS2001 "rides the ambient collections"; the honest hint is destructuring. Diag wording aside.)
+struct res: ~Copyable {
+  id: int
+  deinit { println("bye ${self.id}") }
+}
+fn probe() -> int {
+  const t = (res { id: 6 }, "tag")
+  const (r, label) = t
+  println("${label} ${r.id}")
+  const (r2, _) = t
+  r2.id
+}

@@ -1,0 +1,10 @@
+// Probe: a binding named `comptime` inside a parenthesized tuple pattern,
+// where the `for comptime` flag cannot claim it.
+fn main() -> int {
+    var pairs = [(1, 2), (3, 4)]
+    var total = 0
+    for (comptime, x) in pairs {
+        total = total + comptime + x
+    }
+    total
+}

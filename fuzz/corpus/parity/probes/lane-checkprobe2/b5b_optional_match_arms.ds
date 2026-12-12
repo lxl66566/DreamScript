@@ -1,0 +1,14 @@
+// b5b: match over t? — the optional's payload arm binds the value with a bare binder,
+// the none arm is the label. Both orders must check and exhaust.
+fn probe(o: int?) -> int {
+  match o {
+    none => 0,
+    n => n + 1,
+  }
+}
+fn probe2(o: int?) -> int {
+  match o {
+    n => n + 1,
+    none => 0,
+  }
+}

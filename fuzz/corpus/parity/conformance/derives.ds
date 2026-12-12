@@ -1,0 +1,225 @@
+// source: G1 the derive engine's rounds: the show and ord families 2026-11-13, the hash family 2026-11-14, the clone family 2026-11-15, the part-less shapes 2026-11-15, the from_json family 2026-11-18, the to_json family 2026-11-18, the json width fields 2026-11-19, the generic admissions and the empty-enum hosting 2026-11-24, the multi-family generic spellings 2026-11-25
+// purpose: `#[derive(show)]`, `#[derive(ord)]`, `#[derive(hash)]`, `#[derive(clone)]`, `#[derive(from_json)]`, and `#[derive(to_json)]` on structs, enums, and tags (the json families: structs and enums alone) expand into the ordinary impl items after parse (parts derive structurally: fields, every payload shape, the part-less struct included over its one reserved unit word), every call spelling reaches the one body, and each ruled refusal names its class
+// items:
+// point: stage: run
+// mark: stage: run
+// flag: stage: run
+// seg: stage: run
+// rank: stage: run
+// tone: stage: run
+// render: stage: run
+// main: stage: run
+// eq-cell: stage: reject `==` is universal structural equality and is never derived
+// mystery-cell: stage: reject a name outside the ruled set names the ruled set
+// hash-cell: stage: run
+// clone-cell: stage: run
+// blank-cell: stage: run
+// cb-cell: stage: reject a function-typed part refuses structural derivation, naming the part
+// res: stage: typecheck
+// holder: stage: reject a ~Copyable-headed part refuses structural derivation, naming the part
+// not-data: stage: reject a derive applies only to a struct, enum, or tag declaration
+// gen-cell: stage: typecheck a generic struct carries several families in one attribute, every synthesized impl resolving its own uses over the per-family minted spans (the span-dedup fix), staged typecheck with its lowering-door refusal pinned in the ds-lower derive_refusal suite
+// never: stage: typecheck a zero-case enum hosts the trait families' derives over its name-solved empty head, a vacuous instance disjoint from every head (the item 98 hosting round), staged typecheck with its check and lowering doors pinned in the ds-lower derive_refusal suite
+// flip: stage: typecheck a unit-only generic enum carries several families in one attribute, the arms resolving their case atoms over the applied head through per-family minted spans (the item 6 gate narrowing), staged typecheck with its lowering-door refusal pinned in the ds-lower derive_refusal suite
+// named-cell: stage: run
+// fj-cell: stage: run
+// fj-inner: stage: run
+// fj-holder: stage: run
+// fj-soft: stage: run
+// fj-turn: stage: run
+// fj-tag: stage: reject a tag declares no members, so no json shape names it
+// fj-pair: stage: reject a tuple field spells no json read, naming the field
+// fj-plain: stage: typecheck
+// fj-plain-holder: stage: reject a nested field whose type carries no from_json member fails at the synthesized call with the standard missing-member diagnostic
+// fj-scalars: stage: run
+// tj-cell: stage: run
+// tj-inner: stage: run
+// tj-holder: stage: run
+// tj-soft: stage: run
+// tj-turn: stage: run
+// tj-tag: stage: reject a tag declares no members, so no json shape answers it
+// tj-pair: stage: reject a tuple field spells no json write, naming the field
+// tj-plain: stage: typecheck
+// tj-plain-holder: stage: reject a nested field whose type carries no to_json member fails at the synthesized call with the standard missing-member diagnostic
+// tj-scalars: stage: run
+// tj-opt-elem: stage: run an optional list element encodes through the presence narrow over the for-bound element, absence skipping the element (the decode mirror)
+// tj-opt-payload: stage: run an optional payload field encodes through the presence narrow over the payload binder, absence leaving the member out
+
+#[derive(show)]
+struct point { x: int, y: int }
+
+#[derive(show)]
+enum mark { miss, hit(int), span { from: int, to: int } }
+
+#[derive(show)]
+tag flag
+
+#[derive(ord)]
+struct seg { from: int, to: int }
+
+#[derive(ord)]
+enum rank { low, mid(int), high { w: int } }
+
+#[derive(ord)]
+tag tone
+
+fn render[t: show](v: t) -> string { v.show() }
+
+fn main() -> int {
+  const p = point { x: 1, y: 2 }
+  println(p.show())
+  println(show::show(p))
+  println(flag.show())
+  println(render(flag))
+  const m = hit(3)
+  println(m.show())
+  println(miss.show())
+  const s = span(from: 2, to: 9)
+  println(s.show())
+  const g1 = seg { from: 1, to: 2 }
+  const g2 = seg { from: 1, to: 3 }
+  println(str(g1.compare(g2)))
+  println(str(ord::compare(g1, g2)))
+  println(str(low.compare(low)))
+  println(str(mid(3).compare(mid(4))))
+  println(str(high(w: 2).compare(high(w: 9))))
+  println(str(tone.compare(tone)))
+  const n1 = named_cell { s: "arch", c: 'a', b: b'x' }
+  const n2 = named_cell { s: "ark", c: 'a', b: b'y' }
+  println(str(n1.compare(n2)))
+  println(str(n2.compare(n1)))
+  const fm: mark = hit(3)
+  println(fm.show())
+  const r1: rank = mid(3)
+  println(str(r1.compare(low)))
+  println(str(low.compare(r1)))
+  const hc = hash_cell { v: 7 }
+  println(str(hc.hash()))
+  const cc = clone_cell { v: 7 }.clone()
+  println(str(cc.v))
+  const bc = blank_cell {}
+  println(bc.show())
+  println(str(bc.compare(blank_cell {})))
+  println(str(bc.hash()))
+  const bc2 = bc.clone()
+  println(str(bc2.hash()))
+  const fc = fj_cell.from_json(json_null)
+  const fh = fj_holder.from_json(json_null)
+  const fs = fj_soft.from_json(json_null)
+  const ft = fj_turn.from_json(json_null)
+  const tjc = tj_cell { i: 12, f: 2.5, b: true, s: "arch" }
+  const tjv = tj_cell.to_json(tjc)
+  const tjh0 = tj_holder { port: none, xs: list[int](), n: tj_inner { a: 7 } }
+  const tjh = tj_holder.to_json(tjh0)
+  const tjs0 = tj_soft { rows: none }
+  const tjs = tj_soft.to_json(tjs0)
+  const tjt = tj_turn.to_json(tj_off)
+  const tjoe = tj_opt_elem { xs: [1, none, 3] }
+  const tjoev = tj_opt_elem.to_json(tjoe)
+  const tjoph0 = tj_opt_payload.to_json(tj_quiet)
+  const tjoph1 = tj_opt_payload.to_json(tj_hold(p: 9))
+  const tjoph2 = tj_opt_payload.to_json(tj_hold(p: none))
+  0
+}
+
+#[derive(==)]
+struct eq_cell { v: int }
+
+#[derive(mystery)]
+struct mystery_cell { v: int }
+
+#[derive(hash)]
+struct hash_cell { v: int }
+
+#[derive(clone)]
+struct clone_cell { v: int }
+
+#[derive(show, ord, hash, clone)]
+struct blank_cell {}
+
+#[derive(show)]
+struct cb_cell { cb: fn(int) -> int }
+
+struct res: ~Copyable {}
+
+#[derive(show)]
+struct holder { kept: res }
+
+#[derive(show)]
+fn not_data(v: int) -> int { v }
+
+#[derive(show, ord, hash, clone)]
+struct gen_cell[t] { v: t }
+
+#[derive(show, ord, hash, clone)]
+enum never {}
+
+#[derive(show, ord, hash, to_json)]
+enum flip[t] { heads, tails }
+
+#[derive(ord)]
+struct named_cell { s: string, c: char, b: byte }
+
+#[derive(from_json)]
+struct fj_cell { i: int, f: float, b: bool, s: string }
+
+#[derive(from_json)]
+struct fj_inner { a: int }
+
+#[derive(from_json)]
+struct fj_holder { port: int?, xs: list[int], n: fj_inner }
+
+#[derive(from_json)]
+struct fj_soft { rows: list[int]? }
+
+#[derive(from_json)]
+enum fj_turn { off, on, tilt { deg: int } }
+
+#[derive(from_json)]
+tag fj_tag
+
+#[derive(from_json)]
+struct fj_pair { both: (int, int) }
+
+struct fj_plain { v: int }
+
+#[derive(from_json)]
+struct fj_plain_holder { p: fj_plain }
+
+#[derive(from_json)]
+struct fj_scalars { b: byte, c: char, u: u32, z: bytes }
+
+#[derive(to_json)]
+struct tj_cell { i: int, f: float, b: bool, s: string }
+
+#[derive(to_json)]
+struct tj_inner { a: int }
+
+#[derive(to_json)]
+struct tj_holder { port: int?, xs: list[int], n: tj_inner }
+
+#[derive(to_json)]
+struct tj_soft { rows: list[int]? }
+
+#[derive(to_json)]
+enum tj_turn { tj_off, tj_on, tj_tilt { deg: int } }
+
+#[derive(to_json)]
+tag tj_tag
+
+#[derive(to_json)]
+struct tj_pair { both: (int, int) }
+
+struct tj_plain { v: int }
+
+#[derive(to_json)]
+struct tj_plain_holder { p: tj_plain }
+
+#[derive(to_json)]
+struct tj_scalars { b: byte, c: char, u: u32, z: bytes }
+
+#[derive(to_json)]
+struct tj_opt_elem { xs: list[int?] }
+
+#[derive(to_json)]
+enum tj_opt_payload { tj_quiet, tj_hold { p: int? } }

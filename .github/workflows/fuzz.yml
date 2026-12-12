@@ -59,6 +59,12 @@ jobs:
           # 20000 answer 3.7s here and 9.2s on the class.
           - { package: ds-vm, test: fuzz_vm, fuzz_runs: "20000" }
           - { package: ds-vm, test: fuzz_vm_fibers, fuzz_runs: "20000" }
+          # The parity mirror's raw-byte arm: one input pays a full
+          # pipeline pass (the ambient registration dominates, 242ms/input
+          # measured on the loaded lane host), so the crank is the leg's
+          # own 80-input budget — the class factor 2.5x puts it at 48.4s,
+          # inside the 60s slow period.
+          - { package: ds-cli, test: fuzz_parity, fuzz_runs: "80" }
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable

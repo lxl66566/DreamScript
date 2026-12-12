@@ -1,0 +1,34 @@
+// The ordering surface over user records: the derived `ord` makes
+// `xs.sort()` compare field by field, while `xs.sort_by(cmp)` stages
+// the written comparator word beside the list and reenters it per
+// comparison. Both answer fresh lists, so the input list keeps its
+// order, and a combinator keeps the task fields in hand.
+
+#[derive(ord)]
+struct task {
+  priority: int
+  name: string
+}
+
+fn by_urgency(a: task, b: task) -> int {
+  if a.priority != b.priority {
+    b.priority - a.priority
+  } else {
+    a.name.compare(b.name)
+  }
+}
+
+fn names(ts: list[task]) -> string {
+  ts.map((t: task) => t.name).join(" ")
+}
+
+fn main() -> () {
+  var backlog = list[task]()
+  backlog.push(task { priority: 2, name: "deploy" })
+  backlog.push(task { priority: 1, name: "boot" })
+  backlog.push(task { priority: 2, name: "audit" })
+  println("declared ${names(backlog)}")
+  println("derived ${names(backlog.sort())}")
+  println("explicit ${names(backlog.sort_by(by_urgency))}")
+  println("urgent ${names(backlog.filter((t: task) => t.priority == 2))}")
+}

@@ -1,0 +1,14 @@
+// d7: the pitfalls-documented face: an empty-then `if x is none { } else { <store> }`
+// followed by a member-tail read of the stored var — pinned DS4009 at lower, 2026-12-01.
+// Probe re-runs it to see whether the lifted narrow landed since.
+fn probe(x: int | none) -> int {
+  var s = "a"
+  if x is none {
+  } else {
+    s = "abc"
+  }
+  s.len()
+}
+fn main() -> int {
+  probe(3)
+}

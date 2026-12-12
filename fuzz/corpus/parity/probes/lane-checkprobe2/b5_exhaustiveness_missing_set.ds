@@ -1,0 +1,6 @@
+// b5: exhaustiveness names the missing members as a set (DS2003's contract).
+fn probe(e: io_err) -> int {
+  match e {
+    timed_out => 1,
+  }
+}

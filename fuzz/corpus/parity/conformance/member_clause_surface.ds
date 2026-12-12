@@ -1,0 +1,36 @@
+// source: the 2026-11-28 member-clause seam and the 2026-12-04 bound-evidence round
+// purpose: a member's own generic clause instantiates per solved shape: the inherent member and the trait impl's member over one generic receiver each stage their clause's declared bound (int and string) at every entering site, so each site answers through its own serving instance
+// items:
+// slot: stage: run
+// laced: stage: run
+// impl-slot: stage: run
+// laced-slot: stage: run
+// main: stage: run
+
+struct slot[t] {
+  v: t
+}
+
+trait laced {
+  fn lace[u: show](self, x: u) -> string
+}
+
+impl[t] slot[t] {
+  fn tagish[u: show](self, x: u) -> string {
+    x.show()
+  }
+}
+
+impl[t] laced for slot[t] {
+  fn lace[u: show](self, x: u) -> string {
+    x.show()
+  }
+}
+
+fn main() -> int {
+  const s: slot[int] = slot { v: 1 }
+  println("inherent ${s.tagish(7)} ${s.tagish("x")}")
+  const t: slot[string] = slot { v: "z" }
+  println("trait ${t.lace(8)} ${t.lace("y")}")
+  0
+}

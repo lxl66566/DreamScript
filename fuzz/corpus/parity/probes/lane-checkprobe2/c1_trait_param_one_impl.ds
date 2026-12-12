@@ -1,0 +1,15 @@
+// c1: a trait-typed parameter with exactly ONE impl — the body dispatches statically.
+// Check must accept; run must answer through the instance.
+trait renderable {
+  fn render(self) -> string
+}
+impl renderable for int {
+  fn render(self) -> string { str(self) }
+}
+fn draw(r: renderable) -> string {
+  r.render()
+}
+fn main() -> int {
+  println(draw(42))
+  0
+}

@@ -1,0 +1,21 @@
+// Probe (d) second half / same-head faces: the generic-head impl and a
+// same-head concrete-face impl never probe each other at declaration
+// (the coherence lexicon splits by applied face), so the plain call is
+// where the pair must be decided. The answer is the exclusion: the call
+// reports the honest DS2010 naming both rows; refine keeps the generic
+// row (its face accepts every binding) beside the concrete one.
+
+tag jdoc
+
+trait enc[d] {
+  fn val(self, w: d) -> d
+}
+impl[e] enc[e] for int {
+  fn val(self, w: e) -> e { w }
+}
+impl enc[jdoc] for int {
+  fn val(self, w: jdoc) -> jdoc { w }
+}
+fn probe(x: int, v: jdoc) -> jdoc {
+  x.val(v)
+}

@@ -1,0 +1,9 @@
+// b5d: the same shape over a user enum — binder arm after a label arm keeps the whole union?
+enum pe { bad_number(string), missing_field(string) }
+fn probe(r: int | pe) -> int {
+  match r {
+    bad_number(_) => 0,
+    missing_field(_) => 1,
+    n => n + 1,
+  }
+}

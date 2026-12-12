@@ -1,0 +1,36 @@
+// Kernel: build strings then reprocess them — interpolation with two
+// holes, concat, char_at scanning, substring cuts, parse_int. Pieces
+// are always three digits plus ';', so the substring cuts stay in
+// range and every parse_int sees clean digits; each checked answer
+// (string | none, int | parse_err) is extracted with the .ok/.err
+// handlers (the defaults never fire). Accumulators seed with the empty
+// string literal, mirrored exactly in the peer kernels. Every
+// intermediate stays a non-negative int below 2^47.
+
+fn main() -> () {
+  var s: string = ""
+  var gi: int = 0
+  while gi < 25 {
+    var piece: string = ""
+    var k: int = 0
+    while k < 1000 {
+      const v = (gi * 1000 + k) * 37 % 900 + 100
+      piece = "${piece}${v};"
+      k += 1
+    }
+    s = s.concat(piece)
+    gi += 1
+  }
+  var sum: int = 0
+  var start: int = 0
+  var j: int = 0
+  while j < 100000 {
+    const c = s.char_at(j)
+    if c is char && c == ';' {
+      sum += s.substring(start, j).ok((x: string) => x).err((_: none) => "").parse_int().err((_: parse_err) => 0)
+      start = j + 1
+    }
+    j += 1
+  }
+  println("result: ${sum} ${s.len()}")
+}

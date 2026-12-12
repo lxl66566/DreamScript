@@ -1,0 +1,11 @@
+fn main() -> () {
+  // The levenshtein member: the classic pair, the single edits, the
+  // empty prefixes, and the identity.
+  assert_eq_int(levenshtein("kitten", "sitting"), 3, "kitten to sitting is three edits")
+  assert_eq_int(levenshtein("flaw", "lawn"), 2, "flaw to lawn is two edits")
+  assert_eq_int(levenshtein("", "abc"), 3, "the empty prefix is the other length")
+  assert_eq_int(levenshtein("abc", ""), 3, "the empty suffix is the other length")
+  assert_eq_int(levenshtein("same", "same"), 0, "the identical pair costs nothing")
+  assert_eq_int(levenshtein("a", "b"), 1, "the one-letter substitution")
+  assert_eq_int(levenshtein("book", "back"), 2, "two substitutions in place")
+}

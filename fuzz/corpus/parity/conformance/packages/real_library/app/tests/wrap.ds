@@ -1,0 +1,11 @@
+fn main() -> () {
+  // The wrap_text member: the empty block, the exact fit, the break, and
+  // the overlong word keeping its own line. The asserts fold into the
+  // test's own entry main.
+  assert_eq_string(wrap_text("", 10), "", "empty text wraps empty")
+  assert_eq_string(wrap_text("one two", 7), "one two", "the exact fit stays one line")
+  assert_eq_string(wrap_text("one two", 6), "one\ntwo", "the break lands at the width")
+  assert_eq_string(wrap_text("aa bbb cc", 4), "aa\nbbb\ncc", "the overlong word keeps its own line")
+  assert_eq_string(wrap_text("   ", 5), "", "whitespace alone wraps empty")
+  assert_eq_string(wrap_text("a b c d e", 5), "a b c\nd e", "words pack to the width")
+}

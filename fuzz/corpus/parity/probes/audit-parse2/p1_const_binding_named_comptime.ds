@@ -1,0 +1,3 @@
+// Probe: a binding named `comptime` (the reserved-word audit's suspicion 1).
+// The keyword group rule omits `comptime`, so `ident = !keyword ~ ...` admits it.
+const comptime = 1

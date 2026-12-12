@@ -1,0 +1,16 @@
+// source: the link-bareless-struct-impl-ds4009 card's own repro, the parity harness's witness (lane-paritygap, 2026-12-10)
+// purpose: an impl over a brace-less bodiless struct checks clean and refuses DS4009 at the lowering door, the producer's own run included; the parity pin expects the class to move (the checker refusing the layout-less atom, or the shape resolving) before this witness builds
+pub struct bare_tag
+
+pub trait marked {
+  fn mark(self) -> string
+}
+
+impl marked for bare_tag {
+  fn mark(self) -> string { "bare" }
+}
+
+fn main() {
+  const t = bare_tag { }
+  println(t.mark())
+}

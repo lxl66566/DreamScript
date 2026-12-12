@@ -1,0 +1,6 @@
+/// Struct doc: the struct's own run.
+struct point {
+    /// x doc: a member doc run.
+    x: int,
+    y: int,
+}

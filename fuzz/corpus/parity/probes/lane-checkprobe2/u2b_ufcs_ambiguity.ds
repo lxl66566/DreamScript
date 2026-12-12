@@ -1,0 +1,18 @@
+// u2b: the ambiguity face — a free fn and an inherent member over the SAME receiver;
+// the free tier's receiver fallback must not steal the member call, and the true
+// ambiguity (both serving) is the compile error the charter promises.
+struct box2 { n: int }
+impl box2 {
+  fn fill(self) -> int { self.n }
+}
+fn fill(b: box2) -> int {
+  b.n + 100
+}
+fn probe() -> int {
+  box2 { n: 1 }.fill()
+}
+
+fn main() -> int {
+  println("${probe()}")
+  0
+}

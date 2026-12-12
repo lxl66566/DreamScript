@@ -1,0 +1,82 @@
+// source: the @std error-box face (the box_err tag and its static-tier conversion)
+// purpose: the open error box routed end to end: the explicit conversion entering from concrete taxonomy members (utf8_decode's utf8_err, parse_json's parse_err) beside the of spelling minting a boxed answer, ?'s containment carrying the boxed member out through the boundary fn's return union across frames, and the payload extracting at the boundary through the is narrow's field reads and the member arms reading the payload per class
+// items:
+// decode-name: stage: run
+// parse-port: stage: run
+// decode-pair: stage: run
+// report: stage: run
+// probe: stage: run
+// main: stage: run
+
+// the conversion enters explicitly: utf8_decode's utf8_err member maps
+// onto the box, and ? routes the boxed member out of the boundary fn
+fn decode_name(b: bytes) -> string | box_err {
+  utf8_decode(b).map_err((e: utf8_err) => box_err.of(e, "name not utf-8"))?
+}
+
+fn parse_port(text: string) -> string | box_err {
+  const doc = parse_json(text).map_err((e: parse_err) => box_err.of(e, "cfg malformed"))?
+  if doc is json_int {
+    str(doc.value)
+  } else {
+    box_err.of(parse_err(pos: 0), "port not an int")
+  }
+}
+
+// the boxed member rides ? across frames: each hop's return union names
+// box_err beside a disjoint success type, the containment the open box
+// propagates under
+fn decode_pair(a: bytes, b: bytes) -> (string, string) | box_err {
+  const first = decode_name(a)?
+  const second = decode_name(b)?
+  (first, second)
+}
+
+// the boundary: the is narrow reading the box's msg field, the match
+// arms reading the payload per class, and the catchall over the open
+// payload set
+fn report(r: string | box_err) -> string {
+  if r is box_err {
+    match r.payload {
+      utf8_err => "bytes (${r.msg})"
+      parse_err { pos } => "text at ${str(pos)} (${r.msg})"
+      _ => "boxed (${r.msg})"
+    }
+  } else {
+    r
+  }
+}
+
+fn probe(text: string) -> () {
+  const boxed = parse_port(text)
+  if boxed is box_err {
+    println("boxed ${boxed.msg}")
+    if boxed.payload is parse_err {
+      println("payload parse_err")
+    } else {
+      println("payload other")
+    }
+  } else {
+    println("clean ${boxed}")
+  }
+}
+
+fn main() -> int {
+  println(report(decode_name(utf8_encode("ok"))))
+  const raw = utf8_encode("ÿ")
+  const bad = bytes_of([byte_at(raw, 0).unwrap_or(b'\0')])
+  println(report(decode_name(bad)))
+  const pair = decode_pair(utf8_encode("hi"), bad)
+  if pair is box_err {
+    println("pair ${pair.msg}")
+  } else {
+    const (x, y) = pair
+    println("pair ${x}/${y}")
+  }
+  println(report(parse_port("41")))
+  println(report(parse_port("{ broken")))
+  println(report(parse_port("[1]")))
+  probe("{ broken")
+  probe("41")
+  0
+}

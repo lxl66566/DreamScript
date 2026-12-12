@@ -1,0 +1,14 @@
+// b8: payload binders — a positional payload case binds positionally (with a guard that
+// slides to the next arm on failure), and a whole-value binder catches the plain member.
+enum pe { bad_number(string), missing_field(string) }
+fn classify(n: int | pe) -> string {
+  match n {
+    bad_number(t) if t.len() > 3 => "far ${t}",
+    bad_number(t) => "near ${t}",
+    missing_field(_) => "missing",
+    v => "${v}",
+  }
+}
+fn probe() -> string {
+  "${classify(12)} ${classify(bad_number("abc"))} ${classify(missing_field("x"))}"
+}

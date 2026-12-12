@@ -1,0 +1,7 @@
+// b5e control: binder arm alone over an optional (no label arms) — the binder legitimately
+// carries none | int, so arithmetic must refuse; this pins the asymmetry against b5c.
+fn probe(o: int?) -> int {
+  match o {
+    n => n + 1,
+  }
+}

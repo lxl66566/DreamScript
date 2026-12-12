@@ -1,0 +1,18 @@
+// Probe (d) first half: a generic impl head landing on a concrete
+// application. The declaration must stay clean (no false overlap), but
+// the call exposes the audit's finding: the trait generic `e` is bound
+// by neither the receiver head nor the call site (only the Ambiguous
+// path runs refine_ambiguous), so the member's written parameter types
+// solve to nothing — both arguments check with no expectation — and the
+// call's result silently types as unit.
+
+trait item[e] {
+  fn head(self, w: e) -> e
+}
+impl[e] item[e] for list[int] {
+  fn head(self, w: e) -> e { w }
+}
+fn probe(xs: list[int]) {
+  const a = xs.head(5)
+  const b = xs.head("text")
+}

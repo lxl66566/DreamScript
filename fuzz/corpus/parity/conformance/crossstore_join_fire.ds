@@ -1,0 +1,35 @@
+// source: the cross-store fire round 2026-12-03
+// purpose: a child returning a claimed box rides the join answer into the joiner's own store: the fire posts to the decing side's queue and lands at the joiner's next boundary after the join, exactly once, byte-identically under the single-thread and multithread executors
+// items:
+// res: stage: run
+// mint: stage: run
+// main: stage: run
+
+struct res: ~Copyable {
+  id: int
+  deinit { println("res ${self.id} gone") }
+}
+
+fn mint() -> int | net_err {
+  const joined = nursery {
+    spawn {
+      const b = box[res](res { id: 4 })
+      b
+    }
+  }
+  println("first")
+  println("carried ${joined.len()}")
+  1
+}
+
+fn main() -> int {
+  match mint() {
+    timeout => println("t")
+    refused => println("r")
+    addr_in_use => println("a")
+    reset => println("x")
+    net_other { msg } => println("o")
+    n => println("joined ${n}")
+  }
+  0
+}

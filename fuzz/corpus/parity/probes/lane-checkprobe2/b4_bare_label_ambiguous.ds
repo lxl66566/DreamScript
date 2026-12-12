@@ -1,0 +1,9 @@
+// b4: a bare case label matching members of TWO declarations in one union refuses DS2046,
+// the qualified spelling is the escape hatch (both label rows named t1 here).
+enum a_err { t1, t2 }
+enum b_err { t1 }
+fn probe(e: a_err | b_err) -> int {
+  match e {
+    t1 => 0,
+  }
+}

@@ -1,0 +1,9 @@
+// b1b control: the unannotated handler parameter dispatched over its own members with a
+// catchall — the handled type carries every class, so this shape must check clean.
+fn probe(p: string) -> string {
+  const t = read_file(p)
+  t.err((e) => match e {
+    not_found { path } => "gone: ${path}",
+    _ => "io",
+  })
+}

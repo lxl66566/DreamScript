@@ -1,0 +1,11 @@
+// a9: pushing a ~Copyable value into a list moves it; the later read must refuse (DS3001).
+struct res: ~Copyable {
+  id: int
+  deinit { println("free ${self.id}") }
+}
+fn probe() -> int {
+  var xs = list[res]()
+  const r = res { id: 1 }
+  xs.push(r)
+  r.id
+}

@@ -1,0 +1,17 @@
+// Naive recursion beside its tail-recursive variant. The 10^6-deep tail
+// run completes on the constant stack the CALLT slide guarantees [H2];
+// a and b start at 0 so every intermediate stays inside i64 range.
+
+fn fib(n: int) -> int {
+  if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+}
+
+fn fib_tail(n: int, a: int, b: int) -> int {
+  if n == 0 { a } else { fib_tail(n - 1, b, a + b) }
+}
+
+fn main() -> () {
+  println("fib(10) = ${fib(10)}")
+  println("fib_tail(90, 0, 1) = ${fib_tail(90, 0, 1)}")
+  println("fib_tail(1000000, 0, 0) = ${fib_tail(1000000, 0, 0)}")
+}

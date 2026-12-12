@@ -1,0 +1,92 @@
+// source: the generic enum application slices (the payloaded-case slice 2026-11-27, the applied union read 2026-12-01, the tagless round 2026-12-02)
+// purpose: a multi-case generic enum application mints its case atoms per position: the payloaded case constructed by its named field, payloaded and unit arms, the qualified case spellings, a nested application as a payload, and the application as one member of a wider union whose arms dispatch the application's tag before the case's; a generic fn instantiates per applied shape
+// items:
+// opt: stage: run
+// choice: stage: run
+// inner: stage: run
+// point: stage: run
+// size: stage: run
+// payload-of: stage: run
+// nested: stage: run
+// label: stage: run
+// qualified: stage: run
+// main: stage: run
+
+enum opt[t] {
+  some(t)
+  nada
+}
+
+enum choice[t] {
+  just { v: t }
+  absent
+}
+
+enum inner {
+  lowcase
+  highcase
+}
+
+struct point {
+  x: int
+  y: int
+}
+
+// the generic fn instantiates over each application the call sites name
+fn size[t](x: opt[t]) -> int {
+  match x {
+    some(_) => 1
+    nada => 0
+  }
+}
+
+// the application rides a wider union as one member: each arm dispatches
+// the application's own tag before the case's, then reads the payload
+fn payload_of(u: opt[point] | inner) -> int {
+  match u {
+    some(p) => p.x + p.y
+    nada => 0
+    lowcase => 1
+    highcase => 2
+  }
+}
+
+// the application's payload is itself a union
+fn nested(u: opt[inner]) -> int {
+  match u {
+    some(i) => match i {
+      lowcase => 10
+      highcase => 20
+    }
+    nada => 0
+  }
+}
+
+// the payloaded case fills its field by name at the construction
+fn label(c: choice[int]) -> int {
+  match c {
+    just(v) => v
+    absent => 0
+  }
+}
+
+// the qualified case spellings construct and discriminate through the
+// position's application
+fn qualified() -> int {
+  const q: opt[int] = opt::some(11)
+  match q {
+    opt::some(m) => m
+    opt::nada => 0
+  }
+}
+
+fn main() -> int {
+  const o: opt[int] = some(7)
+  const d: opt[int] = nada
+  const s: opt[string] = some("word")
+  println("size ${size(o)} ${size(d)} ${size(s)}")
+  println("wide ${payload_of(some(point { x: 3, y: 4 }))} ${payload_of(nada)} ${payload_of(lowcase)} ${payload_of(highcase)}")
+  println("nested ${nested(some(highcase))} ${nested(nada)}")
+  println("named ${label(just(v: 5))} ${label(absent)} ${qualified()}")
+  0
+}

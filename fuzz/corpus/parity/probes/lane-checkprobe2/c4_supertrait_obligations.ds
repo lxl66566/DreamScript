@@ -1,0 +1,15 @@
+// c4: supertrait obligations — impl of the sub-trait demands the super-trait's instance:
+// int has show2 so this clean, bool has none so the second impl refuses DS2013 naming super+head.
+trait show2 {
+  fn sh(self) -> string
+}
+trait rich: show2 {
+  fn richly(self) -> string { self.sh() }
+}
+impl show2 for int {
+  fn sh(self) -> string { str(self) }
+}
+impl rich for int {
+}
+impl rich for bool {
+}

@@ -1,0 +1,10 @@
+// a11: a lambda capturing a ~Copyable value moves it; the later enclosing read refuses (DS3001).
+struct res: ~Copyable {
+  id: int
+  deinit { println("free ${self.id}") }
+}
+fn probe() -> int {
+  const r = res { id: 9 }
+  const f = () => r.id
+  r.id + f()
+}

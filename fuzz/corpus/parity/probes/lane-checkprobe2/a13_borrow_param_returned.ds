@@ -1,0 +1,9 @@
+// a13: a borrowed ~Copyable parameter returned from its own fn — the call-scoped borrow escapes.
+// Contract: a borrow parameter is not owned; returning it must refuse (DS3005 or a move refusal).
+struct res: ~Copyable {
+  id: int
+  deinit { println("free ${self.id}") }
+}
+fn steal(r: res) -> res {
+  r
+}

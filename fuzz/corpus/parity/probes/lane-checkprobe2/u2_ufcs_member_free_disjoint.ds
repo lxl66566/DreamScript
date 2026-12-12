@@ -1,0 +1,18 @@
+// u2: a free fn and an inherent member sharing one name over disjoint receivers coexist;
+// the same receiver able to take both is the true ambiguity compile error (the charter).
+struct widget { n: int }
+impl widget {
+  fn fill(self) -> int { self.n }
+}
+fn fill(w: gadget) -> int {
+  w.n
+}
+struct gadget { n: int }
+fn probe() -> int {
+  widget { n: 1 }.fill() + fill(gadget { n: 2 })
+}
+
+fn main() -> int {
+  println("${probe()}")
+  0
+}

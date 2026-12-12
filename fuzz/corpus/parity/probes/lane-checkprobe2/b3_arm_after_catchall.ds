@@ -1,0 +1,8 @@
+// b3: an arm after the catchall is unreachable — the match still exhausts via `_`.
+// Contract question: does the checker warn or refuse the dead arm, or accept silently?
+fn probe(e: io_err) -> int {
+  match e {
+    _ => 0,
+    timed_out => 1,
+  }
+}

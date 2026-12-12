@@ -1,0 +1,17 @@
+// c2b: two impls over same-width scalar heads — the keyed union chain stays single-word.
+// If this dispatches where int | string refused, the seam is word-shape keyed.
+trait named {
+  fn name(self) -> string
+}
+impl named for int {
+  fn name(self) -> string { "int" }
+}
+impl named for bool {
+  fn name(self) -> string { "bool" }
+}
+fn label(v: named) -> string {
+  v.name()
+}
+fn probe() -> string {
+  "${label(1)} ${label(true)}"
+}

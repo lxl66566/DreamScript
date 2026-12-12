@@ -1,0 +1,7 @@
+// The minimal end-to-end program: a greeting and an interpolation hole.
+// The int hole converts through the interpolation boundary.
+
+fn main() -> () {
+  println("hello, DreamScript")
+  println("1 + 2 = ${1 + 2}")
+}

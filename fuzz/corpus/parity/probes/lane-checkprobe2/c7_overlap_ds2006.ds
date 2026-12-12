@@ -1,0 +1,11 @@
+// c7: coherence — two unnamed impls of one trait over one head intersect; DS2006 must
+// refuse at the second declaration naming both heads and a witness value type.
+trait t7 {
+  fn v(self) -> int
+}
+impl t7 for int {
+  fn v(self) -> int { 1 }
+}
+impl t7 for int {
+  fn v(self) -> int { 2 }
+}

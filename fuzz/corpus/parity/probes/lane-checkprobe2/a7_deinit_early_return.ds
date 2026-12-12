@@ -1,0 +1,16 @@
+// a7: the deinit hook fires exactly once when an early return abandons the value's last use.
+// Contract (tutorial Linearity): deinit runs exactly once on every path, early return included.
+struct res: ~Copyable {
+  id: int
+  deinit { println("free ${self.id}") }
+}
+fn probe() -> int {
+  const r = res { id: 1 }
+  if true {
+    return 5
+  }
+  r.id
+}
+fn main() -> int {
+  probe()
+}

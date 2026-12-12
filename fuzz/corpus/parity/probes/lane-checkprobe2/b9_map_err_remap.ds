@@ -1,0 +1,7 @@
+// b9: map_err remaps the failure member of a foreign union into the file's own error
+// (the tutorial's parse_user pattern): (int | parse_err) - parse_err + pe == int | pe.
+enum pe { bad_number(string) }
+fn probe(s: string) -> int | pe {
+  const r = s.parse_int()
+  r.map_err((e) => bad_number("${e.pos}"))
+}

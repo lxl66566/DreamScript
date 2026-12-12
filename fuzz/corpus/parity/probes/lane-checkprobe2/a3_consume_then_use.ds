@@ -1,0 +1,11 @@
+// a3: a move-parameter call consumes a ~Copyable value; the later read must refuse (DS3001).
+struct res: ~Copyable {
+  id: int
+  deinit { println("free ${self.id}") }
+}
+fn consume(move r: res) -> int { r.id }
+fn probe() -> int {
+  var r = res { id: 7 }
+  const a = consume(r)
+  a + r.id
+}

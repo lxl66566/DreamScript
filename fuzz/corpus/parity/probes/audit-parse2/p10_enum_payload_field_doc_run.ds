@@ -1,0 +1,8 @@
+/// Enum doc: the enum's own run.
+enum tone {
+    loud {
+        /// volume doc: a payload field doc run.
+        volume: int,
+    },
+    quiet,
+}

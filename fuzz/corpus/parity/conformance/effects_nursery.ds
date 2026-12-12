@@ -1,0 +1,104 @@
+// source: frozen archive catalog 03-effects-errors-async (seed corpus)
+// purpose: nursery fetch_all with cancel-on-failure, union errors, retry loop, the hosted map/reduce fold; the nursery and retry shapes lower (nursery_surface.ds and the gate's probes prove them), the fetch-driven items check clean and wait on their non-nursery seams
+// items:
+// url: stage: typecheck
+// page: stage: typecheck
+// response: stage: typecheck
+// fetch: stage: typecheck
+// consume: stage: typecheck
+// die: stage: typecheck
+// fetch_body: stage: typecheck
+// fetch_all: stage: typecheck
+// with_retry: stage: typecheck
+// main: stage: typecheck
+// v2-handler: stage: unresolved: user-defined handlers are a v2 additive escape hatch, not parsed in v1
+
+type url = string
+struct page { url: url, body: string }
+
+// the opaque record and the demo page list are file-owned: the review
+// residue they once rode in the merged ambient retired, so the fetch
+// union's record and main's url list spell here
+struct response
+
+// the fetch/consume/die seams, file-owned since the ambient shed its dead
+// declarations: fetch and consume keep no answering native, so their bodies
+// check clean and refuse at lowering, while die routes to the builtin trap
+// primitive through the same file-owned shape (the CLI host's own provision
+// is the entry sessions' spelling alone) — the declared answer is `never`,
+// the diverging call's own type
+extern fn fetch(u: string) -> response | net_err
+extern fn consume(r: response) -> string
+extern fn die(msg: string) -> never
+
+// the fetch extern has no builtin seam (consume is the same shape of
+// callee), so the body refuses at lowering though it checks clean
+fn fetch_body(url: url) -> page | net_err {
+  const resp = fetch(url)?
+  page { url: url, body: resp.consume() }
+}
+
+// the union shapes lower (the list member is a heap-ref application
+// word); the fetch extern seam keeps the item at typecheck
+fn fetch_all(urls: list[url]) -> list[page] | net_err {
+  nursery {
+    for url in urls {
+      spawn {
+        match fetch_body(url) {
+          timeout => cancel(net_err::timeout)
+          refused => cancel(net_err::refused)
+          addr_in_use => cancel(net_err::addr_in_use)
+          reset => cancel(net_err::reset)
+          net_other { msg } => cancel(net_err::net_other(msg: msg))
+          p => p
+        }
+      }
+    }
+  }
+}
+
+// the retry loop's shapes (for over a range, the leading-binding arm,
+// break) lower and run; only the fetch callee waits
+fn with_retry(n: int, url: url) -> page | net_err {
+  var last: net_err = net_err::timeout
+  var done: page? = none
+  for i in 0..n {
+    match fetch_body(url) {
+      timeout => {
+        last = net_err::timeout
+      }
+      refused => {
+        last = net_err::refused
+      }
+      addr_in_use => {
+        last = net_err::addr_in_use
+      }
+      reset => {
+        last = net_err::reset
+      }
+      net_other { msg } => {
+        last = net_err::net_other(msg: msg)
+      }
+      p => {
+        done = p
+        break
+      }
+    }
+  }
+  match done {
+    none => last
+    p => p
+  }
+}
+
+// main adds the file's url list (top-level values do not lower yet, so
+// the list binds inside main) and the hosted map/reduce members, the
+// sequential contract spelling
+fn main() -> () | net_err {
+  const urls = ["https://ds.dev", "https://example.org"]
+  const pages = fetch_all(urls).err((e: net_err) => die("all fetches failed"))
+  print("total: ${str(pages.map((p) => p.body.len()).reduce(0, (a, b) => a + b))}")
+}
+
+// v2, additive with no migration, user handlers for final/tail-resumptive effects only:
+// with handler { op ask() => resume(42) }

@@ -1,0 +1,14 @@
+// a15 control: read-only use of a ~Copyable value in both if-arms and after the join.
+// Borrows never move, so the whole shape must check clean.
+struct res: ~Copyable {
+  id: int
+  deinit { println("free ${self.id}") }
+}
+fn probe(r: res, flag: bool) -> int {
+  const a = if flag {
+    r.id
+  } else {
+    r.id + 1
+  }
+  a + r.id
+}

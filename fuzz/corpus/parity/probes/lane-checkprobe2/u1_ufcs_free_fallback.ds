@@ -1,0 +1,14 @@
+// u1: UFCS fallback — a free fn takes the dot call when its first parameter can carry the
+// receiver; the free tier routes before the member tier misses.
+struct pt { x: int }
+fn double(p: pt) -> pt {
+  pt { x: p.x * 2 }
+}
+fn probe() -> int {
+  const p = pt { x: 3 }
+  p.double().x
+}
+
+fn main() -> int {
+  probe()
+}

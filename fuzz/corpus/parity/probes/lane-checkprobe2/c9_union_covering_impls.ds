@@ -1,0 +1,17 @@
+// c9: interpolation over a union receiver rides its covering impls; a union without a
+// covering show impl refuses at the hole (the tutorial's optional-operand sentence).
+trait voice {
+  fn speak(self) -> string
+}
+impl voice for int {
+  fn speak(self) -> string { "int" }
+}
+impl voice for string {
+  fn speak(self) -> string { "string" }
+}
+fn probe(u: int | string) -> string {
+  "${u}"
+}
+fn probe2(o: int | none) -> string {
+  "${o}"
+}

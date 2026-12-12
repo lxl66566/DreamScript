@@ -1,0 +1,17 @@
+// c3: trait-owned defaults — the impl omits the default, both call spellings stage the
+// declared literal; a default-bodied trait member lets the impl omit the body entirely.
+trait sized {
+  fn pad(self, by: int = 1) -> int
+}
+impl sized for int {
+  fn pad(self, by: int) -> int { self + by }
+}
+trait greet {
+  fn hi(self) -> string { "hi" }
+}
+impl greet for bool {
+}
+fn main() -> int {
+  println("${3.pad()} ${sized::pad(3, 10)} ${true.hi()}")
+  0
+}

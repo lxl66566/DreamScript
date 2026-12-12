@@ -1,0 +1,41 @@
+// The record-element list over the native result span channel: each
+// element is a whole inline word span staged by the push member at the
+// per-list element stride, the checked get member's read answers
+// `item | none` re-spanned whole, the `.ok`/`.err` chain extracts (a
+// missing index handled on the none side through the fallback record
+// riding the err handler's capture), and the fields project out of the
+// extracted element. The cursor and combinator words still refuse over
+// wider elements — the checked get member is the read surface today.
+
+struct item { name: string, qty: int, price: int }
+
+fn cost(e: item) -> int {
+  e.qty * e.price
+}
+
+fn at(xs: list[item], i: int) -> item {
+  const cell = xs.get(i)
+  cell.ok((e: item) => e).err((_: none) => item { name: "none", qty: 0, price: 0 })
+}
+
+fn main() -> () {
+  var xs = list[item]()
+  xs.push(item { name: "pen", qty: 2, price: 7 })
+  xs.push(item { name: "pad", qty: 1, price: 13 })
+  xs.push(item { name: "mug", qty: 3, price: 5 })
+  const blank = item { name: "none", qty: 0, price: 0 }
+  const first = xs.get(0)
+  const mug = xs.get(2)
+  const miss = xs.get(9)
+  const head = first.ok((e: item) => e.name).err((_: none) => "?")
+  const mug_cost = mug.ok((e: item) => cost(e)).err((_: none) => 0)
+  const missing = miss.ok((e: item) => e.name).err((_: none) => blank.name)
+  println("count ${xs.len()} first ${head} mug ${mug_cost} miss ${missing}")
+  var total = 0
+  var i = 0
+  while i < xs.len() {
+    total += cost(at(xs, i))
+    i += 1
+  }
+  println("total ${total}")
+}

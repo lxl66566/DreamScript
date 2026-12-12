@@ -1,0 +1,6 @@
+// Probe: `comptime` inside a string interpolation hole.
+fn main() -> int {
+    var comptime = 41
+    print("$comptime")
+    comptime + 1
+}

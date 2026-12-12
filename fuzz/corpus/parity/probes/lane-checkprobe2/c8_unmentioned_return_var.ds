@@ -1,0 +1,4 @@
+// c8: a generic return variable no parameter mentions never solves — DS2054 at the declaration.
+fn bad[t]() -> t {
+  panic("no value")
+}

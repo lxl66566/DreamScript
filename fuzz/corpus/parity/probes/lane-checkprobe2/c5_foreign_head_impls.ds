@@ -1,0 +1,21 @@
+// c5: an impl of a user trait over a FOREIGN head (int) and over a generic applied head
+// (list[t]) — no orphan rule, generic clause bound through the receiver's element.
+trait voice {
+  fn speak(self) -> string
+}
+impl voice for int {
+  fn speak(self) -> string { "int" }
+}
+impl[t: voice] voice for list[t] {
+  fn speak(self) -> string {
+    var s = ""
+    for x in self {
+      s += x.speak()
+    }
+    s
+  }
+}
+fn main() -> int {
+  println([1, 2, 3].speak())
+  0
+}

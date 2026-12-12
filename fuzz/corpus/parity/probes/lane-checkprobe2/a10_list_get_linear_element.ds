@@ -1,0 +1,13 @@
+// a10: reading a ~Copyable element back out of a list through the checked get (t | none).
+// Edge: a linear element cannot copy out; the checker must either refuse the copy-out or
+// carry the move, and the handler shape must not mint a second owner.
+struct res: ~Copyable {
+  id: int
+  deinit { println("free ${self.id}") }
+}
+fn probe() -> int {
+  var xs = list[res]()
+  xs.push(res { id: 1 })
+  const cell = xs.get(0)
+  cell.ok((r: res) => r.id).err((_) => 0)
+}

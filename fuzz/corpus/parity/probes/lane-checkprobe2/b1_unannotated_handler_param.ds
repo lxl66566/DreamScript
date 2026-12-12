@@ -1,0 +1,7 @@
+// b1: an unannotated handler parameter takes the handled members' type (tutorial contract).
+// e must type as io_err here, so `e.path` (only not_found-style members carry it) refuses,
+// while a match over the handler parameter's members checks.
+fn probe(p: string) -> string {
+  const t = read_file(p)
+  t.err((e) => "gone: ${e.path}")
+}
