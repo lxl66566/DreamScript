@@ -244,6 +244,7 @@ mod tests {
         // a module whose chain table the splice does not install
         let chained = module.clone().with_chain(ds_mod::EvidenceChain {
             func: 0,
+            dep: None,
             next: Vec::new(),
             keyed: Vec::new(),
         });

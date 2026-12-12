@@ -234,7 +234,7 @@ impl Bodies<'_> {
                     if let Some(bound) = &param.bound {
                         self.bound_traits(bound, &mut arms);
                     }
-                    for trait_id in arms {
+                    for trait_id in arms.iter().copied() {
                         if self.decls.universe.is_empty(ty) {
                             continue;
                         }
@@ -244,6 +244,21 @@ impl Bodies<'_> {
                             BoundAnswer::Frame
                         };
                         call_bounds.push((var_atoms[index], trait_id, served, ty));
+                        // The super rows beside the arm: the bound
+                        // activation licenses the whole supertrait set over
+                        // the solved type — what the callee's demand walk
+                        // collects — so the site answers a super demand
+                        // exactly what the declaration's activation assumed.
+                        // No second diagnosing gate: the arm's own spoke for
+                        // the set, and an assumption-covered type answers the
+                        // runtime form.
+                        for super_id in self.trait_supers_of(trait_id) {
+                            if arms.contains(&super_id) {
+                                continue;
+                            }
+                            let served = self.instance_resolution(super_id, ty).answer();
+                            call_bounds.push((var_atoms[index], super_id, served, ty));
+                        }
                     }
                 }
                 if !call_bounds.is_empty() {
@@ -275,7 +290,7 @@ impl Bodies<'_> {
                     }
                     let mut arms = Vec::new();
                     self.bound_traits(bound, &mut arms);
-                    for trait_id in arms {
+                    for trait_id in arms.iter().copied() {
                         // An abandoned clause reports its inference failure
                         // alone: the bound gate below diagnoses on its
                         // own, never beside the failure it rides.
@@ -289,6 +304,18 @@ impl Bodies<'_> {
                             BoundAnswer::Frame
                         };
                         call_bounds.push((*atom, trait_id, served, ty));
+                        // The super rows beside the arm: the bound
+                        // activation licenses the whole supertrait set over
+                        // the solved type, the same rows a free call's site
+                        // stages, no second diagnosing gate beside the
+                        // arm's own.
+                        for super_id in self.trait_supers_of(trait_id) {
+                            if arms.contains(&super_id) {
+                                continue;
+                            }
+                            let served = self.instance_resolution(super_id, ty).answer();
+                            call_bounds.push((*atom, super_id, served, ty));
+                        }
                     }
                 }
                 if !call_bounds.is_empty() {

@@ -511,6 +511,7 @@ pub fn evidence_bounds(
     env: &InstanceEnv,
     instance: InstanceId,
     recv: Ty,
+    supers: &[(TraitId, Vec<TraitId>)],
 ) -> Vec<(TypeId, TraitId, BoundAnswer)> {
     let Ok(conditions) = env.conditions(instance) else {
         return Vec::new();
@@ -530,6 +531,33 @@ pub fn evidence_bounds(
         // instance never serves one, so the default slot alone answers.
         let served = resolve(universe, env, &[], cond.trait_id, target, None).answer();
         out.push((var, cond.trait_id, served));
+        // The super rows beside the condition: the bound's transitive
+        // supertraits over the same substituted target, resolved with the
+        // substituted conditions as assumptions — `super_evidence_step`'s
+        // settle-shaped query against this site's own substitution, so
+        // the site answers a super demand exactly what the declaration's
+        // proof proved.
+        let Some((_, ids)) = supers
+            .iter()
+            .find(|(trait_id, _)| *trait_id == cond.trait_id)
+        else {
+            continue;
+        };
+        if ids.is_empty() {
+            continue;
+        }
+        let assumptions: Vec<Assumption> = conditions
+            .iter()
+            .map(|c| Assumption {
+                trait_id: c.trait_id,
+                ty: universe.set_ty(&substitute(&subst, universe.members(c.ty))),
+                args: Vec::new(),
+            })
+            .collect();
+        for super_id in ids {
+            let served = resolve(universe, env, &assumptions, *super_id, target, None).answer();
+            out.push((var, *super_id, served));
+        }
     }
     out
 }
@@ -689,6 +717,60 @@ pub fn evidence_step(
         return None;
     };
     bound_evidence_step(universe, env, head, conditions, recv, var, trait_id)
+}
+
+/// The run-side super hop, the settle walk's own query at the entering
+/// instance's substitution: unify the entering instance's head with the
+/// receiver members, substitute the instance's kept conditions through
+/// that binding, and resolve the supertrait over the substituted head
+/// with those conditions as assumptions — exactly the query
+/// `first_unmet_super` answers at each impl item, so whatever the
+/// declaration settle proved, the run re-proves identically over the
+/// same tables. Default vocabulary alone (`selection` `None`): a named
+/// row never serves the hop. Answers the substituted head's members
+/// beside the serving instance. A conditional instance's proof may need
+/// assumption handles the checked universe never minted; the query
+/// interns those in its own copy (every analyzed handle keeps its set),
+/// the one mint a pure query can stage.
+#[must_use]
+pub fn super_evidence_step(
+    universe: &Universe,
+    env: &InstanceEnv,
+    instance: InstanceId,
+    recv: &[TypeId],
+    super_id: TraitId,
+) -> Option<(Vec<TypeId>, InstanceId)> {
+    let (Ok(head), Ok(conditions)) = (env.head(instance), env.conditions(instance)) else {
+        return None;
+    };
+    let [pattern] = universe.members(head) else {
+        return None;
+    };
+    let mut subst = Vec::new();
+    if !recv
+        .iter()
+        .all(|&member| unify_atom(universe, &mut subst, *pattern, member))
+    {
+        return None;
+    }
+    let solved_head = substitute(&subst, universe.members(head));
+    if conditions.is_empty() {
+        return resolve_members(universe, env, &[], super_id, &solved_head, None)
+            .solved()
+            .map(|served| (solved_head, served));
+    }
+    let mut scratch = universe.clone();
+    let assumptions: Vec<Assumption> = conditions
+        .iter()
+        .map(|cond| Assumption {
+            trait_id: cond.trait_id,
+            ty: scratch.set_ty(&substitute(&subst, scratch.members(cond.ty))),
+            args: Vec::new(),
+        })
+        .collect();
+    resolve_members(&scratch, env, &assumptions, super_id, &solved_head, None)
+        .solved()
+        .map(|served| (solved_head, served))
 }
 
 /// The same step over an inherent impl's declared head and bounds:

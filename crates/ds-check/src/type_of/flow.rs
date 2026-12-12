@@ -595,16 +595,25 @@ impl Bodies<'_> {
         // clause segment.
         let mark = self.assumptions.len();
         if let MemberDecl::Trait { tr, .. } = decl
-            && let Some(trait_id) = self
-                .package
-                .lookup_type(&tr.name.name)
-                .and_then(|def| self.decls.traits.get(&def).copied())
+            && let Some(def) = self.package.lookup_type(&tr.name.name)
+            && let Some(&trait_id) = self.decls.traits.get(&def)
         {
             self.assumptions.push(Assumption {
                 trait_id,
                 ty: self_ty,
                 args: Vec::new(),
             });
+            // The transitive supertraits beside the own trait: the same
+            // scoped set the trait walk assumes at the declaration, so an
+            // expansion's re-check proves a supertrait member call exactly
+            // what the declaration walk proved.
+            for super_id in decls::super_ids_of(self.package, self.decls, def) {
+                self.assumptions.push(Assumption {
+                    trait_id: super_id,
+                    ty: self_ty,
+                    args: Vec::new(),
+                });
+            }
         }
         for (index, param) in generics.iter().enumerate() {
             let Some(bound) = &param.bound else {

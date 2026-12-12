@@ -176,7 +176,10 @@ pub(super) fn read_value_staged(
 /// staged onto the caller's overlay past the real arguments exactly
 /// where the static trait path's constant stores land. One static table
 /// read per hop, so chain depth is table-bounded, never frame-bounded.
-/// Answers the target's function-table index.
+/// A dep row's serving body lives in the linked dep module the row
+/// names, the dispatch resolving it through the same dep list the pool
+/// FuncRefs address. Answers the target's module version beside its
+/// function-table index.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn evidence_chain_dispatch(
     vm: &mut Vm,
@@ -188,7 +191,7 @@ pub(super) fn evidence_chain_dispatch(
     caller: &FrameLayout,
     nargs: u8,
     pc: CodePc,
-) -> Result<u32, (Trap, CodePc)> {
+) -> Result<(VersionIdx, u32), (Trap, CodePc)> {
     let word = read_value(&vm.stack, fp, slot, slots, body_len).map_err(|e| (e, pc))?;
     let Value::I64(chain_idx) = word else {
         return Err((
@@ -270,8 +273,38 @@ pub(super) fn evidence_chain_dispatch(
             )
         })?;
     }
-    let func_id = chain.func;
-    let target = &module.functions()[func_id as usize];
+    // the serving body's home: a local row indexes the pinned module's
+    // own table, while a dep row names the linked dep entry (the
+    // consumer-side crossing) whose module resolves through the same dep
+    // list the pool FuncRefs address — the linked module's current slot,
+    // so a hot-reload swap redirects the next hop like every pool call
+    let (version, func_id) = match chain.dep {
+        None => (version, chain.func),
+        Some(dep) => {
+            let name = module.dep_name(usize::try_from(dep).unwrap_or(usize::MAX));
+            let name = name.ok_or_else(|| {
+                (
+                    Trap::UnknownCallee {
+                        module: EVIDENCE_MODULE.to_owned(),
+                        func: dep,
+                    },
+                    pc,
+                )
+            })?;
+            vm.registry
+                .resolve_indexed(name, chain.func)
+                .ok_or_else(|| {
+                    (
+                        Trap::UnknownCallee {
+                            module: name.to_owned(),
+                            func: chain.func,
+                        },
+                        pc,
+                    )
+                })?
+        },
+    };
+    let target = &vm.registry.pinned(version).functions()[func_id as usize];
     let params_len = target.layout.params_len();
     let riders = chain.next.len();
     // the exact sentinel-arity contract: the chain's tail list was built
@@ -308,7 +341,7 @@ pub(super) fn evidence_chain_dispatch(
         let at = word_of(fp, usize::from(slot), caller_body_len);
         vm.stack[at] = Word::Slot(Value::I64(i64::from(*tail)));
     }
-    Ok(func_id)
+    Ok((version, func_id))
 }
 
 /// Reads a slot typed `want`; the value-type check doubles as the check of

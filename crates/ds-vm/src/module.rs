@@ -246,10 +246,11 @@ pub struct ModuleVersion {
     /// identity walk. A directly built version carries none.
     dep_names: Vec<String>,
     /// The evidence-chain table: one entry per chain object the
-    /// staged evidence words index. Module-local — a chain's `func` and
-    /// `next` indexes address this version's own tables, resolved at
-    /// dispatch like the sentinel slot word, so no install-time rewrite
-    /// runs over them.
+    /// staged evidence words index. A chain's `next` tail indexes
+    /// address this version's own table, resolved at dispatch like the
+    /// sentinel slot word; a dep row's `func` addresses the linked dep
+    /// module's own table through the dep name, so no install-time
+    /// rewrite runs over the rows.
     chains: Vec<ds_mod::EvidenceChain>,
     /// The module's tag table: a tag word's atom id to the declaring
     /// declaration and label, the name side the host faces render a

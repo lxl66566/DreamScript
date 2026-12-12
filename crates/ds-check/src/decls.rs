@@ -56,7 +56,7 @@ pub(crate) use conv::{
 };
 use foreign::*;
 use instance::*;
-pub(crate) use instance::{resolve_trait_def, trait_member_sig};
+pub(crate) use instance::{def_of_trait, resolve_trait_def, super_ids_of, trait_member_sig};
 pub use reserve::consts_base;
 use reserve::*;
 pub(crate) use shape::linear_marker;

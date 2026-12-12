@@ -46,23 +46,39 @@ impl Bodies<'_> {
                 // whole member set together. The assumption is scoped to
                 // these bodies, never global, and bound recursion stays
                 // depth-capped through it.
-                let self_trait = self
-                    .package
-                    .lookup_type(&t.name.name)
-                    .and_then(|def| self.decls.traits.get(&def).copied());
-                if let Some(trait_id) = self_trait {
-                    self.assumptions.push(Assumption {
-                        trait_id,
-                        ty: self_ty,
-                        args: Vec::new(),
-                    });
+                let mut pushed = 0usize;
+                if let Some(def) = self.package.lookup_type(&t.name.name) {
+                    // the own trait beside each transitive supertrait: a
+                    // default body calls a supertrait's member on `self`
+                    // the way it calls a sibling, every eventual impl
+                    // proving the whole set together — the exact query the
+                    // impl settle walk re-proves at each impl item. Exact
+                    // matching keeps each assumption scoped; the
+                    // per-assumption pops unwind one entry apiece, so a
+                    // super name resolving nowhere shifts nothing.
+                    if let Some(&trait_id) = self.decls.traits.get(&def) {
+                        self.assumptions.push(Assumption {
+                            trait_id,
+                            ty: self_ty,
+                            args: Vec::new(),
+                        });
+                        pushed += 1;
+                    }
+                    for super_id in decls::super_ids_of(self.package, self.decls, def) {
+                        self.assumptions.push(Assumption {
+                            trait_id: super_id,
+                            ty: self_ty,
+                            args: Vec::new(),
+                        });
+                        pushed += 1;
+                    }
                 }
                 for member in &t.members {
                     if let TraitMember::Fn(f) = member {
                         self.fn_decl(f, Some(self_ty), true, false);
                     }
                 }
-                if self_trait.is_some() {
+                for _ in 0..pushed {
                     self.assumptions.pop();
                 }
                 self.pop_generics();

@@ -208,7 +208,7 @@ impl Bodies<'_> {
                 continue;
             };
             let mut arms = Vec::new();
-            self.bound_traits(bound, &mut arms);
+            self.bound_traits_with_supers(bound, &mut arms);
             let demanded = arms
                 .iter()
                 .any(|&trait_id| self.expr_demands_bound(&param.name, trait_id, lambda));
@@ -548,11 +548,18 @@ impl Bodies<'_> {
                 // a generic impl's body dispatches on runtime evidence:
                 // record the per-bound instances the substitution serves,
                 // so the lowering side stages them without re-deriving types
+                let mut supers: Vec<(TraitId, Vec<TraitId>)> = Vec::new();
+                if let Ok(conditions) = self.decls.instances.conditions(instance) {
+                    for cond in conditions {
+                        supers.push((cond.trait_id, self.trait_supers_of(cond.trait_id)));
+                    }
+                }
                 let bounds = crate::instance_solve::evidence_bounds(
                     &mut self.decls.universe,
                     &self.decls.instances,
                     instance,
                     recv,
+                    &supers,
                 );
                 self.record_trait_call(span, TraitCall {
                     method,

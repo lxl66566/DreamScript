@@ -2745,9 +2745,17 @@ impl Vm {
                                     pc,
                                 )
                             })?;
-                            let version = active.version;
-                            let func_id = evidence_chain_dispatch(
-                                self, version, slot, slots, body_len, fp, &f.layout, nargs, pc,
+                            let caller_version = active.version;
+                            let (version, func_id) = evidence_chain_dispatch(
+                                self,
+                                caller_version,
+                                slot,
+                                slots,
+                                body_len,
+                                fp,
+                                &f.layout,
+                                nargs,
+                                pc,
                             )?;
                             let target =
                                 &self.registry.pinned(version).functions()[func_id as usize];
@@ -3032,9 +3040,17 @@ impl Vm {
                                     pc,
                                 )
                             })?;
-                            let version = active.version;
-                            let func_id = evidence_chain_dispatch(
-                                self, version, slot, slots, body_len, fp, &f.layout, nargs, pc,
+                            let caller_version = active.version;
+                            let (version, func_id) = evidence_chain_dispatch(
+                                self,
+                                caller_version,
+                                slot,
+                                slots,
+                                body_len,
+                                fp,
+                                &f.layout,
+                                nargs,
+                                pc,
                             )?;
                             let target =
                                 &self.registry.pinned(version).functions()[func_id as usize];

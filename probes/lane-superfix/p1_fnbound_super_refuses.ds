@@ -1,0 +1,57 @@
+// lane-superfix p1: the generic-fn-bound face — a bound variable calling a
+// supertrait's member refused DS2013 at the fn declaration; the bound
+// activation now assumes each transitive supertrait beside the written one
+// (the trait walk's own push), the entering site stages the super rows
+// beside the bound's own, and the frame's evidence slots carry what the
+// runtime dispatch reads. The legs: the one-hop bound over a concrete call
+// answering identically to its concrete counterpart, the default-body hop
+// through the bound (the landed super route), the transitive two-hop chain
+// through the bound, and the generic frame propagating the demand.
+trait show2 {
+  fn sh(self) -> string
+}
+trait rich: show2 {
+  fn richly(self) -> string { self.sh() }
+}
+impl show2 for int {
+  fn sh(self) -> string { str(self) }
+}
+impl rich for int {
+}
+fn probe[T: rich](x: T) -> string {
+  x.sh()
+}
+fn voiced[T: rich](x: T) -> string {
+  x.richly()
+}
+trait base {
+  fn bs(self) -> string
+}
+trait mid: base {
+  fn md(self) -> string { self.bs() }
+}
+trait top: mid {
+  fn td(self) -> string { self.md() }
+}
+impl base for int {
+  fn bs(self) -> string { str(self) }
+}
+impl mid for int {
+}
+impl top for int {
+}
+fn chain[T: top](x: T) -> string {
+  x.bs()
+}
+fn wrap[T: rich](x: T) -> string {
+  probe(x)
+}
+fn main() -> int {
+  println("bound is ${probe(3)}")
+  println("direct is ${3.sh()}")
+  println("voiced is ${voiced(4)}")
+  println("richly is ${4.richly()}")
+  println("chain is ${chain(9)}")
+  println("wrap is ${wrap(5)}")
+  0
+}

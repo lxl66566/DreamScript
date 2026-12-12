@@ -644,10 +644,10 @@ fn code_word_count_beyond_u32_rejected() {
     let dir_entries_at = bytes.len();
     bytes.extend_from_slice(&[0u8; 12]); // four 3-byte entries, patched below
     let blocks_at = bytes.len();
-    // blocks payload v7: one function "f" with no params, slots, or
+    // blocks payload v8: one function "f" with no params, slots, or
     // pool entries, then the over-range code count uleb (2^32) — the
     // count rejects before the trailing tables are reached
-    bytes.extend_from_slice(&[7, 1, 1, b'f', 0, 0, 0, 0]);
+    bytes.extend_from_slice(&[8, 1, 1, b'f', 0, 0, 0, 0]);
     bytes.extend_from_slice(&[0x80, 0x80, 0x80, 0x80, 0x10]);
     let blocks_len = bytes.len() - blocks_at;
     let type_metadata_at = bytes.len();
@@ -725,9 +725,9 @@ fn huge_chain_count_rejected() {
     let dir_entries_at = bytes.len();
     bytes.extend_from_slice(&[0u8; 12]); // four 3-byte entries, patched below
     let blocks_at = bytes.len();
-    // blocks payload v7: zero functions, then the chain count uleb (2^40)
+    // blocks payload v8: zero functions, then the chain count uleb (2^40)
     // — the first chain record is absent, so the stream ends there
-    bytes.extend_from_slice(&[7, 0]);
+    bytes.extend_from_slice(&[8, 0]);
     bytes.extend_from_slice(&[0x80, 0x80, 0x80, 0x80, 0x80, 0x20]);
     let blocks_len = bytes.len() - blocks_at;
     let type_metadata_at = bytes.len();
@@ -951,6 +951,7 @@ fn chain_rows_past_their_tables_rejected() {
     let module =
         Module::new("m", TargetClass::Bytecode, Hash128::ZERO).with_chain(ds_mod::EvidenceChain {
             func: 0,
+            dep: None,
             next: Vec::new(),
             keyed: Vec::new(),
         });
@@ -964,6 +965,7 @@ fn chain_rows_past_their_tables_rejected() {
 
     let module = one_function().with_chain(ds_mod::EvidenceChain {
         func: 0,
+        dep: None,
         next: vec![2],
         keyed: Vec::new(),
     });

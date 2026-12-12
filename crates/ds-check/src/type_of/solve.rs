@@ -482,6 +482,19 @@ impl Bodies<'_> {
         self.decls.traits.get(&def).copied()
     }
 
+    /// The def one written bound's trait path resolves to: the same
+    /// walk `trait_of_type` answers, keeping the def for the supers
+    /// table beside the id.
+    fn trait_def_of_type(&self, ty: &Type) -> Option<DefId> {
+        let Type::Path { path, .. } = ty else {
+            return None;
+        };
+        let [only] = path.segments.as_slice() else {
+            return None;
+        };
+        self.package.lookup_type(&only.name)
+    }
+
     /// The trait arms one written bound carries: a bare trait path, or
     /// every arm of an intersection — a derive's synthesized bound
     /// intersects the family's trait with whatever the declaration
@@ -497,6 +510,34 @@ impl Bodies<'_> {
                     out.push(trait_id);
                 }
             },
+        }
+    }
+
+    /// The written arms beside their transitive supertraits, supers
+    /// deduped against the arms: the demand-side reading of a bound —
+    /// the same set the bound activation assumes and the demand walk's
+    /// bounds maps mirror, so the one-word gate scans what the frame
+    /// really stages.
+    pub(super) fn bound_traits_with_supers(&self, ty: &Type, out: &mut Vec<TraitId>) {
+        let start = out.len();
+        self.bound_traits(ty, out);
+        let written = out[start..].to_vec();
+        for trait_id in written {
+            for super_id in self.trait_supers_of(trait_id) {
+                if !out.contains(&super_id) {
+                    out.push(super_id);
+                }
+            }
+        }
+    }
+
+    /// The transitive supertraits of the trait one bound-record trait id
+    /// names: the def-keyed supers walk over the id the runtime-evidence
+    /// records carry. Empty for an id outside the trait table.
+    pub(super) fn trait_supers_of(&self, trait_id: TraitId) -> Vec<TraitId> {
+        match decls::def_of_trait(self.decls, trait_id) {
+            Some(def) => decls::super_ids_of(self.package, self.decls, def),
+            None => Vec::new(),
         }
     }
 
@@ -535,7 +576,7 @@ impl Bodies<'_> {
             recv,
         );
         let mut out = Vec::new();
-        for (var, trait_id, target) in targets {
+        for (var, trait_id, target) in targets.iter().copied() {
             if self.decls.universe.is_empty(target) {
                 continue; // a cascading argument error's empty type
             }
@@ -545,6 +586,35 @@ impl Bodies<'_> {
                 BoundAnswer::Frame
             };
             out.push((var, trait_id, served));
+            // The super rows beside the condition: the bound's transitive
+            // supertraits over the same substituted target, resolved with
+            // the substituted conditions as assumptions — the trait form's
+            // evidence_bounds supers derivation, no second diagnosing gate
+            // beside the condition's own.
+            let supers = self.trait_supers_of(trait_id);
+            if supers.is_empty() {
+                continue;
+            }
+            let assumptions: Vec<Assumption> = targets
+                .iter()
+                .map(|(_, condition_trait, target)| Assumption {
+                    trait_id: *condition_trait,
+                    ty: *target,
+                    args: Vec::new(),
+                })
+                .collect();
+            for super_id in supers {
+                let served = crate::instance_solve::resolve(
+                    &self.decls.universe,
+                    &self.decls.instances,
+                    &assumptions,
+                    super_id,
+                    target,
+                    None,
+                )
+                .answer();
+                out.push((var, super_id, served));
+            }
         }
         out
     }
@@ -720,7 +790,10 @@ impl Bodies<'_> {
                 self.push_bound_evidence(right, ty, subst);
             },
             other => {
-                let Some(trait_id) = self.trait_of_type(other) else {
+                let Some(def) = self.trait_def_of_type(other) else {
+                    return;
+                };
+                let Some(&trait_id) = self.decls.traits.get(&def) else {
                     return;
                 };
                 let args = match other {
@@ -732,6 +805,18 @@ impl Bodies<'_> {
                     _ => Vec::new(),
                 };
                 self.assumptions.push(Assumption { trait_id, ty, args });
+                // Each transitive supertrait beside the written one: a
+                // bound activation licenses the whole supertrait set over
+                // the bound variable, the same push the trait walk scopes
+                // over `Self`, so a body's call on a supertrait member
+                // solves at the declaration the way a default body's does.
+                for super_id in decls::super_ids_of(self.package, self.decls, def) {
+                    self.assumptions.push(Assumption {
+                        trait_id: super_id,
+                        ty,
+                        args: Vec::new(),
+                    });
+                }
             },
         }
     }

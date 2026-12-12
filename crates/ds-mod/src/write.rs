@@ -21,7 +21,7 @@ use crate::{
 /// carries each tag row's declaring declaration file beside the name,
 /// the declaring identity two same-label declarations in one package
 /// need to stay distinct rows a consumer can re-key.
-pub(crate) const BLOCKS_PAYLOAD_VERSION: u8 = 7;
+pub(crate) const BLOCKS_PAYLOAD_VERSION: u8 = 8;
 
 /// The templates section's payload version: one row per declared generic
 /// body. Version 1 is the section's first producer; a later reshape
@@ -279,6 +279,13 @@ fn blocks_into<S: Sink>(
     }
     out.uleb(uleb64(chains.len()));
     for chain in chains {
+        // the serving body's home: the form byte fronts every row, so a
+        // dep row's linked position rides behind its own marker and a
+        // local row's fields keep their order
+        out.push(u8::from(chain.dep.is_some()));
+        if let Some(dep) = chain.dep {
+            out.uleb(u64::from(dep));
+        }
         out.uleb(u64::from(chain.func));
         out.uleb(uleb64(chain.next.len()));
         for tail in &chain.next {

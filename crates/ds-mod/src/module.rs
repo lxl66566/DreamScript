@@ -156,13 +156,25 @@ impl core::hash::Hash for Constant {
 /// runtime dispatch reads its frame's slot word, resolves the chain, and
 /// stages the tail objects' indices as the serving body's trailing
 /// evidence parameters — a static table read per hop, so depth is
-/// table-bounded, never frame-bounded.
+/// table-bounded, never frame-bounded. The serving body is this
+/// module's own or a linked dep's (the dep row the crossing face), the
+/// dispatch resolving the dep name through the same dep list the pool
+/// FuncRefs address.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct EvidenceChain {
-    /// The serving body's function-table index within this module.
+    /// The serving body's function-table index: within this module when
+    /// `dep` is `None`, within the dep module `dep` names otherwise.
     /// Unused by a member-keyed entry (the dispatch resolves `keyed`
     /// first and reads the picked entry's `func`).
     pub func: u32,
+    /// The serving body's linked dep entry, its position in this
+    /// module's recorded dep list: `Some` exactly when the serving body
+    /// lives in a linked module's own table (`func` indexes that table,
+    /// the dispatch resolves the module through the dep name). A dep row
+    /// carries a direct body — the linked mirror answers no member-keyed
+    /// pick and stages no tail list, the impl-fact walk crossing
+    /// evidence-free member bodies alone.
+    pub dep: Option<u32>,
     /// One chain-table index per the serving body's evidence pairs.
     pub next: Vec<u32>,
     /// The member-keyed dispatch table: one `(member tag id, chain

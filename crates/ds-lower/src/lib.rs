@@ -1116,6 +1116,13 @@ pub(crate) fn fn_bounds(
             continue;
         };
         out.entry(param.name.clone()).or_default().insert(trait_id);
+        // The transitive supers beside the written bound: the mirror of
+        // the checker's bound activation, which assumes each supertrait
+        // over the clause variable the way it assumes the written trait,
+        // so the demand walk collects a supertrait member's pair.
+        for super_id in analyzed.trait_super_ids(trait_def) {
+            out.entry(param.name.clone()).or_default().insert(super_id);
+        }
     }
     out
 }
@@ -1430,6 +1437,14 @@ fn clause_bounds(
         out.entry(param.name.name.clone())
             .or_default()
             .insert(bound);
+        // The transitive supers beside the written bound: the mirror of
+        // the checker's bound activation (fn_bounds carries the same set),
+        // so a member clause's body collects its supertrait demands too.
+        for super_id in analyzed.trait_super_ids(trait_def) {
+            out.entry(param.name.name.clone())
+                .or_default()
+                .insert(super_id);
+        }
     }
     out
 }
@@ -1450,10 +1465,12 @@ fn member_bounds(
 }
 
 /// The runtime-evidence bounds a trait's default bodies demand under:
-/// `Self` satisfies the trait itself (the scoped assumption the
-/// checker activates inside the member bodies, so default bodies call
-/// sibling members on `self` with no instance), plus the trait's own
-/// declared generic bounds.
+/// `Self` satisfies the trait itself beside each transitive supertrait
+/// (the scoped assumptions the checker activates inside the member
+/// bodies, so default bodies call sibling members and supertrait
+/// members on `self` with no instance — the supers mirror keeping the
+/// demand walk's pair collection at parity with the checker's own
+/// assumption push), plus the trait's own declared generic bounds.
 fn trait_bounds(
     t: &ds_parse::TraitDecl,
     trait_id: TraitId,
@@ -1461,6 +1478,11 @@ fn trait_bounds(
 ) -> HashMap<String, HashSet<TraitId>> {
     let mut out = clause_bounds(&t.generics, analyzed);
     out.entry("Self".to_owned()).or_default().insert(trait_id);
+    if let Some(def) = analyzed.package.lookup_type(&t.name.name) {
+        for super_id in analyzed.trait_super_ids(def) {
+            out.entry("Self".to_owned()).or_default().insert(super_id);
+        }
+    }
     out
 }
 
@@ -1639,10 +1661,15 @@ fn impl_bounds(impl_site: Span, analyzed: &Analyzed) -> HashMap<String, HashSet<
         let Ok(conditions) = analyzed.decls.instances.conditions(*instance) else {
             continue;
         };
-        collect_bounds(&analyzed.decls.universe, conditions, &mut out);
+        collect_bounds(&analyzed.decls.universe, analyzed, conditions, &mut out);
     }
     if let Some(record) = analyzed.decls.inherent_impl_bounds.get(&impl_site) {
-        collect_bounds(&analyzed.decls.universe, &record.conditions, &mut out);
+        collect_bounds(
+            &analyzed.decls.universe,
+            analyzed,
+            &record.conditions,
+            &mut out,
+        );
     }
     out
 }
@@ -1652,6 +1679,7 @@ fn impl_bounds(impl_site: Span, analyzed: &Analyzed) -> HashMap<String, HashSet<
 /// bridged to the written parameter name.
 fn collect_bounds(
     universe: &ds_check::Universe,
+    analyzed: &Analyzed,
     conditions: &[Condition<ds_check::Ty>],
     out: &mut HashMap<String, HashSet<TraitId>>,
 ) {
@@ -1662,7 +1690,13 @@ fn collect_bounds(
         let Some(param) = shape::var_param_name(universe, *var) else {
             continue;
         };
-        out.entry(param).or_default().insert(cond.trait_id);
+        out.entry(param.clone()).or_default().insert(cond.trait_id);
+        // The transitive supers beside the condition: the mirror of the
+        // checker's activation over the impl's own generics, so a member
+        // body collects its supertrait demands over the head variable.
+        for super_id in analyzed.trait_supers_of(cond.trait_id) {
+            out.entry(param.clone()).or_default().insert(super_id);
+        }
     }
 }
 

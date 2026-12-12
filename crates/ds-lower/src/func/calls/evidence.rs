@@ -4,6 +4,17 @@
 
 use super::*;
 
+/// The serving body one chain row names: the instance's own impl item
+/// plans a local body, while a linked row (no span tie lives in this
+/// compile) names the linked dep module's own member body.
+enum Served {
+    /// The local impl member's or trait default's planned body.
+    Local { func: u32, by_instance: bool },
+    /// The linked dep entry's position beside the member body's index
+    /// in the linked module's own table.
+    Dep { position: u32, func: u32 },
+}
+
 impl FnLower<'_, '_, '_> {
     /// Stages one generic call's evidence words: the receiver's
     /// builtin instance — one statically-resolved instance reference,
@@ -533,44 +544,80 @@ impl FnLower<'_, '_, '_> {
         if let Some(&index) = self.plan.chain_memo.get(&key) {
             return Ok(index);
         }
-        let impl_site = self
-            .analyzed
-            .decls
-            .instance_impls
-            .get(&instance)
-            .copied()
-            .ok_or_else(|| {
-                LowerError::unsupported(
+        // the serving body's home: the instance's own impl item plans a
+        // local body, while a linked row (no span tie lives here) names
+        // the linked dep module's member body — the chain row takes the
+        // dep-target form and the dispatch resolves the crossing, the
+        // consumer-side mirror of the static Foreign dispatch
+        let served =
+            if let Some(impl_site) = self.analyzed.decls.instance_impls.get(&instance).copied() {
+                let (func, by_instance) = self.serving_body(impl_site, method, recv, what, span)?;
+                Served::Local { func, by_instance }
+            } else if let Some(link) = self.analyzed.decls.linked_impls.get(&instance) {
+                let member_name = self.analyzed.package.method(method).name.clone();
+                let Some(func) = link.member(&member_name) else {
+                    return Err(LowerError::unsupported(
+                        span,
+                        what,
+                        "the linked serving impl spells no body for the member, and its trait's \
+                         default bodies cross no evidence seam; report the construct",
+                    ));
+                };
+                Served::Dep {
+                    position: link.position,
+                    func,
+                }
+            } else {
+                return Err(LowerError::unsupported(
                     span,
                     what,
                     "the serving instance's impl item is missing from the declaration tables",
-                )
-            })?;
-        let (func, by_instance) = self.serving_body(impl_site, method, recv, what, span)?;
-        // the one-word instantiation boundary: the ONE Raw-word body is
-        // entered by a nested dispatch that stages the bound variable's
-        // single runtime word, so a substitution spanning more must
-        // refuse at this entering site, where the type is concrete. A
-        // per-shape instance serving instead claims the answered type's
-        // whole span as its receiver — exactly the words the dispatching
-        // frame stages for its own static receiver type — so the wider
-        // shape rides it and only the ONE body keeps the guard.
-        if !by_instance && let Some(members) = start {
-            self.guard_one_word_instantiation(members, what, span)?;
+                ));
+            };
+        let (func, dep) = match &served {
+            Served::Local { func, by_instance } => {
+                // the one-word instantiation boundary: the ONE Raw-word
+                // body is entered by a nested dispatch that stages the
+                // bound variable's single runtime word, so a substitution
+                // spanning more must refuse at this entering site, where
+                // the type is concrete. A per-shape instance serving
+                // instead claims the answered type's whole span as its
+                // receiver — exactly the words the dispatching frame
+                // stages for its own static receiver type — so the wider
+                // shape rides it and only the ONE body keeps the guard.
+                if !by_instance && let Some(members) = start {
+                    self.guard_one_word_instantiation(members, what, span)?;
+                }
+                // the chain is a baked route to the serving body under
+                // this instance: the internal-exercise fact the link
+                // layering reads (a linked row's dispatch marks nothing —
+                // the row's own producer recorded the fact, and a
+                // consumer's index space names no row of it)
+                (*func, None)
+            },
+            Served::Dep { position, func } => (*func, Some(*position)),
+        };
+        if matches!(served, Served::Local { .. }) {
+            self.plan.mark_exercised(instance.index());
         }
-        // the chain is a baked route to the serving body under this
-        // instance: the internal-exercise fact the link layering reads
-        self.plan.mark_exercised(instance.index());
         // reserve the entry before the recursion so a cyclic demand
         // graph closes over it
         let index = u32::try_from(self.plan.chains.len()).expect("chain table fits u32");
         self.plan.chains.push(ds_mod::EvidenceChain {
             func,
+            dep,
             next: Vec::new(),
             keyed: Vec::new(),
         });
         self.plan.chain_memo.insert(key, index);
-        let pairs = self.plan.functions()[func as usize].evidence.clone();
+        // a dep row's tail list stays empty: the linked body's own
+        // evidence demands live in the linked module, and the impl-fact
+        // walk crosses evidence-free member bodies alone, so the row
+        // names a direct body with nothing staged behind the arguments
+        let pairs = match &served {
+            Served::Local { func, .. } => self.plan.functions()[*func as usize].evidence.clone(),
+            Served::Dep { .. } => Rc::new(Vec::new()),
+        };
         let mut next = Vec::with_capacity(pairs.len());
         if !pairs.is_empty() {
             if self.plan.is_default_body(func) {
@@ -661,11 +708,76 @@ impl FnLower<'_, '_, '_> {
         if let Some(members) = start {
             self.guard_one_word_instantiation(members, what, span)?;
         }
-        if pair.var == "Self" {
-            return self.chain_for(pair.method, instance, start, None, what, span);
-        }
         let universe = self.universe();
         let env = &self.analyzed.decls.instances;
+        if pair.var == "Self" {
+            // the member's owner trait decides the route: the entering
+            // trait re-serves the receiver under the same instance (the
+            // memo closing a self-recursive demand onto its own entry),
+            // while a supertrait's member resolves the super instance
+            // over the entering instance's substitution — the settle
+            // walk's own query over the same tables, so the run answers
+            // exactly what the declaration's proof proved
+            let MethodOwner::Trait(entry_def) = self.analyzed.package.method(method).owner else {
+                return Err(LowerError::unsupported(
+                    span,
+                    what,
+                    "the declared default body's member did not resolve to a trait; report the \
+                     construct",
+                ));
+            };
+            let pair_trait = self.pair_trait_id(pair, what, span)?;
+            if self.analyzed.decls.traits.get(&entry_def) != Some(&pair_trait) {
+                if !self
+                    .analyzed
+                    .trait_super_ids(entry_def)
+                    .contains(&pair_trait)
+                {
+                    return Err(LowerError::unsupported(
+                        span,
+                        what,
+                        "the demanded member's trait binds the receiver neither through the \
+                         entering trait nor its supertraits; report the construct",
+                    ));
+                }
+                let owned;
+                let recv: &[TypeId] = if let Some(members) = start {
+                    members
+                } else {
+                    let Ok(head) = env.head(instance) else {
+                        return Err(LowerError::unsupported(
+                            span,
+                            what,
+                            "the entering instance's head is missing from the declaration tables",
+                        ));
+                    };
+                    owned = universe.members(head).to_vec();
+                    &owned
+                };
+                let Some((next_members, next_instance)) =
+                    ds_check::instance_solve::super_evidence_step(
+                        universe, env, instance, recv, pair_trait,
+                    )
+                else {
+                    return Err(LowerError::unsupported(
+                        span,
+                        what,
+                        "the supertrait's member has no unique serving instance over the entering \
+                         instance's substitution at this site; runtime evidence resolves one body \
+                         per bound",
+                    ));
+                };
+                return self.chain_for(
+                    pair.method,
+                    next_instance,
+                    Some(&next_members),
+                    None,
+                    what,
+                    span,
+                );
+            }
+            return self.chain_for(pair.method, instance, start, None, what, span);
+        }
         let trait_id = self.pair_trait_id(pair, what, span)?;
         // the default body's trait, and the argument its impl substitutes
         // for the demanded generic (positional over the declaration's
@@ -1014,6 +1126,7 @@ impl FnLower<'_, '_, '_> {
         let index = u32::try_from(self.plan.chains.len()).expect("chain table fits u32");
         self.plan.chains.push(ds_mod::EvidenceChain {
             func: 0,
+            dep: None,
             next: Vec::new(),
             keyed,
         });

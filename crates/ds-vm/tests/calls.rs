@@ -1138,6 +1138,7 @@ fn a_runtime_evidence_dispatch_tail_transfers_from_the_frame_slot() {
     let mut reg = ModuleRegistry::new();
     let chains = vec![ds_mod::EvidenceChain {
         func: 1, // `step`'s table index; its demand-less body closes the chain
+        dep: None,
         next: Vec::new(),
         keyed: Vec::new(),
     }];
@@ -1215,11 +1216,13 @@ fn a_sentinel_dispatch_with_a_rider_eaten_gap_traps() {
     let chains = vec![
         ds_mod::EvidenceChain {
             func: 1, // `pair`: four parameters, three tail chains
+            dep: None,
             next: vec![1, 1, 1],
             keyed: Vec::new(),
         },
         ds_mod::EvidenceChain {
             func: 2, // `wide`: two parameters, no tails
+            dep: None,
             next: Vec::new(),
             keyed: Vec::new(),
         },

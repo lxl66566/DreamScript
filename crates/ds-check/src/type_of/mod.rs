@@ -1825,6 +1825,29 @@ impl Analyzed {
         &self.checked.diags[self.resolve_diag_count as usize..]
     }
 
+    /// The transitive supertrait ids of one trait def: the checker's
+    /// own walk over the supers table the declaration tables hold, so
+    /// the lowering side mirrors the trait walk's per-super assumptions
+    /// (a default body's supertrait member call collects its demand
+    /// pair) without re-deriving the names. Empty for a def that
+    /// resolves to no trait or names no supers.
+    #[must_use]
+    pub fn trait_super_ids(&self, trait_def: DefId) -> Vec<TraitId> {
+        decls::super_ids_of(&self.package, &self.decls, trait_def)
+    }
+
+    /// The transitive supertrait ids of the trait one trait id names:
+    /// the same supers walk keyed by the id the bound records and the
+    /// instance rows carry, for the sites holding no def. Empty for an
+    /// id outside the trait table.
+    #[must_use]
+    pub fn trait_supers_of(&self, trait_id: TraitId) -> Vec<TraitId> {
+        match decls::def_of_trait(&self.decls, trait_id) {
+            Some(def) => decls::super_ids_of(&self.package, &self.decls, def),
+            None => Vec::new(),
+        }
+    }
+
     /// Every top-level binding's solved type rendered through the
     /// bundle's own universe, keyed by definition id. Solved handles
     /// are meaningful only inside the universe that minted them, and

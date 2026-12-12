@@ -348,10 +348,23 @@ fn first_unmet_super(package: &Package, decls: &Decls, ob: &SuperObligation) -> 
     None
 }
 
+/// The def one trait id resolves back to: the reverse lookup the
+/// id-keyed supers walks need (the bound records and the instance rows
+/// carry ids, the supers table is def-keyed).
+pub(crate) fn def_of_trait(decls: &Decls, trait_id: TraitId) -> Option<DefId> {
+    decls
+        .traits
+        .iter()
+        .find(|(_, id)| **id == trait_id)
+        .map(|(def, _)| *def)
+}
+
 /// The transitive supertrait ids of one trait def: the recorded names
 /// resolve breadth-first over the supers table, cycles impossible (the
-/// declaration refuses them).
-fn super_ids_of(package: &Package, decls: &Decls, trait_def: DefId) -> Vec<TraitId> {
+/// declaration refuses them). Shared by the settle walk's membership
+/// widening, the trait walk's scoped assumptions, and the lowering
+/// side's bounds mirror (through `Analyzed::trait_super_ids`).
+pub(crate) fn super_ids_of(package: &Package, decls: &Decls, trait_def: DefId) -> Vec<TraitId> {
     let mut out = Vec::new();
     let mut seen = FxHashSet::default();
     let mut stack = vec![trait_def];

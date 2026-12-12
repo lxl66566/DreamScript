@@ -1,0 +1,7 @@
+pub trait show2 { fn sh(self) -> string }
+
+pub struct num { v: int }
+
+pub fn mk(v: int) -> num { num { v: v } }
+
+impl show2 for num { fn sh(self) -> string { str(self.v) } }

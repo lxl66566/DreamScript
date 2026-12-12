@@ -1,0 +1,26 @@
+// lane-superfix p2: the transitive two-hop chain — top's default body calls
+// mid's member, and mid's serving default body calls base's member; one impl
+// of base over int proves the whole chain through the sub-impls. Before the
+// supertrait round this refused DS2013 at the defaulted declarations; after
+// it, the declaration checks clean and the run answers through two super
+// hops.
+trait base {
+  fn base(self) -> string
+}
+trait mid: base {
+  fn mid(self) -> string { self.base() }
+}
+trait top: mid {
+  fn top(self) -> string { self.mid() }
+}
+impl base for int {
+  fn base(self) -> string { str(self) }
+}
+impl mid for int {
+}
+impl top for int {
+}
+fn main() -> int {
+  println("top is ${7.top()}")
+  0
+}

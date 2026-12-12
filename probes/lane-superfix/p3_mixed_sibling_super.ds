@@ -1,0 +1,20 @@
+// lane-superfix p3: mixed sibling+super calls in one default body — the
+// own-trait sibling and the supertrait member both ride the body's evidence
+// pairs, one route per pair. Before the round the declaration refused on the
+// supertrait call; after it, the body checks clean and both calls run.
+trait show2 {
+  fn sh(self) -> string
+}
+trait rich: show2 {
+  fn own(self) -> string { "own" }
+  fn richly(self) -> string { "${self.sh()}/${self.own()}" }
+}
+impl show2 for int {
+  fn sh(self) -> string { str(self) }
+}
+impl rich for int {
+}
+fn main() -> int {
+  println("mixed is ${5.richly()}")
+  0
+}

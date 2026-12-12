@@ -647,10 +647,19 @@ fn parse_blocks(
     let mut chains = Vec::with_capacity(p.capacity_for(chain_count, 2));
     for _ in 0..chain_count {
         let chain_at = p.abs();
+        let dep = if p.u8()? == 0 {
+            None
+        } else {
+            let at = p.abs();
+            let dep = p.uleb()?;
+            let dep =
+                u32::try_from(dep).map_err(|_| malformed(at, "chain dep position exceeds u32"))?;
+            Some(dep)
+        };
         let func = p.uleb()?;
         let func = u32::try_from(func)
             .map_err(|_| malformed(chain_at, "chain function index exceeds u32"))?;
-        if !usize::try_from(func).is_ok_and(|func| func < functions.len()) {
+        if dep.is_none() && !usize::try_from(func).is_ok_and(|func| func < functions.len()) {
             return Err(malformed(
                 chain_at,
                 "chain function index escapes the function table",
@@ -687,7 +696,12 @@ fn parse_blocks(
             }
             keyed.push((tag, tail));
         }
-        chains.push(EvidenceChain { func, next, keyed });
+        chains.push(EvidenceChain {
+            func,
+            dep,
+            next,
+            keyed,
+        });
     }
     let tag_count = p.count()?;
     let mut tags = Vec::with_capacity(p.capacity_for(tag_count, 2));

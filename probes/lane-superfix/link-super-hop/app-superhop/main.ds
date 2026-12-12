@@ -1,0 +1,17 @@
+import @showkit (show2, num, mk)
+import @std/io (println)
+
+// the consumer's own trait extends the linked one: its default body calls
+// the supertrait's member, whose serving instance is the producer's linked
+// impl row — the hop rides the dep-form evidence chain.
+trait rich: show2 {
+  fn richly(self) -> string { "rich:${self.sh()}" }
+}
+
+impl rich for num {
+}
+
+fn main() -> int {
+  println(mk(5).richly())
+  0
+}
