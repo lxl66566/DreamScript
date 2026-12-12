@@ -799,6 +799,14 @@ impl Bodies<'_> {
         scrut: Ty,
         covered: &mut Vec<TypeId>,
     ) {
+        // The errored scrutinee's bottom type holds no value, so the
+        // arm cannot run; the atom covers silently and the bindings
+        // keep the shape's own field types, keeping the one diagnostic
+        // the boundary named instead of cascading over `never`.
+        if self.decls.universe.is_empty(scrut) {
+            covered.push(head);
+            return;
+        }
         let atom = self
             .applied_struct_member(head, scrut, span)
             .unwrap_or(head);

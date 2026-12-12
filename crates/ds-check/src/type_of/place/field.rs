@@ -124,6 +124,17 @@ impl Bodies<'_> {
                 TupleMember::NotATuple => {},
             }
         }
+        // The errored receiver's bottom type holds no value, so the
+        // read cannot run; the poisoned answer keeps the one diagnostic
+        // the boundary named instead of cascading over `never`.
+        if self.decls.universe.is_empty(recv_val.ty) {
+            self.solve_reported = true;
+            return Val {
+                ty: self.empty(),
+                diverges: false,
+                poisoned: true,
+            };
+        }
         // The field lookup is the one table walk the value access and
         // the dot-call's field tier read.
         match self.lookup_field(recv_val.ty, name) {
