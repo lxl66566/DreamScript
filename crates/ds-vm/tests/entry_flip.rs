@@ -7,7 +7,10 @@
 //! interpreted back edge does — the ride-end park the sweep resolves,
 //! byte-identical outcomes.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::{Arc, atomic::AtomicBool},
+    time::{Duration, Instant},
+};
 
 use ds_mod::{Constant, FuncRefKey, Function, Hash128, Module, TargetClass};
 use ds_vm::{
@@ -357,4 +360,47 @@ fn a_spawned_entry_parks_at_the_cargo_ride_end_and_the_batch_resolves() {
         ChildOutcome::Completed(FrameAnswer::one(Value::I64(7))),
     ]);
     let _ = batch_nursery;
+}
+
+/// The host's shutdown door standing cuts a page-resident child at the
+/// interpreted sentinel: the raised flag rides `cancel_requested`'s
+/// shutdown half, so the page's stop-door window answers the cut the
+/// interpreted back edge does — the dispatch hook's Cancel arm hands the
+/// fiber to `cancel_current`, the join resolves the same cancellation,
+/// and both tiers answer the same outcome vector.
+#[test]
+fn a_shutdown_standing_cuts_the_entry_page_at_the_interpreted_sentinel() {
+    let program = |vm: &mut Vm| -> Vec<ChildOutcome> {
+        vm.set_shutdown_flag(Arc::new(AtomicBool::new(true)));
+        let n = vm.open_root_nursery();
+        vm.spawn_fiber_in(n, "ef", "loop_forever", &[])
+            .expect("spawn");
+        vm.spawn_fiber_in(n, "ef", "plain", &[Value::I64(7)])
+            .expect("spawn");
+        match vm.join_nursery(n).expect("the join resolves") {
+            JoinOutcome::Failed(outcomes) => outcomes,
+            outcome @ JoinOutcome::Joined(_) => panic!("the cut fails the batch: {outcome:?}"),
+        }
+    };
+
+    let mut off = Vm::new(ModuleRegistry::new());
+    off.install_dsmod(batch_module()).expect("module installs");
+    let off_outcomes = program(&mut off);
+    assert!(
+        off.shutdown_observed(),
+        "the interpreted cut latches the door"
+    );
+
+    let mut on = Vm::new(ModuleRegistry::new());
+    on.enable_tier2();
+    let row = on.install_dsmod(batch_module()).expect("module installs");
+    let version = on.registry().version(row).expect("the row is live");
+    let flipped = version.functions()[1].entry.tier();
+    assert_eq!(flipped, Tier::Compiled, "the looper's page flips");
+    let on_outcomes = program(&mut on);
+    assert_eq!(on_outcomes, off_outcomes, "the cut answers tier 1");
+    assert_eq!(on_outcomes, vec![
+        ChildOutcome::Cancelled,
+        ChildOutcome::Completed(FrameAnswer::one(Value::I64(7))),
+    ]);
 }

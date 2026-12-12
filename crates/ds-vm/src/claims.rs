@@ -309,6 +309,15 @@ impl ClaimTable {
         }
     }
 
+    /// Whether no word stands claimed: the entry-seam pins read it — a
+    /// scalar entry page's whole-body answer must leave the ledger the
+    /// spawn built, nothing acquired page-side.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.counts.iter().all(|&count| count == 0) && self.foreign.is_empty()
+    }
+
     /// One reading of the whole ledger (the REPL rollback seam): the
     /// counts a later [`Self::release_since`] diffs against.
     pub(crate) fn reading(&self) -> ClaimReading {

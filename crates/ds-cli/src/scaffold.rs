@@ -1,10 +1,13 @@
 //! The scaffolding verbs: `ds init`, `ds new`, and `ds link`. A package
 //! starts here instead of a hand-written `ds.pkg`: `init` manifests the
-//! current directory, `new` does the same into a fresh subdirectory, and
-//! `link` records a local package as a path dep. The written manifest is
-//! always the canonical serializer's bytes, so a scaffolded file loads
-//! back byte-identically. Nothing else is created — no source tree, no
-//! VCS files, the language imposing no directory convention yet.
+//! current directory, `new` manifests a fresh subdirectory with the
+//! runnable skeleton beside it, and `link` records a local package as a
+//! path dep. The written manifest is always the canonical serializer's
+//! bytes, so a scaffolded file loads back byte-identically. `init` and
+//! `link` create nothing else — they adopt directories that may already
+//! hold sources — while `new`'s fresh package runs and tests cold: the
+//! entry `main.ds`, one example test below `tests/`, a `.gitignore`
+//! naming the one in-tree artifact shape, and a three-line README.
 
 use std::{
     collections::BTreeMap,
@@ -22,6 +25,42 @@ use crate::package::{self, MANIFEST_FILE};
 /// The version a scaffolded manifest declares: the smallest honest
 /// start, three canonical components.
 pub(crate) const SCAFFOLD_VERSION: Version = Version::new(0, 1, 0);
+
+/// The skeleton's entry file, `ds fmt`-clean: a value-less `fn main`
+/// answers unit, the run exiting 0 silent — no cute output, the first
+/// edit replacing the body.
+const SKELETON_ENTRY: &str = "\
+/// The package's entry: a value-less main answers unit, the run
+/// exiting 0 silent.
+fn main() {}
+";
+
+/// The skeleton's one example test, `ds fmt`-clean: the top-level
+/// statements fold into the test entry composed beside the package's
+/// own members, and the @std assert family gates the run — the merged
+/// reading serves the symbol-selective import, no dep row needed.
+const SKELETON_TEST: &str = r#"// One test: the file's top-level statements fold into the test entry,
+// composed beside the package's own members, and exit 0 is the verdict.
+import @std (assert_eq_int)
+
+assert_eq_int(2 + 2, 4, "arithmetic holds")
+"#;
+
+/// The skeleton's `.gitignore`: the only artifact shape a working tree
+/// can accumulate. The caches live under `$DS_CACHE` outside the tree
+/// (the user's cache dir by default) and the manifest is the lockfile,
+/// so no cache dir name or lock row belongs here.
+const SKELETON_GITIGNORE: &str = "*.dsmod\n";
+
+/// The skeleton's README, the package's three-line manifest: the name,
+/// the layout, the two commands.
+fn skeleton_readme(name: &str) -> String {
+    format!(
+        "# {name}\n\nThe entry `main.ds` declares `fn main`; every `.ds` below `tests/` is a test \
+         composed beside the package's members. `ds run .` runs the entry and `ds test .` runs \
+         the tests.\n"
+    )
+}
 
 /// The `ds init` surface: no arguments, the current directory.
 #[derive(Debug, Args)]
@@ -62,8 +101,8 @@ pub fn init(_args: &InitArgs) -> Result<()> {
     Ok(())
 }
 
-/// Creates a new package directory below the current one and writes its
-/// manifest.
+/// Creates a new package directory below the current one and writes
+/// its manifest with the runnable skeleton beside it.
 ///
 /// # Errors
 ///
@@ -82,6 +121,7 @@ pub fn new(args: &NewArgs) -> Result<()> {
     let manifest = scaffold_manifest_named(&args.name)?;
     fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     write_manifest(&dir, &manifest)?;
+    write_skeleton(&dir, &manifest.name)?;
     println!(
         "created {} ({} {})",
         dir.display(),
@@ -214,6 +254,31 @@ pub(crate) fn scaffold_manifest_named(name: &str) -> Result<Manifest> {
         deps: BTreeMap::new(),
         artifacts: BTreeMap::new(),
     })
+}
+
+/// Writes the fresh package's skeleton beside its manifest: the entry,
+/// one example test below `tests/`, the `.gitignore`, the README. Only
+/// `new` calls it — the directory is fresh, so no write can collide —
+/// and every write names its path on failure.
+///
+/// # Errors
+///
+/// A write the platform refuses.
+fn write_skeleton(dir: &Path, name: &str) -> Result<()> {
+    let tests = dir.join("tests");
+    fs::create_dir_all(&tests).with_context(|| format!("creating {}", tests.display()))?;
+    let readme = skeleton_readme(name);
+    let files: [(&str, &str); 4] = [
+        ("main.ds", SKELETON_ENTRY),
+        ("tests/example.ds", SKELETON_TEST),
+        (".gitignore", SKELETON_GITIGNORE),
+        ("README.md", readme.as_str()),
+    ];
+    for (path, text) in files {
+        let file = dir.join(path);
+        fs::write(&file, text).with_context(|| format!("writing {}", file.display()))?;
+    }
+    Ok(())
 }
 
 /// Writes one manifest's canonical bytes as the directory's ds.pkg,

@@ -3417,4 +3417,31 @@ mod entry_pins {
             "the restart completes the body"
         );
     }
+
+    /// A scalar entry page claims nothing: the whole body runs in the
+    /// page and the answer rides the completion, so the ledger is
+    /// exactly the spawn's. Today's writer refuses Ref/Raw slot kinds,
+    /// so every compilable entry takes scalar args and carries zero
+    /// claim faces — this pin holds that boundary while it stands.
+    #[test]
+    fn a_scalar_entry_page_leaves_the_claim_ledger_empty() {
+        let mut vm = Vm::new(ModuleRegistry::new());
+        vm.enable_tier2();
+        let row = vm.install_dsmod(loop_module()).expect("module installs");
+        let version_row = vm.registry().version(row).expect("the row is live");
+        assert!(version_row.word1(0).is_some(), "the entry's page flips");
+        let (_version, _func_id) = arm_root(&mut vm, "m", "main");
+        let (active, pc) = vm.switch_in(FIBER_ROOT, Value::Tag(PLATFORM_NONE));
+        let outcome = vm
+            .execute_host_step::<false>(active, pc, usize::MAX)
+            .expect("the drive completes");
+        assert!(
+            matches!(outcome, DriveOutcome::Died(ref a) if *a == FrameAnswer::one(Value::I64(200_000))),
+            "the page answers the whole body"
+        );
+        assert!(
+            vm.claims[FIBER_ROOT.index()].is_empty(),
+            "the scalar entry page acquires no claim face"
+        );
+    }
 }

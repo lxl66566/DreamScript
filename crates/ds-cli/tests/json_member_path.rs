@@ -49,7 +49,9 @@ fn text(bytes: &[u8]) -> String {
 #[test]
 fn jsonpath_nested_member_failure_reports_the_composed_path() {
     let dir = workdir("payload");
-    let out = run(ds_in(&dir).arg("run").arg(fixture("json_member_path_payload.ds")));
+    let out = run(ds_in(&dir)
+        .arg("run")
+        .arg(fixture("json_member_path_payload.ds")));
     let _ = fs::remove_dir_all(&dir);
     assert!(out.status.success(), "the run failed: {out:?}");
     assert_eq!(
@@ -66,7 +68,9 @@ fn jsonpath_nested_member_failure_reports_the_composed_path() {
 #[test]
 fn jsonpath_nested_member_failure_renders_the_path_at_the_boundary() {
     let dir = workdir("boundary");
-    let out = run(ds_in(&dir).arg("run").arg(fixture("json_member_path_boundary.ds")));
+    let out = run(ds_in(&dir)
+        .arg("run")
+        .arg(fixture("json_member_path_boundary.ds")));
     let _ = fs::remove_dir_all(&dir);
     assert!(!out.status.success(), "the failed parse must exit nonzero");
     assert_eq!(
@@ -86,7 +90,9 @@ fn jsonpath_nested_member_failure_renders_the_path_at_the_boundary() {
 #[test]
 fn jsonpath_top_level_failure_keeps_the_position_line() {
     let dir = workdir("top-level");
-    let out = run(ds_in(&dir).arg("run").arg(fixture("script_try_parse_fail.ds")));
+    let out = run(ds_in(&dir)
+        .arg("run")
+        .arg(fixture("script_try_parse_fail.ds")));
     let _ = fs::remove_dir_all(&dir);
     assert!(!out.status.success(), "the failed parse must exit nonzero");
     assert_eq!(

@@ -5,8 +5,9 @@
 //! .ds source compiled in-process, or a package root's entry —, `ds
 //! build` compiles a .ds source to a dsmod module, `ds save` installs a
 //! working-tree package into the content-addressed store (generating the
-//! ds.pkg of a manifest-free root), `ds init`/`ds new` write a first
-//! `ds.pkg`, `ds link` records a local package as a path dep, `ds fmt`
+//! ds.pkg of a manifest-free root), `ds init` writes a first `ds.pkg`,
+//! `ds new` does the same into a fresh subdirectory with the runnable
+//! skeleton beside it, `ds link` records a local package as a path dep, `ds fmt`
 //! rewrites .ds sources in place (a package root's own files included),
 //! `ds info` renders a package's `.dsi`
 //! API surface, `ds doc` renders the deterministic surface dumper — the
@@ -76,7 +77,7 @@ enum Command {
     Save(save::SaveArgs),
     /// Write a ds.pkg manifest for the current directory
     Init(scaffold::InitArgs),
-    /// Create a new package directory with a ds.pkg manifest
+    /// Create a new package directory with its runnable skeleton
     New(scaffold::NewArgs),
     /// Link a local package directory as this package's path dep
     Link(scaffold::LinkArgs),

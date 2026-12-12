@@ -1,11 +1,11 @@
 //! The scaffolding verbs end to end: `ds init` manifests the current
-//! directory, `ds new` does the same into a fresh subdirectory, `ds
-//! link` records a local package as a path dep row, and `ds save` over
-//! a manifest-free root freezes the deps the members import into a
-//! generated ds.pkg the ordinary save then reads back, compiles, and
-//! installs. Every written file is the canonical serializer's bytes and
-//! loads back clean; every refusal names what it refuses and writes
-//! nothing.
+//! directory, `ds new` manifests a fresh subdirectory with the runnable
+//! skeleton beside it, `ds link` records a local package as a path dep
+//! row, and `ds save` over a manifest-free root freezes the deps the
+//! members import into a generated ds.pkg the ordinary save then reads
+//! back, compiles, and installs. The manifest is always the canonical
+//! serializer's bytes and loads back clean; every refusal names what it
+//! refuses and writes nothing.
 
 use std::{
     fs,
@@ -55,8 +55,14 @@ fn test_cache() -> PathBuf {
 /// Runs the built binary from one working directory against the shared
 /// test store and flattens the outcome.
 fn ds_in(dir: &Path, args: &[&str]) -> (bool, String, String) {
+    ds_in_cached(dir, args, &test_cache())
+}
+
+/// The run against one explicit store: the cold e2e pins the fresh
+/// package against its own guarded cache root, nothing warm serving it.
+fn ds_in_cached(dir: &Path, args: &[&str], cache: &Path) -> (bool, String, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_ds"))
-        .env("DS_CACHE", test_cache())
+        .env("DS_CACHE", cache)
         .env_remove("DS_REGISTRY")
         .current_dir(dir)
         .args(args)
@@ -196,7 +202,8 @@ fn init_refuses_a_directory_outside_the_name_grammar() {
 }
 
 /// `ds new` creates the named directory below the current one and
-/// manifests it, reporting the path.
+/// manifests it with the runnable skeleton beside it, reporting the
+/// path.
 #[test]
 fn new_creates_the_directory_and_manifest() {
     let work = temp_dir("new");
@@ -211,6 +218,91 @@ fn new_creates_the_directory_and_manifest() {
     assert!(
         out.contains(&work.join("svc").display().to_string()),
         "the report names the created path (stdout: {out})"
+    );
+    let mut entries: Vec<String> = fs::read_dir(work.join("svc"))
+        .expect("the package reads")
+        .map(|entry| {
+            entry
+                .expect("the entry reads")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    entries.sort();
+    assert_eq!(
+        entries,
+        vec![".gitignore", "README.md", "ds.pkg", "main.ds", "tests"],
+        "the fresh package carries the runnable skeleton alone"
+    );
+}
+
+/// The skeleton's files, exact: the entry a value-less `fn main` (the
+/// run's answer unit, exit 0 silent, no cute output), one example test
+/// folding its top-level statements beside the package's members, the
+/// `.gitignore` naming the only in-tree artifact shape, and the
+/// three-line README naming the layout and the two commands.
+#[test]
+fn new_writes_the_runnable_skeleton() {
+    let work = temp_dir("new-skeleton");
+    let (ok, _, err) = ds_in(&work, &["new", "svc"]);
+    assert!(ok, "new exits 0 (stderr: {err})");
+    let pkg = work.join("svc");
+    let entry = "/// The package's entry: a value-less main answers unit, the run\n/// exiting 0 \
+                 silent.\nfn main() {}\n";
+    assert_eq!(
+        fs::read_to_string(pkg.join("main.ds")).expect("the entry writes"),
+        entry,
+        "the entry is the minimal value-less main"
+    );
+    let test = "// One test: the file's top-level statements fold into the test entry,\n// \
+                composed beside the package's own members, and exit 0 is the verdict.\nimport \
+                @std (assert_eq_int)\n\nassert_eq_int(2 + 2, 4, \"arithmetic holds\")\n";
+    assert_eq!(
+        fs::read_to_string(pkg.join("tests").join("example.ds")).expect("the test writes"),
+        test,
+        "the example test rides the composition model"
+    );
+    assert_eq!(
+        fs::read_to_string(pkg.join(".gitignore")).expect("the gitignore writes"),
+        "*.dsmod\n",
+        "the gitignore names the one in-tree artifact shape"
+    );
+    assert_eq!(
+        fs::read_to_string(pkg.join("README.md")).expect("the readme writes"),
+        "# svc\n\nThe entry `main.ds` declares `fn main`; every `.ds` below `tests/` is a test \
+         composed beside the package's members. `ds run .` runs the entry and `ds test .` runs \
+         the tests.\n",
+        "the README is the package's three-line manifest"
+    );
+}
+
+/// The fresh package runs and tests cold: `ds run .` exits 0 silent
+/// over the empty entry and `ds test .` answers one green test, every
+/// generated file `ds fmt`-clean — no hand-written file between the
+/// scaffold and the verbs. The store is the test's own guarded root, so
+/// nothing warm serves the run.
+#[test]
+fn a_fresh_package_runs_and_tests_cold() {
+    let work = temp_dir("new-cold");
+    let cache = support::guarded_dir("ds-cli-scaffold-cold-cache-");
+    let (ok, _, err) = ds_in(&work, &["new", "svc"]);
+    assert!(ok, "new exits 0 (stderr: {err})");
+    let pkg = work.join("svc");
+    let (ok, out, err) = ds_in_cached(&pkg, &["run", "."], &cache);
+    assert!(ok, "the fresh package runs (stderr: {err})");
+    assert_eq!(out, "", "the empty entry prints nothing");
+    let (ok, _, err) = ds_in_cached(&pkg, &["fmt", "--check", "."], &cache);
+    assert!(ok, "every generated file is fmt-clean (stdout/err: {err})");
+    let (ok, out, err) = ds_in_cached(&pkg, &["test", "."], &cache);
+    assert!(ok, "the fresh package tests (stderr: {err})");
+    assert!(
+        out.contains("test example.ds ... ok"),
+        "the example test runs green (stdout: {out})"
+    );
+    assert!(
+        out.contains("test result: ok. 1 passed; 0 failed; 1 total"),
+        "the run closes green (stdout: {out})"
     );
 }
 

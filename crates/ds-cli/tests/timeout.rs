@@ -917,7 +917,10 @@ fn the_deadline_answers_while_a_sibling_spins() {
 }
 "#;
     let (status, stdout, stderr) = run_source(source);
-    assert!(status.success(), "the starved sibling's race exits clean: {stderr}");
+    assert!(
+        status.success(),
+        "the starved sibling's race exits clean: {stderr}"
+    );
     let race_at = stdout
         .find("race answered -1")
         .expect("the race answered the deadline");
@@ -928,10 +931,16 @@ fn the_deadline_answers_while_a_sibling_spins() {
         race_at < spin_at,
         "the cancel surfaced before the spinner's turn ended: {stdout}"
     );
-    assert!(stdout.contains("joined 2"), "both children joined: {stdout}");
+    assert!(
+        stdout.contains("joined 2"),
+        "both children joined: {stdout}"
+    );
     // the same budget = the same behavior: repeated runs byte-identical
     let (_, stdout_again, _) = run_source(source);
-    assert_eq!(stdout, stdout_again, "repeated runs answer byte-identically");
+    assert_eq!(
+        stdout, stdout_again,
+        "repeated runs answer byte-identically"
+    );
 }
 
 /// The executor seam's own shape: the block body parks at its race while
@@ -960,7 +969,10 @@ fn the_deadline_answers_while_the_executor_spins_a_child() {
 }
 "#,
     );
-    assert!(status.success(), "the executor-driven spinner's race exits clean: {stderr}");
+    assert!(
+        status.success(),
+        "the executor-driven spinner's race exits clean: {stderr}"
+    );
     let race_at = stdout
         .find("race answered -1")
         .expect("the race answered the deadline");
@@ -971,5 +983,8 @@ fn the_deadline_answers_while_the_executor_spins_a_child() {
         race_at < spin_at,
         "the cancel surfaced before the spinner's turn ended: {stdout}"
     );
-    assert!(stdout.contains("joined 1"), "the one child joined: {stdout}");
+    assert!(
+        stdout.contains("joined 1"),
+        "the one child joined: {stdout}"
+    );
 }
