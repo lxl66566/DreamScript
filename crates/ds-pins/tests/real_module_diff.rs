@@ -15,15 +15,15 @@
 //! its plain self cycle is the one recursion the writer admits, each
 //! level riding the guarded hop until the depth gate trips to the
 //! interpreted drive (a bound fib's drives never cross; the trip has
-//! its own legs elsewhere). `main` lowers too, and its page refuses on
-//! the println world-call face, so its descriptor stays interpreted.
-//! The drives therefore ride the compiled fib page on tier 2 — the fib
-//! entries whole, the main drive's calls hop-per-level — and the leg
-//! pins exactly that boundary: the compilable pages really flip, a flip
-//! never outruns its lowering, main's world-call face stays interpreted,
-//! and the answers, the golden bytes, and the liveness match tier 1 word
-//! for word (the mixed-module contract the granularity door is built
-//! on).
+//! its own legs elsewhere). `main` flips too: the scalar show rows
+//! admit the interpolation's `str_int`, and the covered platform tail
+//! serves the trailing `println`, so the whole entry rides one page.
+//! The drives therefore ride compiled pages on tier 2 — the fib entries
+//! whole, the main entry whole — and the leg pins exactly that: the
+//! compilable pages really flip, a flip never outruns its lowering,
+//! main's page rides the entry seam, and the answers, the golden bytes,
+//! and the liveness match tier 1 word for word (the mixed-module
+//! contract the granularity door is built on).
 
 use ds_pins::kernel_chain;
 use ds_vm::{ModuleRegistry, Platform, Value, Vm, abi::Tier};
@@ -117,9 +117,10 @@ fn the_real_kernel_module_answers_identically_behind_the_tier_switch() {
     let lowered = on_version
         .lowering()
         .expect("the tier-2 load builds the partial lowering");
-    // the kernel's own functions on their recorded faces: both lower,
-    // `fib`'s page flips (the guarded self cycle) and `main`'s stays
-    // interpreted (its println world-call face refuses the writer)
+    // the kernel's own functions on their recorded faces: all three
+    // lower, `fib`'s page flips (the guarded self cycle) and `main`'s
+    // rides the entry seam (the show rows admit the interpolation, the
+    // covered platform tail serves the println)
     let fib_idx = lowered
         .index_of("fib")
         .expect("the kernel's fib lowers to SSA");
@@ -140,8 +141,8 @@ fn the_real_kernel_module_answers_identically_behind_the_tier_switch() {
     assert!(
         on_version
             .word1(u32::try_from(main_pos).expect("main rides the table"))
-            .is_none(),
-        "main's world-call face refuses the writer"
+            .is_some(),
+        "main's page flips: the show rows admit the interpolation"
     );
     // the mixed install: the std face's compilable leaves really flip, a
     // flip never outruns its lowering, and the kernel's own refusal face
@@ -176,10 +177,12 @@ fn the_real_kernel_module_answers_identically_behind_the_tier_switch() {
             "off the stencil target every descriptor stays interpreted"
         );
     }
-    assert!(
-        flipped.iter().all(|name| *name != "main"),
-        "main's world-call face stays interpreted"
-    );
+    if ds_jit::word1::available() {
+        assert!(
+            flipped.contains(&"main"),
+            "main: the interpolation's page rides the entry seam"
+        );
+    }
     for (n, want) in FIB_ARGS {
         let got = drive(&mut on, "fib", &[Value::I64(*n)]);
         assert_eq!(got, vec![Value::I64(*want)], "fib({n}) drifts on tier 2");

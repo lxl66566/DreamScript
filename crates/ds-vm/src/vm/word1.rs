@@ -51,8 +51,9 @@ use ds_abi::{
         BUILTIN_LIST_PUSH, BUILTIN_LIST_PUSH_UNIQUE, BUILTIN_MAP, BUILTIN_MAP_COUNT,
         BUILTIN_MAP_GET, BUILTIN_MAP_KEYS, BUILTIN_MAP_LEN, BUILTIN_MAP_NEW, BUILTIN_MAP_SET,
         BUILTIN_MAX, BUILTIN_MIN, BUILTIN_PARSE_INT, BUILTIN_PARTITION, BUILTIN_REPLACE,
-        BUILTIN_SORT, BUILTIN_SORT_BY, BUILTIN_SPLIT, BUILTIN_SQRT, BUILTIN_STR_BYTE_LEN,
-        BUILTIN_STR_ENDS_WITH, BUILTIN_STR_STARTS_WITH, BUILTIN_SUBSTRING, BUILTIN_TAIL,
+        BUILTIN_SORT, BUILTIN_SORT_BY, BUILTIN_SPLIT, BUILTIN_SQRT, BUILTIN_STR_BOOL,
+        BUILTIN_STR_BYTE_LEN, BUILTIN_STR_CHAR, BUILTIN_STR_ENDS_WITH, BUILTIN_STR_FLOAT,
+        BUILTIN_STR_INT, BUILTIN_STR_STARTS_WITH, BUILTIN_SUBSTRING, BUILTIN_TAIL,
         BUILTIN_TO_FLOAT, OP_PRINT, OP_PRINTLN,
     },
     word1::{self, Ctx},
@@ -925,37 +926,38 @@ unsafe extern "C" fn str_eq_body(
     }
 }
 
-/// `EQSTR`'s shim pointer: the wrapper preserving the paste's persistent
-/// registers around [`str_eq_body`], one call at the SysV alignment.
+/// The negate word's inner calls: the core takes the negate as its fifth
+/// argument, so the plain call lands it in r8 — the paste's elisions
+/// register — and the core's own r8 preservation would hand the page the
+/// negate word back. The thunks keep the word inside the inner call's own
+/// frame contract; the wrapper's guard saves the paste's three persistent
+/// registers around them.
+#[inline(never)]
+/// # Safety
+///
+/// [`str_eq_body`]'s contract, reached with the paste's persistent registers
+/// saved on the host stack.
+unsafe extern "C" fn str_eq_inner(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+    unsafe { str_eq_body(ctx, out, a, b, 0, 0) }
+}
+
+#[inline(never)]
+/// # Safety
+///
+/// [`str_eq_body`]'s contract, reached with the paste's persistent registers
+/// saved on the host stack.
+unsafe extern "C" fn str_neq_inner(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+    unsafe { str_eq_body(ctx, out, a, b, 0, 1) }
+}
+
+/// `EQSTR`'s shim pointer: the guarded wrapper over [`str_eq_inner`], one
+/// call at the SysV alignment.
 ///
 /// # Safety
 ///
-/// [`str_eq_body`]'s contract.
+/// [`str_eq_body`]'s contract, reached with the paste's persistent
+/// registers saved on the host stack.
 unsafe extern "C" fn shim_str_eq(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
-    unsafe { shim_str_eq_core(ctx, out, a, b, 0) }
-}
-
-/// `NEQSTR`'s shim pointer.
-///
-/// # Safety
-///
-/// [`str_eq_body`]'s contract.
-unsafe extern "C" fn shim_str_neq(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
-    unsafe { shim_str_eq_core(ctx, out, a, b, 1) }
-}
-
-/// The preserving wrapper the pair shares.
-///
-/// # Safety
-///
-/// [`str_eq_body`]'s contract.
-unsafe extern "C" fn shim_str_eq_core(
-    ctx: *const Ctx,
-    out: *mut u64,
-    a: u64,
-    b: u64,
-    negate: u64,
-) -> u64 {
     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
     {
         let code;
@@ -968,22 +970,54 @@ unsafe extern "C" fn shim_str_eq_core(
                 "pop r8",
                 "pop r10",
                 "pop r11",
-                body = sym str_eq_body,
+                body = sym str_eq_inner,
                 in("rdi") ctx,
                 in("rsi") out,
                 in("rdx") a,
                 in("rcx") b,
-                in("r9") negate,
                 out("rax") code,
-                // r8 stays the paste's elisions pointer through the pushes:
-                // the body reads it as the ignored fifth parameter
             );
         }
         code
     }
     #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
     unsafe {
-        str_eq_body(ctx, out, a, b, 0, negate)
+        str_eq_inner(ctx, out, a, b)
+    }
+}
+
+/// `NEQSTR`'s shim pointer: the guarded wrapper over [`str_neq_inner`].
+///
+/// # Safety
+///
+/// [`str_eq_body`]'s contract, reached with the paste's persistent
+/// registers saved on the host stack.
+unsafe extern "C" fn shim_str_neq(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    {
+        let code;
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym str_neq_inner,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                out("rax") code,
+            );
+        }
+        code
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    unsafe {
+        str_neq_inner(ctx, out, a, b)
     }
 }
 
@@ -1049,37 +1083,38 @@ unsafe extern "C" fn rc_move_body(
     }
 }
 
-/// `RCINC`'s shim pointer: the wrapper preserving the paste's persistent
-/// registers around [`rc_move_body`], one call at the SysV alignment.
+/// The mode word's inner calls: the core takes the mode as its fifth
+/// argument, so the plain call lands it in r8 — the paste's elisions
+/// register — and the core's own r8 preservation would hand the page the
+/// mode back (a dec's 1 crashed the next tail count's elision tick). The
+/// thunks keep the word inside the inner call's own frame contract; the
+/// wrappers' guard saves the paste's three persistent registers around
+/// them.
+#[inline(never)]
+/// # Safety
+///
+/// [`rc_move_body`]'s contract, reached with the paste's persistent registers
+/// saved on the host stack.
+unsafe extern "C" fn rc_inc_inner(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+    unsafe { rc_move_body(ctx, out, a, b, 0, 0) }
+}
+
+#[inline(never)]
+/// # Safety
+///
+/// [`rc_move_body`]'s contract, reached with the paste's persistent registers
+/// saved on the host stack.
+unsafe extern "C" fn rc_dec_inner(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+    unsafe { rc_move_body(ctx, out, a, b, 0, 1) }
+}
+
+/// `RCINC`'s shim pointer: the guarded wrapper over [`rc_inc_inner`].
 ///
 /// # Safety
 ///
-/// [`rc_move_body`]'s contract.
+/// [`rc_move_body`]'s contract, reached with the paste's persistent
+/// registers saved on the host stack.
 unsafe extern "C" fn shim_rc_inc(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
-    unsafe { shim_rc_move_core(ctx, out, a, b, 0) }
-}
-
-/// `RCDEC`'s shim pointer.
-///
-/// # Safety
-///
-/// [`rc_move_body`]'s contract.
-unsafe extern "C" fn shim_rc_dec(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
-    unsafe { shim_rc_move_core(ctx, out, a, b, 1) }
-}
-
-/// The preserving wrapper the pair shares.
-///
-/// # Safety
-///
-/// [`rc_move_body`]'s contract.
-unsafe extern "C" fn shim_rc_move_core(
-    ctx: *const Ctx,
-    out: *mut u64,
-    a: u64,
-    b: u64,
-    dec: u64,
-) -> u64 {
     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
     {
         let code;
@@ -1092,12 +1127,11 @@ unsafe extern "C" fn shim_rc_move_core(
                 "pop r8",
                 "pop r10",
                 "pop r11",
-                body = sym rc_move_body,
+                body = sym rc_inc_inner,
                 in("rdi") ctx,
                 in("rsi") out,
                 in("rdx") a,
                 in("rcx") b,
-                in("r9") dec,
                 out("rax") code,
             );
         }
@@ -1105,7 +1139,42 @@ unsafe extern "C" fn shim_rc_move_core(
     }
     #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
     unsafe {
-        rc_move_body(ctx, out, a, b, 0, dec)
+        rc_inc_inner(ctx, out, a, b)
+    }
+}
+
+/// `RCDEC`'s shim pointer: the guarded wrapper over [`rc_dec_inner`].
+///
+/// # Safety
+///
+/// [`rc_move_body`]'s contract, reached with the paste's persistent
+/// registers saved on the host stack.
+unsafe extern "C" fn shim_rc_dec(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    {
+        let code;
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym rc_dec_inner,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                out("rax") code,
+            );
+        }
+        code
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    unsafe {
+        rc_dec_inner(ctx, out, a, b)
     }
 }
 
@@ -1828,7 +1897,11 @@ pub(super) fn word1_ctx(
         BUILTIN_SUBSTRING,
         BUILTIN_REPLACE,
         BUILTIN_SPLIT,
-        BUILTIN_MAP_SET
+        BUILTIN_MAP_SET,
+        BUILTIN_STR_INT,
+        BUILTIN_STR_FLOAT,
+        BUILTIN_STR_BOOL,
+        BUILTIN_STR_CHAR
     );
     stamp_generic_shims!(
         ctx,

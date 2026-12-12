@@ -209,6 +209,171 @@ fn batch_module() -> Module {
     .with_function(div_zero)
     .with_function(loop_forever)
     .with_function(plain)
+    .with_function(str_loop())
+    .with_function(str_loop_bounded())
+}
+
+/// The str-building loop child: an unbounded ride whose every
+/// iteration borrows the separator, converts the wrapped counter through
+/// the covered `str_int` row, concatenates, and folds the joined
+/// length — the back edges carry the pasted stop door, and a stopped
+/// window parks the fiber the interpreted back edge would. The counter
+/// wraps past every bound, so the body never exits on its own.
+fn str_loop() -> Function {
+    Function::new(
+        "str_loop",
+        layout(
+            &[
+                I64,  // 0: i
+                Bool, // 1: t
+                I64,  // 2: zero
+                I64,  // 3: one
+                Ref,  // 4: lit
+                Ref,  // 5: word
+                Ref,  // 6: part
+                I64,  // 7: acc
+                Raw,  // 8: o0, the staged word, then the answer
+            ],
+            0,
+            1,
+        ),
+        vec![
+            Constant::I64(1),              // 0: one
+            Constant::I64(0),              // 1: zero
+            Constant::Str("#".to_owned()), // 2: the separator
+            Constant::FuncRef {
+                key: FuncRefKey::Native("builtin".to_owned()),
+                func: ds_vm::abi::native::BUILTIN_STR_INT,
+            }, // 3
+            Constant::FuncRef {
+                key: FuncRefKey::Native("builtin".to_owned()),
+                func: ds_vm::abi::native::BUILTIN_STR_BYTE_LEN,
+            }, // 4
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 9 },    // 0
+            Uop::Kimm { dst: 2, kidx: k(1) }, // 1: zero
+            Uop::Kimm { dst: 3, kidx: k(0) }, // 2: one
+            Uop::WrapAddI64 {
+                dst: 0,
+                lhs: 0,
+                rhs: 3,
+            }, // 3: i += 1
+            Uop::KstrBorrow { dst: 4, kidx: k(2) }, // 4: the separator
+            Uop::Mov { dst: 8, src: 0 },      // 5: stage the counter
+            Uop::Call {
+                callee: k(3),
+                nargs: 1,
+            }, // 6: str_int(i)
+            Uop::Mov { dst: 5, src: 8 },      // 7: the word
+            Uop::StrCat {
+                dst: 6,
+                lhs: 4,
+                rhs: 5,
+            }, // 8: the join
+            Uop::Mov { dst: 8, src: 6 },      // 9: stage the join
+            Uop::Call {
+                callee: k(4),
+                nargs: 1,
+            }, // 10: byte_len
+            Uop::WrapAddI64 {
+                dst: 7,
+                lhs: 7,
+                rhs: 8,
+            }, // 11: acc += len
+            Uop::NeqI64 {
+                dst: 1,
+                lhs: 0,
+                rhs: 2,
+            }, // 12: t = i != 0 (the wrap keeps it nonzero)
+            Uop::Jmpif { cond: 1, target: 3 }, // 13: the back edge
+            Uop::Ret { src: 7 },              // 14: reached past the wrap
+        ],
+    )
+    .expect("valid function")
+}
+
+/// The bounded twin: the same body, exiting at 200 iterations with the
+/// fold (690: the joins' digit counts growing at 10 and 100).
+fn str_loop_bounded() -> Function {
+    Function::new(
+        "str_loop_bounded",
+        layout(
+            &[
+                I64,  // 0: i
+                Bool, // 1: t
+                I64,  // 2: zero
+                I64,  // 3: one
+                Ref,  // 4: lit
+                Ref,  // 5: word
+                Ref,  // 6: part
+                I64,  // 7: acc
+                I64,  // 8: bound
+                Raw,  // 9: o0
+            ],
+            0,
+            1,
+        ),
+        vec![
+            Constant::I64(1),              // 0: one
+            Constant::I64(0),              // 1: zero
+            Constant::Str("#".to_owned()), // 2
+            Constant::FuncRef {
+                key: FuncRefKey::Native("builtin".to_owned()),
+                func: ds_vm::abi::native::BUILTIN_STR_INT,
+            }, // 3
+            Constant::FuncRef {
+                key: FuncRefKey::Native("builtin".to_owned()),
+                func: ds_vm::abi::native::BUILTIN_STR_BYTE_LEN,
+            }, // 4
+            Constant::I64(200),            // 5: the bound
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 10 },   // 0
+            Uop::Kimm { dst: 2, kidx: k(1) }, // 1: zero
+            Uop::Kimm { dst: 3, kidx: k(0) }, // 2: one
+            Uop::Kimm { dst: 8, kidx: k(5) }, // 3: the bound
+            Uop::LeI64 {
+                dst: 1,
+                lhs: 8,
+                rhs: 0,
+            }, // 4: head: t = bound <= i (the exit test)
+            Uop::Jmpif {
+                cond: 1,
+                target: 16,
+            }, // 5: exit, the fold
+            Uop::KstrBorrow { dst: 4, kidx: k(2) }, // 6
+            Uop::Mov { dst: 9, src: 0 },      // 7: stage the counter
+            Uop::Call {
+                callee: k(3),
+                nargs: 1,
+            }, // 8: str_int(i)
+            Uop::Mov { dst: 5, src: 9 },      // 9: the word
+            Uop::StrCat {
+                dst: 6,
+                lhs: 4,
+                rhs: 5,
+            }, // 10: the join
+            Uop::Mov { dst: 9, src: 6 },      // 11: stage the join
+            Uop::Call {
+                callee: k(4),
+                nargs: 1,
+            }, // 12: byte_len
+            Uop::WrapAddI64 {
+                dst: 7,
+                lhs: 7,
+                rhs: 9,
+            }, // 13: acc += len
+            Uop::WrapAddI64 {
+                dst: 0,
+                lhs: 0,
+                rhs: 3,
+            }, // 14: i += 1
+            Uop::Jmp { target: 4 },           // 15: the back edge
+            Uop::Ret { src: 7 },              // 16
+        ],
+    )
+    .expect("valid function")
 }
 
 /// A spawned child's first dispatch consults its entry page: the loop's
@@ -400,6 +565,117 @@ fn a_shutdown_standing_cuts_the_entry_page_at_the_interpreted_sentinel() {
     let on_outcomes = program(&mut on);
     assert_eq!(on_outcomes, off_outcomes, "the cut answers tier 1");
     assert_eq!(on_outcomes, vec![
+        ChildOutcome::Cancelled,
+        ChildOutcome::Completed(FrameAnswer::one(Value::I64(7))),
+    ]);
+}
+
+/// The str-building loop's bounded drive answers the entry seam: the
+/// child's page flips, the rows' calls ride the page across every back
+/// edge, and both tiers answer the same fold — 200 two-char joins, 400.
+#[test]
+fn a_str_building_loop_child_answers_identically_through_the_entry() {
+    let program = |vm: &mut Vm| -> FrameAnswer {
+        let n = vm.open_root_nursery();
+        vm.spawn_fiber_in(n, "ef", "str_loop_bounded", &[])
+            .expect("spawn");
+        match vm.join_nursery(n).expect("the join joins") {
+            JoinOutcome::Joined(spans) => spans.into_iter().next().expect("the child answers"),
+            outcome @ JoinOutcome::Failed(_) => panic!("the child completes: {outcome:?}"),
+        }
+    };
+
+    let mut off = Vm::new(ModuleRegistry::new());
+    off.install_dsmod(batch_module()).expect("module installs");
+    let off_answer = program(&mut off);
+
+    let mut on = Vm::new(ModuleRegistry::new());
+    on.enable_tier2();
+    let row = on.install_dsmod(batch_module()).expect("module installs");
+    let version = on.registry().version(row).expect("the row is live");
+    let tier_of = |name: &str| {
+        version
+            .functions()
+            .iter()
+            .find(|f| f.name == name)
+            .expect("the fixture function is in the table")
+            .entry
+            .tier()
+    };
+    if version.word1(3).is_some() {
+        assert_eq!(
+            tier_of("str_loop_bounded"),
+            Tier::Compiled,
+            "the str-building loop's page flips"
+        );
+    }
+    let on_answer = program(&mut on);
+    assert_eq!(
+        on_answer, off_answer,
+        "the str-building loop answers tier 1"
+    );
+    // 200 iterations (i in 0..=199): ten two-char joins, ninety
+    // three-char ones, a hundred four-char ones
+    assert_eq!(on_answer, FrameAnswer::one(Value::I64(690)));
+}
+
+/// The str-building loop's ride-end park: the trapped sibling raises
+/// every cargo's stop bit, the looper's page parks at its next
+/// stop-door window mid-build, and the batch resolves to the first
+/// failure exactly the interpreted ride's shape — the rows' calls and
+/// fresh claims having run inside the page the whole way.
+#[test]
+fn a_str_building_loop_parks_at_the_cargo_ride_end_identically() {
+    let program = |vm: &mut Vm| -> Vec<ChildOutcome> {
+        let n = vm.open_root_nursery();
+        vm.spawn_fiber_in(n, "ef", "div_zero", &[]).expect("spawn");
+        let looper = vm.spawn_fiber_in(n, "ef", "str_loop", &[]).expect("spawn");
+        vm.spawn_fiber_in(n, "ef", "plain", &[Value::I64(7)])
+            .expect("spawn");
+        let started = Instant::now();
+        let outcome = match vm.join_nursery(n).expect("the join resolves") {
+            JoinOutcome::Failed(outcomes) => outcomes,
+            outcome @ JoinOutcome::Joined(_) => panic!("the batch fails: {outcome:?}"),
+        };
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the pump bounds the trapped batch: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(vm.fiber_state(looper), Some(FiberState::Dead));
+        outcome
+    };
+
+    let mut off = Vm::new(ModuleRegistry::new());
+    off.enable_multithread_executor();
+    off.install_dsmod(batch_module()).expect("module installs");
+    let off_outcomes = program(&mut off);
+
+    let mut on = Vm::new(ModuleRegistry::new());
+    on.enable_multithread_executor();
+    on.enable_tier2();
+    let row = on.install_dsmod(batch_module()).expect("module installs");
+    let version = on.registry().version(row).expect("the row is live");
+    let tier_of = |name: &str| {
+        version
+            .functions()
+            .iter()
+            .find(|f| f.name == name)
+            .expect("the fixture function is in the table")
+            .entry
+            .tier()
+    };
+    if version.word1(3).is_some() {
+        assert_eq!(
+            tier_of("str_loop"),
+            Tier::Compiled,
+            "the str-building looper's page flips"
+        );
+    }
+    let on_outcomes = program(&mut on);
+    assert_eq!(on_outcomes, off_outcomes, "the park answers tier 1");
+    assert_eq!(on_outcomes, vec![
+        ChildOutcome::Trapped(Trap::DivideByZero),
         ChildOutcome::Cancelled,
         ChildOutcome::Completed(FrameAnswer::one(Value::I64(7))),
     ]);

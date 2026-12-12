@@ -87,6 +87,8 @@ mod rows {
     pub const TO_FLOAT: u32 = ds_abi::native::BUILTIN_TO_FLOAT;
     pub const STR_BYTE_LEN: u32 = ds_abi::native::BUILTIN_STR_BYTE_LEN;
     pub const STR_CONCAT: u32 = ds_abi::native::BUILTIN_CONCAT;
+    /// The scalar show rows: every interpolation hole's conversion.
+    pub const STR_INT: u32 = ds_abi::native::BUILTIN_STR_INT;
     pub const LIST_EQ: u32 = ds_abi::native::BUILTIN_LIST_EQ;
     pub const BOX_READ: u32 = ds_abi::native::BUILTIN_BOX_READ;
 }
@@ -9496,4 +9498,199 @@ fn tier_pair_a_spanned_closure_word_answers_identically() {
         Some(&[NWord::I(14)]),
         &["adder", "entry"],
     );
+}
+
+// ---- lane-t2faces: the scalar show rows' real-body shapes ----
+//
+// The str-conversion rows the interpolation holes route through
+// (str_int here; str_float, str_bool, str_char the same register class),
+// driven in the shape the entry seam serves: a str-building loop whose
+// body converts, concatenates, and folds across back edges, and the
+// same body tripping the divide's trap edge after the build. The rows'
+// fresh claims ride the ledger, the loop's back edges carry the pasted
+// stop door, and both tiers answer one scalar.
+
+/// The str-building loop's page: `acc += byte_len("#" ^ str_int(i))`
+/// for `i` in `0..=n`, the counter's conversion and the join riding the
+/// page across every back edge. `n = 12` folds 29: ten two-char joins
+/// then three three-char ones.
+#[test]
+fn tier_pair_a_str_building_loop_answers_the_show_rows_identically() {
+    let leaf = fix(
+        "build",
+        &[
+            SlotType::I64,  // 0: n
+            SlotType::I64,  // 1: i
+            SlotType::I64,  // 2: acc
+            SlotType::I64,  // 3: one
+            SlotType::Bool, // 4: t
+            SlotType::Ref,  // 5: lit
+            SlotType::Ref,  // 6: word
+            SlotType::Ref,  // 7: part
+            SlotType::I64,  // 8: len
+            SlotType::I64,  // 9: tmp
+            SlotType::Raw,  // 10: o0, the staged word, then the answer
+        ],
+        1,
+        1,
+        vec![
+            Pool::Int(0),                      // 0
+            Pool::Int(1),                      // 1
+            Pool::Str("#"),                    // 2
+            Pool::Builtin(rows::STR_INT),      // 3
+            Pool::Builtin(rows::STR_BYTE_LEN), // 4
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 11 }, // 0
+            kimm(1, 0),                     // 1: i = 0
+            kimm(2, 0),                     // 2: acc = 0
+            kimm(3, 1),                     // 3: one = 1
+            Uop::LeI64 {
+                dst: 4,
+                lhs: 1,
+                rhs: 0,
+            }, // 4: head: t = i <= n
+            Uop::JmpifNot {
+                cond: 4,
+                target: 17,
+            }, // 5: exit
+            Uop::KstrBorrow {
+                dst: 5,
+                kidx: ConstIdx(2),
+            }, // 6: the separator
+            mov(10, 1),                     // 7: stage the counter
+            Uop::Call {
+                callee: ConstIdx(3),
+                nargs: 1,
+            }, // 8: str_int(i)
+            mov(6, 10),                     // 9: the word re-typed
+            Uop::StrCat {
+                dst: 7,
+                lhs: 5,
+                rhs: 6,
+            }, // 10: part = "#" ^ word
+            mov(10, 7),                     // 11: stage the part
+            Uop::Call {
+                callee: ConstIdx(4),
+                nargs: 1,
+            }, // 12: byte_len(part)
+            mov(8, 10),                     // 13: len
+            Uop::WrapAddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 8,
+            }, // 14: acc += len
+            Uop::WrapAddI64 {
+                dst: 1,
+                lhs: 1,
+                rhs: 3,
+            }, // 15: i += 1
+            Uop::Jmp { target: 4 },         // 16: the back edge
+            mov(9, 2),                      // 17: tmp = acc
+            ret(9),                         // 18
+        ],
+    );
+    let defs = vec![leaf];
+    for (n, want) in [(0i64, 2i64), (5, 12), (12, 29)] {
+        assert_tier_pair(
+            MODULE,
+            &defs,
+            "build",
+            &[Value::I64(n)],
+            Some(&[NWord::I(want)]),
+            &["build"],
+        );
+    }
+}
+
+/// The trap edge over the same build: the loop runs, then the folded
+/// scalar divides by the zero constant — the record names the divide's
+/// own pc both tiers, the page's pasted rows having run the build
+/// before the trap.
+#[test]
+fn tier_pair_a_str_building_loop_traps_identically_after_the_build() {
+    let leaf = fix(
+        "build_trap",
+        &[
+            SlotType::I64,  // 0: n
+            SlotType::I64,  // 1: i
+            SlotType::I64,  // 2: acc
+            SlotType::I64,  // 3: one
+            SlotType::Bool, // 4: t
+            SlotType::Ref,  // 5: lit
+            SlotType::Ref,  // 6: word
+            SlotType::Ref,  // 7: part
+            SlotType::I64,  // 8: len
+            SlotType::I64,  // 9: tmp
+            SlotType::I64,  // 10: zero
+            SlotType::Raw,  // 11: o0, the staged word, then the answer
+        ],
+        1,
+        1,
+        vec![
+            Pool::Int(0),                      // 0
+            Pool::Int(1),                      // 1
+            Pool::Str("#"),                    // 2
+            Pool::Builtin(rows::STR_INT),      // 3
+            Pool::Builtin(rows::STR_BYTE_LEN), // 4
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 12 }, // 0
+            kimm(1, 0),                     // 1: i = 0
+            kimm(2, 0),                     // 2: acc = 0
+            kimm(3, 1),                     // 3: one = 1
+            kimm(10, 0),                    // 4: zero = 0
+            Uop::LeI64 {
+                dst: 4,
+                lhs: 1,
+                rhs: 0,
+            }, // 5: head: t = i <= n
+            Uop::JmpifNot {
+                cond: 4,
+                target: 18,
+            }, // 6: exit, the divide
+            Uop::KstrBorrow {
+                dst: 5,
+                kidx: ConstIdx(2),
+            }, // 7
+            mov(11, 1),                     // 8
+            Uop::Call {
+                callee: ConstIdx(3),
+                nargs: 1,
+            }, // 9: str_int(i)
+            mov(6, 11),                     // 10
+            Uop::StrCat {
+                dst: 7,
+                lhs: 5,
+                rhs: 6,
+            }, // 11
+            mov(11, 7),                     // 12
+            Uop::Call {
+                callee: ConstIdx(4),
+                nargs: 1,
+            }, // 13: byte_len(part)
+            mov(8, 11),                     // 14
+            Uop::WrapAddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 8,
+            }, // 15
+            Uop::WrapAddI64 {
+                dst: 1,
+                lhs: 1,
+                rhs: 3,
+            }, // 16
+            Uop::Jmp { target: 5 },         // 17: the back edge
+            Uop::DivI64 {
+                dst: 9,
+                lhs: 2,
+                rhs: 10,
+            }, // 18: acc / zero — the trap edge
+            ret(9),                         // 19
+        ],
+    );
+    let defs = vec![leaf];
+    assert_tier_trap_pair(MODULE, &defs, "build_trap", &[Value::I64(3)], &[
+        "build_trap",
+    ]);
 }

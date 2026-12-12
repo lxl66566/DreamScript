@@ -187,8 +187,11 @@ pub mod ctx {
 ///
 /// The register rows' audit: every row's body raises at most
 /// `Trap::UnknownObject` over a corrupted word (the scalar and float rows
-/// raise nothing at all), so the record's one payload word carries the
-/// trap verbatim. The checked and fallible rows the class serves
+/// raise nothing at all; the char row's out-of-range arm names the
+/// hand-assembled frame's word, an honest char slot always holding a
+/// valid scalar), so the record's one payload word carries the trap
+/// verbatim — the arms outside it ride the zero-payload tripwire the
+/// window rows' audit names. The checked and fallible rows the class serves
 /// (`parse_int`, `char_at`, `index_of`) answer honest tag spans — the ok
 /// or `none`/`parse_err` discriminant beside the payload — and raise the
 /// same single trap over a corrupted receiver, the arg-read mismatch arms
@@ -246,6 +249,16 @@ pub mod native_call {
         native::BUILTIN_REPLACE,
         native::BUILTIN_SPLIT,
         native::BUILTIN_MAP_SET,
+        // the scalar show rows: every interpolation hole's conversion
+        // (int, float, bool, char) rides one register word in and one
+        // fresh owned `Ref` word out, the producer claim the shim's body
+        // spends exactly like the concatenation's. The quoted string
+        // render (`str_show`) stays off the list: its `Ref` operand's
+        // borrowed read over the page boundary is its own later slice
+        native::BUILTIN_STR_INT,
+        native::BUILTIN_STR_FLOAT,
+        native::BUILTIN_STR_BOOL,
+        native::BUILTIN_STR_CHAR,
     ];
 
     /// The covered rows' builtin-table indices, the list the VM's shim
@@ -848,8 +861,19 @@ mod tests {
         );
         assert_eq!(
             native_call::slot(native::BUILTIN_MAP_SET),
+            Some(ctx::NATIVE_BASE + 22),
+            "the map store closes the str and map rows' run"
+        );
+        // the scalar show rows append past it: every interpolation hole's
+        // conversion, int through char, rides the register class
+        assert_eq!(
+            native_call::slot(native::BUILTIN_STR_INT),
+            Some(ctx::NATIVE_BASE + 23),
+        );
+        assert_eq!(
+            native_call::slot(native::BUILTIN_STR_CHAR),
             Some(ctx::NATIVE_BASE + native_call::ROWS.len() - 1),
-            "the map store closes the rows' run"
+            "the show rows close the rows' run"
         );
         for &row in native_call::ROWS {
             if !native_call::window_row(row) {
