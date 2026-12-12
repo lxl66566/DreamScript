@@ -40,7 +40,7 @@ use std::{path::PathBuf, process::ExitCode};
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use ds_check::{DefKind, corpus};
-use ds_diag::{Diagnostic, LabelStyle};
+use ds_diag::{Diagnostic, LabelStyle, Severity};
 use ds_query::{
     Analyzed, BlockIndex, Db, DefId, DefIndex, EffectsOf, LinearityCheck, PackageId, ParseFile,
     PlatformCheck, Resolve, TypeOf,
@@ -149,7 +149,7 @@ pub fn check(args: &CheckArgs) -> Result<ExitCode> {
     // segment naming no public module refuses at the import, the same rule
     // the run path's import surfaces apply.
     for diag in ds_stdlib::std_module_refusals(&asts) {
-        let fatal = !exempt(&scopes, &diag);
+        let fatal = diag.severity == Severity::Error && !exempt(&scopes, &diag);
         reports.push(Report { diag, fatal });
     }
 
@@ -157,7 +157,7 @@ pub fn check(args: &CheckArgs) -> Result<ExitCode> {
     for diag in &*resolved.diags {
         reports.push(Report {
             diag: diag.clone(),
-            fatal: !exempt(&scopes, diag),
+            fatal: diag.severity == Severity::Error && !exempt(&scopes, diag),
         });
     }
 
@@ -175,14 +175,14 @@ pub fn check(args: &CheckArgs) -> Result<ExitCode> {
             for diag in &*typed.diags {
                 reports.push(Report {
                     diag: diag.clone(),
-                    fatal: !exempt(&scopes, diag),
+                    fatal: diag.severity == Severity::Error && !exempt(&scopes, diag),
                 });
             }
             let linear = query(db.get::<LinearityCheck>(def), "linearity_check")?;
             for diag in &*linear.diags {
                 reports.push(Report {
                     diag: diag.clone(),
-                    fatal: !exempt(&scopes, diag),
+                    fatal: diag.severity == Severity::Error && !exempt(&scopes, diag),
                 });
             }
         }
@@ -206,7 +206,7 @@ pub fn check(args: &CheckArgs) -> Result<ExitCode> {
     for diag in &*platform.diags {
         reports.push(Report {
             diag: diag.clone(),
-            fatal: !exempt(&scopes, diag),
+            fatal: diag.severity == Severity::Error && !exempt(&scopes, diag),
         });
     }
 
@@ -215,7 +215,7 @@ pub fn check(args: &CheckArgs) -> Result<ExitCode> {
     // the host's pool opt-in.
     let analyzed = query(db.get::<Analyzed>(PackageId::new(0)), "analyzed")?;
     for diag in ds_check::check_pooled_bodies(&analyzed.analyzed, db.declared_rows()) {
-        let fatal = !exempt(&scopes, &diag);
+        let fatal = diag.severity == Severity::Error && !exempt(&scopes, &diag);
         reports.push(Report { diag, fatal });
     }
 
@@ -223,7 +223,7 @@ pub fn check(args: &CheckArgs) -> Result<ExitCode> {
     // with no nursery frame above it traps at run; the gate mirrors the
     // spawn placement demand at the check verb.
     for diag in ds_check::check_cancel_placement(&analyzed.analyzed) {
-        let fatal = !exempt(&scopes, &diag);
+        let fatal = diag.severity == Severity::Error && !exempt(&scopes, &diag);
         reports.push(Report { diag, fatal });
     }
 

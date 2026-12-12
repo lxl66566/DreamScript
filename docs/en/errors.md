@@ -100,6 +100,7 @@ The tutorial's [Types are sets](tutorial.md#types-are-sets) section teaches the 
 | `DS2063` | A derive attribute that names nothing: `#[derive]` bare or `#[derive()]` with an empty list. The attribute's entire effect is absent, so it refuses at the attribute instead of silently dropping. |
 | `DS2064` | A `cancel` call the script entry reaches with no nursery frame above it: the call would run on the entry's own fiber and trap at run (a fiber cancelled its nursery and never resumed). The walk covers the entry's own path — the `main` body plus the same-package plain callees it reaches; a spawned body's cancel answers its own boundary and keeps out. |
 | `DS2065` | A handler, a `map_err`, or a `?` propagation consumed every member of the receiver: the extraction's remainder is the empty set, and no member survives to answer the site. A total spelling (the handler's own result, a fallback argument) keeps the site legal. |
+| `DS2066` | A match arm's bare identifier spells no case yet reads as one gone wrong: the label nears a case of the tested type in spelling, or it alone swallows one untested payload-less case, and the warning names that case with the spelling that tests it. A deliberate catch-all stays silent when the arm spells `_`, annotates the binder, or uses the bound value. |
 
 ## Linearity and ownership (DS3xxx)
 The tutorial's [Linearity](tutorial.md#linearity) section teaches the ownership rules these codes enforce.

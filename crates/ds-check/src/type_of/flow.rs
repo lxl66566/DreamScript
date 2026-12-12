@@ -112,6 +112,18 @@ impl Bodies<'_> {
             let saved = self.snapshot();
             let (arm_cover, arm_binders, arm_failing) =
                 self.pattern_cover(&arm.pat, remaining, arm.ann.as_ref());
+            // An unused bare-binder arm reads as a misspelled case
+            // label; the warning never changes what the arm matches. A
+            // bare label that resolved as a member test produces no
+            // binder and never warns.
+            if arm.ann.is_none()
+                && let Pattern::Binding { name, .. } = &arm.pat
+                && arm_binders.iter().any(|(_, span, _)| *span == name.span)
+                && !self.local_used_within(name.span, arm.span)
+            {
+                let arm_members = self.decls.universe.members(remaining).to_vec();
+                self.near_miss_case_label(name, scrut_ty, &arm_members);
+            }
             if let Some(bind) = scrut_bind {
                 // An arm covering no member atom (a literal arm) refines
                 // nothing: narrowing the scrutinee to the empty type

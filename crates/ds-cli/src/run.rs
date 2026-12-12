@@ -28,9 +28,9 @@ use clap::Args;
 use ds_diag::{Files, human};
 use ds_mod::{Hash128, Module, ReadError, read};
 use ds_vm::{
-    ArenaMisuse, ArenaPackError, ConstKind, FIBER_ROOT, FramePc, LoadError as VmLoadError,
-    MissedRange, ModuleBuildError, ModuleRegistry, ModuleVersion, ReentrancyDoor, ReplEntry,
-    StagedSite, StagedUnion, StaleReferenceCause, Trap, Value, Vm,
+    ArenaMisuse, ArenaPackError, BacktraceFrame, ConstKind, FIBER_ROOT, FramePc,
+    LoadError as VmLoadError, MissedRange, ModuleBuildError, ModuleRegistry, ModuleVersion,
+    ReentrancyDoor, ReplEntry, StagedSite, StagedUnion, StaleReferenceCause, Trap, Value, Vm,
     abi::{DecodeError, InstDecodeError, RcDecodeError, SlideError, SlotType},
     native::{PLATFORM_NONE, PLATFORM_PARSE_ERR, PLATFORM_UTF8_ERR, is_io_class, is_net_class},
     platform::Platform,
@@ -1251,6 +1251,42 @@ pub(crate) fn print_value(vm: &Vm, module: &str, value: &Value) {
     }
 }
 
+/// The trap report's frame bound: the innermost window the reader
+/// debugs against and the outermost window naming the entry, the
+/// middle replaced by one elision line naming the omitted count.
+/// Collection stays whole — a debugger's `Vm::backtrace` keeps every
+/// frame; only this renderer bounds its output, so a deep-recursion
+/// trap cannot bury the run's output under its own frames.
+const BACKTRACE_HEAD: usize = 16;
+const BACKTRACE_TAIL: usize = 8;
+
+/// One backtrace frame's line in the trap message.
+fn write_frame(message: &mut String, frame: &BacktraceFrame) {
+    use std::fmt::Write;
+    let _ = write!(message, "\n  {}::{} ", frame.module, frame.func);
+    match frame.pc {
+        // the position the module's pc-to-span table names: file,
+        // line, column — the one source channel the renderer
+        // reads (a stripped module renders the raw pc)
+        FramePc::At(pc) => match &frame.location {
+            Some(loc) => {
+                let _ = write!(message, "at {}:{}:{}", loc.file, loc.line, loc.col);
+            },
+            None => {
+                let _ = write!(message, "at pc {}", pc.0);
+            },
+        },
+        // a caller parked inside a hosted native call names no
+        // bytecode position: the seam, not a sentinel integer
+        FramePc::Hosted => {
+            let _ = write!(message, "at hosted");
+        },
+    }
+    if frame.elided > 0 {
+        let _ = write!(message, " (+{} tail frames elided)", frame.elided);
+    }
+}
+
 /// Formats a trap plus the backtrace summary the VM kept for it.
 pub(crate) fn trap_error(vm: &Vm, trap: &Trap) -> Error {
     use std::fmt::Write;
@@ -1259,28 +1295,21 @@ pub(crate) fn trap_error(vm: &Vm, trap: &Trap) -> Error {
     let frames = vm.backtrace();
     if !frames.is_empty() {
         message.push_str("\nbacktrace (innermost first):");
-        for frame in &frames {
-            let _ = write!(message, "\n  {}::{} ", frame.module, frame.func);
-            match frame.pc {
-                // the position the module's pc-to-span table names: file,
-                // line, column — the one source channel the renderer
-                // reads (a stripped module renders the raw pc)
-                FramePc::At(pc) => match &frame.location {
-                    Some(loc) => {
-                        let _ = write!(message, "at {}:{}:{}", loc.file, loc.line, loc.col);
-                    },
-                    None => {
-                        let _ = write!(message, "at pc {}", pc.0);
-                    },
-                },
-                // a caller parked inside a hosted native call names no
-                // bytecode position: the seam, not a sentinel integer
-                FramePc::Hosted => {
-                    let _ = write!(message, "at hosted");
-                },
+        if frames.len() > BACKTRACE_HEAD + BACKTRACE_TAIL {
+            for frame in &frames[..BACKTRACE_HEAD] {
+                write_frame(&mut message, frame);
             }
-            if frame.elided > 0 {
-                let _ = write!(message, " (+{} tail frames elided)", frame.elided);
+            let _ = write!(
+                message,
+                "\n  ... (+{} frames elided)",
+                frames.len() - BACKTRACE_HEAD - BACKTRACE_TAIL
+            );
+            for frame in &frames[frames.len() - BACKTRACE_TAIL..] {
+                write_frame(&mut message, frame);
+            }
+        } else {
+            for frame in &frames {
+                write_frame(&mut message, frame);
             }
         }
     }

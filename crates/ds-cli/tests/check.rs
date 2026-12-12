@@ -1225,3 +1225,41 @@ fn a_claim_over_an_ambient_call_formed_value_refuses_at_the_claim() {
         );
     }
 }
+
+/// The bare-binder arm's misspelling hint end to end: a near-miss label
+/// warns (DS2066) without failing the check, naming the case and its
+/// spelling, and the used catch-all keeps the check's stderr empty.
+#[test]
+fn a_near_miss_binder_warns_without_failing_the_check() {
+    let (code, stderr) = ambient_check(
+        "ds-cli-check-near-miss-",
+        concat!(
+            "enum color { red, green, blue }\n",
+            "fn pick(c: color) -> string {\n",
+            "  match c {\n",
+            "    red => \"r\"\n",
+            "    gren => \"g\"\n",
+            "  }\n",
+            "}\n",
+        ),
+    );
+    assert_eq!(code, 0, "a warning is no refusal: {stderr}");
+    assert!(
+        stderr.contains("warning[DS2066]") && stderr.contains("did you mean the case `green`"),
+        "the near-miss warns with the case's spelling: {stderr}"
+    );
+    let (code, stderr) = ambient_check(
+        "ds-cli-check-near-miss-used-",
+        concat!(
+            "enum color { red, green, blue }\n",
+            "fn pick(c: color) -> color {\n",
+            "  match c {\n",
+            "    red => red\n",
+            "    rest => rest\n",
+            "  }\n",
+            "}\n",
+        ),
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stderr, "", "the used catch-all stays silent: {stderr}");
+}

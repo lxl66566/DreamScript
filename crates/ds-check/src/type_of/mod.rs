@@ -62,7 +62,9 @@ use crate::{
     extraction::Extraction,
     instance::{Condition, InstanceId},
     instance_solve::{Assumption, BoundAnswer, Resolution},
-    resolve::{DefId, DefKind, DotRes, MethodId, MethodOwner, Package, Res, Resolutions, nearest},
+    resolve::{
+        DefId, DefKind, DotRes, MethodId, MethodOwner, Package, Res, Resolutions, nearest, span_key,
+    },
     universe::Ty,
 };
 

@@ -2,6 +2,8 @@
 //! arm remainder typing, binder collection through the same walk, and the
 //! case/enum pattern tables.
 
+use ds_diag::Suggestion;
+
 use super::*;
 
 /// The outcome of one case pattern's arm annotation naming the head's
@@ -623,6 +625,131 @@ impl Bodies<'_> {
         if ann.is_none() {
             covered.extend(members);
         }
+    }
+
+    /// Whether any recorded name use inside `window` resolves to the
+    /// local binder introduced at `bind`: the resolution table's uses
+    /// sort by span, so the scan starts at the binder's own position and
+    /// stops when it passes the window's end.
+    pub(super) fn local_used_within(&self, bind: Span, window: Span) -> bool {
+        let uses = self.res.uses();
+        let begin = uses.partition_point(|(span, _)| span_key(*span) < span_key(bind));
+        uses[begin..]
+            .iter()
+            .take_while(|(span, _)| span.file == window.file && span.start < window.end)
+            .any(|(_, res)| matches!(res, Res::Local { bind: found } if *found == bind))
+    }
+
+    /// The unused bare-binder arm's misspelling hint (DS2066, a warning):
+    /// a label that spells no case still reads as a member test gone
+    /// wrong when it nears a case label of the scrutinee in spelling, or
+    /// when this arm alone swallows one untested payload-less case a
+    /// direct spelling would test. A binder the arm's body or guard
+    /// uses never reaches here, so a deliberate catch-all that names its
+    /// value stays silent; `_`, an annotation, or a use keeps the
+    /// warning off. The checker's accept/reject behavior is unchanged.
+    pub(super) fn near_miss_case_label(&mut self, name: &Ident, scrut: Ty, remaining: &[TypeId]) {
+        // The near-miss probe first: it names the case the writer most
+        // plausibly meant, one an earlier arm may already test, so the
+        // candidates range the whole scrutinee, not the remainder.
+        let mut labels: Vec<String> = Vec::new();
+        for atom in self.decls.universe.members(scrut) {
+            if let Some(label) = self.bare_case_label(*atom) {
+                labels.push(label);
+            }
+        }
+        if let Some(near) = nearest(&name.name, labels) {
+            let diag = Diagnostic::warning(
+                ErrorCode::NearMissCaseLabel,
+                format!("a bare `{}` binds a catch-all, not a case test", name.name),
+            )
+            .with_primary(name.span, "binds every value")
+            .with_note(format!(
+                "did you mean the case `{near}` of `{}`? write `{near} =>` to test it",
+                self.decls.universe.render(scrut),
+            ))
+            .with_suggestion(Suggestion::Replace {
+                span: name.span,
+                with: near,
+            });
+            self.diags.push(diag);
+            return;
+        }
+        // The solo swallow: the binder catches exactly one member, that
+        // member is a payload-less case of this compile, and the tested
+        // type is a pure unit enum — with a payloaded case in play the
+        // binder is the only spelling that catches the rest, so it reads
+        // as a deliberate catch-all. `none` stays out: the optional's
+        // swallow arm is idiomatic.
+        let [only] = remaining else {
+            return;
+        };
+        if *only == TypeId::NONE {
+            return;
+        }
+        if !self.declares_bare_case(*only) || !self.pure_unit_scrutinee(scrut) {
+            return;
+        }
+        let Ok(decl) = self.decls.universe.atom_decl(*only) else {
+            return;
+        };
+        let label = decl.name.clone();
+        let diag = Diagnostic::warning(
+            ErrorCode::NearMissCaseLabel,
+            format!(
+                "the arm binds `{}` and swallows the case `{}` of `{}` alone",
+                name.name,
+                label,
+                self.decls.universe.render(scrut),
+            ),
+        )
+        .with_primary(name.span, "binds the case instead of testing it")
+        .with_note(format!(
+            "write `{label} =>` to test the case, or `_ =>` to keep the catch-all silent",
+        ));
+        self.diags.push(diag);
+    }
+
+    /// Whether the atom is a visible payload-less case of a non-generic
+    /// enum (never the predeclared `none`).
+    fn declares_bare_case(&self, atom: TypeId) -> bool {
+        if atom == TypeId::NONE {
+            return false;
+        }
+        let Some(def) = self.decls.defs_of_atoms.get(&atom).copied() else {
+            return false;
+        };
+        let Some(case) = self.decls.cases.get(&def) else {
+            return false;
+        };
+        case.payload == EnumPayload::None && self.package.vis_serves(def, self.file)
+    }
+
+    /// Whether every member of the tested type is a payload-less case:
+    /// the pure unit enum whose remaining case a binder can only
+    /// swallow, never destructure.
+    fn pure_unit_scrutinee(&self, scrut: Ty) -> bool {
+        self.decls
+            .universe
+            .members(scrut)
+            .iter()
+            .all(|atom| self.declares_bare_case(*atom))
+    }
+
+    /// The label a scrutinee member answers as a bare case arm: a
+    /// visible payload-less case of a non-generic enum, or the
+    /// predeclared `none`. `None` for every other member (payload cases,
+    /// structs, scalar atoms, applications), which no bare identifier
+    /// can test by label.
+    fn bare_case_label(&self, atom: TypeId) -> Option<String> {
+        if atom == TypeId::NONE {
+            return Some("none".to_owned());
+        }
+        if !self.declares_bare_case(atom) {
+            return None;
+        }
+        let decl = self.decls.universe.atom_decl(atom).ok()?;
+        Some(decl.name.clone())
     }
 
     /// Literal patterns narrow nothing and prove no coverage (value-level);

@@ -443,7 +443,7 @@ impl Resolutions {
 }
 
 /// The sort key of one use span: file, then byte offsets.
-fn span_key(span: Span) -> (u32, u32, u32) {
+pub(crate) fn span_key(span: Span) -> (u32, u32, u32) {
     (span.file.as_u32(), span.start, span.end)
 }
 
