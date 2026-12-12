@@ -7,17 +7,23 @@
 //! callees, interpolated strings, the entry layout the planner picks)
 //! against the tier switch.
 //!
-//! The tier-2 install here answers no lowering today: the kernel's
-//! `main` calls `println`, a platform-face pool callee the SSA build
-//! refuses, and one refused pool entry degrades the whole module — so
-//! the tier-2 drive below is the degraded identity comparison the load
-//! path owes, asserted as exactly that. Both functions also refuse the
-//! word-1 writer on their own merits (the recursive `fib` closes a
-//! plain-call cycle; `main` names an uncovered row), so when the load
-//! path learns a per-function fallback the same assertions hold with
-//! the lowering present: the descriptors stay interpreted either way,
-//! and this leg needs no change.
+//! The tier-2 install is the granular one: the lowering is per function,
+//! so the mixed map lands whatever the faces refuse. Under the coverage
+//! the writer carries today, the merged module's std face partly
+//! compiles — the scalar leaves (the int clone leaf among them) flip
+//! their descriptors' pages — while the kernel's own two functions stay
+//! interpreted on recorded faces: `fib` lowers but its plain-call
+//! recursion cycle refuses the writer, and `main` refuses the lowering
+//! itself (its println world-call ending opens no answer path). The
+//! drive's own path therefore rides the interpreted dispatch on both
+//! tiers — the kernel calls none of the compiled leaves — and the leg
+//! pins exactly that boundary: the compilable pages really flip, a flip
+//! never outruns its lowering, the kernel's functions stay interpreted,
+//! and the answers, the golden bytes, and the liveness match tier 1 word
+//! for word (the mixed-module contract the granularity door is built
+//! on).
 
+use ds_jit::LowerError;
 use ds_pins::kernel_chain;
 use ds_vm::{ModuleRegistry, Platform, Value, Vm, abi::Tier};
 
@@ -41,10 +47,17 @@ const FIB_ARGS: &[(i64, i64)] = &[
     (25, 75_025),
 ];
 
+/// The std-face leaf the engaged assertion names: a default-derivation
+/// clone the writer compiles wherever the stencil target verifies.
+const COMPILED_LEAF: &str = "clone#int#clone";
+
 /// Installs the kernel module in one tier state: the run path's own
 /// order, the platform ahead of the module so the loader validates the
-/// world call sites against the served ops. The install consumes the
-/// module, so each tier state compiles the deterministic chain afresh.
+/// world call sites against the served ops. The tier ask arms at VM
+/// creation — the timing the CLI's `--tier2` flag rides — because the
+/// switch reads when the loader builds the module. The install consumes
+/// the module, so each tier state compiles the deterministic chain
+/// afresh.
 fn install(tier2: bool) -> Vm {
     let module = kernel_chain::compiled(KERNEL, &kernel_chain::source(KERNEL));
     let mut registry = ModuleRegistry::new();
@@ -70,10 +83,11 @@ fn drive(vm: &mut Vm, entry: &str, args: &[Value]) -> Vec<Value> {
 
 /// The both-tier differential over the real kernel module: every drive
 /// answers the pinned words on both tiers, the printed bytes match the
-/// committed golden, and the store stays clean everywhere. The
-/// install-time degradation — no lowering behind the switch, no flipped
-/// descriptor — is asserted profile-free; the kernel's own `main` drive
-/// (fib(34), ten million interpreted calls) rides an optimized profile.
+/// committed golden, and the store stays clean everywhere. The tier-2
+/// side additionally pins the mixed install — the descriptor flips the
+/// writer owes, the interpretations it must keep, and the kernel's own
+/// refusal faces. The kernel's own `main` drive (fib(34), ten million
+/// interpreted calls) rides an optimized profile.
 #[test]
 fn the_real_kernel_module_answers_identically_behind_the_tier_switch() {
     let golden = kernel_chain::golden_line(KERNEL);
@@ -99,22 +113,65 @@ fn the_real_kernel_module_answers_identically_behind_the_tier_switch() {
         .registry()
         .current_version(MODULE)
         .expect("the tier-2 install lands");
-    // the degraded load path: one refused pool entry (the platform-face
-    // println callee) answers no lowering for the whole module, so this
-    // drive is the identity comparison the degraded path owes; a
-    // per-function fallback keeps every assertion below true with the
-    // lowering present
-    let lowered = on_version.lowering().is_some();
-    if !lowered {
-        for function in on_version.functions() {
-            assert_eq!(
-                function.entry.tier(),
-                Tier::Interpreted,
-                "{}: a degraded module flips nothing",
+    let lowered = on_version
+        .lowering()
+        .expect("the tier-2 load builds the partial lowering");
+    // the kernel's own functions stay interpreted on their recorded
+    // faces: `fib` lowers but refuses the writer (the plain-call
+    // recursion cycle), `main` refuses the lowering itself
+    let fib_idx = lowered
+        .index_of("fib")
+        .expect("the kernel's fib lowers to SSA");
+    assert!(
+        lowered.refusals[fib_idx as usize].is_none(),
+        "fib's own lowering stands"
+    );
+    assert!(
+        on_version.word1(fib_idx).is_none(),
+        "fib's recursion cycle refuses the writer"
+    );
+    let (main_pos, _) = on_version
+        .functions()
+        .iter()
+        .enumerate()
+        .find(|(_, function)| function.name == "main")
+        .expect("main rides the module table");
+    assert!(
+        matches!(
+            lowered.refusals[main_pos],
+            Some(LowerError::NoAnswerPath { .. })
+        ),
+        "main refuses the lowering on its world-call answer face"
+    );
+    // the mixed install: the std face's compilable leaves really flip, a
+    // flip never outruns its lowering, and the kernel's own functions
+    // never appear among the compiled
+    let mut flipped: Vec<&str> = Vec::new();
+    for (pos, function) in on_version.functions().iter().enumerate() {
+        if function.entry.tier() == Tier::Compiled {
+            assert!(
+                lowered.functions[pos].is_some(),
+                "{}: a descriptor never flips past a refused lowering",
                 function.name
             );
+            flipped.push(function.name.as_str());
         }
     }
+    if ds_jit::word1::available() {
+        assert!(
+            flipped.contains(&COMPILED_LEAF),
+            "{COMPILED_LEAF}: the std face's compilable leaves flip their pages"
+        );
+    } else {
+        assert!(
+            flipped.is_empty(),
+            "off the stencil target every descriptor stays interpreted"
+        );
+    }
+    assert!(
+        flipped.iter().all(|name| *name != "fib" && *name != "main"),
+        "the kernel's own functions stay interpreted"
+    );
     for (n, want) in FIB_ARGS {
         let got = drive(&mut on, "fib", &[Value::I64(*n)]);
         assert_eq!(got, vec![Value::I64(*want)], "fib({n}) drifts on tier 2");
