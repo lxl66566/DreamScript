@@ -686,7 +686,8 @@ pub extern fn fs_list(dir: string) -> list[string] | io_err
 #### `http_get`
 
 Fetches the URL over HTTP, answering the response record or its
-net failure (the status itself is data, never a failure).
+net failure (the status itself is data, never a failure). A URL
+naming no port defaults to its scheme's port (http 80, https 443).
 
 ```ds
 pub extern fn http_get(url: string) -> http_resp | net_err

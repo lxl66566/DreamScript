@@ -195,7 +195,8 @@ pub(crate) fn fetch_owned(
             )));
         },
     };
-    let (host, port, authority, path) = net::split_target(rest).map_err(io::Error::other)?;
+    let (host, port, authority, path) =
+        net::split_target(scheme, rest).map_err(io::Error::other)?;
     if !tls {
         let mut stream = Connections::open_owned(&host, port, timeout)?;
         return net::exchange(&mut stream, &net::request(&authority, &path), timeout);
@@ -451,7 +452,7 @@ fn parked_tls_fetch(
     url: &str,
     op: &'static str,
 ) -> Result<NativeResult, Trap> {
-    let (host, port, authority, path) = match net::split_target(rest) {
+    let (host, port, authority, path) = match net::split_target(Scheme::Https, rest) {
         Ok(parts) => parts,
         Err(detail) => return Ok(net::net_err(heaps, net::NetClass::Other, op, url, &detail)),
     };

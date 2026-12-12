@@ -1,0 +1,43 @@
+---
+id: tier2-entry-osr-plan
+description: Tier-2 compiled pages are entered only from CALL arms; entry frames never consult the word-1 writer and no OSR exists, so main-loop kernels see no compiled code
+status: in_progress
+priority: 1
+type: task
+tags: [perf, jit, tier2]
+assignee: lane-osr
+created_at: 2026-12-10T19:52:00.88290084Z
+updated_at: 2026-12-10T20:03:12.371990661Z
+---
+## Current state
+Review section 4.3 of docs/reviews/2026-12-11-language-and-dx-review.md: fib gains 6.9x under --tier2; the other nine kernels are unchanged because every hot loop sits in main, built by push_entry_frame which never consults the word-1 writer. Direct probes show compiled scalar (2.59x) and float (4.27x) pages are real once entered. Related open card: jit-tier2-real-body-faces (per-face refusals), word1-calls (word-1 lanes).
+
+## Next slice
+Investigation round, no semantic landing required yet: read the tier-2 page writer, the CALL/CALLT/CALLS entry arms and push_entry_frame; lay out the candidate routes (entry-frame page consultation, whole-body promotion, OSR at loop back-edges) with their invariants (answer protocol, claims, arena brackets, traps), the smallest safe first slice, and the re-measure plan (which kernels should move and how much). Record the chosen route on this card; the ruling is machine-made pending the author's review.
+## Investigation (2026-12-11, lane-osr, machine-made ruling pending author review)
+
+### The entry-path facts, mapped
+Install already compiles every function in the module including the entry fns (`word1::compile_module` walks the whole table, callees-first over the static call edges), so main's page exists or refuses at install today; the only missing piece is a seam that enters it. `push_entry_frame` (crates/ds-vm/src/vm.rs) builds the root frame and the first drive dispatches pc 0 interpreted; the word-1 writer is consulted only in the CALL/CALLT/CALLS arms through `vm/word1.rs::call`. Probe on the tip debug binary (/tmp/osr-lane, the Lehmer loop at 3M iterations, --no-cache): the loop as a callee flips (3050 -> 104 ms on the dev profile; the review's release probe says 2.59x), the same loop inline in main stays 3124 -> 3120 ms, outputs byte-identical — review 4.3's entry fact confirmed.
+What an entry frame would need that `word1::call` spells differently for a CALL: stage the entry args from the frame's parameter slots (slot i at fp+1+i) not `caller.arg_area()` (that is the outgoing tail body_len..slots.len(), empty for an entry); the answer is the fiber's completion (Root semantics: `complete_current`, the word1_tail_return macro's Root arm) not an overlay at fp+2+body_len; the trap report keeps the standing entry frame innermost — push only the hop rows (`report_frames(..)[..len-1]`) above fp 0 and raise at page.at; Cargo/Cancel ride the existing `word1_trap!` arms (park_preempted at the entry; resume re-runs the body from its first word — the ride-end breakpoint-park restart the page doors already accept for callee pages, whole-body for the root: same class, named here).
+
+### Invariants the page entry assumes (all served by landed machinery, none new)
+- Entry ABI: code(scratch, answer, _, _, elided); `s_entry` clears the trap kind, chain link, and edge counter; the answer protocol is one raw word decoded by `facts.answer` (`SlotType::is_word1_answer`).
+- Arguments: `entry_checks` ran at spawn; the seam stages raw words by declared kind (`raw_of`), and the callable-defaulted Ref-into-Fn shape returns None -> interpreted entry, `word1::call`'s own gate. Fork-join closure entries stage the capture block as `extra` (the CALLS copy-in discipline `spawn_closure_into` already writes into the frame).
+- Claims: `spawn_checked` acquires one count per Ref arg on the child ledger; today's writer refuses Ref/Raw slot kinds, so every compilable entry takes scalar args and the slice carries zero claim faces; death drains stay as-is.
+- Arena: page marks/restores run on ctx.arena; admitted frames' allocations sit inside loop brackets, so tier 1's lazy frame-entry mark and frame close degenerate to no-ops (the 2026-12-09 arena ruling).
+- Stop door: the back-edge shim serves fuel/heap/race/shutdown/interrupt/cargo/cancel through the same ctx word and the seam maps the stop kinds exactly like the CALL arms; the dispatch's quanta countdown resumes when the drive returns to interpreted code.
+- Traps: the six-word record and chain rows are unchanged; whole-backtrace pins transfer (the standing entry row renders at page.at, hops above it).
+
+### Routes
+(a) Entry-frame consultation — RECOMMENDED: one check at the execute loop's drive entry (pc==0 && callinfo.len()==1 && fp==0 && a first-dispatch guard on the fiber, since a back edge may legally target pc 0): if tier2 and the version's word1 facts stand, stage and enter; Ok(None) falls through to the interpreted dispatch. No writer, stencil, or lowering change. Coverage: every entry fn whose page admits — exactly the nine main-loop kernels once their named faces clear; fib's main adds nothing (its hot path is the callee, 6.9x banked). The seam is also what turns the closures-kernel tier-2 regression around (the t2closure landing: the walls move when main's loop itself compiles). Effort: days — one seam fn modeled on word1::call, the dispatch hook, the entry report variant, and tier_switch/differential legs.
+(b) Whole-body promotion at install — converges to (a): install already compiles all functions, so "promotion" adds only a persisted entry-flip state row that the drive-time facts read makes unnecessary; no coverage (a) lacks, no invariant (a) avoids. Rejected as a separate route.
+(c) OSR at loop back-edges — coverage strictly a subset of (a): refusal is per-function all-or-nothing, so a body that refuses refuses at its own pc regardless of entry shape. Its unique value is mid-loop resume precision on a ride-end park (spill scratch back to the frame, resume at the back edge, no re-run), but that needs an OSR exit class (page -> interpreted with state spillover), a dispatch hotness counter, a mid-run compile trigger, and an OSR entry stencil — a multi-week face for a semantics refinement the accepted ride-end restart already covers. Parked; revisit only if the whole-body restart on suspension becomes a measured pain.
+
+### Smallest safe first slice (route a)
+1. `word1::entry` in crates/ds-vm/src/vm/word1.rs: stage params from slots 0..params_len plus captures as extra, enter the page, decode the answer with `value_of`; the Fn-slot gate returns None.
+2. Dispatch hook in crates/ds-vm/src/vm/execute.rs: a first-dispatch fiber guard, one branch per drive entry; Ok(Some) -> the Root completion, Ok(None) -> interpreted pc 0, Err -> `word1_trap!` with the entry report shape (hop rows above the standing frame).
+3. Pins: tier_switch legs (an entry-flip main answers tier 1; a refused entry and a Fn-slot entry fall through); differential legs (a scalar-loop main traps identically whole-backtrace; a StopCargoPark/StopCancelCut ride-end parks and resumes restarting the body; the claim ledger stays empty across a scalar entry page).
+4. Invariants pinned by which tests: the answer protocol and trap record by the existing differential tier-pair shapes; the entry report by a whole-backtrace leg; the restart semantics by the ride-end legs; the fall-through by the tier_switch refusal fixtures' composition.
+
+### Re-measure plan (the review's A/B table is the baseline; no new timing claimed)
+The seam alone moves zero kernels today — every main still refuses at a named face — so the sweep re-baseline reads equality until a face clears, the t2tail pattern. Kernels that should move once their named faces clear, with magnitudes taken from the review's own probes: loops-arith and float-loop mains flip when the claimed-KSTR + unbracketed tail-concat face (word1-kstr-claim + the page-side boundary bracket) clears; the whole wall then becomes the page, so expect loops-arith ~1.01x -> ~2.6x (494 -> ~190 ms, 10.6x -> ~4x of C) and float-loop 1.00x -> ~4.3x (387 -> ~91 ms, 22.8x -> ~5.4x of C). records/containers/combinators/strings/maps/closures/nursery mains move behind their named faces on jit-tier2-real-body-faces (Ref/Raw slots, uncovered rows, scratch budget, the closures answer-kind face, nursery's checked widths) with magnitude set by the covered-row mix — the seam converts each of those landings' flips into a wall win, and the closures tier-2 regression (0.78x) should fold back toward parity first. fib unchanged. Protocol: the review's own (3 interleaved rounds, --no-cache, exclusive flock); land the seam before or with the next face slice so each face landing's kernel sweep shows the entry win instead of a third equality row.

@@ -1845,7 +1845,8 @@ pub struct http_resp {
   body: string
 }
 /// Fetches the URL over HTTP, answering the response record or its
-/// net failure (the status itself is data, never a failure).
+/// net failure (the status itself is data, never a failure). A URL
+/// naming no port defaults to its scheme's port (http 80, https 443).
 pub extern fn http_get (url: string) -> http_resp | net_err
 // The json face (`json`, `parse_json`, `to_json`, the typed readers)
 // is the @std package's own member, std/json.ds beside this core.

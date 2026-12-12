@@ -174,6 +174,9 @@ pub(crate) const HTTP_RAW_BOUND: usize = NET_CAP * 8;
 /// The default HTTP port when a URL names none.
 const HTTP_PORT: u16 = 80;
 
+/// The default HTTPS port when a URL names none.
+const HTTPS_PORT: u16 = 443;
+
 /// The read size of the `http_get` response loop (both the blocking
 /// exchange and the parked machines' plaintext drains).
 pub(crate) const HTTP_CHUNK: usize = 8192;
@@ -683,6 +686,19 @@ pub(crate) enum Scheme {
     Other,
 }
 
+impl Scheme {
+    /// The port the scheme defaults to when the URL names none: the
+    /// plaintext and the TLS-wrapped HTTP port each scheme speaks.
+    pub(crate) fn default_port(self) -> u16 {
+        match self {
+            Scheme::Http => HTTP_PORT,
+            Scheme::Https => HTTPS_PORT,
+            // Never routed: `split_target` only sees a routed scheme.
+            Scheme::Other => HTTP_PORT,
+        }
+    }
+}
+
 /// Splits `url` into its scheme and the rest (authority and path).
 pub(crate) fn scheme_of(url: &str) -> (Scheme, &str) {
     if let Some(rest) = url.strip_prefix("https://") {
@@ -694,9 +710,13 @@ pub(crate) fn scheme_of(url: &str) -> (Scheme, &str) {
     }
 }
 
-/// Splits a schemeless URL rest into host, port, authority, and path —
-/// the pieces both the plain and the TLS exchange address.
-pub(crate) fn split_target(rest: &str) -> Result<(String, u16, String, String), String> {
+/// Splits a scheme-routed URL rest into host, port, authority, and
+/// path — the pieces both the plain and the TLS exchange address. The
+/// scheme owns the port a URL names none with.
+pub(crate) fn split_target(
+    scheme: Scheme,
+    rest: &str,
+) -> Result<(String, u16, String, String), String> {
     let (authority, path) = match rest.find('/') {
         Some(at) => (rest[..at].to_owned(), rest[at..].to_owned()),
         None => (rest.to_owned(), "/".to_owned()),
@@ -707,7 +727,7 @@ pub(crate) fn split_target(rest: &str) -> Result<(String, u16, String, String), 
         Some((_, port)) => port
             .parse::<u16>()
             .map_err(|_| "invalid port in the URL".to_owned())?,
-        None => HTTP_PORT,
+        None => scheme.default_port(),
     };
     Ok((host, port, authority, path))
 }
@@ -1484,7 +1504,8 @@ pub(crate) fn http_get_fn(
 /// TCP connection, run the one request/response exchange, answer the
 /// parsed record.
 fn plain_fetch(out: &mut OutputSink, rest: &str) -> Result<HttpResponse, io::Error> {
-    let (host, port, authority, path) = split_target(rest).map_err(io::Error::other)?;
+    let (host, port, authority, path) =
+        split_target(Scheme::Http, rest).map_err(io::Error::other)?;
     let net = out.net();
     let timeout = net.timeout();
     let mut stream = net.open(&host, port)?;
@@ -1504,7 +1525,7 @@ pub(crate) fn parked_plain_fetch(
     rest: &str,
     url: &str,
 ) -> Result<NativeResult, Trap> {
-    let (host, port, authority, path) = match split_target(rest) {
+    let (host, port, authority, path) = match split_target(Scheme::Http, rest) {
         Ok(parts) => parts,
         Err(detail) => return Ok(net_err(heaps, NetClass::Other, "http_get", url, &detail)),
     };
@@ -1541,6 +1562,26 @@ mod tests {
         object::{MapHit, Objects},
         value::RefId,
     };
+
+    /// The port a URL names none with belongs to its scheme: an
+    /// `https` rest defaults 443, an `http` rest 80, an explicit port
+    /// wins over both defaults, and the path split rides unchanged.
+    #[test]
+    fn the_scheme_owns_the_default_port() {
+        let (host, port, authority, path) =
+            split_target(Scheme::Https, "example.com/a?b").expect("an https rest resolves");
+        assert_eq!((host.as_str(), port, authority.as_str(), path.as_str()), ("example.com", 443, "example.com", "/a?b"));
+        let (host, port, _, path) =
+            split_target(Scheme::Http, "example.com").expect("an http rest resolves");
+        assert_eq!((host.as_str(), port, path.as_str()), ("example.com", 80, "/"));
+        let (_, port, _, _) =
+            split_target(Scheme::Https, "example.com:8443/").expect("an explicit port resolves");
+        assert_eq!(port, 8443);
+        let (_, port, _, _) =
+            split_target(Scheme::Http, "example.com:8080").expect("an explicit port resolves");
+        assert_eq!(port, 8080);
+        assert!(split_target(Scheme::Http, "example.com:notaport").is_err());
+    }
 
     /// The timeout discipline: a never-answering socket yields the
     /// timeout detail, not the OS's EAGAIN rendering, and the class
