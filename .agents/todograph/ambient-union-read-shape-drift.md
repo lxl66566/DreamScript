@@ -1,12 +1,13 @@
 ---
 id: ambient-union-read-shape-drift
 description: A match over a net union inside while-in-nursery, composed into the ambient, breaks an unrelated probe's lowering; the is-form lowers clean
-status: open
+status: done
 priority: 2
 type: task
 tags: [lower, bug]
 created_at: 2026-12-11T06:39:58.466164589Z
-updated_at: 2026-12-11T06:39:58.466164589Z
+updated_at: 2026-12-11T20:08:52.777029809Z
+done_at: 2026-12-11T20:08:52.777029809Z
 ---
 Found by the http-server-surface first slice (lane-http, 2026-12-11, base lane/r13-stdfurn tip). Machine finding, no author ruling yet.
 
@@ -17,3 +18,5 @@ Bisect trail (all on the slice's tree, the single test as the oracle): empty htt
 Landed workaround (machine-made, this slice): `serve` reads the accept union with `is`-narrowing. Risk noted: the workaround is positional luck, not a fix — any future ambient member that composes a match inside a while inside a nursery (a plausible server-shape spelling) can re-trigger the drift. The honest fix is a lowerer-side invariant over the shape/instance tables' ambient-composition sensitivity; whoever picks this card should start from the derive_show_cover_e2e oracle and the match-form `serve` as the ambient delta.
 
 Close-out 2026-12-11 (machine, lane-http): the committed tree (restored `serve`, is-narrowing accept loop) re-verified against the oracle — `cargo nextest run -p ds-lower -E 'test(union_head_two_faces_dispatch_by_the_argument)'` green on lane/r13-http tip e2ee4895, and the full ds-lower suite green (2414 across ds-stdlib/lower/check/meta/mod/pkg/dsi/query/lsp plus 853 ds-vm, in-session). The committed module avoids the trigger; the bug stays open for the lowerer-side fix.
+
+Root cause and fix (2026-12-12, machine, lane-uniondrift, branch lane/r14-uniondrift): the drift was never composition-shape corruption — it was a checker/lowerer name-resolution divergence. The recorded `serve` spelling's final arm is the bare binder `h`; the checker's `unit_pattern_atom` gates the type/case lookup behind `vis_serves(def, file)` and so reads `h` as the binder (the oracle probe's private `enum heavy { h }` serves its defining file alone), while ds-lower's `binding_atom` answered through the package-wide `lookup_case` and claimed the probe's private case atom for the ambient arm — the match staged a member test the `net_handle | net_err` union has no member for, refusing "a union member read is outside the M3 runtime contract" at `union_member_read`'s fall-through. The trigger is any package-mate declaring a case or type whose label matches a binder arm (ambient or user side alike); the `is`-narrowing spelling merely carries no bare-label binder arms, and the match form lowered clean whenever no package-mate held the label. Fixed at ds-lower's pattern resolvers: `binding_atom` and `enum_head_def` now read file-scoped (`lookup_type_in`/`lookup_case_in`) under the same `vis_serves` gate as the checker; 7791a223's arm-fork borrow classification untouched. The `serve` match spelling is restored in the ambient face (the is-narrowing workaround retired) and the artifacts regenerated (ambient/std ast, dsi, dsmod, identity). Pins: the oracle `union_head_two_faces_dispatch_by_the_argument` now exercises the match spelling end to end, and the focused two-file pin `a_foreign_private_case_label_keeps_the_binder_reading` names the rule. Suites: ds-lower 1080/1080, ds-check 748/748, ds-cli run_ 65/65, net 5/5, http_server_run 7/7, fmt clean on touched files, clippy clean on touched files.

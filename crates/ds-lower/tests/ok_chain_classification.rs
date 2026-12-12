@@ -13,9 +13,7 @@ use ds_diag::{Files, human};
 use ds_lower::lower;
 use ds_mod::{Hash128, read, write};
 use ds_parse::parse;
-use ds_vm::{FrameAnswer, ModuleRegistry, Platform, Trap, Vm, Value, loader, native};
-
-/// The episode's one-word bool answer.
+use ds_vm::{FrameAnswer, ModuleRegistry, Platform, Trap, Value, Vm, loader, native};
 
 /// One episode's declarations: the failure taxonomy tags the chains
 /// compose over, a Ref-carrying user tag as the plain witness, and the
@@ -41,8 +39,8 @@ const PRELUDE: &str = concat!(
 /// heap word.
 fn run_episode(name: &str, body: &str) -> Result<FrameAnswer, Trap> {
     let source = format!(
-        "{PRELUDE}fn main() -> bool {{\n{body}\n}}\nfn fail() -> int | myerr {{\n  \
-         myerr(msg: \"boom\")\n}}\n"
+        "{PRELUDE}fn main() -> bool {{\n{body}\n}}\nfn fail() -> int | myerr {{\n  myerr(msg: \
+         \"boom\")\n}}\n"
     );
     let mut files = Files::new();
     let file = format!("{name}.ds");

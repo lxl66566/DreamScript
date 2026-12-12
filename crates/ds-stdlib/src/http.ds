@@ -371,9 +371,16 @@ pub fn serve (l: net_listener, handler: fn(http_req) -> http_resp) -> () {
     spawn { http_worker(conns, handler) }
     while true {
       const next = accept(l)
-      if next is net_handle {
-        const sent = conns.send(next)
-        sent
+      match next {
+        timeout => ()
+        reset => ()
+        refused => ()
+        addr_in_use => ()
+        net_other { msg } => ()
+        h => {
+          const sent = conns.send(h)
+          sent
+        }
       }
     }
   }

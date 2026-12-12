@@ -1105,15 +1105,16 @@ impl FnLower<'_, '_, '_> {
                 // members after it: the parse position beside the
                 // member path, the trailing strings defaulting empty
                 // where the reader names none
-                [field, rest @ ..] if field.slot() == fail_payload
-                    && rest.iter().all(|f| f.slot() == SlotType::Ref) => {},
+                [field, rest @ ..]
+                    if field.slot() == fail_payload
+                        && rest.iter().all(|f| f.slot() == SlotType::Ref) => {},
                 _ => {
                     return Err(LowerError::unsupported(
                         no_span(),
                         "a fallible native call",
-                        "every class member is a bare tag, or carries the class's failure \
-                         payload word first with string members after it (the *_other message, \
-                         the parse position beside the member path)",
+                        "every class member is a bare tag, or carries the class's failure payload \
+                         word first with string members after it (the *_other message, the parse \
+                         position beside the member path)",
                     ));
                 },
             }

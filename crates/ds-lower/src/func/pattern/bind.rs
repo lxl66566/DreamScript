@@ -1169,9 +1169,15 @@ impl FnLower<'_, '_, '_> {
         let def = self
             .analyzed
             .package
-            .lookup_type(name)
-            .or_else(|| self.analyzed.package.lookup_case(name))
+            .lookup_type_in(self.file, name)
+            .or_else(|| self.analyzed.package.lookup_case_in(self.file, name))
             .or_else(|| self.analyzed.decls.foreign_type(name))?;
+        // a private def serves its defining file alone: a foreign
+        // file's private label keeps this file's binder reading, the
+        // same gate the checker's unit-tag read draws
+        if !self.analyzed.package.vis_serves(def, Some(self.file)) {
+            return None;
+        }
         self.analyzed.decls.atoms.get(&def).copied()
     }
 
@@ -1181,7 +1187,10 @@ impl FnLower<'_, '_, '_> {
     /// reading the checker's coverage walk carries. `None` for every
     /// other name (a generic head keeps its own atom).
     fn enum_head_def(&self, name: &str) -> Option<DefId> {
-        let def = self.analyzed.package.lookup_type(name)?;
+        let def = self.analyzed.package.lookup_type_in(self.file, name)?;
+        if !self.analyzed.package.vis_serves(def, Some(self.file)) {
+            return None;
+        }
         (self.analyzed.package.def(def).kind == ds_check::DefKind::Enum
             && !self.analyzed.decls.atoms.contains_key(&def))
         .then_some(def)

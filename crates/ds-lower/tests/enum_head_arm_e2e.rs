@@ -57,6 +57,46 @@ fn run_main(source: &str) -> Result<FrameAnswer, ds_vm::Trap> {
     vm.run("enum_head_probe", "main", &[])
 }
 
+/// One two-file run end to end: the first file's `main` runs over a
+/// package that also carries the second file's declarations — the
+/// merged-namespace composition every multi-file session serves.
+fn run_two_files(first: &str, second: &str) -> Result<FrameAnswer, ds_vm::Trap> {
+    let combined_first = format!("{PRELUDE}{first}");
+    let mut files = Files::new();
+    let a = files.add_source("binder_side.ds", &combined_first);
+    let b = files.add_source("private_case.ds", second);
+    let asts = [
+        parse(&files, a).expect("the first file parses"),
+        parse(&files, b).expect("the second file parses"),
+    ];
+    let analyzed = analyze(&files, &asts);
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the package checks clean: {}",
+        analyzed
+            .checked
+            .diags
+            .iter()
+            .map(|diag| human(diag, &files))
+            .collect::<String>()
+    );
+    let lowered = lower(
+        "binder_side",
+        Hash128::compute(combined_first.as_bytes()),
+        &asts,
+        &analyzed,
+    )
+    .expect("the package lowers");
+    let bytes = write(lowered.module());
+    let module = read(&bytes).expect("the module round-trips");
+    let mut registry = ModuleRegistry::new();
+    registry.install_native(native::BUILTIN_MODULE, native::builtin_module());
+    registry.install_platform(Platform::std());
+    loader::install(&mut registry, module).expect("the module installs");
+    let mut vm = Vm::new(registry);
+    vm.run("binder_side", "main", &[])
+}
+
 /// The head arm dispatches on its case atoms: each enum value lands in
 /// the head arm whatever its case, and the catchall binder takes the
 /// remainder alone.
@@ -123,4 +163,31 @@ fn a_guarded_head_arm_slides_into_the_later_head_arm() {
         "}\n",
     );
     assert_eq!(run_main(source), Ok(FrameAnswer::one(Value::I64(2))));
+}
+/// A foreign file's private case label never claims a binder arm: the
+/// bare label serves its defining file alone, so an arm spelled with
+/// the same name stays the catchall binder — the checker's unit-tag
+/// read draws the visibility gate and the lowerer's atom resolution
+/// draws the same one, instead of staging a member test the scrutinee
+/// has no member for.
+#[test]
+fn a_foreign_private_case_label_keeps_the_binder_reading() {
+    let first = concat!(
+        "enum err { timeout }\n",
+        "fn f(x: err | int) -> int {\n",
+        "  match x {\n",
+        "    timeout => 0,\n",
+        "    h => h + 7,\n",
+        "  }\n",
+        "}\n",
+        "fn main() -> int {\n",
+        "  f(timeout) + f(5)\n",
+        "}\n",
+    );
+    let second = "enum heavy { h }\n";
+    assert_eq!(
+        run_two_files(first, second),
+        Ok(FrameAnswer::one(Value::I64(12))),
+        "the binder arm takes the remainder across the private label"
+    );
 }

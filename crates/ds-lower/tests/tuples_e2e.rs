@@ -191,7 +191,7 @@ fn a_claim_carrying_element_projected_repeatedly_fires_once_at_the_death() {
         "}\n",
     );
     let mut files = Files::new();
-    let id = files.add_source("claim_probe.ds", &combined);
+    let id = files.add_source("claim_probe.ds", combined);
     let asts = [parse(&files, id).expect("the probe parses")];
     let analyzed = analyze(&files, &asts);
     assert!(

@@ -139,7 +139,8 @@ impl Placement {
             None => State::new(),
         };
         self.kstr_slots = Self::keep_classification(arms.iter().map(|(fork, _)| fork), |f| &f.kstr);
-        self.strcat_slots = Self::keep_classification(arms.iter().map(|(fork, _)| fork), |f| &f.strcat);
+        self.strcat_slots =
+            Self::keep_classification(arms.iter().map(|(fork, _)| fork), |f| &f.strcat);
         let dying = arms
             .iter()
             .map(|(fork, diverged)| {

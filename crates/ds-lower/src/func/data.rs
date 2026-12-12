@@ -210,16 +210,18 @@ impl FnLower<'_, '_, '_> {
                 // the field word for word: the field's type is the value's,
                 // so the regions pair directly.
                 let subset = match &*self.shapes.shape(v.ty)? {
-                    Shape::Union(u) if u.words.len() == field.width() => {
-                        Some(u.words.iter().enumerate().map(|(offset, slot)| {
-                            WordAddr {
+                    Shape::Union(u) if u.words.len() == field.width() => Some(
+                        u.words
+                            .iter()
+                            .enumerate()
+                            .map(|(offset, slot)| WordAddr {
                                 name: None,
                                 slot: v.place.base
                                     + u8::try_from(offset).expect("span width fits u8"),
                                 slot_ty: *slot,
-                            }
-                        }).collect::<Vec<_>>())
-                    },
+                            })
+                            .collect::<Vec<_>>(),
+                    ),
                     _ => None,
                 };
                 if let Some(addrs) = subset {
