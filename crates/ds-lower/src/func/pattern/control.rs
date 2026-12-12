@@ -294,7 +294,7 @@ impl FnLower<'_, '_, '_> {
                 // the slide re-enters the dispatch over the base state:
                 // a count the guard took would dec again at a later
                 // section's exit, so the guard must leave it unchanged
-                if base.keys().any(|word| !self.rc.owns(*word)) {
+                if base.owned_keys().any(|word| !self.rc.owns(word)) {
                     return Err(LowerError::unsupported(
                         arm.span,
                         "a guard taking a count over union dispatch",
@@ -303,8 +303,9 @@ impl FnLower<'_, '_, '_> {
                     ));
                 }
                 let outstanding: Vec<(u8, Owned)> = after
+                    .owned
                     .iter()
-                    .filter(|(word, _)| !base.contains_key(word))
+                    .filter(|(word, _)| !base.owned.contains_key(word))
                     .map(|(word, owned)| (*word, owned.clone()))
                     .collect();
                 let word = single(&self.word_addrs(&cond.place, cond.ty)?, arm.span)?;

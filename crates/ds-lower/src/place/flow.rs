@@ -4,8 +4,9 @@
 //! order, and stage the answer hand-off sites a cut frame drain reads.
 
 use ds_diag::Span;
+use rustc_hash::FxHashSet;
 
-use super::{Hook, Owned, Placement, State};
+use super::{Fork, Hook, Owned, Placement, State};
 use crate::{
     func::{GuardJump, Op},
     shape::CLAIM_BAND_SET,
@@ -64,25 +65,38 @@ impl Placement {
         self.loop_depth -= 1;
     }
 
-    /// The ownership snapshot for a branch fork.
-    pub(crate) fn save(&self) -> State {
-        self.owned.clone()
+    /// The fork snapshot for a branch arm: the ownership map plus the
+    /// borrow classification, so each arm rejoins its own classifications
+    /// at the join's intersection.
+    pub(crate) fn save(&self) -> Fork {
+        Fork {
+            owned: self.owned.clone(),
+            kstr: self.kstr_slots.clone(),
+            strcat: self.strcat_slots.clone(),
+            touched: self.touched.clone(),
+        }
     }
 
     /// Installs a snapshot (an arm's walk mutates from there; the arm
     /// starts on a path that has not exited).
-    pub(crate) fn restore(&mut self, state: State) {
-        self.owned = state;
+    pub(crate) fn restore(&mut self, fork: Fork) {
+        self.owned = fork.owned;
+        self.kstr_slots = fork.kstr;
+        self.strcat_slots = fork.strcat;
+        self.touched = fork.touched;
         self.diverged = false;
     }
 
-    /// Reinstalls an ownership snapshot so a sibling emission path drops
+    /// Reinstalls a snapshot so a sibling emission path drops
     /// from the fork's own map (the equality chain's per-member fail-fast
     /// exit releases the member's dying counts again, from the state the
     /// member's full path forked from) — the walk's divergence marker is
     /// not the fork's to clear.
-    pub(crate) fn rewind(&mut self, state: State) {
-        self.owned = state;
+    pub(crate) fn rewind(&mut self, fork: Fork) {
+        self.owned = fork.owned;
+        self.kstr_slots = fork.kstr;
+        self.strcat_slots = fork.strcat;
+        self.touched = fork.touched;
     }
 
     /// Whether the current path exited the frame since the last fork.
@@ -91,8 +105,13 @@ impl Placement {
     }
 
     /// Takes the current snapshot (arm end).
-    pub(crate) fn take(&mut self) -> State {
-        std::mem::take(&mut self.owned)
+    pub(crate) fn take(&mut self) -> Fork {
+        Fork {
+            owned: std::mem::take(&mut self.owned),
+            kstr: std::mem::take(&mut self.kstr_slots),
+            strcat: std::mem::take(&mut self.strcat_slots),
+            touched: std::mem::take(&mut self.touched),
+        }
     }
 
     /// The balanced branch join: installs the intersection of the
@@ -102,26 +121,32 @@ impl Placement {
     /// arm's path only dies inside that arm, so the caller splices each
     /// arm's epilogue decs in before its jump to the join point; a
     /// diverging arm owns nothing (its exit path dropped from its own
-    /// state).
-    pub(crate) fn reconcile(&mut self, arms: &[(State, bool)]) -> Vec<Vec<(u8, Owned)>> {
+    /// state). The borrow classification rejoins by the arm rule
+    /// ([`Self::keep_classification`]): a slot keeps its borrow spelling
+    /// only when no arm touched it without classifying it, so an arm's
+    /// counted copy on a slot another arm zero-filled as a constant
+    /// keeps its dec.
+    pub(crate) fn reconcile(&mut self, arms: &[(Fork, bool)]) -> Vec<Vec<(u8, Owned)>> {
         self.diverged = false;
-        let live: Vec<&State> = arms
+        let live: Vec<&Fork> = arms
             .iter()
             .filter(|(_, diverged)| !diverged)
-            .map(|(state, _)| state)
+            .map(|(fork, _)| fork)
             .collect();
         let keep: State = match live.first() {
             Some(first) => Self::keep_all(first, live.iter().copied()),
             // every arm exited: no path reaches the join, nothing flows on
             None => State::new(),
         };
+        self.kstr_slots = Self::keep_classification(arms.iter().map(|(fork, _)| fork), |f| &f.kstr);
+        self.strcat_slots = Self::keep_classification(arms.iter().map(|(fork, _)| fork), |f| &f.strcat);
         let dying = arms
             .iter()
-            .map(|(state, diverged)| {
+            .map(|(fork, diverged)| {
                 if *diverged {
                     Vec::new()
                 } else {
-                    state
+                    fork.owned
                         .iter()
                         .filter(|(word, _)| !keep.contains_key(word))
                         .map(|(word, owned)| (*word, owned.clone()))
@@ -144,25 +169,61 @@ impl Placement {
     /// first arm in the arm list too, so the filter checks it against
     /// the full set exactly as each join did, walking the arms in the
     /// fork's order.
-    fn keep_all<'a, I>(first: &'a State, arms: I) -> State
+    fn keep_all<'a, I>(first: &'a Fork, arms: I) -> State
     where
-        I: IntoIterator<Item = &'a State>,
+        I: IntoIterator<Item = &'a Fork>,
     {
-        let arms: Vec<&State> = arms.into_iter().collect();
+        let arms: Vec<&Fork> = arms.into_iter().collect();
         first
+            .owned
             .iter()
-            .filter(|(word, _)| arms.iter().all(|arm| arm.contains_key(word)))
+            .filter(|(word, _)| arms.iter().all(|arm| arm.owned.contains_key(word)))
             .map(|(word, owned)| (*word, owned.clone()))
             .collect()
     }
 
+    /// The classification sets' share of the arm rejoin: a slot stays
+    /// classified when every arm either classified it or never produced
+    /// or count-moved it on its own path. A slot one arm touched without
+    /// classifying keeps the counted spelling — the conservative
+    /// direction, one acquire/release pair on an interned constant,
+    /// never a lost dec. An arm that exited the frame still constrains
+    /// the rule: the rewrite deletes decs on every path, so its in-arm
+    /// drops count the same way — and its own classified productions
+    /// qualify a slot exactly like a live arm's.
+    fn keep_classification<'a, I>(
+        arms: I,
+        set: impl Fn(&'a Fork) -> &'a FxHashSet<u8> + Copy,
+    ) -> FxHashSet<u8>
+    where
+        I: IntoIterator<Item = &'a Fork>,
+    {
+        let arms: Vec<&Fork> = arms.into_iter().collect();
+        let mut kept: FxHashSet<u8> = arms
+            .iter()
+            .flat_map(|arm| set(arm).iter().copied())
+            .collect();
+        for arm in &arms {
+            for slot in &arm.touched {
+                if !set(arm).contains(slot) {
+                    kept.remove(slot);
+                }
+            }
+        }
+        kept
+    }
+
     /// Rejoins branch arms: a word stays owned exactly when every arm kept
-    /// it, so each runtime path holds one count and drops it once.
-    pub(crate) fn join(&mut self, arms: &[State]) {
+    /// it, so each runtime path holds one count and drops it once. The
+    /// borrow classification rejoins by the arm rule
+    /// ([`Self::keep_classification`]).
+    pub(crate) fn join(&mut self, arms: &[Fork]) {
         let Some(first) = arms.first() else {
             return;
         };
         self.owned = Self::keep_all(first, arms.iter());
+        self.kstr_slots = Self::keep_classification(arms.iter(), |fork| &fork.kstr);
+        self.strcat_slots = Self::keep_classification(arms.iter(), |fork| &fork.strcat);
         for word in self.owned.keys().copied().collect::<Vec<_>>() {
             self.recompute_death(word);
         }

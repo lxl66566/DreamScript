@@ -11,19 +11,20 @@
 //! so the mixed map lands whatever the faces refuse. Under the coverage
 //! the writer carries today, the merged module's std face partly
 //! compiles — the scalar leaves (the int clone leaf among them) flip
-//! their descriptors' pages — while the kernel's own two functions stay
-//! interpreted on recorded faces: `fib` lowers but its plain-call
-//! recursion cycle refuses the writer, and `main` refuses the lowering
-//! itself (its println world-call ending opens no answer path). The
-//! drive's own path therefore rides the interpreted dispatch on both
-//! tiers — the kernel calls none of the compiled leaves — and the leg
+//! their descriptors' pages — and the kernel's `fib` flips with them:
+//! its plain self cycle is the one recursion the writer admits, each
+//! level riding the guarded hop until the depth gate trips to the
+//! interpreted drive (a bound fib's drives never cross; the trip has
+//! its own legs elsewhere). `main` lowers too, and its page refuses on
+//! the println world-call face, so its descriptor stays interpreted.
+//! The drives therefore ride the compiled fib page on tier 2 — the fib
+//! entries whole, the main drive's calls hop-per-level — and the leg
 //! pins exactly that boundary: the compilable pages really flip, a flip
-//! never outruns its lowering, the kernel's functions stay interpreted,
+//! never outruns its lowering, main's world-call face stays interpreted,
 //! and the answers, the golden bytes, and the liveness match tier 1 word
 //! for word (the mixed-module contract the granularity door is built
 //! on).
 
-use ds_jit::LowerError;
 use ds_pins::kernel_chain;
 use ds_vm::{ModuleRegistry, Platform, Value, Vm, abi::Tier};
 
@@ -116,19 +117,15 @@ fn the_real_kernel_module_answers_identically_behind_the_tier_switch() {
     let lowered = on_version
         .lowering()
         .expect("the tier-2 load builds the partial lowering");
-    // the kernel's own functions stay interpreted on their recorded
-    // faces: `fib` lowers but refuses the writer (the plain-call
-    // recursion cycle), `main` refuses the lowering itself
+    // the kernel's own functions on their recorded faces: both lower,
+    // `fib`'s page flips (the guarded self cycle) and `main`'s stays
+    // interpreted (its println world-call face refuses the writer)
     let fib_idx = lowered
         .index_of("fib")
         .expect("the kernel's fib lowers to SSA");
     assert!(
         lowered.refusals[fib_idx as usize].is_none(),
         "fib's own lowering stands"
-    );
-    assert!(
-        on_version.word1(fib_idx).is_none(),
-        "fib's recursion cycle refuses the writer"
     );
     let (main_pos, _) = on_version
         .functions()
@@ -137,15 +134,18 @@ fn the_real_kernel_module_answers_identically_behind_the_tier_switch() {
         .find(|(_, function)| function.name == "main")
         .expect("main rides the module table");
     assert!(
-        matches!(
-            lowered.refusals[main_pos],
-            Some(LowerError::NoAnswerPath { .. })
-        ),
-        "main refuses the lowering on its world-call answer face"
+        lowered.refusals[main_pos].is_none(),
+        "main's own lowering stands"
+    );
+    assert!(
+        on_version
+            .word1(u32::try_from(main_pos).expect("main rides the table"))
+            .is_none(),
+        "main's world-call face refuses the writer"
     );
     // the mixed install: the std face's compilable leaves really flip, a
-    // flip never outruns its lowering, and the kernel's own functions
-    // never appear among the compiled
+    // flip never outruns its lowering, and the kernel's own refusal face
+    // never appears among the compiled
     let mut flipped: Vec<&str> = Vec::new();
     for (pos, function) in on_version.functions().iter().enumerate() {
         if function.entry.tier() == Tier::Compiled {
@@ -162,6 +162,14 @@ fn the_real_kernel_module_answers_identically_behind_the_tier_switch() {
             flipped.contains(&COMPILED_LEAF),
             "{COMPILED_LEAF}: the std face's compilable leaves flip their pages"
         );
+        assert!(
+            flipped.contains(&"fib"),
+            "fib: the guarded self cycle flips its page"
+        );
+        assert!(
+            on_version.word1(fib_idx).is_some(),
+            "fib's flip carries the writer's facts"
+        );
     } else {
         assert!(
             flipped.is_empty(),
@@ -169,8 +177,8 @@ fn the_real_kernel_module_answers_identically_behind_the_tier_switch() {
         );
     }
     assert!(
-        flipped.iter().all(|name| *name != "fib" && *name != "main"),
-        "the kernel's own functions stay interpreted"
+        flipped.iter().all(|name| *name != "main"),
+        "main's world-call face stays interpreted"
     );
     for (n, want) in FIB_ARGS {
         let got = drive(&mut on, "fib", &[Value::I64(*n)]);

@@ -3,6 +3,7 @@
 //! arms) and the callee plan queries they read.
 
 use super::*;
+use crate::place::Fork;
 
 impl FnLower<'_, '_, '_> {
     /// One member payload's gather from the flat overlay span into the
@@ -938,7 +939,7 @@ impl FnLower<'_, '_, '_> {
         // first, then every earlier class at its dispatch label
         let base = self.rc.save();
         let mut arm_jmps: Vec<usize> = Vec::with_capacity(total);
-        let mut arm_states: Vec<State> = Vec::with_capacity(total);
+        let mut arm_states: Vec<Fork> = Vec::with_capacity(total);
         for (index, (_, member)) in class_members.iter().enumerate().rev() {
             if index != total - 1 {
                 self.bind_label(class_lbls[index]);
@@ -1020,8 +1021,8 @@ impl FnLower<'_, '_, '_> {
             },
         }
         let arm_ok = self.rc.take();
-        let mut arms: Vec<(State, bool)> =
-            arm_states.into_iter().map(|state| (state, false)).collect();
+        let mut arms: Vec<(Fork, bool)> =
+            arm_states.into_iter().map(|fork| (fork, false)).collect();
         arms.push((arm_ok, false));
         let dying = self.rc.reconcile(&arms);
         // splice each failure arm's dying drops before its jump to the

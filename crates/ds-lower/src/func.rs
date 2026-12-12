@@ -35,7 +35,7 @@ use crate::{
     native::{
         GENERIC_NATIVES, GenericNative, NURSERY_BOUNDARY_ERR, Native, NativeShape, PLATFORM_IO_OK,
     },
-    place::{AffineFacts, Hook, Owned, Placement, State},
+    place::{AffineFacts, Hook, Owned, Placement},
     shape::{
         MemberField, MemberShape, Shape, ShapeKey, Shapes, SpanWords, StructShape, UnionShape,
         shape_words,

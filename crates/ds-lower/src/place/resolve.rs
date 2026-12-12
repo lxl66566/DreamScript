@@ -20,6 +20,7 @@ impl Placement {
     /// production disqualifies the slot's borrow classification: the
     /// word's count traces to another producer.
     pub(crate) fn produced(&mut self, slot: u8) {
+        self.touched.insert(slot);
         self.kstr_slots.remove(&slot);
         self.strcat_slots.remove(&slot);
         self.owned.insert(slot, Owned {
@@ -55,6 +56,7 @@ impl Placement {
     /// a loop carry, a claim fold): the borrow rewrite does not apply, on
     /// any path — the acquire keeps the count's movement honest.
     pub(super) fn transit(&mut self, slot: u8) {
+        self.touched.insert(slot);
         self.kstr_slots.remove(&slot);
         self.strcat_slots.remove(&slot);
     }

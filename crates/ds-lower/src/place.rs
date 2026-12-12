@@ -205,6 +205,27 @@ pub(crate) struct Owned {
 /// The per-function ownership map snapshot fork/join passes around.
 pub(crate) type State = BTreeMap<u8, Owned>;
 
+/// One fork's full placement snapshot: the owned map plus the
+/// borrow-classification sets the finalize rewrite reads. Branch arms
+/// fork and rejoin the classification with the map — a slot keeps its
+/// borrow spelling when every arm's path either classified it or never
+/// produced or count-moved it, so no arm's counted copy loses its dec
+/// to another arm's constant load on the same slot.
+#[derive(Clone)]
+pub(crate) struct Fork {
+    pub(super) owned: State,
+    kstr: FxHashSet<u8>,
+    strcat: FxHashSet<u8>,
+    touched: FxHashSet<u8>,
+}
+
+impl Fork {
+    /// The owned words of the snapshot, ascending slot order.
+    pub(crate) fn owned_keys(&self) -> impl Iterator<Item = u8> + '_ {
+        self.owned.keys().copied()
+    }
+}
+
 /// One open native-call borrow window: the words its CALL reads (each
 /// staged Ref argument and the body words its already-evaluated operands
 /// resolved to) plus the deaths deferred to the window's flush. The
@@ -386,6 +407,11 @@ pub(crate) struct Placement {
     /// exactly when it is still here at finalization (see the module
     /// docs' temporary classification).
     kstr_slots: FxHashSet<u8>,
+    /// The slots the walk produced or count-moved at any position so far:
+    /// a fork's classification rule disqualifies exactly the slots its
+    /// own path touched without classifying (see the module docs'
+    /// temporary classification).
+    touched: FxHashSet<u8>,
     /// The slots whose sole production so far is a fresh concatenation
     /// and whose counts never moved: the arena-serving candidates, the
     /// STRCAT slice of the same classification. A slot stays only when
@@ -423,6 +449,7 @@ impl Placement {
             diverged: false,
             handoff_stage: Vec::new(),
             kstr_slots: FxHashSet::default(),
+            touched: FxHashSet::default(),
             strcat_slots: FxHashSet::default(),
         }
     }

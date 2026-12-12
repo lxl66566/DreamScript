@@ -295,7 +295,7 @@ impl FnLower<'_, '_, '_> {
         // back edge survive the loop; body-only words died inside it, and
         // uses one depth deeper never kill outer productions
         let entry = self.rc.save();
-        let carried: Vec<u8> = entry.keys().copied().collect();
+        let carried: Vec<u8> = entry.owned_keys().collect();
         self.rc.loop_enter();
         self.loop_spans.push(LoopSpan {
             head: self.code.len(),

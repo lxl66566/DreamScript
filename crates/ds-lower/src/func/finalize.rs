@@ -51,8 +51,11 @@ impl FnLower<'_, '_, '_> {
         // STRCAT result becomes an arena serving (STRCAT ->
         // STRCAT_ARENA) — and its terminal decs leave the stream. Slots
         // bump-allocate, so each dec belongs to a word the pass hosted
-        // there, and the classification survived the whole walk, so no
-        // path moves a deleted count. A loop body carrying a designated
+        // there, and the classification survived the whole walk — the
+        // branch arms forked it with the ownership map and rejoined by
+        // the arm rule, so no arm's counted copy loses its dec to
+        // another arm's constant load — so no path moves a deleted
+        // count. A loop body carrying a designated
         // arena word gains a mark/restore pair at its head and back
         // edge, one fresh body word per marked loop (appended after the
         // walk, so only qualifying frames grow). Deleting and inserting
