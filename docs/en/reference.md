@@ -1377,6 +1377,13 @@ The byte type's `default` member: the zero byte.
 impl byte { fn default() -> byte }
 ```
 
+The two payloads joined into one fresh block, the receiver's bytes
+ahead of the argument's.
+
+```ds
+impl bytes { fn concat(self, other: bytes) -> bytes }
+```
+
 The bytes type's `default` member: the empty payload.
 
 ```ds
@@ -1685,6 +1692,13 @@ Carries show through `str`.
 
 ```ds
 impl show for int { fn show(self) -> string }
+```
+
+Renders the class: each class its label, the floor the
+construction form carrying the quoted OS message.
+
+```ds
+impl show for net_err { fn show(self) -> string }
 ```
 
 Renders `none`, the reserved absence sentinel's own face.
@@ -2176,6 +2190,28 @@ pub struct datetime {
 }
 ```
 
+#### `http_req`
+
+The parsed request: method, target, the lowercased header
+map, and the Content-Length body as bytes.
+
+```ds
+pub struct http_req {
+  method: string
+  target: string
+  headers: map[string, string]
+  body: bytes
+}
+```
+
+- `method`: The request method as sent (`GET`, `POST`, ...).
+
+- `target`: The request target as sent, path and query undivided.
+
+- `headers`: The request headers, names lowercased; a repeated name keeps its last value.
+
+- `body`: The Content-Length body as bytes; the empty payload over a request that carried none.
+
 ### Tags
 
 #### `box_err`
@@ -2412,6 +2448,16 @@ the parse gave up at.
 pub fn parse_json(text: string) -> json | parse_err
 ```
 
+#### `percent_decode`
+
+Percent-decodes the text: every well-formed `%xy` escape becomes
+its byte, every other byte passes through, and an escape whose
+decoded bytes are no valid UTF-8 answers the empty text.
+
+```ds
+pub fn percent_decode(s: string) -> string
+```
+
 #### `rand`
 
 The draw over a seed: the mixed value of the advanced state.
@@ -2442,6 +2488,30 @@ The running fold: the accumulated value at every step.
 
 ```ds
 pub fn scan[t, r](xs: list[t], init: r, f: fn(r, t) -> r) -> list[r]
+```
+
+#### `serve`
+
+Serves the listener: every accepted connection crosses a
+rendezvous channel to one of four worker fibers, each request
+parsed into `http_req` and answered with the handler's `http_resp`
+(the client face's own response record). The call parks for the
+listener's life; an accepted connection keeps its HTTP/1.1
+keep-alive across requests until the request asks to close or its
+5-second idle deadline cuts it, and a zero-length read (the peer's
+end of file) always ends the connection's loop.
+
+```ds
+pub fn serve(l: net_listener, handler: fn(http_req) -> http_resp) -> ()
+```
+
+#### `status_text`
+
+The status line's reason phrase for a code (`200` answers `OK`);
+an unknown code answers `Unknown`.
+
+```ds
+pub fn status_text(code: int) -> string
 ```
 
 #### `to_json`

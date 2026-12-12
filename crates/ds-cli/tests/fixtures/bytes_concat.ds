@@ -1,0 +1,18 @@
+// The bytes concat member over the ambient through the `ds` binary:
+// the empty payload is the identity on either side (structural `==`
+// answering the unchanged block), the empty pair answers the empty
+// block, and the multi-payload join renders one block through the
+// show face.
+
+fn main() -> () {
+  const ab = bytes_of([b'a', b'b'])
+  const cd = utf8_encode("cd")
+  const empty = bytes_of(list[byte]())
+  const joined = ab.concat(cd)
+  println(joined.show())
+  println(str(joined.len()))
+  println(str(ab.concat(empty) == ab))
+  println(str(empty.concat(ab) == ab))
+  println(str(empty.concat(empty) == empty))
+  println(empty.concat(empty).show())
+}

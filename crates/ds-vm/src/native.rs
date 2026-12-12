@@ -159,11 +159,11 @@ use scalar::{
 };
 use sink::trap_fn;
 use text::{
-    byte_at_fn, byte_len_fn, byte_list_fn, bytes_compare_fn, bytes_eq_fn, bytes_hash_fn,
-    bytes_of_fn, char_at_fn, char_of_fn, char_step_fn, char_utf8_len_fn, code_of_fn, concat_fn,
-    contains_fn, ends_with_fn, index_of_fn, join_fn, parse_float_fn, parse_int_fn, replace_fn,
-    split_fn, starts_with_fn, substring_fn, to_lower_fn, to_upper_fn, trim_fn, utf8_decode_fn,
-    utf8_encode_fn,
+    byte_at_fn, byte_len_fn, byte_list_fn, bytes_compare_fn, bytes_concat_fn, bytes_eq_fn,
+    bytes_hash_fn, bytes_of_fn, char_at_fn, char_of_fn, char_step_fn, char_utf8_len_fn, code_of_fn,
+    concat_fn, contains_fn, ends_with_fn, index_of_fn, join_fn, parse_float_fn, parse_int_fn,
+    replace_fn, split_fn, starts_with_fn, substring_fn, to_lower_fn, to_upper_fn, trim_fn,
+    utf8_decode_fn, utf8_encode_fn,
 };
 #[cfg(test)]
 use text::{float_stop, int_stop};
@@ -713,7 +713,7 @@ pub(crate) const BUILTIN_BODIES: [NativeFn; BUILTIN_TABLE_LEN as usize] = [
     box_take_fn, box_eq_fn, arena_ref_fn, ref_deref_fn, box_read_fn,
     to_float_fn, to_int_fn, builtin_reserved_124, builtin_reserved_125, cell_eq_fn,
     list_push_unique_fn, starts_with_fn, ends_with_fn, byte_len_fn,
-    char_utf8_len_fn, char_step_fn,
+    char_utf8_len_fn, char_step_fn, bytes_concat_fn,
 ];
 
 /// A builtin row's own body fn: the table's entry for `index` (a gap's

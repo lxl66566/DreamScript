@@ -1742,4 +1742,15 @@ pub const NATIVES: &[Native] = &[
         variadic: false,
         shape: NativeShape::TaglessTotal,
     },
+    // the two payloads joined into one fresh counted block: both operands borrow shared, the
+    // bytes `concat` member's own seam
+    Native {
+        name: "bytes_concat",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Builtin,
+        index: BUILTIN_BYTES_CONCAT,
+        params: &[SlotType::Ref, SlotType::Ref],
+        variadic: false,
+        shape: NativeShape::Total(SlotType::Ref),
+    },
 ];

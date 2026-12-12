@@ -1,0 +1,30 @@
+// The @std http face's smoke fixture: the bound address on stdout,
+// then the serve loop with a routing handler. The routes the pins
+// read: /hello the plain body, /echo/<text> the percent-decoded
+// target, /len the Content-Length body's byte count, anything else
+// the 404.
+
+fn route (req: http_req) -> http_resp {
+  if req.target == "/hello" {
+    http_resp { status: 200, headers: map[string, string](), body: "hello" }
+  } else if req.target.starts_with("/echo/") {
+    const text = percent_decode(req.target.substring(6, req.target.len()).unwrap_or(""))
+    http_resp { status: 200, headers: map[string, string](), body: text }
+  } else if req.target == "/len" {
+    http_resp { status: 200, headers: map[string, string](), body: "${req.body.len()}" }
+  } else {
+    http_resp { status: 404, headers: map[string, string](), body: "not found" }
+  }
+}
+
+fn main () -> int {
+  const l = net_listen("127.0.0.1", 0)
+  if l is net_err {
+    println("listen failed")
+    2
+  } else {
+    println("listening on ${local_addr(l)}")
+    serve(l, route)
+    0
+  }
+}

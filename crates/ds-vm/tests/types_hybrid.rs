@@ -1233,9 +1233,15 @@ fn both_native_modules_are_installed_and_resolvable() {
             "the string face's appended row {index}"
         );
     }
+    // the bytes concatenation member's seam (133): the two payloads
+    // joined into one fresh counted block
     assert!(
-        reg.resolve_native("builtin", 133).is_none(),
-        "133 table entries: the core's, the list block, the fiber pair, the push, the map
+        reg.resolve_native("builtin", 133).is_some(),
+        "the bytes concat member's seam (133)"
+    );
+    assert!(
+        reg.resolve_native("builtin", 134).is_none(),
+        "134 table entries: the core's, the list block, the fiber pair, the push, the map
  block, the generic container closes, the reentrant combinators, the nursery seams, the
  join, the partition, the fork-join combinator, the fork-join fold, the float sort key,
  the string, char, and byte sort keys, the string, float, and char content hashes, the
@@ -1252,7 +1258,8 @@ fn both_native_modules_are_installed_and_resolvable() {
  sort_by seat, the generic minimum's reserved seat, the checked reference's mint and
  borrowed deref, the owning container's claimed-read seam, the numeric width bridges,
  the counting twins' reserved seats, the shared cell's identity compare, the
- construction push's unique door, the string face's byte facts and its walk step"
+ construction push's unique door, the string face's byte facts and its walk step, the
+ bytes concatenation's fresh block"
     );
     // the installed platform handler: the dense world-call ABI, every op
     // served by the default platform

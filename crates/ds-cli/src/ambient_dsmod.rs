@@ -188,11 +188,11 @@ mod tests {
         );
         assert_eq!(
             served.functions.last().map(ds_mod::Function::name),
-            Some("box_err#of"),
+            Some("serve$3"),
             "each struct's deinit plans right after its own item, so a growing module's\ntable \
              ends on its last item's entries and stays append-stable under live-frame swaps (the \
-             merged composition's tail is the @std error-box face, its last record the box_err of \
-             member)",
+             merged composition's tail is the @std http face, its last entry the serve body's \
+             fourth spawned worker)",
         );
         assert!(
             served

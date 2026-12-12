@@ -534,8 +534,13 @@ pub const BUILTIN_CHAR_UTF8_LEN: u32 = 131;
 /// stored UTF-8 bytes directly, never a char-indexed position; the offset an internal lowering
 /// fact, so no ambient declaration spells it.
 pub const BUILTIN_STR_CHAR_STEP: u32 = 132;
+/// `bytes_concat(a, b: bytes) -> bytes` — the two payloads joined into one fresh counted block:
+/// both operands borrow shared, the answer's block one allocation holding the receiver's bytes
+/// ahead of the argument's. The bytes type's `concat` member lowers here, the byte-string
+/// twin of the string face's own `concat` seam.
+pub const BUILTIN_BYTES_CONCAT: u32 = 133;
 /// The builtin table's length: one entry past the highest reserved index.
-pub const BUILTIN_TABLE_LEN: u32 = BUILTIN_STR_CHAR_STEP + 1;
+pub const BUILTIN_TABLE_LEN: u32 = BUILTIN_BYTES_CONCAT + 1;
 
 // The comptime reflection module's rows.
 

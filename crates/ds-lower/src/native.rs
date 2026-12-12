@@ -87,6 +87,7 @@ const AMBIENT_MEMBER_SEAMS: &[AmbientMemberSeam] = &[
     AmbientMemberSeam { target: "string", member: "len", native: "coll_len", window: false, element_first: false },
     AmbientMemberSeam { target: "bytes", member: "len", native: "coll_len", window: false, element_first: false },
     AmbientMemberSeam { target: "arena", member: "len", native: "coll_len", window: false, element_first: false },
+    AmbientMemberSeam { target: "bytes", member: "concat", native: "bytes_concat", window: false, element_first: false },
     AmbientMemberSeam { target: "string", member: "concat", native: "str_concat", window: false, element_first: false },
     AmbientMemberSeam { target: "float", member: "sqrt", native: "float_sqrt", window: false, element_first: false },
     AmbientMemberSeam { target: "float", member: "sin", native: "float_sin", window: false, element_first: false },

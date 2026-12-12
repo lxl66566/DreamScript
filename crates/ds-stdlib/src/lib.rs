@@ -287,6 +287,20 @@ pub const ERROR_FILE: &str = "std/error.ds";
 /// `box_err.of` conversion on the box type's own static tier.
 pub const ERROR_SOURCE: &str = include_str!("error.ds");
 
+/// The @std http face's file name: the HTTP/1.1 server over the net
+/// face — the parsed `http_req`, the handler's `http_resp` answer (the
+/// client face's own response record), the `serve` accept-and-fan-out
+/// loop with keep-alive and the idle deadline, and the percent-decode
+/// and status-text helpers. Rides as the bundle's own member and
+/// composes into the merged ambient (a tail append — the mint order
+/// of existing declarations stays untouched).
+pub const HTTP_FILE: &str = "std/http.ds";
+
+/// The @std http face's text: the face both the linked surface binds
+/// and the merged ambient composes back, its world touches the
+/// ambient-declared net face's own handlers.
+pub const HTTP_SOURCE: &str = include_str!("http.ds");
+
 /// The @std bundle's core member: the shrunk core with the json face
 /// composed after it, the bundle's own `std/ambient.ds` — the
 /// package's self-contained first member (its own compile registers no
@@ -299,13 +313,13 @@ pub const BUNDLE_CORE_SOURCE: &str =
 /// The ambient package member's text: the stdlib's checked declarations,
 /// the one composition every front end registers — the core composed
 /// with the migrated @std json face, the members, and the bodied
-/// members after it, so the sources are one namespace and every entry
-/// session (the run path, `ds check`, the REPL, the LSP) and every
-/// undeclaring registration keeps the exact pre-un-merge surface. A
-/// declaring graph's package compile registers the shrunk
-/// [`AMBIENT_CORE_SOURCE`] instead, the migrated members binding
-/// through the linked surface. Register it as a package member before
-/// the user's files.
+/// members and module faces after it, so the sources are one namespace
+/// and every entry session (the run path, `ds check`, the REPL, the
+/// LSP) and every undeclaring registration keeps the exact
+/// pre-un-merge surface. A declaring graph's package compile registers
+/// the shrunk [`AMBIENT_CORE_SOURCE`] instead, the migrated members
+/// binding through the linked surface. Register it as a package
+/// member before the user's files.
 pub const AMBIENT_SOURCE: &str = concat!(
     include_str!("ambient.ds"),
     "\n",
@@ -319,7 +333,9 @@ pub const AMBIENT_SOURCE: &str = concat!(
     "\n",
     include_str!("datetime.ds"),
     "\n",
-    include_str!("error.ds")
+    include_str!("error.ds"),
+    "\n",
+    include_str!("http.ds")
 );
 
 /// The two ambient compositions a registration serves: the one table
@@ -401,6 +417,10 @@ pub const STD_MODULES: &[StdModule] = &[
     StdModule {
         name: "error",
         file: ERROR_FILE,
+    },
+    StdModule {
+        name: "http",
+        file: HTTP_FILE,
     },
 ];
 
@@ -495,6 +515,7 @@ pub fn std_package() -> ds_pkg::Package {
             DATETIME_SOURCE.as_bytes().to_vec(),
         ),
         (ERROR_FILE.to_owned(), ERROR_SOURCE.as_bytes().to_vec()),
+        (HTTP_FILE.to_owned(), HTTP_SOURCE.as_bytes().to_vec()),
         (BODIED_FILE.to_owned(), BODIED_SOURCE.as_bytes().to_vec()),
         (
             STD_MEMBERS_FILE.to_owned(),
@@ -685,6 +706,7 @@ mod tests {
             "bytes_of",
             "byte_list",
             "byte_at",
+            "bytes_concat",
             "unwrap_or",
             "unwrap_or_else",
             "ok_or",
@@ -1144,9 +1166,9 @@ mod tests {
             .filter(|(path, _)| path.as_str() != ds_pkg::MANIFEST_MEMBER)
             .count();
         assert_eq!(
-            source_members, 6,
+            source_members, 7,
             "the bundle carries the composed core, the codec face, the datetime face, the \
-             error-box face, the members, and the bodied file"
+             error-box face, the http face, the members, and the bodied file"
         );
         assert!(
             package.members().iter().any(
@@ -1201,11 +1223,18 @@ mod tests {
                 .iter()
                 .map(|module| module.name)
                 .collect::<Vec<_>>(),
-            ["io", "json", "codec", "datetime", "error"],
+            ["io", "json", "codec", "datetime", "error", "http"],
         );
         for module in STD_MODULES {
             assert!(
-                [AMBIENT_FILE, CODEC_FILE, DATETIME_FILE, ERROR_FILE].contains(&module.file),
+                [
+                    AMBIENT_FILE,
+                    CODEC_FILE,
+                    DATETIME_FILE,
+                    ERROR_FILE,
+                    HTTP_FILE
+                ]
+                .contains(&module.file),
                 "`{}` names a bundle member",
                 module.name
             );
@@ -1222,6 +1251,10 @@ mod tests {
         assert!(std_module("std_members").is_none());
         assert!(std_module("bodied").is_none());
         assert!(std_module("csv").is_none());
+        assert!(
+            std_module("http").is_some_and(|module| module.file == HTTP_FILE),
+            "the http face rides under its own member file"
+        );
     }
 
     /// The scan refuses exactly the held imports whose module segment the
@@ -1328,12 +1361,15 @@ mod tests {
         // and the driver face ahead of the migrated files, one namespace
         let error_file = files.add_source(ERROR_FILE, ERROR_SOURCE);
         let error_ast = ds_parse::parse(&files, error_file).expect("the error-box face parses");
+        let http_file = files.add_source(HTTP_FILE, HTTP_SOURCE);
+        let http_ast = ds_parse::parse(&files, http_file).expect("the http face parses");
         let (pkg_package, _, pkg_diags) = ds_check::resolve_package(&[
             bundle_core_ast,
             codec_ast,
             members_ast,
             bodied_ast,
             error_ast,
+            http_ast,
         ]);
         assert!(
             pkg_diags.is_empty(),
@@ -1475,6 +1511,16 @@ mod tests {
             assert!(
                 pkg_package.lookup_value(name).is_some(),
                 "`{name}` lives in the @std json face beside the core"
+            );
+        }
+        assert!(
+            pkg_package.lookup_type("http_req").is_some(),
+            "`http_req` lives in the @std http face beside the core"
+        );
+        for name in ["serve", "status_text", "percent_decode"] {
+            assert!(
+                pkg_package.lookup_value(name).is_some(),
+                "`{name}` lives in the @std http face beside the core"
             );
         }
 
@@ -1620,6 +1666,16 @@ mod tests {
             core_package.lookup_type("box_err").is_none(),
             "`box_err` left the shrunk core (the @std error-box face's own source)"
         );
+        assert!(
+            core_package.lookup_type("http_req").is_none(),
+            "`http_req` left the shrunk core (the @std http face's own source)"
+        );
+        for name in ["serve", "status_text", "percent_decode"] {
+            assert!(
+                core_package.lookup_value(name).is_none(),
+                "`{name}` left the shrunk core (the @std http face's own source)"
+            );
+        }
         assert!(
             core_package.lookup_value("str_concat").is_some(),
             "`str_concat` stays pinned in the core (the core string face's own seam — the bytes \
@@ -1827,6 +1883,16 @@ mod tests {
             package.lookup_value("json_of_byte").is_some(),
             "the merged reading keeps the typed writers (namespace-identical)"
         );
+        assert!(
+            package.lookup_type("http_req").is_some(),
+            "the merged reading keeps `http_req` (namespace-identical)"
+        );
+        for name in ["serve", "status_text", "percent_decode"] {
+            assert!(
+                package.lookup_value(name).is_some(),
+                "the merged reading keeps the http `{name}` (namespace-identical)"
+            );
+        }
         for name in [
             "sqrt",
             "trim",
@@ -1844,7 +1910,7 @@ mod tests {
         }
         // the composition rule the const pins: the merged text is the
         // core, the json face, the members' file, the bodied file,
-        // then the codec, datetime, and error-box faces
+        // then the codec, datetime, error-box, and http faces
         let merged_parts = [
             AMBIENT_CORE_SOURCE,
             JSON_SOURCE,
@@ -1853,12 +1919,13 @@ mod tests {
             CODEC_SOURCE,
             DATETIME_SOURCE,
             ERROR_SOURCE,
+            HTTP_SOURCE,
         ];
         assert_eq!(
             AMBIENT_SOURCE,
             merged_parts.join("\n"),
             "the merged source is the core, the json file, the members' file, the bodied file, \
-             then the codec, datetime, and error-box faces, one newline between neighbors"
+             then the codec, datetime, error-box, and http faces, one newline between neighbors"
         );
     }
 }

@@ -299,6 +299,15 @@ impl bytes { fn len (self) -> int }
 /// through.
 impl string { fn concat (self, other: string) -> string }
 
+// The bytes concatenation member, the byte-string twin of the string
+// face's own `concat` spelling: both operands borrow inside the one
+// native row, the answer one fresh counted block holding the
+// receiver's payload ahead of the argument's — never the bridge pair's
+// one-word-per-byte round trip.
+/// The two payloads joined into one fresh block, the receiver's bytes
+/// ahead of the argument's.
+impl bytes { fn concat (self, other: bytes) -> bytes }
+
 // The string face's member tier: the pure string operations the @std
 // string face once served as free spellings, the receiver feeding the
 // first argument each free spelling took. The checked reads answer the
@@ -1230,6 +1239,27 @@ pub enum net_err {
   net_other { msg: string }
 }
 
+// The net union's show face, the reporting interface the failure
+// taxonomy owns (an error print renders the class instead of spelling
+// the five-arm match every fallible row otherwise demands): each
+// class its own label, the floor spelling the construction form with
+// the quoted OS message. The body rides the same pure seams the
+// bytes show body does (`str_concat` and `str_show` over the quoted
+// message), so no trapping op names `trap` at a `.show()` call site.
+/// Renders the class: each class its label, the floor the
+/// construction form carrying the quoted OS message.
+impl show for net_err {
+  fn show(self) -> string {
+    match self {
+      timeout => "timeout"
+      refused => "refused"
+      addr_in_use => "addr_in_use"
+      reset => "reset"
+      net_other { msg } => str_concat("net_other { msg: ", str_concat(str_show(msg), " }"))
+    }
+  }
+}
+
 /// A parse failure carrying the offset it gave up at.
 pub tag parse_err { pos: int }
 /// A UTF-8 validation failure.
@@ -1540,6 +1570,10 @@ impl int {
 // separator pair, the search family, the parses) are the string type's
 // member tier above, their own externs below.
 extern fn str_concat (a: string, b: string) -> string
+// The bytes concatenation's own seam, the bytes `concat` member's
+// calls lowering here — the same private routing shape, one fresh
+// counted block for the joined payload.
+extern fn bytes_concat (a: bytes, b: bytes) -> bytes
 // The pure string operations' native seams, the member tier's own
 // natives beside the `concat` one: the string-receiving free spellings
 // retired to the string type's member tier (the impl above), so these

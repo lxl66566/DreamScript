@@ -162,6 +162,7 @@ fn toolchain_reference(format: crate::report::ErrorFormat) -> Result<String> {
         (ds_stdlib::CODEC_FILE, ds_stdlib::CODEC_SOURCE),
         (ds_stdlib::DATETIME_FILE, ds_stdlib::DATETIME_SOURCE),
         (ds_stdlib::ERROR_FILE, ds_stdlib::ERROR_SOURCE),
+        (ds_stdlib::HTTP_FILE, ds_stdlib::HTTP_SOURCE),
         (ds_stdlib::STD_MEMBERS_FILE, ds_stdlib::STD_MEMBERS_SOURCE),
     ] {
         collect_source(&mut std, None, file, source, format, false)?;

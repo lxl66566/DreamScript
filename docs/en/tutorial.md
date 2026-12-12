@@ -638,7 +638,7 @@ for row in rows {
 
 `ds run` folds an entry file's top-level statements into a synthesized `main`; `ds build` records the declared imports into the link table; an `@std` import's selections validate against the exported surface. A linked import binds callables, plain-literal consts, flat struct types over the link vocabulary (ambient scalar and `bytes` words, the list/map/optional containers and positional tuples over it, the member's own linked or re-exported types, a partial case-subset union field included), non-generic enums and aliases (a body over the same vocabulary, an alias chain, a union body), and bodiless structs, seeding the consumer's tag table; a computed or mutable const, a deeper foreign type, a trait member, an impl body, and a generic or defaulted function refuse as the unbindable shape (DS4021).
 
-`@std` is a package split between the shrunk core and the members moved into its own ds source (the json face, the bodied PRNG and fork-join seams); the collection tier, string face, format family, zero-copy view, race triple, and ordering pair are the core's own member tiers. A package compile whose graph declares the dep registers the shrunk core and binds the linked face through its `@std` imports, while every entry session (`ds run`, `ds check`, `ds dev`, the REPL, the LSP) composes the merged ambient, where every migrated name resolves bare and `import @std (...)` binds the ambient's own defs. An `@std/<module>` segment names one of the reserved package's public modules (`io`, `json`, `codec`, `datetime`, `error`); a segment naming none refuses (DS4019) ahead of its selections, and the csv row above refuses at the import in every front end.
+`@std` is a package split between the shrunk core and the members moved into its own ds source (the json face, the bodied PRNG and fork-join seams); the collection tier, string face, format family, zero-copy view, race triple, and ordering pair are the core's own member tiers. A package compile whose graph declares the dep registers the shrunk core and binds the linked face through its `@std` imports, while every entry session (`ds run`, `ds check`, `ds dev`, the REPL, the LSP) composes the merged ambient, where every migrated name resolves bare and `import @std (...)` binds the ambient's own defs. An `@std/<module>` segment names one of the reserved package's public modules (`io`, `json`, `codec`, `datetime`, `error`, `http`); a segment naming none refuses (DS4019) ahead of its selections, and the csv row above refuses at the import in every front end.
 
 `ds repl` appends declarations as their own blocks and folds statements into a REPL-owned `main`, each submission printing the value, its inferred type, and its effect row. The frame parks between submissions and resumes at the new statement, so prior statements run once; a trapping line rolls back without committing, its deinit-carrying bindings firing once on the drain. `:drop <name>`, `:reset`, and `:quit` fire one live binding's deinit, clear the session, and leave.
 
@@ -724,6 +724,31 @@ println("bounded ${bounded.ok((s: string) => s).err((_) => "race expired")}")
 ```
 
 `timeout(nanos, thunk)` races the thunk against the deadline and answers `t | timed_out` — the deadline the io taxonomy's own member, so `?`, `.err`, and `match` handle it and a losing racer is cut at its park with its kept deinits firing; supervision is a library pattern.
+
+The @std http face serves HTTP/1.1 over the net face: `serve(l, handler)` binds a listener, hands every accepted connection to one of four worker fibers over a rendezvous channel, parses each request into `http_req` — `method`, `target`, the lowercased `headers` map, the Content-Length `body` as bytes — and answers with the handler's `http_resp`, the client face's own response record so one record serves both sides. Keep-alive is the HTTP/1.1 default: a connection stays open until the request's `connection: close`, a 5-second idle deadline reaps a silent one, and a zero-length read (the peer's end of file) always ends the loop. Routing stays user code — the target branches in the handler:
+
+```
+fn hello (req: http_req) -> http_resp {
+  http_resp { status: 200, headers: map[string, string](), body: "hello" }
+}
+
+fn main () -> int {
+  const l = net_listen("127.0.0.1", 8080)
+  if l is net_listener {
+    serve(l, hello)
+    0
+  } else {
+    1
+  }
+}
+```
+
+A `curl http://127.0.0.1:8080/` against it answers `hello`. The helpers the handler composes with: `percent_decode` unwraps the target's `%xy` escapes and `status_text` answers a status line's reason phrase.
+
+```ts
+println(percent_decode("a%20b%21c"))
+println(status_text(413))
+```
 
 ## The runtime
 

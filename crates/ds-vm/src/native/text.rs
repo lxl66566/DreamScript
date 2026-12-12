@@ -583,6 +583,25 @@ pub(super) fn bytes_hash_fn(
     Ok(NativeResult::Word(Value::I64(fnv1a(payload))))
 }
 
+/// `bytes_concat(a, b: bytes) -> bytes` — the two payloads joined into one
+/// fresh counted block: both operands borrow shared, the answer's payload
+/// holding the receiver's bytes ahead of the argument's.
+pub(super) fn bytes_concat_fn(
+    heaps: &mut Heaps,
+    _out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    // both operands borrow shared, so neither side copies out before the join
+    let a = heaps.bytes_ref(ref_arg(args, 0)?)?;
+    let b = heaps.bytes_ref(ref_arg(args, 1)?)?;
+    let mut payload = Vec::with_capacity(a.len() + b.len());
+    payload.extend_from_slice(a);
+    payload.extend_from_slice(b);
+    Ok(NativeResult::Word(
+        heaps.new_bytes(payload.into_boxed_slice()),
+    ))
+}
+
 /// `utf8_encode(s: string) -> bytes` — the string→bytes bridge: the
 /// string's own UTF-8 bytes become one fresh counted block, the string
 /// keeping its own count.
