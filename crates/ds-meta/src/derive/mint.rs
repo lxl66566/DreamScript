@@ -44,7 +44,7 @@ pub(super) struct Mint<'a> {
 /// synthesized node whose minted span covers the byte (the checker's
 /// already-reported suppression works at containment granularity, the
 /// exact-span tables at equality).
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Claims {
     /// The item's span, its attributes' spans, and the declaration's
     /// written identifier and type spans — the anchor and the uses no
@@ -1239,6 +1239,92 @@ pub(super) const SEED: &str = "d0";
 pub(super) fn doc_seed_local(mint: &mut Mint<'_>, driver: &str) -> Stmt {
     let init = doc_seed(mint, driver);
     local(mint, SEED, init, false)
+}
+
+/// One synthesized helper member: the split walk's sub-walk the entry
+/// body calls, minted as an ordinary member fn declaration beside the
+/// family's own member.
+pub(super) struct HelperMember {
+    pub(super) fn_name: String,
+    pub(super) params: Vec<Param>,
+    pub(super) ret: Type,
+    pub(super) body: Vec<Stmt>,
+}
+
+/// Builds the helper's fn declaration at fresh minted spans (the
+/// declaration, its name, and its body block sharing one span each, the
+/// synthesized member fn's own discipline).
+pub(super) fn helper_fn(mint: &mut Mint<'_>, helper: HelperMember) -> FnDecl {
+    let fn_span = mint.span();
+    FnDecl {
+        span: fn_span,
+        name: Ident {
+            span: fn_span,
+            name: helper.fn_name,
+        },
+        generics: Vec::new(),
+        params: helper.params,
+        ret: Some(helper.ret),
+        body: Some(BlockExpr {
+            span: fn_span,
+            stmts: helper.body,
+            trailing_trivia: Vec::new(),
+        }),
+        bind: None,
+        doc: Vec::new(),
+    }
+}
+
+/// Appends the split walk's helper members beside the impl's walk
+/// member: the helpers are ordinary members of the same impl, the
+/// checker and the lowering reading them exactly as the family's own
+/// (a generic declaration's impl carries them over its parameters too,
+/// the helper bodies naming no part of a variable the codec families
+/// refuse at the attribute).
+pub(super) fn append_helpers(item: &mut Item, helpers: Vec<FnDecl>) {
+    if helpers.is_empty() {
+        return;
+    }
+    if let ItemKind::Impl(decl) = &mut item.kind {
+        decl.fns.extend(helpers);
+    }
+}
+
+/// One typed parameter at minted spans: the split helpers' map window,
+/// document, and per-field value bindings.
+pub(super) fn typed_param(mint: &mut Mint<'_>, mode: ParamMode, name: &str, ty: Type) -> Param {
+    Param {
+        span: mint.span(),
+        mode,
+        name: Ident {
+            span: mint.span(),
+            name: name.to_owned(),
+        },
+        ty: Some(ty),
+        default: None,
+    }
+}
+
+/// Runs `count` over a throwaway mint cloned from this one's ledger:
+/// the walk-split probe replays the exact row builder and answers what
+/// it would mint without spending the real ledger's spans, so the
+/// split decision reads the walk's true width and every minted span —
+/// the single body's as much as the split form's — stays whatever the
+/// decision alone picks.
+pub(super) fn probe<F, T>(mint: &Mint<'_>, count: F) -> T
+where
+    F: FnOnce(&mut Mint<'_>) -> T,
+{
+    let mut claims = mint.claims.clone();
+    let mut probe = Mint {
+        file: mint.file,
+        start: mint.start,
+        next: mint.start,
+        end: mint.end,
+        len: 1,
+        claims: &mut claims,
+    };
+    count(&mut probe)
 }
 
 #[cfg(test)]

@@ -1407,18 +1407,11 @@ fn the_trait_families_host_an_empty_enum() {
     );
 }
 
-/// The decode walk's own frame ceiling: a wide target (a nested-derive
-/// member, a string, an optional member, two lists, two nested lists,
-/// and an optional list) synthesizes a `from_json` body whose frame
-/// needs 265 slots — nine past the uop format's 256-slot cap — so
-/// lowering refuses with the standard frame-cap diagnostic while the
-/// checker stays clean (the width is a lowering fact, never a check
-/// error). The json face rides the episode-local vocabulary (bodied
-/// readers over builtin externs), so the probe measures the walk's
+/// The decode pins' json face, the episode-local vocabulary (bodied
+/// readers over builtin externs), so the probes measure the walk's
 /// width hermetically.
-#[test]
-fn a_decode_walk_past_the_frame_cap_refuses_at_lowering() {
-    let source = concat!(
+fn decode_json_face() -> String {
+    concat!(
         "tag int\n",
         "tag string\n",
         "tag parse_err { pos: int, path: string }\n",
@@ -1502,15 +1495,31 @@ fn a_decode_walk_past_the_frame_cap_refuses_at_lowering() {
         "trait decodes[d] {\n",
         "  fn decode(self, doc: d) -> Self | parse_err\n",
         "}\n",
-        "#[derive(from_json)]\n",
-        "struct inner { a: int }\n",
-        "#[derive(from_json)]\n",
-        "struct outer { i: inner, kind: string, port: int?, xs: list[int], grid: list[list[int]], \
-         cols: list[list[int]], rows: list[int]? }\n",
-        "fn main() -> int { 0 }\n",
+    )
+    .to_owned()
+}
+
+/// The decode walk's own frame ceiling, the split's landing: a wide
+/// target (a nested-derive member, a string, an optional member, two
+/// lists, two nested lists, and an optional list) synthesizes a walk
+/// past the split threshold, so the entry hands each consecutive field
+/// group to its own helper (`from_json_g<n>`, the group answering its
+/// decoded values as one tuple the entry peels through a match), keeps
+/// the ungroupable field's per-field helper (`from_json_f<i>` — the
+/// nested-derive member, whose type spells no zero for a group var),
+/// and every frame lands under the uop format's 256-slot cap — the
+/// same target's single body needed 259 slots and refused before the
+/// split.
+#[test]
+fn a_decode_walk_past_the_frame_cap_splits_under_it_instead() {
+    let source = format!(
+        "{}#[derive(from_json)]\nstruct inner {{ a: int }}\n#[derive(from_json)]\nstruct outer {{ \
+         i: inner, kind: string, port: int?, xs: list[int], grid: list[list[int]], cols: \
+         list[list[int]], rows: list[int]? }}\nfn main() -> int {{ 0 }}\n",
+        decode_json_face()
     );
     let mut files = Files::new();
-    let id = files.add_source("wide_decode.ds", source);
+    let id = files.add_source("wide_decode.ds", &source);
     let asts = [parse(&files, id).expect("the probe parses")];
     let analyzed = analyze(&files, &asts);
     assert!(
@@ -1523,53 +1532,56 @@ fn a_decode_walk_past_the_frame_cap_refuses_at_lowering() {
             .map(|diag| human(diag, &files))
             .collect::<String>()
     );
-    let Err(err) = lower(
+    let lowered = lower(
         "wide_decode",
         Hash128::compute(source.as_bytes()),
         &analyzed.asts,
         &analyzed,
-    ) else {
-        panic!("the decode walk past the frame cap must refuse at lowering")
-    };
-    let LowerError::FrameTooWide {
-        span,
-        name,
-        need,
-        body,
-        staging,
-    } = err
-    else {
-        panic!("the standard frame-cap diagnostic owns the refusal: {err}")
-    };
+    )
+    .expect("the split decode walk lowers under the frame cap");
+    let rows: Vec<(String, usize)> = lowered
+        .module()
+        .functions()
+        .iter()
+        .map(|f| (f.name().to_owned(), f.layout().slots().len()))
+        .collect();
+    for (name, slots) in &rows {
+        assert!(
+            slots <= &256,
+            "every synthesized frame stays under the cap: {name} needs {slots}"
+        );
+    }
+    let entry = rows
+        .iter()
+        .filter(|(name, _)| name.ends_with("#from_json") && !name.contains("#from_json_"))
+        .map(|(_, slots)| *slots)
+        .max()
+        .expect("the synthesized decode entry lowers");
     assert!(
-        name.contains("from_json"),
-        "the refusing frame is the synthesized decode member: {name}"
+        entry < 259,
+        "the split entry no longer needs the single body's 259 slots: {entry}"
     );
-    assert_eq!(need, 265, "the measured walk's slot count");
-    assert_eq!(
-        (body, staging),
-        (265, 0),
-        "the budget line decomposes the frame's areas"
-    );
-    assert!(
-        span.end > span.start,
-        "the refusal points at the site whose allocation crossed the cap"
-    );
+    for group in 0..3 {
+        assert!(
+            rows.iter()
+                .any(|(name, _)| name.ends_with(&format!("#from_json_g{group}"))),
+            "the field groups lower, one per chunked run: {group}"
+        );
+    }
 }
 
-/// The encode walk's own frame ceiling, the decode pin's mirror: a
-/// wide target (forty int fields and one nested-derive field) synthesizes
-/// a `to_json` body whose frame needs 259 slots — three past the uop
-/// format's 256-slot cap — so lowering refuses with the standard
-/// frame-cap diagnostic while the checker stays clean. The rows stage
-/// through the map's `set` member (the collection face's native seam)
-/// and the nested member dispatch stages the quad field's whole
-/// four-word span, the crossing alloc that pins the count; the json
-/// face rides the episode-local vocabulary (signature stubs over the
-/// object-map seam), so the probe measures the walk's width
-/// hermetically.
+/// The encode walk's own frame ceiling, the decode pin's mirror, the
+/// split's landing: a wide target (forty int fields and one
+/// nested-derive field) synthesizes a walk past the split threshold,
+/// so the entry hands each consecutive field group to its own helper
+/// (`to_json_g<n>`) and keeps the returned map window, and every
+/// frame lands under the uop format's 256-slot cap — the same
+/// target's single body needed 259 slots and refused before the
+/// split. The json face rides the episode-local vocabulary (signature
+/// stubs over the object-map seam), so the probe measures the walk's
+/// width hermetically.
 #[test]
-fn an_encode_walk_past_the_frame_cap_refuses_at_lowering() {
+fn an_encode_walk_past_the_frame_cap_splits_under_it_instead() {
     let fields = (0..40)
         .map(|i| format!("f{i}: int"))
         .collect::<Vec<_>>()
@@ -1632,28 +1644,42 @@ fn an_encode_walk_past_the_frame_cap_refuses_at_lowering() {
             .map(|diag| human(diag, &files))
             .collect::<String>()
     );
-    let Err(err) = lower(
+    let lowered = lower(
         "wide_encode",
         Hash128::compute(source.as_bytes()),
         &analyzed.asts,
         &analyzed,
-    ) else {
-        panic!("the encode walk past the frame cap must refuse at lowering")
-    };
-    let LowerError::FrameTooWide {
-        span, name, need, ..
-    } = err
-    else {
-        panic!("the standard frame-cap diagnostic owns the refusal: {err}")
-    };
+    )
+    .expect("the split encode walk lowers under the frame cap");
+    let rows: Vec<(String, usize)> = lowered
+        .module()
+        .functions()
+        .iter()
+        .map(|f| (f.name().to_owned(), f.layout().slots().len()))
+        .collect();
+    for (name, slots) in &rows {
+        assert!(
+            slots <= &256,
+            "every synthesized frame stays under the cap: {name} needs {slots}"
+        );
+    }
+    let entry = rows
+        .iter()
+        .filter(|(name, _)| name.ends_with("#to_json") && !name.contains("#to_json_g"))
+        .map(|(_, slots)| *slots)
+        .max()
+        .expect("the synthesized encode entry lowers");
     assert!(
-        name.contains("to_json"),
-        "the refusing frame is the synthesized encode member: {name}"
+        entry < 259,
+        "the split entry no longer needs the single body's 259 slots: {entry}"
     );
-    assert_eq!(need, 259, "the measured walk's slot count");
+    let groups = rows
+        .iter()
+        .filter(|(name, _)| name.contains("#to_json_g"))
+        .count();
     assert!(
-        span.end > span.start,
-        "the refusal points at the site whose allocation crossed the cap"
+        groups >= 4,
+        "the forty-one rows split into several group helpers: {groups}"
     );
 }
 

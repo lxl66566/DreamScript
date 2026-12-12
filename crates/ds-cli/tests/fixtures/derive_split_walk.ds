@@ -1,0 +1,73 @@
+// purpose: the codec walks' split form over the real ambient — a
+// record whose synthesized walk passes the split threshold decodes
+// through the per-field helpers and encodes through the grouped
+// helpers instead of one wide body. The seven-field mixed record is
+// the mono walk that crossed the 256-slot frame cap before the split
+// (its single body needed 257 slots): the split entry binds one
+// decoded value per field — an optional field through the typed `?`
+// binding, a required field through the raw call answer tested in the
+// entry's one `&&` chain — and the wrong shape still answers
+// parse_err. The twenty-field record rides the same split decode, and
+// the forty-field record re-encodes through the grouped to_json
+// helpers handing the map window back group by group.
+
+fn doc (text: string) -> json {
+  const j = parse_json(text)
+  if j is parse_err { json_null } else { j }
+}
+
+#[derive(from_json)]
+struct inner { a: int }
+
+#[derive(from_json)]
+struct outer {
+  i: inner,
+  kind: string,
+  port: int?,
+  xs: list[int],
+  grid: list[list[int]],
+  cols: list[list[int]],
+  rows: list[int]?,
+}
+
+#[derive(from_json)]
+struct twenties { g0: int, g1: int, g2: int, g3: int, g4: int, g5: int, g6: int, g7: int, g8: int, g9: int, g10: int, g11: int, g12: int, g13: int, g14: int, g15: int, g16: int, g17: int, g18: int, g19: int }
+
+#[derive(to_json)]
+struct forties { g0: int, g1: int, g2: int, g3: int, g4: int, g5: int, g6: int, g7: int, g8: int, g9: int, g10: int, g11: int, g12: int, g13: int, g14: int, g15: int, g16: int, g17: int, g18: int, g19: int, g20: int, g21: int, g22: int, g23: int, g24: int, g25: int, g26: int, g27: int, g28: int, g29: int, g30: int, g31: int, g32: int, g33: int, g34: int, g35: int, g36: int, g37: int, g38: int, g39: int }
+
+fn wide_round (text: string) -> () {
+  const o = outer.from_json(doc(text))
+  if o is parse_err {
+    println("parse_err")
+  } else {
+    const port = o.port.unwrap_or(0)
+    const rows = o.rows.unwrap_or(list[int]())
+    println("outer ${o.i.a} ${o.kind} ${port} ${o.xs.len()} ${o.grid.len()} ${o.cols.len()} ${rows.len()}")
+  }
+}
+
+fn twenties_round (text: string) -> () {
+  const o = twenties.from_json(doc(text))
+  if o is parse_err {
+    println("parse_err")
+  } else {
+    println("twenties ${o.g0} ${o.g9} ${o.g19}")
+  }
+}
+
+fn forties_encode () -> () {
+  const o = forties { g0: 2, g1: 2, g2: 2, g3: 2, g4: 2, g5: 2, g6: 2, g7: 2, g8: 2, g9: 2, g10: 2, g11: 2, g12: 2, g13: 2, g14: 2, g15: 2, g16: 2, g17: 2, g18: 2, g19: 2, g20: 2, g21: 2, g22: 2, g23: 2, g24: 2, g25: 2, g26: 2, g27: 2, g28: 2, g29: 2, g30: 2, g31: 2, g32: 2, g33: 2, g34: 2, g35: 2, g36: 2, g37: 2, g38: 2, g39: 2 }
+  println(forties.to_json(o).to_json())
+}
+
+fn main() -> int {
+  wide_round("{\"i\":{\"a\":3},\"kind\":\"t\",\"port\":8,\"xs\":[1,2],\"grid\":[[1,2],[3]],\"cols\":[[4]],\"rows\":[5,6]}")
+  wide_round("{\"i\":{\"a\":3},\"kind\":\"t\",\"xs\":[1,2],\"grid\":[[1,2],[3]],\"cols\":[[4]]}")
+  wide_round("[]")
+  wide_round("{\"i\":{\"a\":3},\"kind\":\"t\",\"port\":\"oops\",\"xs\":[1,2],\"grid\":[[1,2],[3]],\"cols\":[[4]]}")
+  twenties_round("{\"g0\":1,\"g1\":2,\"g2\":3,\"g3\":4,\"g4\":5,\"g5\":6,\"g6\":7,\"g7\":8,\"g8\":9,\"g9\":10,\"g10\":11,\"g11\":12,\"g12\":13,\"g13\":14,\"g14\":15,\"g15\":16,\"g16\":17,\"g17\":18,\"g18\":19,\"g19\":20}")
+  twenties_round("{\"g0\":1}")
+  forties_encode()
+  0
+}

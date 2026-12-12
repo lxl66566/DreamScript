@@ -21,6 +21,44 @@
 
 use super::{mint::*, *};
 
+/// The walk-split threshold, in synthesized row statements: a codec
+/// walk whose field rows mint more than this splits into helper members
+/// (the encode walk consecutive field groups; the decode walk groups
+/// beside the per-field fallbacks, [`DECODE_GROUP_ROWS`] pricing the
+/// chunks), the entry body calling them in declaration order. The
+/// frame ceiling is a lowering fact no expansion-time counter models —
+/// the probe replays the exact row builder to count, and the threshold
+/// is the conservative fraction. The measured row densities run from
+/// three slots a row (flat int fields) past ten (nested-list fields,
+/// a four-field `list[list[int]]` record's 24 rows already needing 259
+/// slots) and keep rising with nesting depth (a two-field
+/// `list[list[list[list[int]]]]` record's 12 rows cross the cap), so the
+/// fraction must sit under the densest measured crossing: past 11 rows
+/// every measured shape splits, and a walk whose true need the fraction
+/// still misjudges refuses under the spanned DS4032 — the mechanism can
+/// only split early, never miscompile.
+const WALK_SPLIT_ROWS: usize = 11;
+
+/// The decode group's chunk budget, in priced rows: a field's staged
+/// rows plus one priced row per optional field, whose presence flag
+/// rides the group tuple beside its plain value. Measured walls bound
+/// it — a group helper's early exits stage the whole tuple width, so
+/// a helper's frame grows quadratically in the fields it carries — and
+/// the real ambient prices the dispatch staging fatter than any
+/// hermetic probe face (the sixteen-priced-row flat group crossed at
+/// 261 slots over the ambient where the hermetic one measured 239), so
+/// the budget holds under the real face: the fourteen-priced-row flat
+/// group lowers near 230 slots there, and the budget beside
+/// [`DECODE_GROUP_FIELD_WIDTH`] keeps every reachable helper under the
+/// cap.
+const DECODE_GROUP_ROWS: usize = 14;
+
+/// A field whose staged walk prices wider than this never rides a
+/// group tuple: its route density rises with list nesting, and its
+/// own per-field helper answers the field alone — the small answer
+/// union that always lowers.
+const DECODE_GROUP_FIELD_WIDTH: usize = 8;
+
 /// Synthesizes the encode family: the receiverless inherent member
 /// `fn to_<driver>(v: Self) -> <driver>` whose body fills one object
 /// map with one member per field through the codec face (the struct
@@ -51,88 +89,164 @@ pub(super) fn driver_encode(
         diags.push(payloaded_refused(case, &family));
         return Vec::new();
     }
-    let (name, generics, body): (&Ident, &[TypeParam], Vec<Stmt>) = match &item.kind {
-        ItemKind::Struct(decl) => {
-            let fields: Vec<&FieldDecl> = struct_fields(&decl.members);
-            let params: Vec<String> = decl.generics.iter().map(|p| p.name.name.clone()).collect();
-            if !checked_fields(&fields, &params, &family, driver, linear, diags) {
+    let (name, generics, body, helpers): (&Ident, &[TypeParam], Vec<Stmt>, Vec<FnDecl>) =
+        match &item.kind {
+            ItemKind::Struct(decl) => {
+                let fields: Vec<&FieldDecl> = struct_fields(&decl.members);
+                let params: Vec<String> =
+                    decl.generics.iter().map(|p| p.name.name.clone()).collect();
+                if !checked_fields(&fields, &params, &family, driver, linear, diags) {
+                    return Vec::new();
+                }
+                let mut fresh = 0;
+                // The walk-split probe, the decode side's mirror: the exact
+                // row builder replays per field over a throwaway ledger, and
+                // past the conservative fraction the entry hands each
+                // consecutive field group to its own helper — the helper
+                // setting its members into the map window it receives and
+                // handing it back — so the entry stages the map, the seed and
+                // one call per group beside the object answer instead of
+                // every field's writer.
+                let widths = probe(mint, |probe_mint| {
+                    fields
+                        .iter()
+                        .map(|field| {
+                            member_row(
+                                field,
+                                &path_expr("a0", probe_mint.span()),
+                                "m0",
+                                probe_mint,
+                                &mut 0,
+                                driver,
+                                &mut Vec::new(),
+                            )
+                            .map_or(usize::MAX, |rows| rows.len())
+                        })
+                        .collect::<Vec<_>>()
+                });
+                if widths.iter().sum::<usize>() > WALK_SPLIT_ROWS {
+                    let seed = doc_seed_local(mint, driver);
+                    let map = fresh_binder(&mut fresh, "m");
+                    let empty = map_empty(mint, driver);
+                    let mut stmts = vec![seed, local(mint, &map, empty, true)];
+                    let groups = encode_groups(&widths);
+                    for (group_index, group) in groups.iter().enumerate() {
+                        let mut args =
+                            vec![path_expr(&map, mint.span()), path_expr(SEED, mint.span())];
+                        for &field_index in group {
+                            args.push(field_read("v", &fields[field_index].name, mint));
+                        }
+                        // The window hands the map back: the call passes
+                        // the map binder's own reference, and the helper's
+                        // `set` rows over a shared reference copy on write,
+                        // so the entry keeps the returned window — a bare
+                        // call statement would drop the group's members
+                        // with the copy.
+                        let window = static_call(
+                            mint,
+                            &decl.name.name,
+                            &format!("to_{driver}_g{group_index}"),
+                            args,
+                        );
+                        stmts.push(assign(mint, &map, window));
+                    }
+                    let mut helpers = Vec::with_capacity(groups.len());
+                    for (group_index, group) in groups.iter().enumerate() {
+                        let Some(helper) =
+                            encode_group_helper(driver, group_index, group, &fields, mint, diags)
+                        else {
+                            return Vec::new();
+                        };
+                        helpers.push(helper);
+                    }
+                    let map_read = path_expr(&map, mint.span());
+                    let seed_read = path_expr(SEED, mint.span());
+                    stmts.push(expr_stmt(member_call(
+                        seed_read,
+                        "enc_object",
+                        vec![map_read],
+                        mint,
+                    )));
+                    (&decl.name, &decl.generics, stmts, helpers)
+                } else {
+                    let seed = doc_seed_local(mint, driver);
+                    let map = fresh_binder(&mut fresh, "m");
+                    let empty = map_empty(mint, driver);
+                    let mut stmts = vec![seed, local(mint, &map, empty, true)];
+                    let sources = fields
+                        .iter()
+                        .map(|field| (*field, field_read("v", &field.name, mint)))
+                        .collect::<Vec<_>>();
+                    let Some(rows) = member_rows(&sources, &map, mint, &mut fresh, driver, diags)
+                    else {
+                        return Vec::new();
+                    };
+                    stmts.extend(rows);
+                    let map_read = path_expr(&map, mint.span());
+                    let seed_read = path_expr(SEED, mint.span());
+                    stmts.push(expr_stmt(member_call(
+                        seed_read,
+                        "enc_object",
+                        vec![map_read],
+                        mint,
+                    )));
+                    (&decl.name, &decl.generics, stmts, Vec::new())
+                }
+            },
+            ItemKind::Enum(decl) => {
+                // A zero-case enum hosts the encode member over the
+                // name-solved head: the receiver cannot exist, so the body
+                // is vacuous and answers the driver's empty document.
+                if decl.cases.is_empty() {
+                    let body = vec![expr_stmt(doc_seed(mint, driver))];
+                    return vec![impl_item(
+                        attr,
+                        &decl.name,
+                        &decl.generics,
+                        encode_member(mint, driver),
+                        body,
+                        mint,
+                    )];
+                }
+                let mut fresh = 0;
+                let Some(walk) = enum_encode_body(decl, mint, &mut fresh, driver, diags) else {
+                    return Vec::new();
+                };
+                let body = vec![doc_seed_local(mint, driver), expr_stmt(walk)];
+                (&decl.name, &decl.generics, body, Vec::new())
+            },
+            ItemKind::Tag(decl) => {
+                diags.push(part_refused(
+                    attr.span,
+                    &family,
+                    "declaration",
+                    &decl.name.name,
+                    &format!("a tag declares no members, so no {driver} shape answers it"),
+                ));
                 return Vec::new();
-            }
-            let mut fresh = 0;
-            let seed = doc_seed_local(mint, driver);
-            let map = fresh_binder(&mut fresh, "m");
-            let empty = map_empty(mint, driver);
-            let mut stmts = vec![seed, local(mint, &map, empty, true)];
-            let sources = fields
-                .iter()
-                .map(|field| (*field, field_read("v", &field.name, mint)))
-                .collect::<Vec<_>>();
-            let Some(rows) = member_rows(&sources, &map, mint, &mut fresh, driver, diags) else {
+            },
+            _ => {
+                diags.push(non_data_refused(attr));
                 return Vec::new();
-            };
-            stmts.extend(rows);
-            let map_read = path_expr(&map, mint.span());
-            let seed_read = path_expr(SEED, mint.span());
-            stmts.push(expr_stmt(member_call(
-                seed_read,
-                "enc_object",
-                vec![map_read],
-                mint,
-            )));
-            (&decl.name, &decl.generics, stmts)
-        },
-        ItemKind::Enum(decl) => {
-            // A zero-case enum hosts the encode member over the
-            // name-solved head: the receiver cannot exist, so the body
-            // is vacuous and answers the driver's empty document.
-            if decl.cases.is_empty() {
-                let body = vec![expr_stmt(doc_seed(mint, driver))];
-                return vec![impl_item(
-                    attr,
-                    &decl.name,
-                    &decl.generics,
-                    encode_member(mint, driver),
-                    body,
-                    mint,
-                )];
-            }
-            let mut fresh = 0;
-            let Some(walk) = enum_encode_body(decl, mint, &mut fresh, driver, diags) else {
-                return Vec::new();
-            };
-            let body = vec![doc_seed_local(mint, driver), expr_stmt(walk)];
-            (&decl.name, &decl.generics, body)
-        },
-        ItemKind::Tag(decl) => {
-            diags.push(part_refused(
-                attr.span,
-                &family,
-                "declaration",
-                &decl.name.name,
-                &format!("a tag declares no members, so no {driver} shape answers it"),
-            ));
-            return Vec::new();
-        },
-        _ => {
-            diags.push(non_data_refused(attr));
-            return Vec::new();
-        },
-    };
+            },
+        };
     let recv = target_receiver(mint, &name.name, generics);
     let value = self_expr(mint);
     let minted = mint.span();
     // the delegation calls the expansion's own member, so the dispatch
     // always resolves and keeps the minted span
     let delegate = type_keyed_encode(mint, &recv, value, driver, minted);
+    let mut walk = impl_item(
+        attr,
+        name,
+        generics,
+        encode_member(mint, driver),
+        body,
+        mint,
+    );
+    append_helpers(&mut walk, helpers);
     vec![
-        impl_item(
-            attr,
-            name,
-            generics,
-            encode_member(mint, driver),
-            body,
-            mint,
-        ),
+        walk,
         impl_item(
             attr,
             name,
@@ -174,93 +288,130 @@ pub(super) fn driver_decode(
         diags.push(generic_refused(attr.span, &family));
         return Vec::new();
     }
-    let (name, generics, body): (&Ident, &[TypeParam], Vec<Stmt>) = match &item.kind {
-        ItemKind::Struct(decl) => {
-            let fields: Vec<&FieldDecl> = struct_fields(&decl.members);
-            let params: Vec<String> = decl.generics.iter().map(|p| p.name.name.clone()).collect();
-            if !checked_fields(&fields, &params, &family, driver, linear, diags) {
+    let (name, generics, body, helpers): (&Ident, &[TypeParam], Vec<Stmt>, Vec<FnDecl>) =
+        match &item.kind {
+            ItemKind::Struct(decl) => {
+                let fields: Vec<&FieldDecl> = struct_fields(&decl.members);
+                let params: Vec<String> =
+                    decl.generics.iter().map(|p| p.name.name.clone()).collect();
+                if !checked_fields(&fields, &params, &family, driver, linear, diags) {
+                    return Vec::new();
+                }
+                // the shared failure value: one construction feeds every
+                // none-test's early return (the per-site spelling would
+                // mint a fresh payload span per field, past the frame slot
+                // cap on wide targets); the seed beside it feeds every
+                // element default the same way
+                let fail = fresh_binder(&mut 0, "f");
+                // The walk-split probe: the frame ceiling is a lowering
+                // fact no expansion-time counter models, so the exact row
+                // builder replays over a throwaway ledger and the row count
+                // decides. Under the threshold the single body mints exactly
+                // as before; past it the entry hands each consecutive field
+                // group to its own helper — the fields' rows move whole into
+                // it (spans, fail seed, reader order), the group answering
+                // its decoded values as one tuple the entry peels through a
+                // match — so the entry stages one binder per group beside
+                // the construction instead of every field's reader.
+                let split = probe(mint, |probe_mint| {
+                    match field_rows(
+                        &fields,
+                        "v",
+                        probe_mint,
+                        &mut 0,
+                        driver,
+                        &fail,
+                        &mut Vec::new(),
+                    ) {
+                        Some((rows, _)) => rows.len() > WALK_SPLIT_ROWS,
+                        None => true,
+                    }
+                });
+                if split {
+                    let Some((stmts, helpers)) =
+                        split_decode_struct(&decl.name, &fields, driver, &fail, mint, diags)
+                    else {
+                        return Vec::new();
+                    };
+                    (&decl.name, &decl.generics, stmts, helpers)
+                } else {
+                    let mut stmts = vec![
+                        fail_local(mint, &fail),
+                        doc_seed_local(mint, driver),
+                        guard_stmt(mint),
+                    ];
+                    let Some((rows, literal)) =
+                        field_rows(&fields, "v", mint, &mut 0, driver, &fail, diags)
+                    else {
+                        return Vec::new();
+                    };
+                    stmts.extend(rows);
+                    stmts.push(expr_stmt(Expr::Struct {
+                        span: mint.span(),
+                        path: minted_path(&decl.name.name, mint),
+                        fields: literal,
+                    }));
+                    (&decl.name, &decl.generics, stmts, Vec::new())
+                }
+            },
+            ItemKind::Enum(decl) => {
+                // A zero-case enum hosts the decode member over the
+                // name-solved head: no member case can match, so the body
+                // answers `parse_err` unconditionally and never binds the
+                // shared fail seed.
+                if decl.cases.is_empty() {
+                    let body = vec![expr_stmt(parse_err_expr(mint))];
+                    return vec![impl_item(
+                        attr,
+                        &decl.name,
+                        &decl.generics,
+                        decode_member(mint, driver),
+                        body,
+                        mint,
+                    )];
+                }
+                let fail = fresh_binder(&mut 0, "f");
+                let Some(walk) = enum_decode_body(decl, mint, driver, &fail, diags) else {
+                    return Vec::new();
+                };
+                let body = vec![
+                    fail_local(mint, &fail),
+                    doc_seed_local(mint, driver),
+                    expr_stmt(walk),
+                ];
+                (&decl.name, &decl.generics, body, Vec::new())
+            },
+            ItemKind::Tag(decl) => {
+                diags.push(part_refused(
+                    attr.span,
+                    &family,
+                    "declaration",
+                    &decl.name.name,
+                    &format!("a tag declares no members, so no {driver} shape names it"),
+                ));
                 return Vec::new();
-            }
-            // the shared failure value: one construction feeds every
-            // none-test's early return (the per-site spelling would
-            // mint a fresh payload span per field, past the frame slot
-            // cap on wide targets); the seed beside it feeds every
-            // element default the same way
-            let fail = fresh_binder(&mut 0, "f");
-            let mut stmts = vec![
-                fail_local(mint, &fail),
-                doc_seed_local(mint, driver),
-                guard_stmt(mint),
-            ];
-            let Some((rows, literal)) =
-                field_rows(&fields, "v", mint, &mut 0, driver, &fail, diags)
-            else {
+            },
+            _ => {
+                diags.push(non_data_refused(attr));
                 return Vec::new();
-            };
-            stmts.extend(rows);
-            stmts.push(expr_stmt(Expr::Struct {
-                span: mint.span(),
-                path: minted_path(&decl.name.name, mint),
-                fields: literal,
-            }));
-            (&decl.name, &decl.generics, stmts)
-        },
-        ItemKind::Enum(decl) => {
-            // A zero-case enum hosts the decode member over the
-            // name-solved head: no member case can match, so the body
-            // answers `parse_err` unconditionally and never binds the
-            // shared fail seed.
-            if decl.cases.is_empty() {
-                let body = vec![expr_stmt(parse_err_expr(mint))];
-                return vec![impl_item(
-                    attr,
-                    &decl.name,
-                    &decl.generics,
-                    decode_member(mint, driver),
-                    body,
-                    mint,
-                )];
-            }
-            let fail = fresh_binder(&mut 0, "f");
-            let Some(walk) = enum_decode_body(decl, mint, driver, &fail, diags) else {
-                return Vec::new();
-            };
-            let body = vec![
-                fail_local(mint, &fail),
-                doc_seed_local(mint, driver),
-                expr_stmt(walk),
-            ];
-            (&decl.name, &decl.generics, body)
-        },
-        ItemKind::Tag(decl) => {
-            diags.push(part_refused(
-                attr.span,
-                &family,
-                "declaration",
-                &decl.name.name,
-                &format!("a tag declares no members, so no {driver} shape names it"),
-            ));
-            return Vec::new();
-        },
-        _ => {
-            diags.push(non_data_refused(attr));
-            return Vec::new();
-        },
-    };
+            },
+        };
     let recv = target_receiver(mint, &name.name, generics);
     let minted = mint.span();
     // the delegation calls the expansion's own member, so the dispatch
     // always resolves and keeps the minted span
     let delegate = type_keyed_decode(mint, &recv, "doc", driver, minted);
+    let mut walk = impl_item(
+        attr,
+        name,
+        generics,
+        decode_member(mint, driver),
+        body,
+        mint,
+    );
+    append_helpers(&mut walk, helpers);
     vec![
-        impl_item(
-            attr,
-            name,
-            generics,
-            decode_member(mint, driver),
-            body,
-            mint,
-        ),
+        walk,
         impl_item(
             attr,
             name,
@@ -482,46 +633,766 @@ fn member_rows(
     diags: &mut Vec<Diagnostic>,
 ) -> Option<Vec<Stmt>> {
     let mut stmts = Vec::with_capacity(fields.len());
-    for &(field, ref source) in fields {
-        let key = key_literal(mint, &field.name.name);
-        if let Type::Optional { inner, .. } = paren_free(&field.ty) {
-            let binder = fresh_binder(fresh, "o");
-            let inner_name = fresh_binder(fresh, "n");
-            let narrowed = path_expr(&inner_name, mint.span());
-            let (rows, value) = encode_part(
-                inner,
-                narrowed,
-                mint,
-                fresh,
-                field.span,
-                &field.name.name,
-                "field",
-                driver,
-                diags,
-            )?;
-            let mut set = rows;
-            let present = presenting_span(field.span, field.span, mint);
-            set.push(member_set(present, mint, map, key, value));
-            stmts.push(local(mint, &binder, source.clone(), false));
-            stmts.push(presence_narrow(mint, &binder, &inner_name, set));
-        } else {
-            let (rows, value) = encode_part(
-                &field.ty,
-                source.clone(),
-                mint,
-                fresh,
-                field.span,
-                &field.name.name,
-                "field",
-                driver,
-                diags,
-            )?;
-            stmts.extend(rows);
-            let present = presenting_span(field.span, field.span, mint);
-            stmts.push(member_set(present, mint, map, key, value));
-        }
+    for (field, source) in fields {
+        stmts.extend(member_row(field, source, map, mint, fresh, driver, diags)?);
     }
     Some(stmts)
+}
+
+/// One field's encode row: a required field's `set` through the face,
+/// an optional field's presence narrow with the set inside. The
+/// single-body walk and the split walk's group helpers share it, so a
+/// field's rows mint the same nodes whichever form carries them.
+#[allow(clippy::too_many_arguments)]
+fn member_row(
+    field: &FieldDecl,
+    source: &Expr,
+    map: &str,
+    mint: &mut Mint<'_>,
+    fresh: &mut usize,
+    driver: &str,
+    diags: &mut Vec<Diagnostic>,
+) -> Option<Vec<Stmt>> {
+    let key = key_literal(mint, &field.name.name);
+    if let Type::Optional { inner, .. } = paren_free(&field.ty) {
+        let binder = fresh_binder(fresh, "o");
+        let inner_name = fresh_binder(fresh, "n");
+        let narrowed = path_expr(&inner_name, mint.span());
+        let (rows, value) = encode_part(
+            inner,
+            narrowed,
+            mint,
+            fresh,
+            field.span,
+            &field.name.name,
+            "field",
+            driver,
+            diags,
+        )?;
+        let mut set = rows;
+        let present = presenting_span(field.span, field.span, mint);
+        set.push(member_set(present, mint, map, key, value));
+        Some(vec![
+            local(mint, &binder, source.clone(), false),
+            presence_narrow(mint, &binder, &inner_name, set),
+        ])
+    } else {
+        let (rows, value) = encode_part(
+            &field.ty,
+            source.clone(),
+            mint,
+            fresh,
+            field.span,
+            &field.name.name,
+            "field",
+            driver,
+            diags,
+        )?;
+        let mut stmts = rows;
+        let present = presenting_span(field.span, field.span, mint);
+        stmts.push(member_set(present, mint, map, key, value));
+        Some(stmts)
+    }
+}
+
+/// The wide decode walk's split form: the entry keeps the shared fail
+/// seed and the object guard, then hands each consecutive field group
+/// to its own helper (`from_<driver>_g<n>`) whose answer is the group's
+/// decoded field values as one tuple — a required field one element,
+/// an optional field its presence flag beside its plain value — and
+/// the entry peels each answer through a match whose tuple pattern
+/// binds the elements into the group's vars (a `?` kept set over a
+/// tuple member has no in-place payload word, and a member read
+/// through an is-narrowed union binder disagrees with the runtime
+/// layout, so the match binding is the one sound peel). The match's
+/// catchall sets the shared group flag, and the entry answers the
+/// construction inside one condition's then-block — the flag beside
+/// the fallback fields' membership tests — with the chain's else the
+/// entry's single early return. A field the grouped form cannot carry
+/// (a route priced past the group ceiling, a type spelling no zero for
+/// its var, a lone required field spelling no one-element tuple) keeps
+/// the landed per-field helper: the raw call answer behind the
+/// membership chain, an optional through the typed `?` binding. Each
+/// helper carries its fields' rows whole — the member reads, the
+/// none-tests, the value routes, the fields' presenting spans — so an
+/// error inside a helper names the user's field, the reads run in
+/// declaration order, and every early return answers the same
+/// `parse_err` construction the single body would. The helpers carry
+/// no deinit claims: the codec families refuse a `~Copyable` part at
+/// the attribute, so every decoded value is copyable data moving
+/// through the construction exactly once.
+fn split_decode_struct(
+    name: &Ident,
+    fields: &[&FieldDecl],
+    driver: &str,
+    fail: &str,
+    mint: &mut Mint<'_>,
+    diags: &mut Vec<Diagnostic>,
+) -> Option<(Vec<Stmt>, Vec<FnDecl>)> {
+    // The priced row widths over a throwaway ledger: each field's
+    // staged rows plus one per optional field, pricing the flag the
+    // group tuple carries beside the plain value.
+    let widths = probe(mint, |probe_mint| {
+        fields
+            .iter()
+            .map(|field| {
+                field_row(
+                    field,
+                    "v",
+                    probe_mint,
+                    &mut 0,
+                    driver,
+                    fail,
+                    false,
+                    &mut Vec::new(),
+                )
+                .map_or(usize::MAX, |(rows, _)| {
+                    rows.len() + usize::from(is_optional_field(field))
+                })
+            })
+            .collect::<Vec<_>>()
+    });
+    let groupable: Vec<bool> = fields
+        .iter()
+        .enumerate()
+        .map(|(index, field)| {
+            let plain = match paren_free(&field.ty) {
+                Type::Optional { inner, .. } => inner.as_ref(),
+                other => other,
+            };
+            widths[index] <= DECODE_GROUP_FIELD_WIDTH && decode_group_dummy_kind(plain)
+        })
+        .collect();
+    let (groups, fallbacks) = decode_groups(&groupable, &widths, fields);
+    let mut stmts = vec![fail_local(mint, fail), guard_stmt(mint)];
+    // The groups' shared presence flag: every catchall sets it, and the
+    // exit tests it beside the fallback checks — the entry's single
+    // early return keeps its one exit's widening.
+    let bad = fresh_binder(&mut 0, "bad");
+    let int_ty = name_type(mint, "int");
+    let zero = int_answer(mint, "0");
+    stmts.push(local_typed(mint, &bad, int_ty, zero));
+    // The grouped fields' vars and optional flags, declaration order:
+    // the match arms assign into them, the construction reads them.
+    for (index, field) in fields.iter().enumerate() {
+        if !groupable[index] || fallbacks.contains(&index) {
+            continue;
+        }
+        let val = format!("a{index}");
+        let plain = match paren_free(&field.ty) {
+            Type::Optional { inner, .. } => inner.as_ref(),
+            other => other,
+        };
+        let var_ty = minted_type(plain, mint);
+        let dummy = decode_group_dummy(plain, mint)?;
+        stmts.push(local_typed(mint, &val, var_ty, dummy));
+        if is_optional_field(field) {
+            let flag = format!("b{index}");
+            let int_ty = name_type(mint, "int");
+            let one = int_answer(mint, "1");
+            stmts.push(local_typed(mint, &flag, int_ty, one));
+        }
+    }
+    // One call and one tuple-pattern match per group, in group order:
+    // the raw answer binder dies behind its match, the pattern's
+    // bindings are the peel the lowering stages soundly, and the
+    // catchall — the answer naming no tuple member — sets the flag.
+    for (group_index, group) in groups.iter().enumerate() {
+        let binder = format!("u{group_index}");
+        let arg = path_expr("v", mint.span());
+        let call = static_call(
+            mint,
+            &name.name,
+            &format!("from_{driver}_g{group_index}"),
+            vec![arg],
+        );
+        stmts.push(local(mint, &binder, call, false));
+        let mut pats: Vec<Pattern> = Vec::new();
+        let mut sets: Vec<Stmt> = Vec::new();
+        for &field_index in group {
+            let q = format!("q{field_index}");
+            if is_optional_field(fields[field_index]) {
+                let w = format!("w{field_index}");
+                let flag_read = path_expr(&q, mint.span());
+                let val_read = path_expr(&w, mint.span());
+                let into_flag = format!("b{field_index}");
+                let into_val = format!("a{field_index}");
+                pats.push(binding_pattern(mint, &q));
+                pats.push(binding_pattern(mint, &w));
+                sets.push(assign(mint, &into_flag, flag_read));
+                sets.push(assign(mint, &into_val, val_read));
+            } else {
+                let read = path_expr(&q, mint.span());
+                let into_val = format!("a{field_index}");
+                pats.push(binding_pattern(mint, &q));
+                sets.push(assign(mint, &into_val, read));
+            }
+        }
+        let arms = vec![
+            MatchArm {
+                span: mint.span(),
+                pat: Pattern::Tuple {
+                    span: mint.span(),
+                    pats,
+                    trailing_comma: false,
+                },
+                ann: None,
+                guard: None,
+                body: Expr::Block(BlockExpr {
+                    span: mint.span(),
+                    stmts: sets,
+                    trailing_trivia: Vec::new(),
+                }),
+            },
+            MatchArm {
+                span: mint.span(),
+                pat: Pattern::Wildcard(mint.span()),
+                ann: None,
+                guard: None,
+                body: {
+                    let one = int_answer(mint, "1");
+                    Expr::Block(BlockExpr {
+                        span: mint.span(),
+                        stmts: vec![assign(mint, &bad, one)],
+                        trailing_trivia: Vec::new(),
+                    })
+                },
+            },
+        ];
+        stmts.push(expr_stmt(Expr::Match {
+            span: mint.span(),
+            scrutinee: Box::new(path_expr(&binder, mint.span())),
+            arms,
+        }));
+    }
+    // The fields the grouped form cannot carry keep the landed
+    // per-field shape, declaration order: the raw call answer behind
+    // the membership chain, an optional through the typed `?` binding
+    // (a narrowed call answer keeps the wider answer span's layout, so
+    // the raw binder's store into the union field refuses at the M3
+    // contract, the typed binder stores plain).
+    let mut checks: Vec<Expr> = Vec::new();
+    for &index in &fallbacks {
+        let field = fields[index];
+        let binder = format!("r{index}");
+        let arg = path_expr("v", mint.span());
+        let member = format!("from_{driver}_f{index}");
+        let call = static_call(mint, &name.name, &member, vec![arg]);
+        let answer = minted_type(&field.ty, mint);
+        if is_optional_field(field) {
+            let try_span = mint.span();
+            stmts.push(local_typed(mint, &binder, answer, Expr::Try {
+                span: try_span,
+                expr: Box::new(call),
+            }));
+        } else {
+            stmts.push(local(mint, &binder, call, false));
+            checks.push(is_test(mint, &binder, answer));
+        }
+    }
+    // One early return feeds the whole entry: the group flag beside the
+    // fallback checks in one condition, the construction answering in
+    // its then-block, so the frame carries one exit's widening beside
+    // the guard's. The helpers run unconditionally in declaration
+    // order; they are pure reads over the document, so the entry
+    // answers the same shared `parse_err` construction whatever field
+    // failed first.
+    let mut cond = Expr::Binary {
+        span: mint.span(),
+        op: BinaryOp::Eq,
+        left: Box::new(path_expr(&bad, mint.span())),
+        right: Box::new(int_answer(mint, "0")),
+    };
+    for check in &checks {
+        cond = Expr::Binary {
+            span: mint.span(),
+            op: BinaryOp::And,
+            left: Box::new(cond),
+            right: Box::new(check.clone()),
+        };
+    }
+    let mut literal = Vec::with_capacity(fields.len());
+    for (index, field) in fields.iter().enumerate() {
+        let init = if groupable[index] && !fallbacks.contains(&index) {
+            if is_optional_field(field) {
+                let flag_read = path_expr(&format!("b{index}"), mint.span());
+                let zero = int_answer(mint, "0");
+                let cond = Expr::Binary {
+                    span: mint.span(),
+                    op: BinaryOp::Eq,
+                    left: Box::new(flag_read),
+                    right: Box::new(zero),
+                };
+                let val_read = path_expr(&format!("a{index}"), mint.span());
+                let then = block_of(mint, val_read);
+                let absent = path_expr("none", mint.span());
+                let els = block_of(mint, absent);
+                Expr::If {
+                    span: mint.span(),
+                    cond: Box::new(cond),
+                    then,
+                    else_: Some(Box::new(Expr::Block(els))),
+                }
+            } else {
+                path_expr(&format!("a{index}"), mint.span())
+            }
+        } else {
+            path_expr(&format!("r{index}"), mint.span())
+        };
+        literal.push((
+            Ident {
+                span: mint.span(),
+                name: field.name.name.clone(),
+            },
+            Some(init),
+        ));
+    }
+    let construction = Expr::Struct {
+        span: mint.span(),
+        path: minted_path(&name.name, mint),
+        fields: literal,
+    };
+    stmts.push(expr_stmt(branch(mint, cond, construction, fail)));
+    let mut helpers = Vec::with_capacity(groups.len() + fallbacks.len());
+    for (group_index, group) in groups.iter().enumerate() {
+        helpers.push(decode_group_helper(
+            driver,
+            group_index,
+            group,
+            fields,
+            mint,
+            diags,
+        )?);
+    }
+    for &index in &fallbacks {
+        helpers.push(decode_field_helper(
+            driver,
+            index,
+            fields[index],
+            mint,
+            diags,
+        )?);
+    }
+    Some((stmts, helpers))
+}
+
+/// One binding pattern over a minted name: the pattern and its
+/// identifier share one span (the use records key by the identifier's,
+/// the lowering's binder table by the pattern's — the parsed shape's
+/// own coincidence the mint must keep).
+fn binding_pattern(mint: &mut Mint<'_>, tag: &str) -> Pattern {
+    let span = mint.span();
+    Pattern::Binding {
+        span,
+        name: Ident {
+            span,
+            name: tag.to_owned(),
+        },
+    }
+}
+
+/// Whether the field's written type spells an optional.
+fn is_optional_field(field: &FieldDecl) -> bool {
+    matches!(paren_free(&field.ty), Type::Optional { .. })
+}
+
+/// Whether the plain value's type spells the zero construction the
+/// grouped form stages as its var's initial value and its optional's
+/// `unwrap_or` argument: the scalars the int literal names, the empty
+/// string, and the empty list. Every other shape — a float, a bool, a
+/// char, bytes, a member-typed value — keeps its per-field helper, the
+/// landed small-union form.
+fn decode_group_dummy_kind(ty: &Type) -> bool {
+    let Type::Path { path, args, .. } = paren_free(ty) else {
+        return false;
+    };
+    let [only] = path.segments.as_slice() else {
+        return false;
+    };
+    match args.as_slice() {
+        [] => matches!(only.name.as_str(), "int" | "u32" | "byte" | "string"),
+        [one] if only.name == "list" => true,
+        _ => false,
+    }
+}
+
+/// The zero construction itself, keyed like [`decode_group_dummy_kind`].
+fn decode_group_dummy(ty: &Type, mint: &mut Mint<'_>) -> Option<Expr> {
+    let Type::Path { path, args, .. } = paren_free(ty) else {
+        return None;
+    };
+    let [only] = path.segments.as_slice() else {
+        return None;
+    };
+    match args.as_slice() {
+        [] if matches!(only.name.as_str(), "int" | "u32" | "byte") => Some(int_answer(mint, "0")),
+        [] if only.name == "string" => Some(key_literal(mint, "")),
+        [one] if only.name == "list" => {
+            let element = bracket_arg(one, mint).ok()?;
+            let callee = Expr::Index {
+                span: mint.span(),
+                recv: Box::new(path_expr("list", mint.span())),
+                index: Box::new(element),
+            };
+            Some(Expr::Call {
+                span: mint.span(),
+                callee: Box::new(callee),
+                args: Vec::new(),
+                trailing: None,
+                selection: None,
+            })
+        },
+        _ => None,
+    }
+}
+
+/// Chunks the groupable fields into consecutive decode groups, each
+/// group's priced rows at or under the budget; a field priced past the
+/// lone-field ceiling stays its own per-field helper (marked
+/// ungroupable ahead of the walk), and a lone required field falls
+/// back at every chunk boundary — its one-element tuple would spell a
+/// paren (a lone optional field keeps its group, the flag riding
+/// beside the plain value).
+fn decode_groups(
+    groupable: &[bool],
+    widths: &[usize],
+    fields: &[&FieldDecl],
+) -> (Vec<Vec<usize>>, Vec<usize>) {
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut fallbacks: Vec<usize> = Vec::new();
+    let mut current: Vec<usize> = Vec::new();
+    let mut total: usize = 0;
+    for index in 0..fields.len() {
+        if !groupable[index] {
+            flush_group(&mut current, &mut groups, &mut fallbacks, fields);
+            total = 0;
+            fallbacks.push(index);
+            continue;
+        }
+        if !current.is_empty() && total + widths[index] > DECODE_GROUP_ROWS {
+            flush_group(&mut current, &mut groups, &mut fallbacks, fields);
+            total = 0;
+        }
+        current.push(index);
+        total += widths[index];
+    }
+    flush_group(&mut current, &mut groups, &mut fallbacks, fields);
+    (groups, fallbacks)
+}
+
+/// Settles the run under construction: a lone required field falls
+/// back (no one-element tuples), a lone optional field keeps its
+/// two-element group, everything wider groups.
+fn flush_group(
+    current: &mut Vec<usize>,
+    groups: &mut Vec<Vec<usize>>,
+    fallbacks: &mut Vec<usize>,
+    fields: &[&FieldDecl],
+) {
+    match current.as_slice() {
+        [] => {},
+        [only] if is_optional_field(fields[*only]) => groups.push(std::mem::take(current)),
+        [only] => {
+            fallbacks.push(*only);
+            current.clear();
+        },
+        _ => groups.push(std::mem::take(current)),
+    }
+}
+
+/// One decode group's helper: `fn from_<driver>_g<n>(v: <driver>) ->
+/// (elems...) | parse_err`, its body the group's fields' rows whole —
+/// the member reads, the none-tests, the value routes — answering the
+/// tuple of decoded values, an optional field contributing its
+/// presence flag beside its plain value (the carrier's presence narrow
+/// clears the flag, and `unwrap_or` against the field's zero fills the
+/// plain value absence leaves). The tuple answer keeps every helper's
+/// early return staging the tuple width — the quadratic wall the
+/// chunk budget prices — and the entry's match is the one sound peel.
+fn decode_group_helper(
+    driver: &str,
+    index: usize,
+    group: &[usize],
+    fields: &[&FieldDecl],
+    mint: &mut Mint<'_>,
+    diags: &mut Vec<Diagnostic>,
+) -> Option<FnDecl> {
+    let fresh = &mut 0;
+    let fail = fresh_binder(fresh, "f");
+    // the seed beside the fail binding: the list routes' missing-element
+    // reads unwrap against it, the single body's own discipline
+    let seed = doc_seed_local(mint, driver);
+    let mut body = vec![fail_local(mint, &fail), seed];
+    let mut elems: Vec<Type> = Vec::new();
+    let mut items: Vec<Expr> = Vec::new();
+    for &field_index in group {
+        let field = fields[field_index];
+        // the group helper's answer union carries the tuple, never the
+        // field's own scalar, so the routes keep the mono body's `?`
+        // spellings (staged=false): a `?` only self-peels where every
+        // member already propagates into the enclosing return union
+        let (rows, value) = field_row(field, "v", mint, fresh, driver, &fail, false, diags)?;
+        body.extend(rows);
+        if let Type::Optional { inner, .. } = paren_free(&field.ty) {
+            let carrier = fresh_binder(fresh, "o");
+            body.push(local(mint, &carrier, value, false));
+            let flag = fresh_binder(fresh, "b");
+            let int_ty = name_type(mint, "int");
+            let one = int_answer(mint, "1");
+            body.push(local_typed(mint, &flag, int_ty, one));
+            body.push(flag_narrow(mint, &carrier, &flag));
+            let plain = fresh_binder(fresh, "p");
+            let dummy = decode_group_dummy(inner, mint)?;
+            let unwrap = member_call(
+                path_expr(&carrier, mint.span()),
+                "unwrap_or",
+                vec![dummy],
+                mint,
+            );
+            body.push(local(mint, &plain, unwrap, false));
+            elems.push(name_type(mint, "int"));
+            elems.push(minted_type(inner, mint));
+            items.push(path_expr(&flag, mint.span()));
+            items.push(path_expr(&plain, mint.span()));
+        } else {
+            elems.push(minted_type(&field.ty, mint));
+            items.push(value);
+        }
+    }
+    let span = mint.span();
+    let tuple = Type::Tuple { span, items: elems };
+    let err = name_type(mint, "parse_err");
+    let ret = Type::Union {
+        span,
+        left: Box::new(tuple),
+        right: Box::new(err),
+    };
+    body.push(expr_stmt(Expr::Tuple {
+        span: mint.span(),
+        items,
+        trailing_comma: false,
+    }));
+    let params = vec![borrowed_param(mint, "v", driver)];
+    Some(helper_fn(mint, HelperMember {
+        fn_name: format!("from_{driver}_g{index}"),
+        params,
+        ret,
+        body,
+    }))
+}
+
+/// The optional carrier's presence flag narrow: `match <carrier> {
+/// none => {} _ => { <flag> = 0 } }` — absence leaves the flag set,
+/// presence clears it, the statement position the value routes' early
+/// returns need.
+fn flag_narrow(mint: &mut Mint<'_>, carrier: &str, flag: &str) -> Stmt {
+    let none_span = mint.span();
+    let arms = vec![
+        MatchArm {
+            span: mint.span(),
+            pat: Pattern::Binding {
+                span: none_span,
+                name: Ident {
+                    span: none_span,
+                    name: "none".to_owned(),
+                },
+            },
+            ann: None,
+            guard: None,
+            body: Expr::Block(BlockExpr {
+                span: mint.span(),
+                stmts: Vec::new(),
+                trailing_trivia: Vec::new(),
+            }),
+        },
+        MatchArm {
+            span: mint.span(),
+            pat: Pattern::Wildcard(mint.span()),
+            ann: None,
+            guard: None,
+            body: Expr::Block(BlockExpr {
+                span: mint.span(),
+                stmts: {
+                    let zero = int_answer(mint, "0");
+                    vec![assign(mint, flag, zero)]
+                },
+                trailing_trivia: Vec::new(),
+            }),
+        },
+    ];
+    expr_stmt(Expr::Match {
+        span: mint.span(),
+        scrutinee: Box::new(path_expr(carrier, mint.span())),
+        arms,
+    })
+}
+
+/// `if (<cond>) { <answer> } else { return <fail> }` — the split entry's
+/// one check: the then-block answers the construction, the else-block is
+/// the entry's single early return.
+fn branch(mint: &mut Mint<'_>, cond: Expr, answer: Expr, fail: &str) -> Expr {
+    Expr::If {
+        span: mint.span(),
+        cond: Box::new(cond),
+        then: BlockExpr {
+            span: mint.span(),
+            stmts: vec![expr_stmt(answer)],
+            trailing_trivia: Vec::new(),
+        },
+        else_: Some(Box::new(Expr::Block(BlockExpr {
+            span: mint.span(),
+            stmts: vec![expr_stmt(Expr::Return {
+                span: mint.span(),
+                expr: Some(Box::new(path_expr(fail, mint.span()))),
+            })],
+            trailing_trivia: Vec::new(),
+        }))),
+    }
+}
+
+/// `(<name> is <ty>)` — one decoded value's membership test in the
+/// entry's check chain, the tested type the field's own minted type.
+fn is_test(mint: &mut Mint<'_>, name: &str, ty: Type) -> Expr {
+    Expr::Is {
+        span: mint.span(),
+        expr: Box::new(path_expr(name, mint.span())),
+        ty: Box::new(ty),
+    }
+}
+
+/// One fallback field's decode helper: `fn from_<driver>_f<i>(v:
+/// <driver>) -> <field> | parse_err`, its body the field's own rows —
+/// the member read off the document, the required member's none-test,
+/// the value route — answering the decoded value, with one shared fail
+/// seed for the early returns. Minted for the fields the grouped form
+/// cannot carry (a route priced past the group ceiling, a type
+/// spelling no zero for its var): the small answer union — the field
+/// alone beside parse_err — always lowers, whatever nesting the route
+/// carries. An optional field's answer union carries the field's own
+/// members beside parse_err, so the route's `?` spellings self-peel
+/// inside it: the optional arms run their wrong-shape refusals at
+/// statement position over the bound value instead (the staged-narrow
+/// discipline the nested-derive route always used). The name is the
+/// driver's own member spelling plus the field's declaration index:
+/// stable across compilations, never a table index.
+fn decode_field_helper(
+    driver: &str,
+    index: usize,
+    field: &FieldDecl,
+    mint: &mut Mint<'_>,
+    diags: &mut Vec<Diagnostic>,
+) -> Option<FnDecl> {
+    let field_ty = minted_type(&field.ty, mint);
+    let err = name_type(mint, "parse_err");
+    let ret = Type::Union {
+        span: mint.span(),
+        left: Box::new(field_ty),
+        right: Box::new(err),
+    };
+    let fresh = &mut 0;
+    let fail = fresh_binder(fresh, "f");
+    // the seed beside the fail binding: the list routes' missing-element
+    // reads unwrap against it, the single body's own discipline
+    let seed = doc_seed_local(mint, driver);
+    let mut body = vec![fail_local(mint, &fail), seed];
+    let (rows, value) = field_row(field, "v", mint, fresh, driver, &fail, true, diags)?;
+    body.extend(rows);
+    body.push(expr_stmt(value));
+    let params = vec![borrowed_param(mint, "v", driver)];
+    Some(helper_fn(mint, HelperMember {
+        fn_name: format!("from_{driver}_f{index}"),
+        params,
+        ret,
+        body,
+    }))
+}
+
+/// Chunks the fields into consecutive helper groups, each group's rows
+/// at or under the threshold (a lone field over it stays its own
+/// group; if the lowering crosses inside such a helper it refuses
+/// spanned at the field's own rows, the honest boundary the single
+/// body would have met).
+fn encode_groups(widths: &[usize]) -> Vec<Vec<usize>> {
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut current: Vec<usize> = Vec::new();
+    let mut total: usize = 0;
+    for (index, width) in widths.iter().enumerate() {
+        if !current.is_empty() && total.saturating_add(*width) > WALK_SPLIT_ROWS {
+            groups.push(std::mem::take(&mut current));
+            total = 0;
+        }
+        current.push(index);
+        total = total.saturating_add(*width);
+    }
+    if !current.is_empty() {
+        groups.push(current);
+    }
+    groups
+}
+
+/// One encode group's helper: `fn to_<driver>_g<n>(mut m: map[string,
+/// <driver>], d0: <driver>, a0: T0, ...) -> map[string, <driver>]`,
+/// its body setting the group's members into the map window it
+/// receives — each row keyed and presented at its own field's written
+/// span — and handing the map back. The value parameters ride the
+/// fields' minted types; the entry passes the field reads, so the
+/// helper never spells the receiver itself.
+fn encode_group_helper(
+    driver: &str,
+    index: usize,
+    group: &[usize],
+    fields: &[&FieldDecl],
+    mint: &mut Mint<'_>,
+    diags: &mut Vec<Diagnostic>,
+) -> Option<FnDecl> {
+    let ret = map_type(mint, driver);
+    let window = map_type(mint, driver);
+    let mut_span = mint.span();
+    let mut params = vec![
+        typed_param(mint, ParamMode::Mut(mut_span), "m0", window),
+        borrowed_param(mint, SEED, driver),
+    ];
+    for (slot, &field_index) in group.iter().enumerate() {
+        let field_ty = minted_type(&fields[field_index].ty, mint);
+        params.push(typed_param(
+            mint,
+            ParamMode::Borrow,
+            &format!("a{slot}"),
+            field_ty,
+        ));
+    }
+    let fresh = &mut 0;
+    let map = fresh_binder(fresh, "m");
+    let sources = group
+        .iter()
+        .enumerate()
+        .map(|(slot, &field_index)| {
+            (
+                fields[field_index],
+                path_expr(&format!("a{slot}"), mint.span()),
+            )
+        })
+        .collect::<Vec<_>>();
+    let rows = member_rows(&sources, &map, mint, fresh, driver, diags)?;
+    let mut body = rows;
+    body.push(expr_stmt(path_expr(&map, mint.span())));
+    Some(helper_fn(mint, HelperMember {
+        fn_name: format!("to_{driver}_g{index}"),
+        params,
+        ret,
+        body,
+    }))
+}
+
+/// The map type the encode helpers set into: `map[string, <driver>]`.
+fn map_type(mint: &mut Mint<'_>, driver: &str) -> Type {
+    let span = mint.span();
+    Type::Path {
+        span,
+        path: minted_path("map", mint),
+        args: vec![name_type(mint, "string"), name_type(mint, driver)],
+        delim: Delim::Bracket,
+    }
 }
 
 /// One part's encode keyed by its written type: a scalar writes its
@@ -980,37 +1851,60 @@ fn field_rows(
     let mut stmts = Vec::with_capacity(fields.len() * 2);
     let mut literal = Vec::with_capacity(fields.len());
     for field in fields {
-        let member = fresh_binder(fresh, "m");
-        let source_read = path_expr(source, mint.span());
-        let key = key_literal(mint, &field.name.name);
-        let present = presenting_span(field.span, field.span, mint);
-        let read = member_call_at(source_read, "dec_member", present, vec![key], mint);
-        stmts.push(local(mint, &member, read, false));
-        if !matches!(field.ty, Type::Optional { .. }) {
-            stmts.push(none_test(mint, &member, fail));
-        }
-        let value = route_read(
-            &field.ty,
-            &member,
-            mint,
-            fresh,
-            field.span,
-            &field.name.name,
-            "field",
-            driver,
-            fail,
-            diags,
-        )?;
-        stmts.extend(value.0);
+        let (rows, value) = field_row(field, source, mint, fresh, driver, fail, false, diags)?;
+        stmts.extend(rows);
         literal.push((
             Ident {
                 span: mint.span(),
                 name: field.name.name.clone(),
             },
-            Some(value.1),
+            Some(value),
         ));
     }
     Some((stmts, literal))
+}
+
+/// One field's decode rows and its decoded value: the member read off
+/// the document named `source`, the required member's none-test into
+/// the shared fail seed, the value route keyed by the field's type.
+/// The single-body walk and the split walk's per-field helper share
+/// it, so a field's rows mint the same nodes whichever form carries
+/// them.
+#[allow(clippy::too_many_arguments)]
+fn field_row(
+    field: &FieldDecl,
+    source: &str,
+    mint: &mut Mint<'_>,
+    fresh: &mut usize,
+    driver: &str,
+    fail: &str,
+    staged: bool,
+    diags: &mut Vec<Diagnostic>,
+) -> Option<(Vec<Stmt>, Expr)> {
+    let member = fresh_binder(fresh, "m");
+    let source_read = path_expr(source, mint.span());
+    let key = key_literal(mint, &field.name.name);
+    let present = presenting_span(field.span, field.span, mint);
+    let read = member_call_at(source_read, "dec_member", present, vec![key], mint);
+    let mut stmts = vec![local(mint, &member, read, false)];
+    if !matches!(field.ty, Type::Optional { .. }) {
+        stmts.push(none_test(mint, &member, fail));
+    }
+    let value = route_read(
+        &field.ty,
+        &member,
+        mint,
+        fresh,
+        field.span,
+        &field.name.name,
+        "field",
+        driver,
+        fail,
+        staged,
+        diags,
+    )?;
+    stmts.extend(value.0);
+    Some((stmts, value.1))
 }
 
 /// The scalar widths the route choice keys on: a bare name outside the
@@ -1074,11 +1968,12 @@ fn route_read(
     what: &str,
     driver: &str,
     fail: &str,
+    staged: bool,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<(Vec<Stmt>, Expr)> {
     match ty {
         Type::Paren { inner, .. } => route_read(
-            inner, source, mint, fresh, span, part, what, driver, fail, diags,
+            inner, source, mint, fresh, span, part, what, driver, fail, staged, diags,
         ),
         Type::Optional { inner, .. } => {
             if let Type::Path { path, args, .. } = paren_free(inner)
@@ -1092,7 +1987,7 @@ fn route_read(
             }
             let binder = fresh_binder(fresh, "o");
             let (els, staged_narrow) =
-                optional_else(inner, source, mint, span, part, what, driver, diags)?;
+                optional_else(inner, source, mint, span, part, what, driver, staged, diags)?;
             let source_read = path_expr(source, mint.span());
             let cond = Expr::Is {
                 span: mint.span(),
@@ -1191,6 +2086,7 @@ fn optional_else(
     part: &str,
     what: &str,
     driver: &str,
+    staged: bool,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<(Expr, bool)> {
     let mut refused = |because: &str| {
@@ -1218,6 +2114,17 @@ fn optional_else(
         if let Some(scalar) = SCALARS.iter().find(|s| **s == only.name.as_str()) {
             let source_read = path_expr(source, mint.span());
             let read = member_call(source_read, scalar_reader(scalar), Vec::new(), mint);
+            // The split helper's own answer union carries the optional
+            // field's members beside parse_err, so a `?` over
+            // `int | parse_err` self-peels there (every member already
+            // propagates); the staged narrow refuses the wrong shape at
+            // statement position over the bound optional instead. The
+            // single body and the enum arms keep the `?`: their answer
+            // unions carry no scalar member, and the peeled read is
+            // what the construction's argument store lowers.
+            if staged {
+                return Some((read, true));
+            }
             return Some((
                 Expr::Try {
                     span: mint.span(),
@@ -1428,6 +2335,7 @@ fn list_read(
             what,
             driver,
             fail,
+            false,
             diags,
         )?;
         let mut arm = rows;
@@ -1442,7 +2350,7 @@ fn list_read(
         loop_body.push(presence_narrow(mint, &at, &inner_name, arm));
     } else {
         let (rows, value) = route_read(
-            element, &at, mint, fresh, span, part, what, driver, fail, diags,
+            element, &at, mint, fresh, span, part, what, driver, fail, false, diags,
         )?;
         loop_body.extend(rows);
         let out_read = path_expr(&out, mint.span());
@@ -1715,6 +2623,7 @@ fn case_decode_arm(
                     "enum case",
                     driver,
                     fail,
+                    false,
                     diags,
                 )?;
                 stmts.extend(read.0);

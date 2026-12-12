@@ -2,10 +2,13 @@
 //! frame crosses the ceiling names the binding whose allocation crossed
 //! it, the budget line decomposing the frame's body and staging areas,
 //! while `ds check` stays clean (the ceiling is a lowering fact, the
-//! checker's own passes accept the source). The from_json derive's
-//! synthesized decode member rides the same seam: a seven-field record
-//! whose decode walk crosses the ceiling refuses under the same code at
-//! the crossing field's span.
+//! checker's own passes accept the source). A hand-written body still
+//! crosses the ceiling the same way — the derive walks split before it
+//! comes to that (the walk-split threshold probe replays the exact row
+//! builder over a throwaway ledger), so the seven-field mixed record
+//! that once refused now derives, decodes through its per-field
+//! helpers, and round-trips; its positive pin rides the split-walk
+//! fixture's suite (`derive_split_walk`).
 
 use std::{
     env,
@@ -91,11 +94,14 @@ fn a_frame_past_the_ceiling_refuses_spanned_with_the_budget() {
     );
 }
 
-/// The derive path shares the seam: the synthesized `outer#from_json`
-/// decode member's walk crosses the ceiling on its container readers
-/// and refuses under the same DS4032 at the crossing field's own span.
+/// The derive path shares the seam the hand-written body crosses — but
+/// the codec walks split first: the seven-field mixed record whose
+/// single decode body once needed 257 slots and refused now crosses
+/// the walk-split threshold instead, so the same source runs and its
+/// `ds check` still stays clean (the split decision reads the
+/// expansion's own row probe, before any lowering fact exists).
 #[test]
-fn a_seven_field_from_json_derive_past_the_ceiling_refuses_the_same_way() {
+fn a_seven_field_from_json_derive_splits_instead_of_crossing_the_ceiling() {
     let source = concat!(
         "#[derive(from_json)]\n",
         "struct inner { a: int }\n",
@@ -111,20 +117,90 @@ fn a_seven_field_from_json_derive_past_the_ceiling_refuses_the_same_way() {
         "}\n",
         "fn main() -> int { 0 }\n",
     );
-    let out = run(&script("derive", source));
-    assert_eq!(out.status.code(), Some(1), "the derive refusal exits 1");
-    let stderr = text(&out.stderr);
-    assert!(
-        stderr.contains("error[DS4032]"),
-        "the derive refusal carries the same registered code:\n{stderr}"
+    let file = script("derive", source);
+    // The ceiling is a lowering fact: the checker's passes accept the
+    // source whole either way.
+    let check = ds()
+        .args(["check", file.to_str().expect("script path is UTF-8")])
+        .output()
+        .expect("the binary runs");
+    assert_eq!(
+        check.status.code(),
+        Some(0),
+        "the seven-field derive checks clean: {}",
+        text(&check.stderr)
     );
-    assert!(
-        stderr.contains("the frame of `outer#from_json` needs")
-            && stderr.contains("against the 256-slot cap"),
-        "the synthesized decode member's budget line:\n{stderr}"
+    let out = run(&file);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the split decode walk no longer refuses: {}",
+        text(&out.stderr)
     );
-    assert!(
-        stderr.contains("cols: list[list[int]]"),
-        "the span names the crossing field:\n{stderr}"
+}
+
+/// The flat decode family the per-field entry once crossed (its entry
+/// staged one union binder and one chain check per field, crossing
+/// past thirty fields): the grouped entry hands each consecutive field
+/// group to its own helper, and the same source runs over the real
+/// ambient with `ds check` clean.
+#[test]
+fn a_thirty_two_field_from_json_derive_groups_instead_of_crossing() {
+    let fields = (0..32)
+        .map(|i| format!("f{i}: int"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source =
+        format!("#[derive(from_json)]\nstruct wide {{ {fields} }}\nfn main() -> int {{ 0 }}\n");
+    let file = script("flat-derive", &source);
+    let check = ds()
+        .args(["check", file.to_str().expect("script path is UTF-8")])
+        .output()
+        .expect("the binary runs");
+    assert_eq!(
+        check.status.code(),
+        Some(0),
+        "the thirty-two-field derive checks clean: {}",
+        text(&check.stderr)
+    );
+    let out = run(&file);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the grouped flat decode no longer crosses the ceiling: {}",
+        text(&out.stderr)
+    );
+}
+
+/// The optional-list decode family the per-field entry once crossed
+/// (each typed `?` binder and its propagation exit costing about
+/// thirty-four slots, crossing past eight): the grouped entry carries
+/// each field as the presence flag beside its plain value in the
+/// group's tuple, folding the pair back at the construction.
+#[test]
+fn an_eight_optional_list_field_from_json_derive_groups_instead_of_crossing() {
+    let fields = (0..8)
+        .map(|i| format!("r{i}: list[int]?"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source =
+        format!("#[derive(from_json)]\nstruct wide {{ {fields} }}\nfn main() -> int {{ 0 }}\n");
+    let file = script("soft-derive", &source);
+    let check = ds()
+        .args(["check", file.to_str().expect("script path is UTF-8")])
+        .output()
+        .expect("the binary runs");
+    assert_eq!(
+        check.status.code(),
+        Some(0),
+        "the eight-optional-list derive checks clean: {}",
+        text(&check.stderr)
+    );
+    let out = run(&file);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the grouped optional-list decode no longer crosses the ceiling: {}",
+        text(&out.stderr)
     );
 }
