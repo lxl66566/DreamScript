@@ -1,0 +1,11 @@
+# Byte-exact text: every .ds source feeds the artifact-identity folds
+# (the ambient hash, the std member identities), so a checkout that
+# rewrites line endings makes the checked-in artifacts refuse to
+# verify. Goldens ride the same exactness. The checked-in compiler
+# artifacts are binary and never convert.
+*.ds text eol=lf
+*.dsi -text
+*.dsmod -text
+*.ast -text
+*.json text eol=lf
+*.human text eol=lf
