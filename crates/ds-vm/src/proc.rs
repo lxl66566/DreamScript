@@ -1512,7 +1512,10 @@ mod tests {
                 heaps.dec(word).expect("the staged word drops");
             }
         }
-        let mut chunks = 0;
+        // A read answers whatever the pipe holds now, so a loaded host
+        // splits the listing into line-sized chunks; the bound rides the
+        // bytes actually read, never the read count.
+        let mut listed = 0usize;
         loop {
             let read = proc_read_fn(&mut heaps, &mut out, &[Value::I64(pid), Value::I64(4096)])
                 .expect("the read is total");
@@ -1528,13 +1531,13 @@ mod tests {
             if chunk.is_empty() {
                 break;
             }
-            chunks += 1;
+            listed += chunk.len();
             assert!(
-                chunks < PROC_CAP / 4096,
-                "the listing never reaches its pipe's end"
+                listed < PROC_CAP,
+                "the listing never fills the capture's floor"
             );
         }
-        assert!(chunks > 0, "the listing's bytes rode the pipe first");
+        assert!(listed > 0, "the listing's bytes rode the pipe first");
         let read_err = proc_read_err_fn(&mut heaps, &mut out, &[Value::I64(pid), Value::I64(4096)])
             .expect("the stderr read is total");
         let NativeResult::Tag { tag, payload } = read_err else {
