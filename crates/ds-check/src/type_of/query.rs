@@ -102,19 +102,15 @@ impl Bodies<'_> {
     /// stays unit: the answers collect at the enclosing nursery's join.
     pub(super) fn spawned_block(&mut self, body: &BlockExpr) -> Val {
         let saved = self.snapshot();
-        // The child frame carries the entry overlay for the binders its
-        // body can capture by move: the owned non-copyable ones whose
-        // face the narrow pins. A copyable binder reads its declared
-        // face inside the child, and a borrowed capture stays the affine
-        // pass's refusal.
-        for bind in self.refined.live_keys() {
-            let Some(&ty) = self.refined.get(bind) else {
-                continue;
-            };
-            if crate::linearity::ty_copyable(self.decls, ty, &self.linear_vars) {
-                self.refined.remove(bind);
-            }
-        }
+        // The child frame carries the entry overlay whole, the lambda
+        // entry's inheritance. A copyable capture's copy stages at the
+        // spawn site itself — the lowerer moves the capture words in the
+        // parent's instruction stream there, exactly where the narrow
+        // holds — so the child reads the copy under the same narrow
+        // face; an owned non-copyable capture moves under its pinned
+        // face; a borrowed capture stays the affine pass's refusal. The
+        // saved mark rolls back whatever the child walk derives, so the
+        // enclosing flow keeps its own reading.
         let frame = self.enter_frame();
         self.spawn_depth += 1;
         self.spawn_frames.push(self.frame_depth);

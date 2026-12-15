@@ -339,6 +339,12 @@ const TRAP_KINDS: &[(&str, u64)] = &[
     // payload — the record's one word cannot spell an io error's own
     // kind, so the variant alone crosses and the payload reads zero.
     ("OutputWrite", 20),
+    // The dev host's suspension request the back-edge door observes: the
+    // door shim answers the kind, the stop-door paste forwards it through
+    // the record, and the VM seam maps it to the ride-end park the
+    // calling arm answers. Zero payload — the park names the door's own
+    // pc and fn.
+    ("StopSuspendPark", 21),
 ];
 
 /// The hole immediate a magic occupies: distinct high bits per stencil so

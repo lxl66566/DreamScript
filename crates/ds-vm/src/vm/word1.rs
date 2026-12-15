@@ -152,6 +152,11 @@ pub(super) enum SeamRefusal {
     /// The cancel cut: the adjudication the interpreted back edge runs,
     /// answered by the calling arm.
     Cancel,
+    /// The dev host's suspension request the page's stop door observed:
+    /// the same ride-end park the cargo door answers, the calling arm
+    /// parking the fiber at its own site, the drive ending with the bare
+    /// bounce tag the suspension outcome carries.
+    Suspend,
 }
 
 /// The report frames a page trap renders, outermost first: one frame per
@@ -482,6 +487,7 @@ fn run_page(
             // the ride-end class returns the arm's own door shape
             TrapKind::StopCargoPark => return Err(SeamRefusal::Cargo),
             TrapKind::StopCancelCut => return Err(SeamRefusal::Cancel),
+            TrapKind::StopSuspendPark => return Err(SeamRefusal::Suspend),
         };
         // tier 1's counter saturates, so an outgrown count answers the same
         // honest lower bound
@@ -3595,6 +3601,88 @@ mod entry_pins {
         assert!(
             vm.claims[FIBER_ROOT.index()].is_empty(),
             "the scalar entry page acquires no claim face"
+        );
+    }
+
+    /// The entry page's suspension park: the dev host's armed request
+    /// ends the ride at the first stop-door window, the fiber Preempted
+    /// at the entry (the body's first word the resume point, the guard
+    /// re-armed) with the request consumed — one request, one park —
+    /// and the disarmed resume re-enters the page, running the body
+    /// whole to its answer.
+    #[test]
+    fn a_suspension_request_parks_the_entry_and_the_resume_restarts_the_body_whole() {
+        let mut vm = Vm::new(ModuleRegistry::new());
+        vm.enable_tier2();
+        let row = vm.install_dsmod(loop_module()).expect("module installs");
+        let version_row = vm.registry().version(row).expect("the row is live");
+        assert!(version_row.word1(0).is_some(), "the entry's page flips");
+        let (version, func_id) = arm_root(&mut vm, "m", "main");
+        vm.request_suspend(FIBER_ROOT);
+
+        let (active, pc) = vm.switch_in(FIBER_ROOT, Value::Tag(PLATFORM_NONE));
+        let outcome = vm
+            .execute_host_step::<false>(active, pc, usize::MAX)
+            .expect("the ride drives");
+        assert!(
+            matches!(outcome, DriveOutcome::Yielded(_)),
+            "the ride ends at the suspension"
+        );
+        {
+            let fiber = &vm.pool[FIBER_ROOT.index()];
+            assert_eq!(fiber.state, FiberState::Preempted);
+            let resume = fiber.resume.as_ref().expect("the park carries its point");
+            assert_eq!(resume.pc, CodePc(0), "the whole body restarts");
+            assert_eq!((resume.version, resume.func), (version, func_id));
+            assert!(fiber.first_dispatch, "the guard re-arms for the restart");
+        }
+        assert!(
+            vm.suspend_request.is_none(),
+            "the request is consumed: one request, one park"
+        );
+        // the disarmed resume re-enters the page and runs the body whole
+        let (active, pc) = vm.switch_in(FIBER_ROOT, Value::Tag(PLATFORM_NONE));
+        let outcome = vm
+            .execute_host_step::<false>(active, pc, usize::MAX)
+            .expect("the restart drives");
+        assert!(
+            matches!(outcome, DriveOutcome::Died(ref a) if *a == FrameAnswer::one(Value::I64(200_000))),
+            "the restart completes the body"
+        );
+        assert!(
+            vm.suspend_request.is_none(),
+            "the consumed request never re-bites the restart"
+        );
+    }
+
+    /// The run door's suspension restart: an armed request over a
+    /// page-resident root ends the page's first window, the run boundary
+    /// re-drives from the entry frame (the hook re-consults the page,
+    /// whose restart runs the body whole), and the run answers the full
+    /// body — the same transparent re-drive the interpreted root's
+    /// suspension park takes at this boundary.
+    #[test]
+    fn a_requested_root_run_restarts_the_page_whole_and_answers() {
+        let mut vm = Vm::new(ModuleRegistry::new());
+        vm.enable_tier2();
+        let row = vm.install_dsmod(loop_module()).expect("module installs");
+        let version_row = vm.registry().version(row).expect("the row is live");
+        assert!(version_row.word1(0).is_some(), "the entry's page flips");
+        vm.request_suspend(FIBER_ROOT);
+        assert_eq!(
+            vm.run("m", "main", &[]),
+            Ok(FrameAnswer::one(Value::I64(200_000))),
+            "the restart answers the whole body"
+        );
+        // the interpreted twin parks at its own first branch and answers
+        // the same run
+        let mut off = Vm::new(ModuleRegistry::new());
+        off.install_dsmod(loop_module()).expect("module installs");
+        off.request_suspend(FIBER_ROOT);
+        assert_eq!(
+            off.run("m", "main", &[]),
+            Ok(FrameAnswer::one(Value::I64(200_000))),
+            "the interpreted run answers the same body"
         );
     }
 }

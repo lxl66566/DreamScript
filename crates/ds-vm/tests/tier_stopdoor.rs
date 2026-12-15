@@ -481,3 +481,23 @@ fn a_race_deadline_cuts_a_page_resident_loop_at_the_same_adjudication() {
         );
     }
 }
+
+/// The dev host's suspension request rides the callee page's door: the
+/// armed request over the root driving the page-resident counter ends
+/// the page's first window, the call arm parks the ride at the call
+/// site, and the run boundary's re-drive re-enters the page whole (the
+/// request consumed) — both tiers answer the same count, the interpreted
+/// twin having parked at the callee's own first branch.
+#[test]
+fn a_suspension_request_over_a_page_resident_callee_answers_identically() {
+    for tier2 in [false, true] {
+        let mut vm = stop_vm(tier2);
+        vm.request_suspend(FIBER_ROOT);
+        let outcome = vm.run("stop", "run_count", &[]);
+        assert_eq!(
+            outcome,
+            Ok(FrameAnswer::one(Value::I64(5_000_050_000))),
+            "tier2: {tier2} answers the count through the suspension restart"
+        );
+    }
+}

@@ -21,6 +21,7 @@ use ds_vm::{
         Tier,
         uop::Uop,
     },
+    native::PLATFORM_NONE,
 };
 
 fn k(idx: u16) -> ConstIdx {
@@ -801,6 +802,90 @@ fn a_str_building_loop_parks_at_the_cargo_ride_end_identically() {
     assert_eq!(on_outcomes, off_outcomes, "the park answers tier 1");
     assert_eq!(on_outcomes, vec![
         ChildOutcome::Trapped(Trap::DivideByZero),
+        ChildOutcome::Cancelled,
+        ChildOutcome::Completed(FrameAnswer::one(Value::I64(7))),
+    ]);
+}
+
+/// The dev host's suspension request parks a page-resident child exactly
+/// where tier 1 parks: the armed request ends the child's first drive
+/// with the bare bounce tag — the entry seam's ride-end park at the
+/// first stop-door window, the interpreted twin at its own back edge —
+/// the fiber sits Preempted, and the disarmed resume completes the body
+/// whole to the same answer.
+#[test]
+fn a_suspension_request_parks_the_page_resident_child_identically() {
+    let program = |vm: &mut Vm| -> (FrameAnswer, FrameAnswer) {
+        let fiber = vm
+            .spawn_fiber("ef", "spin", &[Value::I64(20_000)])
+            .expect("spawn the looper");
+        vm.request_suspend(fiber);
+        let parked = vm
+            .resume_fiber(fiber, Value::I64(0))
+            .expect("the drive parks");
+        assert_eq!(vm.fiber_state(fiber), Some(FiberState::Preempted));
+        let done = vm
+            .resume_fiber(fiber, Value::I64(0))
+            .expect("the resume completes");
+        assert_eq!(vm.fiber_state(fiber), Some(FiberState::Dead));
+        (parked, done)
+    };
+
+    let mut off = Vm::new(ModuleRegistry::new());
+    off.install_dsmod(spawn_module()).expect("module installs");
+    let (off_parked, off_done) = program(&mut off);
+    assert_eq!(off_parked, FrameAnswer::one(Value::Tag(PLATFORM_NONE)));
+
+    let mut on = Vm::new(ModuleRegistry::new());
+    on.enable_tier2();
+    let row = on.install_dsmod(spawn_module()).expect("module installs");
+    let version = on.registry().version(row).expect("the row is live");
+    let flipped = version.functions()[0].entry.tier();
+    assert_eq!(flipped, Tier::Compiled, "the looper's page flips");
+    let (on_parked, on_done) = program(&mut on);
+    assert_eq!(on_parked, off_parked, "the park answers tier 1's tag");
+    assert_eq!(on_done, off_done, "the resume answers tier 1");
+    assert_eq!(on_done, FrameAnswer::one(Value::I64(220_000)));
+}
+
+/// A standing cancel outranks a standing suspension request: the raised
+/// shutdown flag cuts the page-resident child through the door's cancel
+/// arm, which sits ahead of the suspension check (the interpreted
+/// cadence's own order), and both tiers resolve the batch to the same
+/// cut — the request never masks the cut.
+#[test]
+fn a_standing_cancel_outranks_a_standing_suspension_request() {
+    let program = |vm: &mut Vm| -> Vec<ChildOutcome> {
+        vm.set_shutdown_flag(Arc::new(AtomicBool::new(true)));
+        let n = vm.open_root_nursery();
+        let looper = vm
+            .spawn_fiber_in(n, "ef", "loop_forever", &[])
+            .expect("spawn");
+        vm.request_suspend(looper);
+        vm.spawn_fiber_in(n, "ef", "plain", &[Value::I64(7)])
+            .expect("spawn");
+        match vm.join_nursery(n).expect("the join resolves") {
+            JoinOutcome::Failed(outcomes) => outcomes,
+            outcome @ JoinOutcome::Joined(_) => panic!("the cut fails the batch: {outcome:?}"),
+        }
+    };
+
+    let mut off = Vm::new(ModuleRegistry::new());
+    off.install_dsmod(batch_module()).expect("module installs");
+    let off_outcomes = program(&mut off);
+
+    let mut on = Vm::new(ModuleRegistry::new());
+    on.enable_tier2();
+    let row = on.install_dsmod(batch_module()).expect("module installs");
+    let version = on.registry().version(row).expect("the row is live");
+    let flipped = version.functions()[1].entry.tier();
+    assert_eq!(flipped, Tier::Compiled, "the looper's page flips");
+    let on_outcomes = program(&mut on);
+    assert_eq!(
+        on_outcomes, off_outcomes,
+        "the cut outranks the request in both tiers"
+    );
+    assert_eq!(on_outcomes, vec![
         ChildOutcome::Cancelled,
         ChildOutcome::Completed(FrameAnswer::one(Value::I64(7))),
     ]);

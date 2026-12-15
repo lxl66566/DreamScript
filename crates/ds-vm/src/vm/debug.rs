@@ -119,8 +119,9 @@ enum RootEntry {
     Interpreted,
     /// The page completed the root: the drive's outcome stands.
     Done(Result<FrameAnswer, Trap>),
-    /// The ride ended at a live frame (the cancel cut's resume): the
-    /// dispatch loop takes over there.
+    /// The ride ended at a live frame (the cancel cut's resume) or at
+    /// the entry frame (the suspension restart): the dispatch loop
+    /// takes over there.
     Resume(Active, CodePc),
 }
 
@@ -594,6 +595,19 @@ impl Vm {
             Err(word1::SeamRefusal::Cargo) => {
                 RootEntry::Done(Ok(FrameAnswer::one(Value::Tag(PLATFORM_CANCELLED))))
             },
+            // the dev host's suspension request the page's door observed:
+            // the request is consumed, and the dispatch loop takes over
+            // at the entry frame — the hook re-consults the page, whose
+            // restart runs the body whole, the same transparent re-drive
+            // an interpreted root's suspension park takes at this
+            // boundary
+            Err(word1::SeamRefusal::Suspend) => RootEntry::Resume(
+                Active {
+                    version,
+                    func: func_id,
+                },
+                CodePc(0),
+            ),
             Err(word1::SeamRefusal::Trap {
                 trap,
                 page: Some(page),

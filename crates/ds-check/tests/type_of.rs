@@ -3438,13 +3438,16 @@ fn flow_assigned_and_nested_referenced_binders_still_rewiden() {
     )));
 }
 
-/// A spawned body's frame carries the entry narrows for the binders
-/// its capture can move: an owned non-copyable binder whose face the
-/// narrow pins reads the pinned face inside the child, while a
-/// copyable binder keeps its declared face there (the child's frame
-/// drops that narrow, so the wide union refuses at the field read).
+/// A spawned body's frame carries the entry narrows whole. A copyable
+/// capture's copy stages at the spawn site, where the narrow holds, so
+/// a copyable binder narrowed before a spawn reads the narrowed face
+/// inside the child, and an owned non-copyable capture keeps moving
+/// under its pinned face. The inherited face is the narrow itself: a
+/// field beside the narrowed member's own refuses there, the same
+/// reading a lambda over the binder takes.
 #[test]
-fn flow_spawned_bodies_carry_the_narrow_for_owned_captures() {
+fn flow_spawned_bodies_carry_the_narrow_for_copyable_captures() {
+    // The owned non-copyable capture moves under the pinned face.
     clean(concat!(
         "trait Copyable { }\n",
         "struct res: ~Copyable { id: int }\n",
@@ -3458,7 +3461,9 @@ fn flow_spawned_bodies_carry_the_narrow_for_owned_captures() {
         "  0\n",
         "}\n",
     ));
-    let diags = check(concat!(
+    // The copyable capture's copy keeps the narrow: the child reads the
+    // narrowed member's field with no refusal.
+    clean(concat!(
         "extern fn make() -> config | io_err\n",
         "fn main() -> int {\n",
         "  const c = make()\n",
@@ -3469,9 +3474,23 @@ fn flow_spawned_bodies_carry_the_narrow_for_owned_captures() {
         "  0\n",
         "}\n",
     ));
+    // The narrow genuinely applies inside the child: the field read
+    // types against the narrowed member (`config`), so a field beside
+    // that member's own refuses as no-such-field there.
+    let diags = check(concat!(
+        "extern fn make() -> config | io_err\n",
+        "fn main() -> int {\n",
+        "  const c = make()\n",
+        "  if c is io_err { return 0 }\n",
+        "  nursery {\n",
+        "    spawn { c.host.port }\n",
+        "  }\n",
+        "  0\n",
+        "}\n",
+    ));
     assert_eq!(diags.len(), 1, "{diags:?}");
     assert!(
-        diags[0].starts_with("DS2001 field access needs one struct"),
+        diags[0].starts_with("DS2001 `string` has no field `port`"),
         "{diags:?}"
     );
 }

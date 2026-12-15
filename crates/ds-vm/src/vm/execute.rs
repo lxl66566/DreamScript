@@ -141,10 +141,11 @@ impl Vm {
                     // a staged word the page cannot spell
                     Ok(None) => {},
                     Err(e) => match e {
-                        // the ride-end park: the ride ends Preempted at the
-                        // entry and the resume restarts the body whole, so
-                        // the guard re-arms
-                        word1::SeamRefusal::Cargo => {
+                        // the ride-end parks: the batch pump's stop door
+                        // and the dev host's suspension request both end
+                        // the ride Preempted at the entry, the resume
+                        // restarting the body whole, so the guard re-arms
+                        word1::SeamRefusal::Cargo | word1::SeamRefusal::Suspend => {
                             self.pool[self.current.index()].first_dispatch = true;
                             return Ok(self.park_preempted(&active, pc));
                         },
@@ -494,15 +495,15 @@ impl Vm {
                 macro_rules! word1_trap {
                     ($e:expr, $version:expr) => {
                         // the page's back-edge stop door observed a
-                        // ride-end discipline: the cargo park and the
-                        // cancel cut are the calling arm's own shapes —
-                        // the interpreted cadence ends its ride at the
-                        // same arms — and the value stack here is what
-                        // the interpreted edge would have found (the
-                        // page chain pushed nothing and unwound through
-                        // bare returns)
+                        // ride-end discipline: the cargo park, the
+                        // suspension park, and the cancel cut are the
+                        // calling arm's own shapes — the interpreted
+                        // cadence ends its ride at the same arms — and
+                        // the value stack here is what the interpreted
+                        // edge would have found (the page chain pushed
+                        // nothing and unwound through bare returns)
                         match $e {
-                            word1::SeamRefusal::Cargo => {
+                            word1::SeamRefusal::Cargo | word1::SeamRefusal::Suspend => {
                                 return Ok(self.park_preempted(&active, pc))
                             },
                             word1::SeamRefusal::Cancel => match self.cancel_current() {
@@ -546,7 +547,7 @@ impl Vm {
                         // this seam's own, the same pc the interpreted
                         // CALLT's doors would park or cut at
                         match $e {
-                            word1::SeamRefusal::Cargo => {
+                            word1::SeamRefusal::Cargo | word1::SeamRefusal::Suspend => {
                                 return Ok(self.park_preempted(&active, pc))
                             },
                             word1::SeamRefusal::Cancel => match self.cancel_current() {

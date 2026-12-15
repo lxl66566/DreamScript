@@ -72,6 +72,23 @@ impl Vm {
             }
             return Some(TrapKind::StopCancelCut as u64);
         }
+        // the dev host's suspension request, the interpreted back edge's
+        // own block beside the cadence doors, ranking under the cut (this
+        // check sits after the cancel arm, the interpreted order): the
+        // requested fiber parks at the same observation a cancel uses,
+        // the request consumed — one request, one park, else the resumed
+        // restart re-parks immediately. Never under a teardown drive (the
+        // walk must finish) and never with a hosted reentry live anywhere
+        // below (a Rust-side native loop cannot suspend; the whole-VM
+        // depth read is the honest form of the dispatch's per-drive
+        // sentinel test), the request waiting past both.
+        if self.suspend_request == Some(self.current)
+            && !self.teardown_drive
+            && self.reentry_depth == 0
+        {
+            self.suspend_request = None;
+            return Some(TrapKind::StopSuspendPark as u64);
+        }
         None
     }
 
