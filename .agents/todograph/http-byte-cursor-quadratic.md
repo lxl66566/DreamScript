@@ -1,12 +1,13 @@
 ---
 id: http-byte-cursor-quadratic
 description: "The http server's byte cursor grows by whole-buffer concat per 8 KiB read: quadratic at the 4 MiB body cap"
-status: in_progress
+status: open
 priority: 2
 type: task
 tags: [net, std, perf]
-assignee: r16std
 created_at: 2026-12-12T20:17:41.466793015Z
-updated_at: 2026-12-12T20:20:55.975137965Z
+updated_at: 2026-12-12T20:45:33.467154204Z
 ---
 Fresh-eyes review (lane r15-review, 2026-12-13) P2 perf: the @std http server's request byte cursor grows by a whole-buffer concat per 8 KiB read — `http_drain_body` and `http_take_bytes` rebuild `buf.concat(got)` at every recursion level and recurse one frame per 8 KiB (a 4 MiB upload copies ~1 GB and stacks ~512 frames before the single O(n) split), and every split (`http_span_of`, `http_take_bytes`, `http_split_head`) re-copies through `byte_list(buf).take/drop`. Functional and bounded (the 4 MiB cap ends every loop), just quadratic at the face's own body cap. Fix sketch: grow the accumulator amortized in place (or serve the split from the read chunk directly), and read chunks sized to the remaining want so the recursion depth collapses to one. Cross-link: the landing that framed the cursor is e1fd4b9a (chunked upload decoding); the same cursor shape serves `http_read_head_bytes` and `http_read_line`.
+
+Landed slice + recorded gap (2026-12-13, lane r16-stdfix, machine ruling): the contained fix landed — every body read now sizes to the want (http_drain_body asks total - have, http_take_bytes asks n - buf.len(), http_recv_bytes asks its caller's room verbatim with the native's NET_CAP clamp answering what the wire delivered), so the read count rides the wire's segmentation instead of the count's own 8 KiB steps (a 4 MiB upload: 512 reads/concat depth -> a handful; the take recursion depth collapses with it; the head/line reads ask the room the cap still has). Pin: the 300 KiB declared upload and the 200 KiB single chunk piece decode whole. REMAINING GAP (card stays open): the amortized in-place accumulator (or chunk-list cursor) the sketch preferred needs a bytes-builder primitive the face lacks — no multi-chunk join, no mutable bytes window; bytes.concat mints a fresh block per call, byte_list/bytes_of copy, and the terminator searches (index_of over the head/line) need the contiguous buffer — so the cursor still pays one whole-buffer concat per wire segment (~O(n x segments/2) copies worst case). Growing that primitive is a stdlib surface decision, deliberately not taken in this lane. Fix-shape ruling: bounded window (grow-in-place) over chunk-list, because the searches need contiguity.Open by ruling: the contained slice landed on lane/r16-stdfix (33ed4e19, body carries the full ruling) — body reads size to the want, the read count rides the wire's segmentation. The card stays open for the bytes-builder primitive decision (grow-in-place window preferred over chunk-list; the searches need contiguity), a stdlib surface ruling deliberately not taken in this lane. Next slice: rule and land the primitive, then amortize the cursor's per-segment concat away.

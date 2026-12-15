@@ -18,9 +18,13 @@
 // line ahead of it, the zero chunk closing, trailer lines dropped —
 // the trailer section itself capped at the head's 64 KiB).
 // An `expect: 100-continue` head answers the interim before the body
-// reads. A head past 64 KiB, a decoded body past the 4 MiB cap (the
-// same cap the declared count refuses with 413), a framing failure,
-// and a declared count that never arrives all end the connection.
+// reads. A negative or unparsable Content-Length and a request whose
+// bytes ride past the blank line with no framing header answer the
+// 400 (the stream's position unknowable, keep-alive would mis-frame,
+// so the connection ends behind the answer). A head past 64 KiB, a
+// decoded body past the 4 MiB cap (the same cap the declared count
+// refuses with 413), a framing failure, and a declared count that
+// never arrives all end the connection.
 
 // The parsed request: the request line's method and target, the
 // header map (names lowercased, a repeated name keeping its last
@@ -200,11 +204,15 @@ fn http_head_of (buf: string) -> http_req_head | none {
 }
 
 // One read's receive over the raw byte face: the buffered bytes grown
-// by the next chunk. none answers every failure — and the peer's end
-// of file, the zero-length read a terminal answer the caller never
-// recurses on.
-fn http_recv_bytes (h: net_handle, buf: bytes) -> bytes | none {
-  const chunk = recv_bytes_deadline(h, 5_000_000_000, 8192)
+// by the next chunk, the chunk asking the caller's room (the native's
+// per-read clamp answers what the wire delivered, never past the
+// room) — a capped reader passes the room its cap still has, so no
+// read ever walks the buffer past its cap, and the body reads pass
+// the count still missing so the reads size to the want. none answers
+// every failure — and the peer's end of file, the zero-length read a
+// terminal answer the caller never recurses on.
+fn http_recv_bytes (h: net_handle, buf: bytes, room: int) -> bytes | none {
+  const chunk = recv_bytes_deadline(h, 5_000_000_000, room)
   match chunk {
     timeout => none
     reset => none
@@ -218,15 +226,21 @@ fn http_recv_bytes (h: net_handle, buf: bytes) -> bytes | none {
 // The buffered head, read over the byte face until the blank line
 // ends it — the byte-exact buffer the binary body's framing needs.
 // none over the peer's end of file, the deadline, or a head past
-// 64 KiB. The recursion binds its answer before returning: the
-// handle's read refuses in tail position.
+// 64 KiB: the blank line's own position decides (a head of exactly
+// 64 KiB, its blank line included, frames; one byte past it ends the
+// connection whatever read granularity the wire chose), the cap check
+// runs before every read, and each read asks the room the cap still
+// has — no read ever walks the buffer past the cap. The recursion
+// binds its answer before returning: the handle's read refuses in
+// tail position.
 fn http_read_head_bytes (h: net_handle, buf: bytes) -> bytes | none {
-  if buf.index_of(utf8_encode("\r\n\r\n")) is int {
-    buf
-  } else if buf.len() > 65536 {
+  const at = buf.index_of(utf8_encode("\r\n\r\n"))
+  if at is int {
+    if at + 4 <= 65536 { buf } else { none }
+  } else if buf.len() >= 65536 {
     none
   } else {
-    const more = http_recv_bytes(h, buf)
+    const more = http_recv_bytes(h, buf, 65536 - buf.len())
     if more is bytes {
       const deeper = http_read_head_bytes(h, more)
       deeper
@@ -261,7 +275,8 @@ fn http_split_head (buf: bytes) -> http_head_and_rest | none {
 }
 
 // The request's declared body count, none over a missing or unparsable
-// Content-Length.
+// Content-Length; a negative count rides whole for the caller's
+// refusal.
 fn http_body_total (head: http_req_head) -> int | none {
   const declared = head.headers.get("content-length")
   if declared is string {
@@ -283,7 +298,10 @@ fn http_drain_body (h: net_handle, rest: bytes, total: int) -> bytes | none {
   var have = body.len()
   var live = true
   while have < total && live {
-    const chunk = recv_bytes_deadline(h, 5_000_000_000, 8192)
+    // each read asks the count still missing, the native's per-read
+    // clamp answering what the wire delivered — the concat count rides
+    // the wire's segmentation, never the count's own 8 KiB steps
+    const chunk = recv_bytes_deadline(h, 5_000_000_000, total - have)
     match chunk {
       timeout => { live = false }
       reset => { live = false }
@@ -319,18 +337,21 @@ fn http_span_of (buf: bytes) -> http_span | none {
 
 // One CRLF-terminated line off the byte cursor: the line's bytes and
 // the buffer past the delimiter, reads under the deadline growing the
-// buffer while the delimiter is not in it yet. none over the peer's
-// end of file, the deadline, or a line past 64 KiB. The recursion
-// binds its answer before returning: the handle's read refuses in
-// tail position.
+// buffer while the delimiter is not in it yet — the head's own cap
+// discipline: the delimiter's position decides (a line of exactly
+// 64 KiB, its CRLF included, splits; one byte past it ends the
+// connection), the cap check runs before every read, and each read
+// asks the room the cap still has. none over the peer's end of file,
+// the deadline, or a line past 64 KiB. The recursion binds its answer
+// before returning: the handle's read refuses in tail position.
 fn http_read_line (h: net_handle, buf: bytes) -> http_span | none {
-  const found = http_span_of(buf)
-  if found is http_span {
-    found
-  } else if buf.len() > 65536 {
+  const at = buf.index_of(utf8_encode("\r\n"))
+  if at is int {
+    if at + 2 <= 65536 { http_span_of(buf) } else { none }
+  } else if buf.len() >= 65536 {
     none
   } else {
-    const more = http_recv_bytes(h, buf)
+    const more = http_recv_bytes(h, buf, 65536 - buf.len())
     if more is bytes {
       const deeper = http_read_line(h, more)
       deeper
@@ -342,17 +363,19 @@ fn http_read_line (h: net_handle, buf: bytes) -> http_span | none {
 
 // n bytes off the byte cursor: the taken bytes and the buffer past
 // them, reads under the deadline growing the buffer while it holds
-// fewer (the length check O(1) per level, the one split at the
-// satisfying level — never a per-level split). none over the peer's
-// end of file or the deadline. The recursion binds its answer before
-// returning: the handle's read refuses in tail position.
+// fewer — each read asking the count still missing, so the recursion's
+// depth rides the wire's segmentation (the length check O(1) per
+// level, the one split at the satisfying level — never a per-level
+// split). none over the peer's end of file or the deadline. The
+// recursion binds its answer before returning: the handle's read
+// refuses in tail position.
 fn http_take_bytes (h: net_handle, buf: bytes, n: int) -> http_span | none {
   if buf.len() >= n {
     const taken = bytes_of(byte_list(buf).take(n))
     const rest = bytes_of(byte_list(buf).drop(n))
     http_span { taken: taken, rest: rest }
   } else {
-    const more = http_recv_bytes(h, buf)
+    const more = http_recv_bytes(h, buf, n - buf.len())
     if more is bytes {
       const deeper = http_take_bytes(h, more, n)
       deeper
@@ -573,6 +596,16 @@ fn http_continue (h: net_handle, head: http_req_head) -> bool {
   }
 }
 
+// The framing refusal: the 400 over request bytes the face cannot
+// frame — a negative or unparsable Content-Length, a body riding with
+// no framing header at all — written once with the connection ended
+// behind it, the stream's position unknowable over keep-alive.
+fn http_refuse (h: net_handle) -> bool {
+  const bad = http_resp { status: 400, headers: map[string, string](), body: "bad request" }
+  const written = http_write_resp(h, bad, false)
+  written
+}
+
 // One request's round: answer the interim continue when the head
 // asks, frame the body by its declared count (the identity drain) or
 // its chunked coding (the upload's decode, the coding ruling over a
@@ -597,7 +630,16 @@ fn http_answer (h: net_handle, head: http_req_head, rest: bytes, handler: fn(htt
     }
   } else {
     const declared = http_body_total(head)
+    var negative = false
     if declared is int {
+      negative = declared < 0
+    }
+    if negative {
+      // the count the drain would ride past (a negative count leaves
+      // the whole rest as the body): the honest answer the refusal
+      const refused = http_refuse(h)
+      round = refused
+    } else if declared is int {
       const total = declared
       if total > 4_194_304 {
         const too_big = http_resp { status: 413, headers: map[string, string](), body: "payload too large" }
@@ -615,6 +657,13 @@ fn http_answer (h: net_handle, head: http_req_head, rest: bytes, handler: fn(htt
           }
         }
       }
+    } else if rest.len() > 0 {
+      // bytes past the blank line with no framing header: the body's
+      // end is unknowable over keep-alive, the honest answer the same
+      // refusal — never an empty-body frame reading the body's bytes
+      // as the next request's head
+      const refused = http_refuse(h)
+      round = refused
     } else {
       const interim = http_continue(h, head)
       if interim {

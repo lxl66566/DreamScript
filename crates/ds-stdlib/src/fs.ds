@@ -4,7 +4,11 @@
 // and composes around that separator with `/` beside it: on windows `\`
 // cannot appear inside a filename, so treating it as a separator is
 // total there, while on unix only `/` splits and a literal `\` inside a
-// name passes through whole. The members are plain string-in/string-out
+// name passes through whole. The drive-root ruling rides the same host
+// fact: on windows a parent whose head closes at the drive colon over
+// one ASCII letter answers the drive's own root (`C:\`), the prefix a
+// caller can join onto, while on unix the same spelling is a plain
+// directory name and answers whole. The members are plain string-in/string-out
 // spellings — no path type this slice — and the fs operations beside
 // them (`fs_is_dir` the directory probe, `fs_rename` the move,
 // `fs_cwd` the process's working directory) are the ambient core's own
@@ -120,10 +124,47 @@ pub fn path_join (base: string, name: string) -> string {
   }
 }
 
+// Whether the trimmed head closes at the drive colon over one ASCII
+// letter (`C:`): the windows drive root's spelling, read only where the
+// host's separator is not `/` — on unix a `C:` head is a plain
+// directory name and answers whole. The letter is single and ASCII
+// (`A`..`Z`, `a`..`z`), so a multi-letter or digit head never arms the
+// rule.
+fn path_is_drive_root (head: string, sep: char) -> bool {
+  if sep == '/' {
+    false
+  } else if head.len() != 2 {
+    false
+  } else {
+    const colon = head.char_at(1)
+    if colon is char {
+      if colon == ':' {
+        const a = head.char_at(0)
+        if a is char {
+          const upper = char_compare(a, 'A') >= 0 && char_compare(a, 'Z') <= 0
+          const lower = char_compare(a, 'a') >= 0 && char_compare(a, 'z') <= 0
+          upper || lower
+        } else {
+          false
+        }
+      } else {
+        false
+      }
+    } else {
+      false
+    }
+  }
+}
+
 /// The path's parent prefix: the text before the last separator with
 /// its trailing separators trimmed, the separator itself over a root
 /// (`/x` answers `/` on unix), none over a bare name (no separator) or
-/// a path of separators alone.
+/// a path of separators alone. The windows drive root stays
+/// addressable: a head closing at the drive colon over one ASCII
+/// letter answers the drive's own root (`C:/x` and `C:\x` answer
+/// `C:\` on windows), while on unix the same spellings are plain
+/// directory names (`C:/x` answers `C:`); the bare drive alone still
+/// has no parent (`C:` answers none).
 pub fn path_parent (path: string) -> string | none {
   const sep = path_sep_char()
   const core = path_trim_tail(path, sep)
@@ -136,6 +177,10 @@ pub fn path_parent (path: string) -> string | none {
       if head.len() == 0 {
         // the root: the separator itself stays addressable
         "${sep}"
+      } else if path_is_drive_root(head, sep) {
+        // the drive root: the bare `C:` is no addressable prefix, the
+        // parent stays the drive's own root
+        head + "${sep}"
       } else {
         head
       }

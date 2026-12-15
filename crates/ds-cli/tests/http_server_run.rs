@@ -13,10 +13,16 @@
 //! UTF-8 decode answered the utf8_err class over), binary bodies
 //! keeping the connection alive, a truncated declared count ending
 //! the connection at the peer's half close, the oversized declared
-//! count's 413 without a drain, the chunked upload's decode (binary
+//! count's 413 without a drain, the malformed-framing 400s (a negative
+//! or unparsable Content-Length, a body riding with no framing header
+//! — each answered with the close behind it), the chunked upload's
+//! decode (binary
 //! pieces, the 100-continue interim, trailer lines dropped, the
-//! oversized decode's 413), and curl riding both upload framings.
-//! Each pin kills its server child by exact pid and waits on it.
+//! oversized decode's 413), curl riding both upload framings, and the
+//! 64 KiB cap boundary — a head of exactly the cap framing, a head or
+//! a single chunk size line one byte past it ending the connection
+//! (the cap checked before every read, the buffer never reading past
+//! it). Each pin kills its server child by exact pid and waits on it.
 
 use std::{
     env,
@@ -530,6 +536,74 @@ fn http_an_oversized_declared_body_answers_413_without_draining() {
     assert!(server.alive());
 }
 
+/// A negative Content-Length answers the 400: the drain would leave
+/// the whole rest as the body, so the count the face cannot frame
+/// refuses with the close — and the server keeps answering the next
+/// dial.
+#[test]
+fn http_a_negative_content_length_answers_400() {
+    let mut server = spawn_server();
+    let mut stream = dial(server.port);
+    let reply = round_trip(
+        &mut stream,
+        "POST /len HTTP/1.1\r\nHost: ds\r\nContent-Length: -5\r\n\r\npayload",
+    );
+    assert_eq!(reply.status, 400);
+    assert_eq!(reply.body, "bad request");
+    assert_eq!(reply.header("connection"), Some("close"));
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("the read timeout sets");
+    let mut tail = [0; 8];
+    let read = stream.read(&mut tail).unwrap_or_default();
+    assert_eq!(read, 0, "the refusal ends the stream");
+    assert!(server.alive());
+}
+
+/// A Content-Length the count grammar refuses answers the same 400:
+/// treating the request as body-less would keep-alive straight into
+/// the body's bytes, so the unparsable count refuses with the close.
+#[test]
+fn http_an_unparsable_content_length_answers_400() {
+    let mut server = spawn_server();
+    let mut stream = dial(server.port);
+    let reply = round_trip(
+        &mut stream,
+        "POST /len HTTP/1.1\r\nHost: ds\r\nContent-Length: ten\r\n\r\npayload",
+    );
+    assert_eq!(reply.status, 400);
+    assert_eq!(reply.body, "bad request");
+    assert_eq!(reply.header("connection"), Some("close"));
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("the read timeout sets");
+    let mut tail = [0; 8];
+    let read = stream.read(&mut tail).unwrap_or_default();
+    assert_eq!(read, 0, "the refusal ends the stream");
+    assert!(server.alive());
+}
+
+/// Bytes past the blank line with no framing header answer the 400:
+/// the body's end is unknowable over keep-alive, so the face refuses
+/// instead of framing an empty body and reading the body's bytes as
+/// the next request's head.
+#[test]
+fn http_a_body_with_no_framing_header_answers_400() {
+    let mut server = spawn_server();
+    let mut stream = dial(server.port);
+    let reply = round_trip(&mut stream, "POST /len HTTP/1.1\r\nHost: ds\r\n\r\npayload");
+    assert_eq!(reply.status, 400);
+    assert_eq!(reply.body, "bad request");
+    assert_eq!(reply.header("connection"), Some("close"));
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("the read timeout sets");
+    let mut tail = [0; 8];
+    let read = stream.read(&mut tail).unwrap_or_default();
+    assert_eq!(read, 0, "the refusal ends the stream");
+    assert!(server.alive());
+}
+
 /// The chunked upload's decode: binary pieces ride the size-line
 /// framing whole, the 100-continue interim answers the expect header
 /// before the body reads, and the connection keeps answering after
@@ -634,6 +708,77 @@ fn http_an_oversized_chunked_upload_answers_413_before_the_piece_reads() {
     let mut tail = [0; 8];
     let read = stream.read(&mut tail).unwrap_or_default();
     assert_eq!(read, 0, "the refusal ends the stream");
+    assert!(server.alive());
+}
+
+/// A head of exactly 64 KiB (its blank line included) frames: the cap
+/// check runs before every read and each read asks the room the cap
+/// still has, so the boundary byte rides whole and the connection
+/// keeps answering behind the framing.
+#[test]
+fn http_a_head_of_exactly_the_cap_frames() {
+    let mut server = spawn_server();
+    let mut stream = dial(server.port);
+    let head = format!(
+        "GET /hello HTTP/1.1\r\nHost: ds\r\nX-Pad: {}\r\n\r\n",
+        "a".repeat(65_536 - 21 - 10 - 7 - 2 - 2),
+    );
+    assert_eq!(head.len(), 65_536, "the head spells the exact boundary");
+    let reply = round_trip(&mut stream, &head);
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.body, "hello");
+    let again = round_trip(&mut stream, &get("/echo/next"));
+    assert_eq!(again.body, "next", "the boundary head keeps the connection");
+    assert!(server.alive());
+}
+
+/// A head one byte past the 64 KiB cap ends the connection: the cap
+/// check runs before every read and the buffer never reads past the
+/// cap, so the last read lands at the cap without the blank line and
+/// the refusal is the close itself — no answer rides, and the server
+/// keeps answering the next dial.
+#[test]
+fn http_a_head_one_byte_past_the_cap_ends_the_connection() {
+    let mut server = spawn_server();
+    let mut stream = dial(server.port);
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("the read timeout sets");
+    let head = format!(
+        "GET /hello HTTP/1.1\r\nHost: ds\r\nX-Pad: {}\r\n\r\n",
+        "a".repeat(65_536 - 21 - 10 - 7 - 2 - 2 + 1),
+    );
+    assert_eq!(head.len(), 65_537, "the head spells one byte past the cap");
+    // the server closes under the write, so the tail's write may lose
+    // its peer: the answer is the close itself
+    let _ = stream.write_all(head.as_bytes());
+    let mut tail = [0; 8];
+    let read = stream.read(&mut tail).unwrap_or_default();
+    assert_eq!(read, 0, "the past-cap head ends the stream");
+    assert!(server.alive());
+}
+
+/// A single line past the 64 KiB cap is a framing failure the
+/// connection ends on: the chunk size line reads under the head's own
+/// before-read cap, so a size line whose CRLF never lands inside the
+/// cap ends the stream instead of pinning the worker — the server
+/// process stays healthy.
+#[test]
+fn http_a_line_past_the_cap_ends_the_connection() {
+    let mut server = spawn_server();
+    let mut stream = dial(server.port);
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("the read timeout sets");
+    stream
+        .write_all(b"POST /len HTTP/1.1\r\nHost: ds\r\nTransfer-Encoding: chunked\r\n\r\n")
+        .expect("the upload head writes");
+    // one size line of 70,000 bytes whose CRLF rides past the cap
+    let flood = format!("{}\r\n", "f".repeat(70_000));
+    let _ = stream.write_all(flood.as_bytes());
+    let mut tail = [0; 8];
+    let read = stream.read(&mut tail).unwrap_or_default();
+    assert_eq!(read, 0, "the past-cap line ends the stream");
     assert!(server.alive());
 }
 
@@ -838,6 +983,45 @@ fn http_curl_uploads_binary_bodies_through_both_framings() {
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     assert_eq!(text, "1200,0,195", "the chunked upload decodes whole");
     let _ = std::fs::remove_file(&file);
+    assert!(server.alive());
+}
+
+/// A large declared-count body and a large single chunk piece both ride
+/// whole: the body reads size to the count still missing (the native's
+/// per-read clamp answering what the wire delivered), so the drain and
+/// the piece take never walk the count's own small steps — the wire's
+/// segmentation sets the read count, the cursor's concat count with it.
+#[test]
+fn http_a_large_body_rides_whole_under_the_want_sized_reads() {
+    let mut server = spawn_server();
+    let mut stream = dial(server.port);
+    let body: Vec<u8> = (0..=255u8).cycle().take(300_000).collect();
+    let head = format!(
+        "POST /bytes HTTP/1.1\r\nHost: ds\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    let reply = round_trip_wire(&mut stream, &head, &body);
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply.body, "300000,0,223",
+        "the declared-count upload rides whole"
+    );
+    let second: Vec<u8> = (0..=255u8).cycle().take(200_000).collect();
+    stream
+        .write_all(b"POST /bytes HTTP/1.1\r\nHost: ds\r\nTransfer-Encoding: chunked\r\n\r\n")
+        .expect("the upload head writes");
+    let mut upload: Vec<u8> = format!("{}\r\n", hex(second.len())).into_bytes();
+    upload.extend_from_slice(&second);
+    upload.extend_from_slice(b"\r\n0\r\n\r\n");
+    stream.write_all(&upload).expect("the chunk writes");
+    let reply = read_reply(&mut stream);
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply.body, "200000,0,63",
+        "the single big piece decodes whole"
+    );
+    let again = round_trip(&mut stream, &get("/hello"));
+    assert_eq!(again.body, "hello", "the uploads keep the connection");
     assert!(server.alive());
 }
 

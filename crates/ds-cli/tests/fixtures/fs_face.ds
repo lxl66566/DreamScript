@@ -27,6 +27,13 @@ fn name_of (path: string) -> string {
   if n is string { n } else { "<none>" }
 }
 
+// The drive root's parent answer per host: windows parents the
+// drive-colon head to the drive's own root (the addressable prefix),
+// unix keeps the plain directory name.
+fn drive_answer (sep: string) -> string {
+  if sep == "/" { "C:" } else { "C:${sep}" }
+}
+
 // The path members over literal spellings: the composition around the
 // host separator, the empty-part pass-throughs, the never-doubled
 // joining edge, the parent and file-name splits.
@@ -38,6 +45,9 @@ fn path_pins () -> () {
   println("parent ${parent_of("dir${sep}name") == "dir"}")
   println("parent-bare ${parent_of("bare") == "<none>"}")
   println("parent-root ${parent_of("${sep}name") == sep}")
+  println("parent-drive ${parent_of("C:/name") == drive_answer(sep)}")
+  println("parent-drive-spelled ${parent_of("C:${sep}name") == drive_answer(sep)}")
+  println("parent-drive-bare ${parent_of("C:") == "<none>"}")
   println("name ${name_of("dir${sep}name.txt") == "name.txt"}")
   println("name-bare ${name_of("bare.txt") == "bare.txt"}")
   println("name-tail ${name_of("dir${sep}") == "dir"}")

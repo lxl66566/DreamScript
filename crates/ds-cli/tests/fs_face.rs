@@ -6,7 +6,9 @@
 //! each op's happy and failure faces: the composition, the empty-part
 //! pass-throughs, the never-doubled joining edge, the parent and
 //! file-name splits (a bare name its own file name, a bare name's
-//! parent none), the directory probe over a directory, a file, and a
+//! parent none, the drive-colon head parenting to the drive's own root
+//! on windows and the plain directory name on unix, the bare drive
+//! parentless), the directory probe over a directory, a file, and a
 //! missing path, the rename round with its read-back, and the missing
 //! source's `not_found` class.
 
@@ -63,6 +65,9 @@ fn the_fs_face_runs_over_a_tempdir_cwd() {
             "parent true\n",
             "parent-bare true\n",
             "parent-root true\n",
+            "parent-drive true\n",
+            "parent-drive-spelled true\n",
+            "parent-drive-bare true\n",
             "name true\n",
             "name-bare true\n",
             "name-tail true\n",
