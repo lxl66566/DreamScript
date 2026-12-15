@@ -343,3 +343,40 @@ fn else_if_chains_never_panic() {
     let file = files.add_source("dispatch.ds", &chain(119));
     parse_script(&files, file).expect("a 120-branch dispatch parses");
 }
+
+/// The lossy witnesses from the 2026-12-13 fuzz sweep (the fuzz_check and
+/// fuzz_fmt crash artifacts): `from_utf8_lossy` expands a stray continuation
+/// byte into a 3-byte U+FFFD, and the refusal scanners walk byte indices over
+/// that text, so a `str` slice at a byte-stepped index panicked mid-char and
+/// the worker answered its DS1021 panic detail. The first two witnesses ride
+/// the `match`-head keyword scan; the third builds a fn-slot failure whose
+/// head walk stops on a continuation byte. A refusal here must name the
+/// syntax problem, never an internal parser error.
+#[test]
+fn lossy_bytes_refuse_without_internal_error() {
+    let witnesses: [&[u8]; 3] = [
+        &[0x23, 0x23, 0xad, 0x0a, 0xad, 0x0a],
+        &[0x72, 0x23, 0x22, 0x23, 0xdb, 0x22, 0xdd, 0x22, 0x23, 0xdb],
+        b"const s = \"\xe6\x96\xb9 (\"x",
+    ];
+    for witness in witnesses {
+        let source = String::from_utf8_lossy(witness);
+        let mut files = Files::new();
+        let file = files.add_source("fuzz.ds", &source);
+        match parse(&files, file) {
+            Ok(ast) => {
+                std::hint::black_box(ast.blocks.len());
+            },
+            Err(diags) => {
+                for diag in diags {
+                    assert_ne!(
+                        diag.code,
+                        ErrorCode::InternalParserError,
+                        "a lossy witness panicked the grammar: {}",
+                        diag.message,
+                    );
+                }
+            },
+        }
+    }
+}

@@ -869,7 +869,10 @@ fn previous_code_line(src: &str, from: usize) -> Option<(usize, usize)> {
 }
 
 /// The last `word` on one line outside string, character, and line-comment
-/// text.
+/// text. The scan steps bytes over text that may hold 3-byte U+FFFD
+/// replacements (literals delimit on ASCII quotes, and a multibyte run never
+/// contains ASCII), so the keyword check compares bytes: a `str` slice at a
+/// byte-stepped index would panic mid-char.
 fn last_keyword_outside_literals(line: &str, word: &str) -> Option<usize> {
     let bytes = line.as_bytes();
     let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
@@ -904,7 +907,7 @@ fn last_keyword_outside_literals(line: &str, word: &str) -> Option<usize> {
         } else if bytes[i] == b'\'' {
             in_char = true;
             i += 1;
-        } else if line[i..].starts_with(word)
+        } else if bytes[i..].starts_with(word.as_bytes())
             && (i == 0 || !ident(bytes[i - 1]))
             && bytes.get(i + word.len()).is_none_or(|c| !ident(*c))
         {
@@ -920,7 +923,10 @@ fn last_keyword_outside_literals(line: &str, word: &str) -> Option<usize> {
 /// The `fn(` head enclosing a failure position: the nearest unclosed
 /// group scanning back over the same line — matched pairs skipped — is
 /// a fn type's slot list when its head spells `fn`. Every other closer
-/// (a brace, `;`, a newline) between ends the walk.
+/// (a brace, `;`, a newline) between ends the walk. The walk steps bytes
+/// over text that may hold 3-byte U+FFFD replacements, so the head check
+/// compares bytes too: a `str` slice at the byte-stepped index would panic
+/// mid-char.
 fn fn_slot_head(src: &str, pos: usize) -> Option<(usize, usize)> {
     let bytes = src.as_bytes();
     let mut depth = 0usize;
@@ -940,7 +946,7 @@ fn fn_slot_head(src: &str, pos: usize) -> Option<(usize, usize)> {
                     j -= 1;
                 }
                 let head_sep = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
-                if j >= 2 && &src[j - 2..j] == "fn" && (j == 2 || !head_sep(bytes[j - 3])) {
+                if j >= 2 && &bytes[j - 2..j] == b"fn" && (j == 2 || !head_sep(bytes[j - 3])) {
                     return Some((j - 2, i + 1));
                 }
                 return None;
@@ -1412,5 +1418,37 @@ fn format_rule(rule: Rule) -> &'static str {
         Rule::arm_sep | Rule::decl_sep => "a separator",
         Rule::control => "a control expression",
         Rule::impl_member => "an impl member",
+    }
+}
+
+#[cfg(test)]
+mod scanner_lossy_tests {
+    use super::*;
+
+    /// The refusal scanners step byte indices over text that lossy
+    /// conversion filled with 3-byte U+FFFD replacements: both scans must
+    /// answer on such lines instead of slicing `str` mid-char.
+    #[test]
+    fn keyword_scan_survives_lossy_replacements() {
+        // `##<U+FFFD>`: the scan crosses the replacement's continuation
+        // bytes on the failure's own line and the line before it.
+        let line = "##\u{FFFD}";
+        assert_eq!(last_keyword_outside_literals(line, "match"), None);
+        let line = "\u{FFFD}";
+        assert_eq!(last_keyword_outside_literals(line, "match"), None);
+        // The keyword itself still lands when it follows the replacement.
+        let line = "\u{FFFD} match x";
+        assert_eq!(last_keyword_outside_literals(line, "match"), Some(4));
+    }
+
+    #[test]
+    fn fn_slot_head_survives_lossy_replacements() {
+        // The space run before `(` stops on a continuation byte: the head
+        // check must compare bytes, not slice the multibyte char.
+        let src = "\u{FFFD} ( mut";
+        assert_eq!(fn_slot_head(src, src.len()), None);
+        // The `fn` head itself still lands past a walked-over replacement.
+        let src = "fn (\u{FFFD} mut";
+        assert_eq!(fn_slot_head(src, src.len()), Some((0, 4)));
     }
 }

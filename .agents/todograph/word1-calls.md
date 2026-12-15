@@ -1,11 +1,12 @@
 ---
 id: word1-calls
 description: "Word-1 call lanes: calls, traps, chain rows, native call-outs, the generic re-entry, the callable bodies, the span answers landed; slots, claims, forks remain"
-status: open
+status: in_progress
 priority: 1
 type: task
+assignee: r17slots
 created_at: 2026-12-04T05:24:14.959241583Z
-updated_at: 2026-12-12T20:18:22.120337412Z
+updated_at: 2026-12-12T22:10:51.02563411Z
 ---
 # Word-1 calls: the writer's covered subset over plain intra-module calls
 

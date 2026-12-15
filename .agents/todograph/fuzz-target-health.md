@@ -6,7 +6,7 @@ priority: 2
 type: task
 tags: [fuzz, health]
 created_at: 2026-12-12T22:04:45.385464555Z
-updated_at: 2026-12-12T22:04:45.385464555Z
+updated_at: 2026-12-12T22:30:39.705595753Z
 ---
 ## Current state
 
@@ -44,3 +44,11 @@ Health sweep 2026-12-13 (lane r16-fuzz), base a8a29caf, worktree lane/r16-fuzz: 
 - fuzz_parity's 227-seed corpus load alone costs ~200s wall on the asan build at ~1 input/s; a sweep that wants mutation time past INITED needs `-max_total_time` to exceed the load phase or a release-tier smoke instead.
 
 Machine-made (lane r16-fuzz agent sweep).
+
+## 2026-12-13 — lane r16-parse: the char-boundary double crash fixed; fuzz_check green; a distinct fmt-idempotency drift surfaced
+
+Fixed at base e75a164b, branch lane/r16-parse, commit 67f12e8c: both byte-walk refusal scanners compare bytes instead of slicing str — `last_keyword_outside_literals`'s keyword check and `fn_slot_head`'s head check (the lib.rs:907 and lib.rs:943 crash sites) — because the scans step bytes over lossy text whose stray continuation bytes had become 3-byte U+FFFDs. Both sweep artifacts replay clean (rc=0) against the fixed standalone asan binaries, and the fuzz_check 120s re-run is green (rc=0, cov 17512 / corp 2919 at the cap). Pinned three ways: in-crate scanner tests (`scanner_lossy_tests`), a parse-suite test (`lossy_bytes_refuse_without_internal_error` — the witnesses must never answer the DS1021 panic detail), and three seeds beside the parse corpus (fuzz/corpus/fuzz_parse/lossy_match_head.ds, lossy_raw_string.ds, lossy_fn_slot_head.ds); the ds-parse suite is 338/338 green with fmt and clippy -D warnings clean.
+
+The fuzz_fmt 120s re-run is red on a NEW pre-existing crash, not the char-boundary class — the sweep never reached it because the old crash killed the target before mutation got there. Input `2f 2f 75 6f 6f 6f 6f 6e 8f 0d 0d` = `//uoooon<U+FFFD>\r\r` parses clean (a pure line comment; pest_error never runs) and trips the target's idempotency assert: the comment text emits verbatim through `ctx.push_verbatim` with its trailing `\r`s before the formatter's own `\n` (once: `//uoooon<U+FFFD>\r\r\n`), the re-parse's `nl` rule eats one `\r` as a CRLF pair, and every round strips one more `\r` (twice: `//uoooon<U+FFFD>\r\n`) — never a fixed point. Artifact moved to /tmp/r16fuzz/artifacts/fuzz_fmt_crash-c24368a979191deb425d8ae32f4b4f92744d715c. The fix belongs to ds-fmt and is not a two-liner: trim trailing `\r`s at line-comment emission AND untrack the verbatim range for the trimmed bytes (its own invariant says a tracked range must name source text present in the output — the demoted-doc path in push_tail_comment is the precedent). Lane r16-parse stopped at its scope boundary (crates/ds-parse + fuzz seeds + the parse suite) and hands this to the ds-fmt-owning round.
+
+Machine-made (lane r16-parse).
