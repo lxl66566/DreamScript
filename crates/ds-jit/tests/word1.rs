@@ -1115,7 +1115,7 @@ fn a_refused_tail_shape_refuses_the_function() {
     let caller = |module: &str, callee: ConstIdx| {
         let leaf = Function::new(
             "uncovered",
-            FrameLayout::new(vec![SlotType::I64, SlotType::I64], 1, 1).expect("fixture layout"),
+            FrameLayout::new(vec![SlotType::Ref, SlotType::Ref], 1, 1).expect("fixture layout"),
             vec![],
             vec![Uop::Funcf { frame_slots: 2 }, Uop::ErrMark, Uop::Ret {
                 src: 0,
@@ -1124,7 +1124,7 @@ fn a_refused_tail_shape_refuses_the_function() {
         .expect("fixture function");
         let caller = Function::new(
             "caller",
-            FrameLayout::new(vec![SlotType::I64, SlotType::I64], 1, 1).expect("fixture layout"),
+            FrameLayout::new(vec![SlotType::Ref, SlotType::Ref], 1, 1).expect("fixture layout"),
             vec![
                 Constant::FuncRef {
                     key: FuncRefKey::Dep(0),
@@ -1132,7 +1132,7 @@ fn a_refused_tail_shape_refuses_the_function() {
                 },
                 Constant::FuncRef {
                     key: FuncRefKey::Native("builtin".to_owned()),
-                    func: ds_abi::native::BUILTIN_INT_OF_U32,
+                    func: ds_abi::native::BUILTIN_STR_SHOW,
                 },
             ],
             vec![
@@ -2876,7 +2876,8 @@ fn a_covered_native_call_compiles_and_an_uncovered_one_refuses() {
         "the byte length answers an i64 word"
     );
     // the uncovered row refuses: the writer never guesses a shim slot
-    let lowered = lower(&record("w1natno", ds_abi::native::BUILTIN_INT_OF_U32))
+    // (the quoted render, the recorded borrowed-read leave)
+    let lowered = lower(&record("w1natno", ds_abi::native::BUILTIN_STR_SHOW))
         .expect("the uncovered body still lowers");
     assert_eq!(
         word1::compile(

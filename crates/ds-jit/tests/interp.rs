@@ -12,7 +12,9 @@
 
 use std::collections::HashMap;
 
-use ds_abi::native::{OP_PRINT, OP_PRINTLN, PLATFORM_IO_OK, PLATFORM_NONE, PLATFORM_PARSE_ERR};
+use ds_abi::native::{
+    OP_PRINT, OP_PRINTLN, PLATFORM_IO_OK, PLATFORM_NONE, PLATFORM_PARSE_ERR, PLATFORM_UTF8_ERR,
+};
 use ds_jit::{Bin, Callee, Cvt, Ins, LoweredModule, SsaFunction, Term, Vreg};
 
 /// The builtin row indices the modeled natives occupy.
@@ -34,6 +36,36 @@ mod rows {
     pub const INDEX_OF: u32 = ds_abi::native::BUILTIN_INDEX_OF;
     pub const REPLACE: u32 = ds_abi::native::BUILTIN_REPLACE;
     pub const STR_BYTE_LEN: u32 = ds_abi::native::BUILTIN_STR_BYTE_LEN;
+    /// The world-op slice's pure native rows: the compare and hash
+    /// families, the trim/case pair, the width bridges and checked
+    /// constructions, the bytes family, the utf8 bridges, and the bare
+    /// trap row.
+    pub const TO_LOWER: u32 = ds_abi::native::BUILTIN_TO_LOWER;
+    pub const TRIM: u32 = ds_abi::native::BUILTIN_TRIM;
+    pub const TOTAL_COMPARE: u32 = ds_abi::native::BUILTIN_TOTAL_COMPARE;
+    pub const STR_COMPARE: u32 = ds_abi::native::BUILTIN_STR_COMPARE;
+    pub const CHAR_COMPARE: u32 = ds_abi::native::BUILTIN_CHAR_COMPARE;
+    pub const BYTE_COMPARE: u32 = ds_abi::native::BUILTIN_BYTE_COMPARE;
+    pub const STR_HASH: u32 = ds_abi::native::BUILTIN_STR_HASH;
+    pub const FLOAT_HASH: u32 = ds_abi::native::BUILTIN_FLOAT_HASH;
+    pub const CHAR_HASH: u32 = ds_abi::native::BUILTIN_CHAR_HASH;
+    pub const CHAR_OF: u32 = ds_abi::native::BUILTIN_CHAR_OF;
+    pub const CODE_OF: u32 = ds_abi::native::BUILTIN_CODE_OF;
+    pub const BYTE_OF: u32 = ds_abi::native::BUILTIN_BYTE_OF;
+    pub const INT_OF_BYTE: u32 = ds_abi::native::BUILTIN_INT_OF_BYTE;
+    pub const U32_OF: u32 = ds_abi::native::BUILTIN_U32_OF;
+    pub const INT_OF_U32: u32 = ds_abi::native::BUILTIN_INT_OF_U32;
+    pub const BYTES_OF: u32 = ds_abi::native::BUILTIN_BYTES_OF;
+    pub const BYTE_LIST: u32 = ds_abi::native::BUILTIN_BYTE_LIST;
+    pub const BYTE_AT: u32 = ds_abi::native::BUILTIN_BYTE_AT;
+    pub const BYTES_COMPARE: u32 = ds_abi::native::BUILTIN_BYTES_COMPARE;
+    pub const BYTES_HASH: u32 = ds_abi::native::BUILTIN_BYTES_HASH;
+    pub const BYTES_CONCAT: u32 = ds_abi::native::BUILTIN_BYTES_CONCAT;
+    pub const BYTES_INDEX_OF: u32 = ds_abi::native::BUILTIN_BYTES_INDEX_OF;
+    pub const BYTES_JOIN: u32 = ds_abi::native::BUILTIN_BYTES_JOIN;
+    pub const UTF8_ENCODE: u32 = ds_abi::native::BUILTIN_UTF8_ENCODE;
+    pub const UTF8_DECODE: u32 = ds_abi::native::BUILTIN_UTF8_DECODE;
+    pub const TRAP: u32 = ds_abi::native::BUILTIN_TRAP;
     /// `coll_len`, the one body per instance the evidence word selects.
     pub const COLL_LEN: u32 = ds_abi::native::BUILTIN_LEN;
 }
@@ -74,6 +106,8 @@ enum Obj {
     List(Vec<Value>),
     /// A map: rows in first-store order; a re-store replaces in place.
     Map(Vec<(Value, Vec<Value>)>),
+    /// A byte string: the bytes family's counted payloads.
+    Bytes(Box<[u8]>),
 }
 
 /// Why a walk cannot proceed — the trap edges the tier-1 dispatch carries.
@@ -99,6 +133,10 @@ pub enum Trap {
     ArenaHandle,
     /// An arena position hit the packed handle's field limit.
     ArenaExhausted,
+    /// The bare trap row's edge: the native never answers, the drive
+    /// halts with its message (the message itself lives on the tier-1
+    /// drives the trap legs compare, not on this model).
+    Die,
 }
 
 /// A run's answer: one word or a whole span.
@@ -220,6 +258,15 @@ impl Machine {
             return Err(Trap::Type);
         };
         heap.get_mut(*id).ok_or(Trap::Type)
+    }
+
+    /// The byte string behind a `Ref` word: the bytes family's operand
+    /// reader.
+    fn bytes<'a>(heap: &'a [Obj], v: &Value) -> Result<&'a [u8], Trap> {
+        match Self::obj(heap, v)? {
+            Obj::Bytes(payload) => Ok(payload),
+            _ => Err(Trap::Type),
+        }
     }
 
     /// Drives one function to its `RET`/`HALT`, answers whole.
@@ -733,7 +780,7 @@ impl Machine {
                 let elems = args[1..].to_vec();
                 match Self::obj_mut(&mut self.heap, &receiver)? {
                     Obj::List(xs) => xs.extend(elems),
-                    Obj::Str(_) | Obj::Map(_) => return Err(Trap::Type),
+                    Obj::Str(_) | Obj::Map(_) | Obj::Bytes(_) => return Err(Trap::Type),
                 }
                 // the receiver's word is the answer (the fixture discipline
                 // keeps every list single-owner)
@@ -752,7 +799,7 @@ impl Machine {
                             None => rows.push((key, value)),
                         }
                     },
-                    Obj::Str(_) | Obj::List(_) => return Err(Trap::Type),
+                    Obj::Str(_) | Obj::List(_) | Obj::Bytes(_) => return Err(Trap::Type),
                 }
                 Ok(Answer::One(receiver))
             },
@@ -760,7 +807,7 @@ impl Machine {
                 let key = args[1].clone();
                 let hit = match Self::obj(&self.heap, &args[0])? {
                     Obj::Map(rows) => rows.iter().any(|(k, _)| *k == key),
-                    Obj::Str(_) | Obj::List(_) => return Err(Trap::Type),
+                    Obj::Str(_) | Obj::List(_) | Obj::Bytes(_) => return Err(Trap::Type),
                 };
                 Ok(Answer::One(Value::Bool(hit)))
             },
@@ -914,6 +961,249 @@ impl Machine {
                 };
                 Ok(Answer::One(self.alloc(Obj::List(parts))))
             },
+            _ => self.world_native(index, args),
+        }
+    }
+
+    /// The world-op slice's modeled native rows: the compare and hash
+    /// families, the trim/case pair, the width bridges, the bytes
+    /// family, the utf8 bridges, and the bare trap row — the builtin
+    /// bodies' own answers over the model heap.
+    fn world_native(&mut self, index: u32, args: &[Value]) -> Result<Answer, Trap> {
+        match index {
+            rows::TO_LOWER => {
+                let Obj::Str(text) = Self::obj(&self.heap, &args[0])? else {
+                    return Err(Trap::Type);
+                };
+                Ok(Answer::One(self.alloc(Obj::Str(text.to_lowercase()))))
+            },
+            rows::TRIM => {
+                let Obj::Str(text) = Self::obj(&self.heap, &args[0])? else {
+                    return Err(Trap::Type);
+                };
+                Ok(Answer::One(self.alloc(Obj::Str(text.trim().to_owned()))))
+            },
+            rows::TOTAL_COMPARE => {
+                let (Value::F64(a), Value::F64(b)) = (args[0].clone(), args[1].clone()) else {
+                    return Err(Trap::Type);
+                };
+                Ok(Answer::One(Value::I64(order_word(a.total_cmp(&b)))))
+            },
+            rows::STR_COMPARE => {
+                let Obj::Str(a) = Self::obj(&self.heap, &args[0])? else {
+                    return Err(Trap::Type);
+                };
+                let Obj::Str(b) = Self::obj(&self.heap, &args[1])? else {
+                    return Err(Trap::Type);
+                };
+                Ok(Answer::One(Value::I64(
+                    match a.as_bytes().cmp(b.as_bytes()) {
+                        std::cmp::Ordering::Less => -1,
+                        std::cmp::Ordering::Equal => 0,
+                        std::cmp::Ordering::Greater => 1,
+                    },
+                )))
+            },
+            rows::CHAR_COMPARE | rows::BYTE_COMPARE => {
+                let (Value::I64(a), Value::I64(b)) = (args[0].clone(), args[1].clone()) else {
+                    return Err(Trap::Type);
+                };
+                Ok(Answer::One(Value::I64(match a.cmp(&b) {
+                    std::cmp::Ordering::Less => -1,
+                    std::cmp::Ordering::Equal => 0,
+                    std::cmp::Ordering::Greater => 1,
+                })))
+            },
+            rows::STR_HASH => {
+                let Obj::Str(text) = Self::obj(&self.heap, &args[0])? else {
+                    return Err(Trap::Type);
+                };
+                Ok(Answer::One(Value::I64(fnv1a(text.as_bytes()))))
+            },
+            rows::FLOAT_HASH => {
+                let Value::F64(f) = args[0].clone() else {
+                    return Err(Trap::Type);
+                };
+                // the fold: -0.0 shares +0.0's bits and every NaN payload
+                // the one canonical NaN's
+                let canonical = if f.is_nan() {
+                    f64::NAN
+                } else if f == 0.0 {
+                    0.0
+                } else {
+                    f
+                };
+                Ok(Answer::One(Value::I64(fnv1a(
+                    &canonical.to_bits().to_le_bytes(),
+                ))))
+            },
+            rows::CHAR_HASH => {
+                let Value::I64(code) = args[0].clone() else {
+                    return Err(Trap::Type);
+                };
+                Ok(Answer::One(Value::I64(
+                    match char::from_u32(u32::try_from(code).unwrap_or(u32::MAX)) {
+                        Some(c) => {
+                            let mut buf = [0u8; 4];
+                            fnv1a(c.encode_utf8(&mut buf).as_bytes())
+                        },
+                        None => fnv1a(&code.to_le_bytes()),
+                    },
+                )))
+            },
+            // the width bridges: the checked constructions answer the
+            // ok/none span, the plain reads hand the integer straight
+            // back
+            rows::CHAR_OF => {
+                let Value::I64(code) = args[0].clone() else {
+                    return Err(Trap::Type);
+                };
+                let hit = u32::try_from(code).ok().and_then(char::from_u32).is_some();
+                Ok(Answer::Span(vec![
+                    Value::Tag(if hit { PLATFORM_IO_OK } else { PLATFORM_NONE }),
+                    Value::I64(code),
+                ]))
+            },
+            rows::BYTE_OF => {
+                let Value::I64(n) = args[0].clone() else {
+                    return Err(Trap::Type);
+                };
+                let hit = u8::try_from(n).is_ok();
+                Ok(Answer::Span(vec![
+                    Value::Tag(if hit { PLATFORM_IO_OK } else { PLATFORM_NONE }),
+                    Value::I64(n),
+                ]))
+            },
+            rows::U32_OF => {
+                let Value::I64(n) = args[0].clone() else {
+                    return Err(Trap::Type);
+                };
+                let hit = u32::try_from(n).is_ok();
+                Ok(Answer::Span(vec![
+                    Value::Tag(if hit { PLATFORM_IO_OK } else { PLATFORM_NONE }),
+                    Value::I64(n),
+                ]))
+            },
+            rows::CODE_OF | rows::INT_OF_BYTE | rows::INT_OF_U32 => {
+                let Value::I64(n) = args[0].clone() else {
+                    return Err(Trap::Type);
+                };
+                Ok(Answer::One(Value::I64(n)))
+            },
+            // the bytes family: the byte string's own construction and
+            // read seams over the model heap's counted payloads
+            rows::BYTES_OF => {
+                let elems = match Self::obj(&self.heap, &args[0])? {
+                    Obj::List(elems) => elems.clone(),
+                    _ => return Err(Trap::Type),
+                };
+                let mut payload = Vec::with_capacity(elems.len());
+                for word in elems {
+                    let Value::I64(byte) = word else {
+                        return Err(Trap::Type);
+                    };
+                    let byte = u8::try_from(byte).map_err(|_| Trap::Type)?;
+                    payload.push(byte);
+                }
+                Ok(Answer::One(
+                    self.alloc(Obj::Bytes(payload.into_boxed_slice())),
+                ))
+            },
+            rows::BYTE_LIST => {
+                let payload = Self::bytes(&self.heap, &args[0])?.to_vec();
+                let elems: Vec<Value> = payload
+                    .iter()
+                    .map(|byte| Value::I64(i64::from(*byte)))
+                    .collect();
+                Ok(Answer::One(self.alloc(Obj::List(elems))))
+            },
+            rows::BYTE_AT => {
+                let payload = Self::bytes(&self.heap, &args[0])?.to_vec();
+                let Value::I64(index) = args[1].clone() else {
+                    return Err(Trap::Type);
+                };
+                let hit = usize::try_from(index)
+                    .ok()
+                    .filter(|&at| at < payload.len())
+                    .map(|at| i64::from(payload[at]));
+                Ok(Answer::Span(match hit {
+                    Some(byte) => vec![Value::Tag(PLATFORM_IO_OK), Value::I64(byte)],
+                    None => vec![Value::Tag(PLATFORM_NONE), Value::I64(index)],
+                }))
+            },
+            rows::BYTES_COMPARE => {
+                let a = Self::bytes(&self.heap, &args[0])?;
+                let b = Self::bytes(&self.heap, &args[1])?;
+                Ok(Answer::One(Value::I64(match a.cmp(b) {
+                    std::cmp::Ordering::Less => -1,
+                    std::cmp::Ordering::Equal => 0,
+                    std::cmp::Ordering::Greater => 1,
+                })))
+            },
+            rows::BYTES_HASH => {
+                let payload = Self::bytes(&self.heap, &args[0])?;
+                Ok(Answer::One(Value::I64(fnv1a(payload))))
+            },
+            rows::BYTES_CONCAT => {
+                let a = Self::bytes(&self.heap, &args[0])?.to_vec();
+                let b = Self::bytes(&self.heap, &args[1])?.to_vec();
+                let mut joined = a;
+                joined.extend_from_slice(&b);
+                Ok(Answer::One(
+                    self.alloc(Obj::Bytes(joined.into_boxed_slice())),
+                ))
+            },
+            rows::BYTES_INDEX_OF => {
+                let haystack = Self::bytes(&self.heap, &args[0])?.to_vec();
+                let needle = Self::bytes(&self.heap, &args[1])?.to_vec();
+                let at = if needle.is_empty() {
+                    Some(0)
+                } else {
+                    haystack.windows(needle.len()).position(|w| w == needle)
+                };
+                Ok(Answer::Span(match at {
+                    Some(at) => vec![
+                        Value::Tag(PLATFORM_IO_OK),
+                        Value::I64(i64::try_from(at).map_err(|_| Trap::Overflow)?),
+                    ],
+                    None => vec![Value::Tag(PLATFORM_NONE), Value::I64(0)],
+                }))
+            },
+            rows::BYTES_JOIN => {
+                let elems = match Self::obj(&self.heap, &args[0])? {
+                    Obj::List(elems) => elems.clone(),
+                    _ => return Err(Trap::Type),
+                };
+                let mut joined = Vec::new();
+                for part in elems {
+                    joined.extend_from_slice(Self::bytes(&self.heap, &part)?);
+                }
+                Ok(Answer::One(
+                    self.alloc(Obj::Bytes(joined.into_boxed_slice())),
+                ))
+            },
+            rows::UTF8_ENCODE => {
+                let Obj::Str(text) = Self::obj(&self.heap, &args[0])? else {
+                    return Err(Trap::Type);
+                };
+                Ok(Answer::One(self.alloc(Obj::Bytes(
+                    text.as_bytes().to_vec().into_boxed_slice(),
+                ))))
+            },
+            rows::UTF8_DECODE => {
+                let payload = Self::bytes(&self.heap, &args[0])?.to_vec();
+                Ok(match String::from_utf8(payload) {
+                    Ok(text) => {
+                        Answer::Span(vec![Value::Tag(PLATFORM_IO_OK), self.alloc(Obj::Str(text))])
+                    },
+                    Err(_) => Answer::Span(vec![
+                        Value::Tag(PLATFORM_UTF8_ERR),
+                        self.alloc(Obj::Str("invalid utf-8 payload".to_owned())),
+                    ]),
+                })
+            },
+            // the bare trap row: the native never answers
+            rows::TRAP => Err(Trap::Die),
             _ => Err(Trap::UnknownNative),
         }
     }
@@ -949,7 +1239,7 @@ impl Machine {
                 let n = match Self::obj(&self.heap, &args[0])? {
                     Obj::List(xs) => xs.len(),
                     Obj::Map(rows) => rows.len(),
-                    Obj::Str(_) => return Err(Trap::Type),
+                    Obj::Str(_) | Obj::Bytes(_) => return Err(Trap::Type),
                 };
                 let n = i64::try_from(n).map_err(|_| Trap::Overflow)?;
                 Ok(Answer::One(Value::I64(n)))
@@ -963,7 +1253,7 @@ impl Machine {
                         .ok()
                         .filter(|&a| a < xs.len())
                         .map(|a| xs[a].clone()),
-                    Obj::Str(_) | Obj::Map(_) => return Err(Trap::Type),
+                    Obj::Str(_) | Obj::Map(_) | Obj::Bytes(_) => return Err(Trap::Type),
                 };
                 Ok(Answer::Span(match hit {
                     Some(word) => vec![Value::Tag(PLATFORM_IO_OK), word],
@@ -977,7 +1267,7 @@ impl Machine {
                         .iter()
                         .find(|(k, _)| *k == key)
                         .map(|(_, v)| v[0].clone()),
-                    Obj::Str(_) | Obj::List(_) => return Err(Trap::Type),
+                    Obj::Str(_) | Obj::List(_) | Obj::Bytes(_) => return Err(Trap::Type),
                 };
                 Ok(Answer::Span(match hit {
                     Some(word) => vec![Value::Tag(PLATFORM_IO_OK), word],
@@ -1010,6 +1300,27 @@ fn int_stop(text: &str) -> i64 {
         return i64::try_from(i).unwrap_or(0);
     }
     i64::try_from(i + digits).unwrap_or(0)
+}
+
+/// The hash family's one content-hash scheme: FNV-1a over the bytes,
+/// the same pair the builtin bodies fold through.
+#[allow(clippy::cast_possible_wrap)]
+fn fnv1a(bytes: &[u8]) -> i64 {
+    let mut hash = 14_695_981_039_346_656_037u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(1_099_511_628_211);
+    }
+    hash as i64
+}
+
+/// The compare rows' order word: the ordering's own -1/0/1 spelling.
+fn order_word(order: std::cmp::Ordering) -> i64 {
+    match order {
+        std::cmp::Ordering::Less => -1,
+        std::cmp::Ordering::Equal => 0,
+        std::cmp::Ordering::Greater => 1,
+    }
 }
 
 fn int2(

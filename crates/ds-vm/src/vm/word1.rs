@@ -44,17 +44,25 @@
 
 use ds_abi::{
     native::{
-        BUILTIN_ABS, BUILTIN_ATAN2, BUILTIN_BOX_EQ, BUILTIN_BOX_READ, BUILTIN_CELL_EQ,
-        BUILTIN_CHAR_AT, BUILTIN_COLLECT, BUILTIN_CONCAT, BUILTIN_CONS, BUILTIN_FILTER,
-        BUILTIN_FIRST, BUILTIN_FLOOR, BUILTIN_INDEX_OF, BUILTIN_LEN, BUILTIN_LIST_CONCAT,
-        BUILTIN_LIST_COUNT, BUILTIN_LIST_EQ, BUILTIN_LIST_GET, BUILTIN_LIST_LEN, BUILTIN_LIST_NEW,
-        BUILTIN_LIST_PUSH, BUILTIN_LIST_PUSH_UNIQUE, BUILTIN_MAP, BUILTIN_MAP_COUNT,
-        BUILTIN_MAP_GET, BUILTIN_MAP_KEYS, BUILTIN_MAP_LEN, BUILTIN_MAP_NEW, BUILTIN_MAP_SET,
-        BUILTIN_MAX, BUILTIN_MIN, BUILTIN_PARSE_INT, BUILTIN_PARTITION, BUILTIN_REDUCE,
-        BUILTIN_REPLACE, BUILTIN_SORT, BUILTIN_SORT_BY, BUILTIN_SPLIT, BUILTIN_SQRT,
-        BUILTIN_STR_BOOL, BUILTIN_STR_BYTE_LEN, BUILTIN_STR_CHAR, BUILTIN_STR_ENDS_WITH,
-        BUILTIN_STR_FLOAT, BUILTIN_STR_INT, BUILTIN_STR_STARTS_WITH, BUILTIN_SUBSTRING,
-        BUILTIN_TAIL, BUILTIN_TO_FLOAT, OP_PRINT, OP_PRINTLN,
+        BUILTIN_ABS, BUILTIN_ATAN2, BUILTIN_BOX_EQ, BUILTIN_BOX_READ, BUILTIN_BYTE_AT,
+        BUILTIN_BYTE_COMPARE, BUILTIN_BYTE_LIST, BUILTIN_BYTE_OF, BUILTIN_BYTES_COMPARE,
+        BUILTIN_BYTES_CONCAT, BUILTIN_BYTES_HASH, BUILTIN_BYTES_INDEX_OF, BUILTIN_BYTES_JOIN,
+        BUILTIN_BYTES_OF, BUILTIN_CELL_EQ, BUILTIN_CHAR_AT, BUILTIN_CHAR_COMPARE,
+        BUILTIN_CHAR_HASH, BUILTIN_CHAR_OF, BUILTIN_CODE_OF, BUILTIN_COLLECT, BUILTIN_CONCAT,
+        BUILTIN_CONS, BUILTIN_FILTER, BUILTIN_FIRST, BUILTIN_FLOAT_HASH, BUILTIN_FLOOR,
+        BUILTIN_INDEX_OF, BUILTIN_INT_OF_BYTE, BUILTIN_INT_OF_U32, BUILTIN_LEN,
+        BUILTIN_LIST_CONCAT, BUILTIN_LIST_COUNT, BUILTIN_LIST_EQ, BUILTIN_LIST_GET,
+        BUILTIN_LIST_LEN, BUILTIN_LIST_NEW, BUILTIN_LIST_PUSH, BUILTIN_LIST_PUSH_UNIQUE,
+        BUILTIN_MAP, BUILTIN_MAP_COUNT, BUILTIN_MAP_GET, BUILTIN_MAP_KEYS, BUILTIN_MAP_LEN,
+        BUILTIN_MAP_NEW, BUILTIN_MAP_SET, BUILTIN_MAX, BUILTIN_MIN, BUILTIN_PARSE_INT,
+        BUILTIN_PARTITION, BUILTIN_REDUCE, BUILTIN_REPLACE, BUILTIN_SORT, BUILTIN_SORT_BY,
+        BUILTIN_SPLIT, BUILTIN_SQRT, BUILTIN_STR_BOOL, BUILTIN_STR_BYTE_LEN, BUILTIN_STR_CHAR,
+        BUILTIN_STR_COMPARE, BUILTIN_STR_ENDS_WITH, BUILTIN_STR_FLOAT, BUILTIN_STR_HASH,
+        BUILTIN_STR_INT, BUILTIN_STR_STARTS_WITH, BUILTIN_SUBSTRING, BUILTIN_TAIL,
+        BUILTIN_TO_FLOAT, BUILTIN_TO_LOWER, BUILTIN_TOTAL_COMPARE, BUILTIN_TRAP, BUILTIN_TRIM,
+        BUILTIN_U32_OF, BUILTIN_UTF8_DECODE, BUILTIN_UTF8_ENCODE, OP_CLOSE_RAW, OP_FS_SEP,
+        OP_NET_CLOSE, OP_NET_LISTENER_CLOSE, OP_NET_LOCAL_ADDR, OP_PRINT, OP_PRINTLN,
+        OP_PROC_CLOSE, OP_PROC_CLOSE_IN, OP_PROC_WRITE, OP_READ_RAW, OP_SEEK_RAW, OP_WRITE_RAW,
     },
     word1::{self, Ctx},
 };
@@ -2188,7 +2196,33 @@ pub(super) fn word1_ctx(
         BUILTIN_STR_INT,
         BUILTIN_STR_FLOAT,
         BUILTIN_STR_BOOL,
-        BUILTIN_STR_CHAR
+        BUILTIN_STR_CHAR,
+        BUILTIN_TO_LOWER,
+        BUILTIN_TRIM,
+        BUILTIN_TOTAL_COMPARE,
+        BUILTIN_STR_COMPARE,
+        BUILTIN_CHAR_COMPARE,
+        BUILTIN_BYTE_COMPARE,
+        BUILTIN_STR_HASH,
+        BUILTIN_FLOAT_HASH,
+        BUILTIN_CHAR_HASH,
+        BUILTIN_CHAR_OF,
+        BUILTIN_CODE_OF,
+        BUILTIN_BYTES_OF,
+        BUILTIN_BYTE_LIST,
+        BUILTIN_BYTE_AT,
+        BUILTIN_BYTES_COMPARE,
+        BUILTIN_BYTES_HASH,
+        BUILTIN_TRAP,
+        BUILTIN_BYTE_OF,
+        BUILTIN_INT_OF_BYTE,
+        BUILTIN_U32_OF,
+        BUILTIN_INT_OF_U32,
+        BUILTIN_BYTES_CONCAT,
+        BUILTIN_UTF8_ENCODE,
+        BUILTIN_BYTES_INDEX_OF,
+        BUILTIN_UTF8_DECODE,
+        BUILTIN_BYTES_JOIN
     );
     stamp_generic_shims!(
         ctx,
@@ -2215,7 +2249,22 @@ pub(super) fn word1_ctx(
         BUILTIN_SORT_BY,
         BUILTIN_REDUCE
     );
-    stamp_platform_shims!(ctx, OP_PRINTLN, OP_PRINT);
+    stamp_platform_shims!(
+        ctx,
+        OP_PRINTLN,
+        OP_PRINT,
+        OP_NET_CLOSE,
+        OP_READ_RAW,
+        OP_CLOSE_RAW,
+        OP_NET_LISTENER_CLOSE,
+        OP_PROC_WRITE,
+        OP_PROC_CLOSE,
+        OP_PROC_CLOSE_IN,
+        OP_NET_LOCAL_ADDR,
+        OP_WRITE_RAW,
+        OP_SEEK_RAW,
+        OP_FS_SEP
+    );
     ctx
 }
 
@@ -2786,6 +2835,21 @@ unsafe extern "C" fn native_call_body<const ROW: u32>(
             unsafe { *out = u64::from(obj) };
             TrapKind::UnknownObject as u64
         },
+        // the die row's honest surface: the message rides the trap out
+        // whole on the VM (the hosted-trap stash, no kept rows -- a
+        // native body drives nothing), the record's HostedTrap kind
+        // naming it; the seam raises the stashed trap with the page
+        // report naming the call site, tier 1's die row for row
+        Err(Trap::Die { message }) => {
+            // SAFETY: the context is the seam's stamping, the VM face
+            // alive for the shim's duration
+            let vm = unsafe { &mut *(faces.word(word1::ctx::VM) as *mut Vm) };
+            vm.page_hosted = Some(PageHostedTrap {
+                trap: Trap::Die { message },
+                rows: Vec::new(),
+            });
+            TrapKind::HostedTrap as u64
+        },
         // the covered shapes ride one word, the discriminant-free span,
         // and the checked rows' honest tag span, and a covered row's
         // body refuses with `UnknownObject` alone: any other answer or
@@ -2908,6 +2972,16 @@ unsafe extern "C" fn platform_call_body<const ROW: u32>(
         Ok(NativeResult::Word(word)) => {
             // SAFETY: the answer word and end bound the seam's buffer
             unsafe { native_marshal(out, std::slice::from_ref(&word), end) }
+        },
+        // the fallible world ops' honest answer: the ok-or-class
+        // discriminant beside its one payload word, the same two-word
+        // span the interpreted overlay write answers (the raw file
+        // trio's bytes-or-io-class union, the process write's unit-or-
+        // class one)
+        Ok(NativeResult::Tag { tag, payload }) => {
+            let words = [Value::Tag(tag), payload];
+            // SAFETY: the span base and end bound the seam's buffer
+            unsafe { native_marshal(out, &words, end) }
         },
         Err(Trap::UnknownObject { obj }) => {
             // SAFETY: the calling stencil owns the answer word

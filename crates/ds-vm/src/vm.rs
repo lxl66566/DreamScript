@@ -2198,15 +2198,9 @@ mod tests {
         let dropped: KstrRowKey = (0x1000, 1);
         let kept: KstrRowKey = (0x2000, 2);
         let (gone, row) = rows.open(dropped, 2);
-        row.ids[1] = Some(KstrId {
-            id: 7,
-            pinned: false,
-        });
+        row.ids[1] = Some(KstrId { id: 7 });
         let (survives, row) = rows.open(kept, 2);
-        row.ids[1] = Some(KstrId {
-            id: 9,
-            pinned: false,
-        });
+        row.ids[1] = Some(KstrId { id: 9 });
 
         rows.reclaim(|row| row.key() != dropped);
         assert_eq!(rows.len(), 1);
@@ -2219,18 +2213,12 @@ mod tests {
         assert_ne!(moved.0, survives.0);
         assert_eq!(
             row.ids[1],
-            Some(KstrId {
-                id: 9,
-                pinned: false
-            }),
+            Some(KstrId { id: 9 }),
             "the moved row kept its ids"
         );
         assert_eq!(
             rows.row(moved, kept).map(|row| row.ids[1]),
-            Some(Some(KstrId {
-                id: 9,
-                pinned: false
-            }))
+            Some(Some(KstrId { id: 9 }))
         );
     }
 
@@ -2241,19 +2229,10 @@ mod tests {
         let mut rows = KstrRows::default();
         let key: KstrRowKey = (0x1000, 0);
         let (_, row) = rows.open(key, 2);
-        row.ids[1] = Some(KstrId {
-            id: 3,
-            pinned: true,
-        });
+        row.ids[1] = Some(KstrId { id: 3 });
         let (_, row) = rows.open(key, 4);
         assert_eq!(row.ids.len(), 4);
-        assert_eq!(
-            row.ids[1],
-            Some(KstrId {
-                id: 3,
-                pinned: true
-            })
-        );
+        assert_eq!(row.ids[1], Some(KstrId { id: 3 }));
     }
 
     /// The version table's single home: the row's `Arc` is an installed

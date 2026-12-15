@@ -96,6 +96,35 @@ mod rows {
     pub const STR_INT: u32 = ds_abi::native::BUILTIN_STR_INT;
     pub const LIST_EQ: u32 = ds_abi::native::BUILTIN_LIST_EQ;
     pub const BOX_READ: u32 = ds_abi::native::BUILTIN_BOX_READ;
+    /// The world-op slice's native rows: the compare and hash families,
+    /// the trim/case pair, the width bridges and checked constructions,
+    /// the bytes family, the utf8 bridges, and the bare trap row.
+    pub const TO_LOWER: u32 = ds_abi::native::BUILTIN_TO_LOWER;
+    pub const TRIM: u32 = ds_abi::native::BUILTIN_TRIM;
+    pub const TOTAL_COMPARE: u32 = ds_abi::native::BUILTIN_TOTAL_COMPARE;
+    pub const STR_COMPARE: u32 = ds_abi::native::BUILTIN_STR_COMPARE;
+    pub const CHAR_COMPARE: u32 = ds_abi::native::BUILTIN_CHAR_COMPARE;
+    pub const BYTE_COMPARE: u32 = ds_abi::native::BUILTIN_BYTE_COMPARE;
+    pub const STR_HASH: u32 = ds_abi::native::BUILTIN_STR_HASH;
+    pub const FLOAT_HASH: u32 = ds_abi::native::BUILTIN_FLOAT_HASH;
+    pub const CHAR_HASH: u32 = ds_abi::native::BUILTIN_CHAR_HASH;
+    pub const CHAR_OF: u32 = ds_abi::native::BUILTIN_CHAR_OF;
+    pub const CODE_OF: u32 = ds_abi::native::BUILTIN_CODE_OF;
+    pub const BYTE_OF: u32 = ds_abi::native::BUILTIN_BYTE_OF;
+    pub const INT_OF_BYTE: u32 = ds_abi::native::BUILTIN_INT_OF_BYTE;
+    pub const U32_OF: u32 = ds_abi::native::BUILTIN_U32_OF;
+    pub const INT_OF_U32: u32 = ds_abi::native::BUILTIN_INT_OF_U32;
+    pub const BYTES_OF: u32 = ds_abi::native::BUILTIN_BYTES_OF;
+    pub const BYTE_LIST: u32 = ds_abi::native::BUILTIN_BYTE_LIST;
+    pub const BYTE_AT: u32 = ds_abi::native::BUILTIN_BYTE_AT;
+    pub const BYTES_COMPARE: u32 = ds_abi::native::BUILTIN_BYTES_COMPARE;
+    pub const BYTES_HASH: u32 = ds_abi::native::BUILTIN_BYTES_HASH;
+    pub const BYTES_CONCAT: u32 = ds_abi::native::BUILTIN_BYTES_CONCAT;
+    pub const BYTES_INDEX_OF: u32 = ds_abi::native::BUILTIN_BYTES_INDEX_OF;
+    pub const BYTES_JOIN: u32 = ds_abi::native::BUILTIN_BYTES_JOIN;
+    pub const UTF8_ENCODE: u32 = ds_abi::native::BUILTIN_UTF8_ENCODE;
+    pub const UTF8_DECODE: u32 = ds_abi::native::BUILTIN_UTF8_DECODE;
+    pub const TRAP: u32 = ds_abi::native::BUILTIN_TRAP;
 }
 
 /// One pool entry in the fixture DSL, materialized per tier.
@@ -12079,4 +12108,1391 @@ fn tier_pair_a_boundary_page_traps_identically() {
     );
     let defs = vec![main];
     assert_tier_trap_pair(MODULE, &defs, "main", &[], &["main"]);
+}
+
+/// Runs one fixture entry through both tier states with the std
+/// platform installed, and demands identical answers: the platform
+/// rows' fixtures need the world's bodies both drives share, the
+/// switch-on drive entering the compiled pages through their shims
+/// while the switch-off drive interprets the same calls.
+fn assert_platform_pair(
+    module: &str,
+    defs: &[FnFix],
+    entry: &str,
+    args: &[Value],
+    expected: Option<&[NWord]>,
+    covered: &[&str],
+) {
+    let mut off_reg = ModuleRegistry::new();
+    off_reg.install_platform(Platform::std());
+    let mut off = Vm::new(off_reg);
+    off.install_dsmod(record_module(module, defs))
+        .expect("the fixture installs");
+    let off_answer = off.run(module, entry, args).expect("the off drive answers");
+
+    let mut on_reg = ModuleRegistry::new();
+    on_reg.install_platform(Platform::std());
+    let mut on = Vm::new(on_reg);
+    on.enable_tier2();
+    let row = on
+        .install_dsmod(record_module(module, defs))
+        .expect("the fixture installs behind the switch");
+    let version = on.registry().version(row).expect("the row is live");
+    let compiled = ds_jit::word1::available();
+    for def in defs {
+        let flipped = version
+            .functions()
+            .iter()
+            .find(|f| f.name == def.name)
+            .expect("the fixture function is in the table")
+            .entry
+            .tier();
+        let want = compiled && covered.contains(&def.name);
+        assert_eq!(
+            flipped,
+            if want { Tier::Compiled } else { Tier::Interpreted },
+            "{module}.{}: the descriptor's flip disagrees with the writer's coverage",
+            def.name
+        );
+    }
+    let on_answer = on.run(module, entry, args).expect("the on drive answers");
+    assert_eq!(
+        vm_words(&off_answer),
+        vm_words(&on_answer),
+        "{module}.{entry}: the tier states disagree on the answer"
+    );
+    if let Some(expected) = expected {
+        assert_eq!(
+            vm_words(&off_answer),
+            expected.to_vec(),
+            "{module}.{entry}: the golden drifted"
+        );
+    }
+}
+
+/// The compare/hash page's body: one fold over every covered row's
+/// answer.
+fn compare_and_hash_page() -> FnFix {
+    fix(
+        "ord_rows",
+        &[
+            SlotType::Ref, // 0: s
+            SlotType::Ref, // 1: t
+            SlotType::I64, // 2: r
+            SlotType::I64, // 3: x
+            SlotType::I64, // 4: y
+            SlotType::F64, // 5: f
+            SlotType::F64, // 6: g
+            SlotType::Raw, // 7: overlay head
+            SlotType::Raw, // 8
+        ],
+        0,
+        2,
+        vec![
+            Pool::Builtin(rows::STR_COMPARE),   // 0
+            Pool::Builtin(rows::CHAR_COMPARE),  // 1
+            Pool::Builtin(rows::BYTE_COMPARE),  // 2
+            Pool::Builtin(rows::TOTAL_COMPARE), // 3
+            Pool::Builtin(rows::CODE_OF),       // 4
+            Pool::Builtin(rows::INT_OF_BYTE),   // 5
+            Pool::Builtin(rows::INT_OF_U32),    // 6
+            Pool::Builtin(rows::STR_HASH),      // 7
+            Pool::Builtin(rows::CHAR_HASH),     // 8
+            Pool::Builtin(rows::FLOAT_HASH),    // 9
+            Pool::Builtin(rows::TO_LOWER),      // 10
+            Pool::Builtin(rows::TRIM),          // 11
+            Pool::Builtin(rows::STR_BYTE_LEN),  // 12
+            Pool::Str("AbC"),                   // 13
+            Pool::Str("abc"),                   // 14
+            Pool::Int(97),                      // 15
+            Pool::Int(98),                      // 16
+            Pool::Int(255),                     // 17
+            Pool::Int(0),                       // 18
+            Pool::Int(65),                      // 19
+            Pool::Int(70000),                   // 20
+            Pool::Float(2.5),                   // 21
+            Pool::Float(3.5),                   // 22
+            Pool::Str("  x "),                  // 23
+            Pool::Int(32767),                   // 24
+        ],
+        {
+            let mut body = compare_and_hash_head();
+            body.extend(compare_and_hash_tail());
+            body
+        },
+    )
+}
+
+/// The compare/hash page's first half: the compare families' order
+/// words over the pool strings.
+fn compare_and_hash_head() -> Vec<Uop> {
+    vec![
+        Uop::Funcf { frame_slots: 9 }, // 0
+        kimm(2, 18),                   // 1: r = 0
+        Uop::KstrBorrow {
+            dst: 0,
+            kidx: ConstIdx(13),
+        }, // 2: "AbC"
+        Uop::KstrBorrow {
+            dst: 1,
+            kidx: ConstIdx(14),
+        }, // 3: "abc"
+        mov(7, 0),                     // 4
+        mov(8, 1),                     // 5
+        Uop::Call {
+            callee: ConstIdx(0),
+            nargs: 2,
+        }, // 6: str_compare = -1
+        Uop::AddI64 {
+            dst: 2,
+            lhs: 2,
+            rhs: 7,
+        }, // 7
+        mov(7, 1),                     // 8
+        mov(8, 1),                     // 9
+        Uop::Call {
+            callee: ConstIdx(0),
+            nargs: 2,
+        }, // 10: 0
+        Uop::AddI64 {
+            dst: 2,
+            lhs: 2,
+            rhs: 7,
+        }, // 11
+        mov(7, 1),                     // 12
+        mov(8, 0),                     // 13
+        Uop::Call {
+            callee: ConstIdx(0),
+            nargs: 2,
+        }, // 14: 1
+        Uop::AddI64 {
+            dst: 2,
+            lhs: 2,
+            rhs: 7,
+        }, // 15: r = 0
+        kimm(3, 15),                   // 16: 97
+        kimm(4, 16),                   // 17: 98
+        mov(7, 3),                     // 18
+        mov(8, 4),                     // 19
+        Uop::Call {
+            callee: ConstIdx(1),
+            nargs: 2,
+        }, // 20: char_compare = -1
+        Uop::AddI64 {
+            dst: 2,
+            lhs: 2,
+            rhs: 7,
+        }, // 21
+        kimm(3, 16),                   // 22
+        kimm(4, 15),                   // 23
+        mov(7, 3),                     // 24
+        mov(8, 4),                     // 25
+        Uop::Call {
+            callee: ConstIdx(1),
+            nargs: 2,
+        }, // 26: 1
+        Uop::AddI64 {
+            dst: 2,
+            lhs: 2,
+            rhs: 7,
+        }, // 27
+        kimm(3, 17),                   // 28: 255
+        kimm(4, 18),                   // 29: 0
+        mov(7, 3),                     // 30
+        mov(8, 4),                     // 31
+        Uop::Call {
+            callee: ConstIdx(2),
+            nargs: 2,
+        }, // 32: byte_compare = 1
+        Uop::AddI64 {
+            dst: 2,
+            lhs: 2,
+            rhs: 7,
+        }, // 33: r = 1
+        kconst(5, 21),                 // 34: 2.5
+        kconst(6, 22),                 // 35: 3.5
+        mov(7, 5),                     // 36
+        mov(8, 6),                     // 37
+        Uop::Call {
+            callee: ConstIdx(3),
+            nargs: 2,
+        }, // 38: total_compare = -1
+        Uop::AddI64 {
+            dst: 2,
+            lhs: 2,
+            rhs: 7,
+        }, // 39
+        mov(7, 6),                     // 40
+        mov(8, 6),                     // 41
+        Uop::Call {
+            callee: ConstIdx(3),
+            nargs: 2,
+        }, // 42: 0
+        Uop::AddI64 {
+            dst: 2,
+            lhs: 2,
+            rhs: 7,
+        }, // 43: r = 0
+    ]
+}
+
+/// The compare/hash page's second half: the plain width bridges, the
+/// hash family's low words, and the trim/case pair.
+fn compare_and_hash_tail() -> Vec<Uop> {
+    vec![
+        kimm(3, 19), // 44: 65
+        mov(7, 3),   // 45
+        Uop::Call {
+            callee: ConstIdx(4),
+            nargs: 1,
+        }, // 46: code_of = 65
+        Uop::AddI64 {
+            dst: 2,
+            lhs: 2,
+            rhs: 7,
+        }, // 47
+        kimm(3, 17), // 48: 255
+        mov(7, 3),   // 49
+        Uop::Call {
+            callee: ConstIdx(5),
+            nargs: 1,
+        }, // 50: int_of_byte = 255
+        Uop::AddI64 {
+            dst: 2,
+            lhs: 2,
+            rhs: 7,
+        }, // 51
+        kimm(3, 20), // 52: 70000
+        mov(7, 3),   // 53
+        Uop::Call {
+            callee: ConstIdx(6),
+            nargs: 1,
+        }, // 54: int_of_u32 = 70000
+        Uop::AddI64 {
+            dst: 2,
+            lhs: 2,
+            rhs: 7,
+        }, // 55: r = 70320
+        mov(7, 1),   // 56: "abc"
+        Uop::Call {
+            callee: ConstIdx(7),
+            nargs: 1,
+        }, // 57: str_hash
+        mov(3, 7),   // 58: the hash word
+        kimm(4, 24), // 59: the low-word mask
+        Uop::BitAndI64 {
+            dst: 3,
+            lhs: 3,
+            rhs: 4,
+        }, // 60
+        Uop::AddI64 {
+            dst: 2,
+            lhs: 2,
+            rhs: 3,
+        }, // 61
+        kimm(3, 15), // 62: 97
+        mov(7, 3),   // 63
+        Uop::Call {
+            callee: ConstIdx(8),
+            nargs: 1,
+        }, // 64: char_hash
+        mov(3, 7),   // 65: the hash word
+        kimm(4, 24), // 66
+        Uop::BitAndI64 {
+            dst: 3,
+            lhs: 3,
+            rhs: 4,
+        }, // 67
+        Uop::AddI64 {
+            dst: 2,
+            lhs: 2,
+            rhs: 3,
+        }, // 68
+        mov(7, 5),   // 69: 2.5
+        Uop::Call {
+            callee: ConstIdx(9),
+            nargs: 1,
+        }, // 70: float_hash
+        mov(3, 7),   // 71: the hash word
+        kimm(4, 24), // 72
+        Uop::BitAndI64 {
+            dst: 3,
+            lhs: 3,
+            rhs: 4,
+        }, // 73
+        Uop::AddI64 {
+            dst: 2,
+            lhs: 2,
+            rhs: 3,
+        }, // 74
+        mov(7, 0),   // 75: "AbC"
+        Uop::Call {
+            callee: ConstIdx(10),
+            nargs: 1,
+        }, // 76: to_lower
+        mov(8, 7),   // 77
+        Uop::Call {
+            callee: ConstIdx(12),
+            nargs: 1,
+        }, // 78: byte_len = 3
+        Uop::AddI64 {
+            dst: 2,
+            lhs: 2,
+            rhs: 7,
+        }, // 79
+        Uop::KstrBorrow {
+            dst: 0,
+            kidx: ConstIdx(23),
+        }, // 80: "  x "
+        mov(7, 0),   // 81
+        Uop::Call {
+            callee: ConstIdx(11),
+            nargs: 1,
+        }, // 82: trim
+        mov(8, 7),   // 83
+        Uop::Call {
+            callee: ConstIdx(12),
+            nargs: 1,
+        }, // 84: byte_len = 1
+        Uop::AddI64 {
+            dst: 2,
+            lhs: 2,
+            rhs: 7,
+        }, // 85
+        ret(2),      // 86
+    ]
+}
+
+/// The world-op slice's pure native rows on one page: the compare
+/// families' order words, the hash family's content hashes, the
+/// trim/case pair observed through the byte length, and the plain
+/// width bridges — every answer one integer word the page folds.
+#[test]
+fn tier_pair_the_compare_and_hash_rows_answer_their_pages() {
+    // 70320 (the compare orders and the plain width bridges) + the
+    // three hashes' 15-bit low words + 3 + 1: the hash family's one
+    // FNV-1a scheme, folded small enough the checked adds carry
+    let golden = [NWord::I(136_940)];
+    let defs = vec![compare_and_hash_page()];
+    assert_same(MODULE, &defs, "ord_rows", &[], Some(&golden), false);
+    assert_tier_pair(MODULE, &defs, "ord_rows", &[], Some(&golden), &["ord_rows"]);
+}
+
+/// The checked width constructions: every construction's ok and none
+/// arm answers its two-word span, the rejected number riding the none
+/// arm's payload word — byte_of's byte window, u32_of's u32 window,
+/// and char_of's scalar range.
+#[test]
+fn tier_pair_the_checked_width_rows_answer_their_ok_and_none_spans() {
+    let page = fix(
+        "width_rows",
+        &[
+            SlotType::I64, // 0: r
+            SlotType::I64, // 1: x
+            SlotType::Raw, // 2: overlay head
+            SlotType::Raw, // 3
+        ],
+        0,
+        2,
+        vec![
+            Pool::NativeCallBuiltin(rows::BYTE_OF, &[SlotType::Tag, SlotType::I64]), // 0
+            Pool::NativeCallBuiltin(rows::U32_OF, &[SlotType::Tag, SlotType::I64]),  // 1
+            Pool::NativeCallBuiltin(rows::CHAR_OF, &[SlotType::Tag, SlotType::I64]), // 2
+            Pool::Int(200),                                                          // 3
+            Pool::Int(300),                                                          // 4
+            Pool::Int(4_294_967_295),                                                // 5
+            Pool::Int(4_294_967_296),                                                // 6
+            Pool::Int(65),                                                           // 7
+            Pool::Int(1_114_112),                                                    // 8
+            Pool::Int(0),                                                            // 9
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            kimm(0, 9),                    // 1: r = 0
+            kimm(1, 3),                    // 2: 200
+            mov(2, 1),                     // 3
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 4: [ok, 200]
+            Uop::AddI64 {
+                dst: 0,
+                lhs: 0,
+                rhs: 3,
+            }, // 5
+            kimm(1, 4),                    // 6: 300
+            mov(2, 1),                     // 7
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 8: [none, 300]
+            Uop::AddI64 {
+                dst: 0,
+                lhs: 0,
+                rhs: 3,
+            }, // 9
+            kimm(1, 5),                    // 10: u32::MAX
+            mov(2, 1),                     // 11
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }, // 12: [ok, 4294967295]
+            Uop::AddI64 {
+                dst: 0,
+                lhs: 0,
+                rhs: 3,
+            }, // 13
+            kimm(1, 6),                    // 14: u32::MAX + 1
+            mov(2, 1),                     // 15
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }, // 16: [none, 4294967296]
+            Uop::AddI64 {
+                dst: 0,
+                lhs: 0,
+                rhs: 3,
+            }, // 17
+            kimm(1, 7),                    // 18: 65
+            mov(2, 1),                     // 19
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 1,
+            }, // 20: [ok, 65]
+            Uop::AddI64 {
+                dst: 0,
+                lhs: 0,
+                rhs: 3,
+            }, // 21
+            kimm(1, 8),                    // 22: past the scalar range
+            mov(2, 1),                     // 23
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 1,
+            }, // 24: [none, 1114112]
+            Uop::AddI64 {
+                dst: 0,
+                lhs: 0,
+                rhs: 3,
+            }, // 25
+            ret(0),                        // 26
+        ],
+    );
+    let golden = [NWord::I(8_591_049_268)];
+    let defs = vec![page];
+    assert_same(MODULE, &defs, "width_rows", &[], Some(&golden), false);
+    assert_tier_pair(MODULE, &defs, "width_rows", &[], Some(&golden), &[
+        "width_rows",
+    ]);
+}
+
+fn bytes_rows_page() -> FnFix {
+    fix(
+        "bytes_rows",
+        &[
+            SlotType::Ref, // 0: xs
+            SlotType::Ref, // 1: b
+            SlotType::Ref, // 2: c
+            SlotType::Ref, // 3: lit
+            SlotType::Ref, // 4: aux
+            SlotType::I64, // 5: r
+            SlotType::I64, // 6: x (unused scratch)
+            SlotType::Raw, // 7: overlay head
+            SlotType::Raw, // 8
+            SlotType::Raw, // 9
+        ],
+        0,
+        3,
+        vec![
+            Pool::Builtin(rows::LIST_NEW),  // 0
+            Pool::Builtin(rows::LIST_PUSH), // 1
+            Pool::Builtin(rows::BYTES_OF),  // 2
+            Pool::NativeCallBuiltin(rows::BYTE_AT, &[SlotType::Tag, SlotType::I64]), // 3
+            Pool::Builtin(rows::UTF8_ENCODE), // 4
+            Pool::Builtin(rows::BYTES_CONCAT), // 5
+            Pool::Builtin(rows::BYTE_LIST), // 6
+            Pool::NativeCallBuiltin(rows::BYTES_INDEX_OF, &[SlotType::Tag, SlotType::I64]), // 7
+            Pool::Builtin(rows::BYTES_COMPARE), // 8
+            Pool::Builtin(rows::BYTES_HASH), // 9
+            Pool::Builtin(rows::BYTES_JOIN), // 10
+            Pool::NativeCallBuiltin(rows::UTF8_DECODE, &[SlotType::Tag, SlotType::Ref]), // 11
+            Pool::Builtin(rows::STR_BYTE_LEN), // 12
+            Pool::Builtin(rows::COLL_LEN),  // 13
+            Pool::Int(104),                 // 14
+            Pool::Int(105),                 // 15
+            Pool::Int(1),                   // 16
+            Pool::Int(9),                   // 17
+            Pool::Int(0),                   // 18
+            Pool::Int(2),                   // 19
+            Pool::Str("!"),                 // 20
+            Pool::Str("z"),                 // 21
+            Pool::Int(LIST_INSTANCE),       // 22
+            Pool::Int(255),                 // 23
+        ],
+        {
+            let mut body = bytes_rows_head();
+            body.extend(bytes_rows_tail());
+            body
+        },
+    )
+}
+
+/// The bytes page's first half: the bridge in, the checked reads, and
+/// the concat.
+fn bytes_rows_head() -> Vec<Uop> {
+    vec![
+        Uop::Funcf { frame_slots: 10 }, // 0
+        kimm(5, 18),                    // 1: r = 0
+        Uop::Call {
+            callee: ConstIdx(0),
+            nargs: 0,
+        }, // 2: xs = []
+        mov(0, 7),                      // 3
+        mov(7, 0),                      // 4: stage xs
+        kimm(8, 14),                    // 5: 104
+        Uop::Call {
+            callee: ConstIdx(1),
+            nargs: 2,
+        }, // 6: push
+        mov(0, 7),                      // 7: xs
+        mov(7, 0),                      // 8
+        kimm(8, 15),                    // 9: 105
+        Uop::Call {
+            callee: ConstIdx(1),
+            nargs: 2,
+        }, // 10: push
+        mov(0, 7),                      // 11: xs = [104, 105]
+        mov(7, 0),                      // 12
+        Uop::Call {
+            callee: ConstIdx(2),
+            nargs: 1,
+        }, // 13: bytes_of = "hi"
+        mov(1, 7),                      // 14: b
+        mov(7, 1),                      // 15
+        kimm(8, 16),                    // 16: index 1
+        Uop::Call {
+            callee: ConstIdx(3),
+            nargs: 2,
+        }, // 17: byte_at = [ok, 105]
+        Uop::AddI64 {
+            dst: 5,
+            lhs: 5,
+            rhs: 8,
+        }, // 18
+        mov(7, 1),                      // 19
+        kimm(8, 17),                    // 20: index 9
+        Uop::Call {
+            callee: ConstIdx(3),
+            nargs: 2,
+        }, // 21: [none, 9]
+        Uop::AddI64 {
+            dst: 5,
+            lhs: 5,
+            rhs: 8,
+        }, // 22: r = 114
+        Uop::KstrBorrow {
+            dst: 3,
+            kidx: ConstIdx(20),
+        }, // 23: "!"
+        mov(7, 3),                      // 24
+        Uop::Call {
+            callee: ConstIdx(4),
+            nargs: 1,
+        }, // 25: utf8_encode = "!"
+        mov(4, 7),                      // 26: aux = "!"
+        mov(7, 1),                      // 27
+        mov(8, 4),                      // 28
+        Uop::Call {
+            callee: ConstIdx(5),
+            nargs: 2,
+        }, // 29: concat = "hi!"
+        mov(2, 7),                      // 30: c
+        mov(7, 2),                      // 31
+        kimm(8, 19),                    // 32: index 2
+        Uop::Call {
+            callee: ConstIdx(3),
+            nargs: 2,
+        }, // 33: byte_at = [ok, 33]
+        Uop::AddI64 {
+            dst: 5,
+            lhs: 5,
+            rhs: 8,
+        }, // 34: r = 147
+        mov(7, 2),                      // 35
+        Uop::Call {
+            callee: ConstIdx(6),
+            nargs: 1,
+        }, // 36: byte_list = [h, i, !]
+        mov(3, 7),                      // 37: lit = the list
+        mov(7, 3),                      // 38
+        kimm(8, 22),                    // 39: the list evidence
+        Uop::Callg {
+            callee: ConstIdx(13),
+            nargs: 1,
+        }, // 40: coll_len = 3
+        Uop::AddI64 {
+            dst: 5,
+            lhs: 5,
+            rhs: 7,
+        }, // 41: r = 150
+        mov(7, 2),                      // 42
+        mov(8, 4),                      // 43: needle "!"
+        Uop::Call {
+            callee: ConstIdx(7),
+            nargs: 2,
+        }, // 44: index_of = [ok, 2]
+        Uop::AddI64 {
+            dst: 5,
+            lhs: 5,
+            rhs: 8,
+        }, // 45
+    ]
+}
+
+/// The bytes page's second half: the searches, the sort key and hash,
+/// the join, and the utf8 bridges' two arms.
+fn bytes_rows_tail() -> Vec<Uop> {
+    vec![
+        Uop::KstrBorrow {
+            dst: 3,
+            kidx: ConstIdx(21),
+        }, // 46: "z"
+        mov(7, 3), // 47
+        Uop::Call {
+            callee: ConstIdx(4),
+            nargs: 1,
+        }, // 48: encode = "z"
+        mov(4, 7), // 49
+        mov(7, 2), // 50
+        mov(8, 4), // 51
+        Uop::Call {
+            callee: ConstIdx(7),
+            nargs: 2,
+        }, // 52: [none, 0]
+        Uop::AddI64 {
+            dst: 5,
+            lhs: 5,
+            rhs: 8,
+        }, // 53: r = 152
+        mov(7, 1), // 54
+        mov(8, 2), // 55
+        Uop::Call {
+            callee: ConstIdx(8),
+            nargs: 2,
+        }, // 56: compare = -1
+        Uop::AddI64 {
+            dst: 5,
+            lhs: 5,
+            rhs: 7,
+        }, // 57: r = 151
+        mov(7, 1), // 58
+        Uop::Call {
+            callee: ConstIdx(9),
+            nargs: 1,
+        }, // 59: bytes_hash
+        Uop::AddI64 {
+            dst: 5,
+            lhs: 5,
+            rhs: 7,
+        }, // 60
+        Uop::Call {
+            callee: ConstIdx(0),
+            nargs: 0,
+        }, // 61: join parts = []
+        mov(3, 7), // 62
+        mov(7, 3), // 63
+        mov(8, 1), // 64: part b
+        Uop::Call {
+            callee: ConstIdx(1),
+            nargs: 2,
+        }, // 65: push
+        mov(3, 7), // 66
+        mov(7, 3), // 67
+        mov(8, 4), // 68: part "!"
+        Uop::Call {
+            callee: ConstIdx(1),
+            nargs: 2,
+        }, // 69: push
+        mov(3, 7), // 70
+        mov(7, 3), // 71
+        Uop::Call {
+            callee: ConstIdx(10),
+            nargs: 1,
+        }, // 72: join = "hi!"
+        mov(4, 7), // 73
+        mov(7, 4), // 74
+        kimm(8, 18), // 75: index 0
+        Uop::Call {
+            callee: ConstIdx(3),
+            nargs: 2,
+        }, // 76: byte_at = [ok, 104]
+        Uop::AddI64 {
+            dst: 5,
+            lhs: 5,
+            rhs: 8,
+        }, // 77
+        mov(7, 1), // 78
+        Uop::Call {
+            callee: ConstIdx(11),
+            nargs: 1,
+        }, // 79: decode = [ok, "hi"]
+        mov(3, 8), // 80: lit = the payload
+        mov(7, 3), // 81
+        Uop::Call {
+            callee: ConstIdx(12),
+            nargs: 1,
+        }, // 82: byte_len = 2
+        Uop::AddI64 {
+            dst: 5,
+            lhs: 5,
+            rhs: 7,
+        }, // 83
+        Uop::Call {
+            callee: ConstIdx(0),
+            nargs: 0,
+        }, // 84: the bad list = []
+        mov(0, 7), // 85
+        mov(7, 0), // 86
+        kimm(8, 23), // 87: 255
+        Uop::Call {
+            callee: ConstIdx(1),
+            nargs: 2,
+        }, // 88: push
+        mov(0, 7), // 89
+        mov(7, 0), // 90
+        Uop::Call {
+            callee: ConstIdx(2),
+            nargs: 1,
+        }, // 91: bytes_of = [0xff]
+        mov(4, 7), // 92
+        mov(7, 4), // 93
+        Uop::Call {
+            callee: ConstIdx(11),
+            nargs: 1,
+        }, // 94: decode = [utf8_err, msg]
+        mov(3, 8), // 95: lit = the rejection
+        mov(7, 3), // 96
+        Uop::Call {
+            callee: ConstIdx(12),
+            nargs: 1,
+        }, // 97: byte_len = 22
+        Uop::AddI64 {
+            dst: 5,
+            lhs: 5,
+            rhs: 7,
+        }, // 98
+        ret(5),    // 99
+    ]
+}
+
+/// The bytes family's pure members on one page: the byte list bridge in
+/// and back out, the checked indexed read's two arms, the two-payload
+/// concat, the checked search's hit and miss, the sort key and the
+/// content hash, the multi-chunk join, and the utf8 bridges' ok and
+/// err arms — the observations scalars and spans, never a raw object.
+#[test]
+fn tier_pair_the_bytes_rows_answer_their_pages() {
+    // 105 + 9 + 33 + 3 + 2 + 0 - 1 + fnv("hi") + 104 + 2 + 21
+    let golden = [NWord::I(278 + 628_919_584_683_901_914)];
+    let defs = vec![bytes_rows_page()];
+    assert_same(MODULE, &defs, "bytes_rows", &[], Some(&golden), false);
+    assert_tier_pair(MODULE, &defs, "bytes_rows", &[], Some(&golden), &[
+        "bytes_rows",
+    ]);
+}
+
+/// The bare trap row's leg: the covered page's call-out raises the Die
+/// trap through the HostedTrap stash, both tier states halting with
+/// the same trap and the same full backtrace — the shim's report
+/// against the interpreted dispatch's own.
+#[test]
+fn tier_pair_the_bare_trap_row_dies_identically_through_the_page() {
+    let dies = fix(
+        "dies",
+        &[
+            SlotType::Ref, // 0: the message
+            SlotType::Raw, // 1: overlay head
+            SlotType::Raw, // 2
+        ],
+        0,
+        2,
+        vec![Pool::Builtin(rows::TRAP), Pool::Str("the trap message")],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(1),
+            }, // 1: the message
+            mov(1, 0),                     // 2
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 3: never answers
+            ret(1),                        // 4 (dead: the trap ends the frame)
+        ],
+    );
+    let defs = vec![dies];
+    assert_same(MODULE, &defs, "dies", &[], None, true);
+    assert_tier_trap_pair(MODULE, &defs, "dies", &[], &["dies"]);
+}
+
+/// The never-park platform rows' Total arms on one page: the four
+/// idempotent closes over unknown handles (every one a no-op answering
+/// the unit word), the local-addr query's empty answer, and the host's
+/// own path separator — the local faces the world-op rows' shims
+/// enter without ever parking.
+#[test]
+fn tier_pair_the_never_park_total_rows_answer_their_pages() {
+    let page = fix(
+        "closers",
+        &[
+            SlotType::I64, // 0: r
+            SlotType::I64, // 1: the handle
+            SlotType::Raw, // 2: overlay head
+            SlotType::Raw, // 3
+        ],
+        0,
+        2,
+        vec![
+            Pool::Platform(ds_abi::native::OP_NET_CLOSE), // 0
+            Pool::Platform(ds_abi::native::OP_NET_LISTENER_CLOSE), // 1
+            Pool::Platform(ds_abi::native::OP_PROC_CLOSE), // 2
+            Pool::Platform(ds_abi::native::OP_PROC_CLOSE_IN), // 3
+            Pool::Platform(ds_abi::native::OP_CLOSE_RAW), // 4
+            Pool::Platform(ds_abi::native::OP_NET_LOCAL_ADDR), // 5
+            Pool::Builtin(rows::STR_BYTE_LEN),            // 6
+            Pool::Platform(ds_abi::native::OP_FS_SEP),    // 7
+            Pool::Int(9),                                 // 8
+            Pool::Int(0),                                 // 9
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            kimm(0, 9),                    // 1: r = 0
+            kimm(1, 8),                    // 2: the unknown handle
+            mov(2, 1),                     // 3
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 4: net_close = 0
+            Uop::AddI64 {
+                dst: 0,
+                lhs: 0,
+                rhs: 2,
+            }, // 5
+            mov(2, 1),                     // 6
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }, // 7: listener close = 0
+            Uop::AddI64 {
+                dst: 0,
+                lhs: 0,
+                rhs: 2,
+            }, // 8
+            mov(2, 1),                     // 9
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 1,
+            }, // 10: proc_close = 0
+            Uop::AddI64 {
+                dst: 0,
+                lhs: 0,
+                rhs: 2,
+            }, // 11
+            mov(2, 1),                     // 12
+            Uop::Call {
+                callee: ConstIdx(3),
+                nargs: 1,
+            }, // 13: proc_close_in = 0
+            Uop::AddI64 {
+                dst: 0,
+                lhs: 0,
+                rhs: 2,
+            }, // 14
+            mov(2, 1),                     // 15
+            Uop::Call {
+                callee: ConstIdx(4),
+                nargs: 1,
+            }, // 16: close_raw = 0
+            Uop::AddI64 {
+                dst: 0,
+                lhs: 0,
+                rhs: 2,
+            }, // 17
+            mov(2, 1),                     // 18
+            Uop::Call {
+                callee: ConstIdx(5),
+                nargs: 1,
+            }, // 19: local_addr = ""
+            Uop::Call {
+                callee: ConstIdx(6),
+                nargs: 1,
+            }, // 20: byte_len = 0
+            Uop::AddI64 {
+                dst: 0,
+                lhs: 0,
+                rhs: 2,
+            }, // 21
+            Uop::Call {
+                callee: ConstIdx(7),
+                nargs: 0,
+            }, // 22: fs_sep
+            Uop::Call {
+                callee: ConstIdx(6),
+                nargs: 1,
+            }, // 23: byte_len = 1
+            Uop::AddI64 {
+                dst: 0,
+                lhs: 0,
+                rhs: 2,
+            }, // 24: r = 1
+            ret(0),                        // 25
+        ],
+    );
+    let defs = vec![page];
+    assert_platform_pair(MODULE, &defs, "closers", &[], Some(&[NWord::I(1)]), &[
+        "closers",
+    ]);
+}
+
+/// The never-park tail shape: a page whose only exit is the trailing
+/// transfer to the raw close — the close_file deinit's own shape —
+/// lowers whole, the page's tail transfer entering the platform row
+/// through its shim and answering the unit word both tiers agree on.
+#[test]
+fn tier_pair_the_close_raw_tail_transfer_answers_the_unit() {
+    let close_tail = fix(
+        "close_tail",
+        &[
+            SlotType::I64, // 0: the handle
+            SlotType::Raw, // 1: overlay head
+            SlotType::Raw, // 2
+        ],
+        1,
+        2,
+        vec![Pool::Platform(ds_abi::native::OP_CLOSE_RAW)],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            mov(1, 0),                     // 1: stage the handle
+            Uop::Callt {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 2: the tail transfer ends the frame
+        ],
+    );
+    let defs = vec![close_tail];
+    assert_platform_pair(
+        MODULE,
+        &defs,
+        "close_tail",
+        &[Value::I64(9)],
+        Some(&[NWord::I(0)]),
+        &["close_tail"],
+    );
+}
+
+/// The raw file trio's and proc_write's fallible err arms: every call
+/// on an unknown handle answers the io_other two-word span, the
+/// refusal's own deterministic message riding the payload word —
+/// observed through the byte length, the marshal the writer's platform
+/// CallSpan arm carries.
+#[test]
+/// The raw file trio's and proc_write's fallible err arms: every call
+/// on an unknown handle answers the io_other two-word span — read_raw's
+/// Ref payload observed through the byte length, and the three rows
+/// whose own payload words stay the row's own kinds observed through
+/// their discriminants alone, the span marshal the writer's platform
+/// CallSpan arm carries answering as the page's span.
+fn tier_pair_the_raw_io_rows_answer_their_err_spans() {
+    let page = fix(
+        "io_errs",
+        &[
+            SlotType::Ref, // 0: b
+            SlotType::Ref, // 1: lit
+            SlotType::I64, // 2: x
+            SlotType::Tag, // 3: t0
+            SlotType::Tag, // 4: t1
+            SlotType::Tag, // 5: t2
+            SlotType::Tag, // 6: t3
+            SlotType::I64, // 7: the one observed length
+            SlotType::Raw, // 8: overlay head
+            SlotType::Raw, // 9
+            SlotType::Raw, // 10
+        ],
+        0,
+        3,
+        vec![
+            Pool::Platform(ds_abi::native::OP_READ_RAW),   // 0
+            Pool::Platform(ds_abi::native::OP_WRITE_RAW),  // 1
+            Pool::Platform(ds_abi::native::OP_SEEK_RAW),   // 2
+            Pool::Platform(ds_abi::native::OP_PROC_WRITE), // 3
+            Pool::Builtin(rows::UTF8_ENCODE),              // 4
+            Pool::Builtin(rows::STR_BYTE_LEN),             // 5
+            Pool::Int(42),                                 // 6
+            Pool::Int(4),                                  // 7
+            Pool::Int(1),                                  // 8
+            Pool::Str("x"),                                // 9
+            Pool::Int(0),                                  // 10
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 11 }, // 0
+            kimm(7, 10),                    // 1: the length sums
+            kimm(2, 6),                     // 2: the unknown handle
+            mov(8, 2),                      // 3
+            kimm(9, 7),                     // 4: the read length
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 5: read_raw = [io_other, the refusal]
+            mov(3, 8),                      // 6: t0 = the discriminant
+            mov(1, 9),                      // 7: lit = the refusal
+            mov(8, 1),                      // 8
+            Uop::Call {
+                callee: ConstIdx(5),
+                nargs: 1,
+            }, // 9: byte_len = 34
+            Uop::AddI64 {
+                dst: 7,
+                lhs: 7,
+                rhs: 8,
+            }, // 10
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(9),
+            }, // 11: "x"
+            mov(8, 1),                      // 12
+            Uop::Call {
+                callee: ConstIdx(4),
+                nargs: 1,
+            }, // 13: encode = b"x"
+            mov(0, 8),                      // 14: b = the bytes
+            kimm(2, 6),                     // 15
+            mov(8, 2),                      // 16
+            mov(9, 0),                      // 17
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 18: write_raw = [io_other, ...]
+            mov(4, 8),                      // 19: t1 = the discriminant
+            kimm(2, 6),                     // 20
+            mov(8, 2),                      // 21
+            kimm(9, 8),                     // 22: the seek offset
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 2,
+            }, // 23: seek_raw = [io_other, ...]
+            mov(5, 8),                      // 24: t2 = the discriminant
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(9),
+            }, // 25: "x"
+            kimm(2, 6),                     // 26
+            mov(8, 2),                      // 27
+            mov(9, 1),                      // 28
+            Uop::Call {
+                callee: ConstIdx(3),
+                nargs: 2,
+            }, // 29: proc_write = [io_other, ...]
+            mov(6, 8),                      // 30: t3 = the discriminant
+            Uop::RetSpan { src: 3, n: 5 },  // 31: the four tags and the length
+        ],
+    );
+    let golden = [
+        NWord::T(ds_abi::native::PLATFORM_IO_OTHER),
+        NWord::T(ds_abi::native::PLATFORM_IO_OTHER),
+        NWord::T(ds_abi::native::PLATFORM_IO_OTHER),
+        NWord::T(ds_abi::native::PLATFORM_IO_OTHER),
+        NWord::I(34),
+    ];
+    let defs = vec![page];
+    assert_platform_pair(MODULE, &defs, "io_errs", &[], Some(&golden), &["io_errs"]);
+}
+
+/// One guarded temp path per tag, cleaned at the test's end.
+fn temp_path(tag: &str) -> &'static str {
+    let path = std::env::temp_dir().join(format!("ds-jit-diff-io-{tag}-{}", std::process::id()));
+    Box::leak(
+        path.to_str()
+            .expect("the temp path spells in UTF-8")
+            .to_owned()
+            .into_boxed_str(),
+    )
+}
+
+/// The raw file trio's ok arms over a real file: the interpreted opener
+/// helper hands the compiled page the handle, and write_raw's unit
+/// span and seek_raw's offset span marshal through the shim into the
+/// page — the content the file holds after both drives the leg also
+/// checks, so the write really happened on each tier.
+#[test]
+fn tier_pair_the_write_raw_ok_span_rides_the_page() {
+    let path = temp_path("write");
+    let wopen = fix(
+        "wopen",
+        &[
+            SlotType::Ref, // 0: the path
+            SlotType::I64, // 1: the handle
+            SlotType::Raw, // 2: overlay head
+            SlotType::Raw, // 3
+        ],
+        1,
+        2,
+        vec![
+            Pool::Platform(ds_abi::native::OP_OPEN_WRITE), // 0
+            Pool::Str(path),                               // 1
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(1),
+            }, // 1: the path
+            mov(2, 0),                     // 2
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 3: [ok, the handle]
+            mov(1, 3),                     // 4
+            ret(1),                        // 5
+        ],
+    );
+    let wpage = fix(
+        "wpage",
+        &[
+            SlotType::I64, // 0: the handle
+            SlotType::Ref, // 1: lit
+            SlotType::Ref, // 2: b
+            SlotType::I64, // 3: r
+            SlotType::Raw, // 4: overlay head
+            SlotType::Raw, // 5
+            SlotType::Raw, // 6
+        ],
+        1,
+        3,
+        vec![
+            Pool::Builtin(rows::UTF8_ENCODE),             // 0
+            Pool::Platform(ds_abi::native::OP_WRITE_RAW), // 1
+            Pool::Platform(ds_abi::native::OP_SEEK_RAW),  // 2
+            Pool::Str("hi!"),                             // 3
+            Pool::Int(0),                                 // 4
+            Pool::Int(1),                                 // 5
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 7 }, // 0
+            kimm(3, 4),                    // 1: r = 0
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(3),
+            }, // 2: "hi!"
+            mov(4, 1),                     // 3
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 4: encode = b"hi!"
+            mov(2, 4),                     // 5: b
+            mov(4, 0),                     // 6: the handle
+            mov(5, 2),                     // 7: the bytes
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 8: write_raw = [ok, 0]
+            Uop::AddI64 {
+                dst: 3,
+                lhs: 3,
+                rhs: 5,
+            }, // 9: +0
+            mov(4, 0),                     // 10
+            kimm(5, 5),                    // 11: the offset 1
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 2,
+            }, // 12: seek_raw = [ok, 1]
+            Uop::AddI64 {
+                dst: 3,
+                lhs: 3,
+                rhs: 5,
+            }, // 13: r = 1
+            ret(3),                        // 14
+        ],
+    );
+    let wdrive = fix(
+        "wdrive",
+        &[
+            SlotType::Ref, // 0: the path
+            SlotType::I64, // 1: the handle
+            SlotType::I64, // 2: r
+            SlotType::Raw, // 3: overlay head
+            SlotType::Raw, // 4
+        ],
+        0,
+        2,
+        vec![
+            Pool::Str(path),       // 0
+            Pool::Callee("wopen"), // 1
+            Pool::Callee("wpage"), // 2
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }, // 1: the path
+            mov(3, 0),                     // 2
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }, // 3: the opener's handle
+            mov(1, 3),                     // 4
+            mov(3, 1),                     // 5
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 1,
+            }, // 6: the page's answer
+            mov(2, 3),                     // 7
+            ret(2),                        // 8
+        ],
+    );
+    let defs = vec![wopen, wpage, wdrive];
+    assert_platform_pair(MODULE, &defs, "wdrive", &[], Some(&[NWord::I(1)]), &[
+        "wpage",
+    ]);
+    let written = std::fs::read(path).expect("the written file reads back");
+    assert_eq!(written, b"hi!", "both drives left the written content");
+    std::fs::remove_file(path).ok();
+}
+
+/// The read trio's ok arm over a real file: the interpreted read
+/// opener hands the compiled page the handle, and read_raw's bytes
+/// span marshals through the shim — the payload observed through the
+/// covered byte_at, the page answering the content's own bytes.
+#[test]
+fn tier_pair_the_read_raw_ok_span_rides_the_page() {
+    let path = temp_path("read");
+    std::fs::write(path, b"hi!").expect("the read fixture writes");
+    let ropen = fix(
+        "ropen",
+        &[
+            SlotType::Ref, // 0: the path
+            SlotType::I64, // 1: the handle
+            SlotType::Raw, // 2: overlay head
+            SlotType::Raw, // 3
+        ],
+        1,
+        2,
+        vec![
+            Pool::Platform(ds_abi::native::OP_OPEN_FILE), // 0
+            Pool::Str(path),                              // 1
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(1),
+            }, // 1: the path
+            mov(2, 0),                     // 2
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 3: [ok, the handle]
+            mov(1, 3),                     // 4
+            ret(1),                        // 5
+        ],
+    );
+    let rpage = fix(
+        "rpage",
+        &[
+            SlotType::I64, // 0: the handle
+            SlotType::Ref, // 1: b
+            SlotType::I64, // 2: r
+            SlotType::Raw, // 3: overlay head
+            SlotType::Raw, // 4
+            SlotType::Raw, // 5
+        ],
+        1,
+        3,
+        vec![
+            Pool::Platform(ds_abi::native::OP_READ_RAW), // 0
+            Pool::NativeCallBuiltin(rows::BYTE_AT, &[SlotType::Tag, SlotType::I64]), // 1
+            Pool::Int(3),                                // 2
+            Pool::Int(0),                                // 3
+            Pool::Int(2),                                // 4
+            Pool::Int(0),                                // 5
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 6 }, // 0
+            kimm(2, 5),                    // 1: r = 0
+            mov(3, 0),                     // 2: the handle
+            kimm(4, 2),                    // 3: the length
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 4: read_raw = [ok, b"hi!"]
+            mov(1, 4),                     // 5: b
+            mov(3, 1),                     // 6
+            kimm(4, 3),                    // 7: index 0
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 8: byte_at = [ok, 104]
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 4,
+            }, // 9
+            mov(3, 1),                     // 10
+            kimm(4, 4),                    // 11: index 2
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 12: byte_at = [ok, 33]
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 4,
+            }, // 13: r = 137
+            ret(2),                        // 14
+        ],
+    );
+    let rdrive = fix(
+        "rdrive",
+        &[
+            SlotType::Ref, // 0: the path
+            SlotType::I64, // 1: the handle
+            SlotType::I64, // 2: r
+            SlotType::Raw, // 3: overlay head
+            SlotType::Raw, // 4
+        ],
+        0,
+        2,
+        vec![
+            Pool::Str(path),       // 0
+            Pool::Callee("ropen"), // 1
+            Pool::Callee("rpage"), // 2
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }, // 1: the path
+            mov(3, 0),                     // 2
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }, // 3: the opener's handle
+            mov(1, 3),                     // 4
+            mov(3, 1),                     // 5
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 1,
+            }, // 6: the page's answer
+            mov(2, 3),                     // 7
+            ret(2),                        // 8
+        ],
+    );
+    let defs = vec![ropen, rpage, rdrive];
+    assert_platform_pair(MODULE, &defs, "rdrive", &[], Some(&[NWord::I(137)]), &[
+        "rpage",
+    ]);
+    std::fs::remove_file(path).ok();
 }

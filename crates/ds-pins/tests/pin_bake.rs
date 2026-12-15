@@ -327,47 +327,47 @@ const KERNELS: &[Kernel] = &[
 /// [`KERNELS`] entry must appear here exactly once — a kernel without
 /// a pin or a pin without a kernel fails the gate.
 const PINS: &[(&str, u64)] = &[
-    ("scalar_loop::scalar_loop::scalar_dispatch", 4_839_045_416),
-    ("kernel_vm::seam::seam_dispatch_tier2", 736_665_840),
-    ("strcat_temp::strcat_temp::serving_cats", 7_566_581_044),
-    ("strcat_temp::strcat_temp::claiming_cats", 14_466_552_911),
-    ("string_temp::string_temp::borrowing_loads", 3_816_575_254),
-    ("string_temp::string_temp::claiming_loads", 17_501_576_564),
+    ("scalar_loop::scalar_loop::scalar_dispatch", 4_854_244_962),
+    ("kernel_vm::seam::seam_dispatch_tier2", 736_909_198),
+    ("strcat_temp::strcat_temp::serving_cats", 7_521_610_265),
+    ("strcat_temp::strcat_temp::claiming_cats", 14_396_651_538),
+    ("string_temp::string_temp::borrowing_loads", 3_791_630_300),
+    ("string_temp::string_temp::claiming_loads", 6_651_624_011),
     (
         "loop_claims::loop_claims::reset_held_to_overwrite",
-        4_156_539_971,
+        3_906_724_777,
     ),
     (
         "loop_claims::loop_claims::reset_released_at_use",
-        9_101_564_029,
+        3_906_743_273,
     ),
     (
         "loop_claims::loop_claims::rebuild_held_to_overwrite",
-        10_406_573_306,
+        10_426_650_741,
     ),
     (
         "loop_claims::loop_claims::rebuild_released_at_use",
-        10_406_569_094,
+        10_426_754_544,
     ),
     (
         "wallclock_kernels::wallclock_kernels::fib::fib",
-        16_825_948_556,
+        16_909_506_947,
     ),
     (
         "wallclock_kernels::wallclock_kernels::combinators::combinators",
-        6_803_640_226,
+        6_832_584_614,
     ),
     (
         "wallclock_kernels::wallclock_kernels::records::records",
-        5_012_779_320,
+        5_037_173_199,
     ),
-    ("arena_bypass::arena_bypass::arena", 5_340_535_956),
-    ("arena_bypass::arena_bypass::reference", 6_182_974_203),
-    ("arena_bypass::arena_bypass::bypass", 11_288_251_812),
-    ("ref_deref::ref_deref::deref", 1_001_035_969),
-    ("ref_deref::ref_deref::guard", 2_033_713_253),
-    ("mutation_kernel::mutation_kernel::mutation", 751_446_927),
-    ("reentry_kernel::reentry_kernel::reentry", 559_683_775),
+    ("arena_bypass::arena_bypass::arena", 5_359_535_862),
+    ("arena_bypass::arena_bypass::reference", 6_207_481_431),
+    ("arena_bypass::arena_bypass::bypass", 11_335_764_468),
+    ("ref_deref::ref_deref::deref", 1_004_307_171),
+    ("ref_deref::ref_deref::guard", 2_041_411_894),
+    ("mutation_kernel::mutation_kernel::mutation", 752_729_769),
+    ("reentry_kernel::reentry_kernel::reentry", 560_623_720),
 ];
 
 /// The child half: run the named kernel once on a full-size stack (the

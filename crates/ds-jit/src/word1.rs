@@ -3301,10 +3301,39 @@ impl Emitter<'_> {
                     ],
                 );
             },
-            // a CALLTG site answers through a boundary return, a
-            // callable-word callee (a user dispatch site) transfers like a
-            // CALL, and a span-answer platform row rides no covered
-            // span — all shapes stay the interpreter's
+            // the span-answer platform row's call-out: the fallible
+            // world ops answer the honest two-word tag span, the shim
+            // writing the words contiguously from the destination run's
+            // base — the same one-run check the native span answers
+            // keep, the register paste the two fixed operands ride
+            Ins::CallSpan {
+                ref dsts,
+                callee: Callee::Platform(index),
+                ref args,
+                pc,
+            } => {
+                if ds_abi::word1::platform_call::slot(index).is_none() {
+                    return Err(Refused::Instruction);
+                }
+                let base = self.scratch_of[dsts[0].0 as usize];
+                for (at, v) in dsts.iter().enumerate() {
+                    if self.scratch_of[v.0 as usize] != base + at {
+                        return Err(Refused::AnswerShape);
+                    }
+                }
+                let slot = ds_abi::word1::platform_call::slot(index)
+                    .expect("the coverage check ran above");
+                self.paste_callout(
+                    slot,
+                    base,
+                    args.first().map_or(0, |v| self.scratch_of[v.0 as usize]),
+                    args.get(1).map_or(0, |v| self.scratch_of[v.0 as usize]),
+                    pc,
+                );
+            },
+            // a CALLTG site answers through a boundary return, and a
+            // callable-word callee (a user dispatch site) transfers like
+            // a CALL — all other shapes stay the interpreter's
             Ins::Call {
                 callee: Callee::GenericNative(_),
                 ..

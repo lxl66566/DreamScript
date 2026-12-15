@@ -1,13 +1,13 @@
 ---
 id: tier2-seam-overlay-facts
 description: "Word-1 seam facts lie about the overlay: word1.rs:330 span-width expect and word1.rs:678 value_of scalar unreachable kill 14 corpus items under --tier2"
-status: in_progress
+status: done
 priority: 1
 type: task
 tags: [jit, tier2]
-assignee: r18seam
 created_at: 2026-12-13T20:31:30.541164853Z
-updated_at: 2026-12-13T21:56:25.069498882Z
+updated_at: 2026-12-14T20:17:58.45326517Z
+done_at: 2026-12-14T20:17:58.45326517Z
 ---
 lane r18seam, against main 364f9ea0. Class A (word1.rs:330 expect, facts width over the callee overlay): box_surface, error_box_surface, json_derive_roundtrip, json_width_roundtrip, real_rest_fetcher, tutorial_surface, tuple_field package fixture. Class B (word1.rs:678 value_of unreachable, non-scalar answer kind): real_cli_tool, real_dir_sync, real_expr_interpreter, real_format_convert, real_json_csv_clean, string_view_surface, real_url_router. Accept: contract-level fix (the seam never reads past the overlay it stages; honest compile refusal or honest facts, no garbage tolerance), differential/entry pins per class, the 14 items green under --tier2, ds-abi + ds-jit + ds-vm suites green, machine ruling recorded before landing.
 
@@ -16,3 +16,4 @@ lane r18seam, against main 364f9ea0. Class A (word1.rs:330 expect, facts width o
 Audit 2026-12-14 (lane r18audit, machine, against tip 0dac483e1): the landed joined-kinds decode is sound and discharges this card's class A/B as ruled; one seam escaped the ruling's refusal sentence — the sentence covered the entry/tail/debugger seams, but the ROOT door rides `word1::call` and answers its `SeamAnswer::Span` arm `RootEntry::Interpreted` after the page ran whole, so a span-answering root double-executes (probe-verified: a tuple-returning main prints its side effect twice under --tier2). Carried as tier2-root-span-rerun; the fix is the entry seam's own pre-run facts gate spelled at the root door, admission control, no interaction with this landing's decode.
 
 Audit 2026-12-14 (lane r18audit2, machine, against tip 2728cd2ea): the landed joined-kinds decode holds. The writer joins per position across the RetSpan paths (the width agreement refuses before the kinds join, so an equal width makes the zip exhaustive), gates every position to the decodable set (AnswerKindUnspelled), and packs twelve nibbles inside u64 behind ds-abi's static assert; Facts::span_kind answers None only past the width, so the seam's decode expect is honest, and the word boundary's Facts::answer equals nibble 0 as ruled. The four seams' span service: the plain CALL arm, both CALLT arms, and the staged CALLS entry gate on the same face the write needs — facts.words <= the frame's arg_area_len — and the write base plus width lands exactly inside the outgoing area (outgoing slot j sits at fp+2+body_len+j and arg_area().start == body_len); the CALLT gate bounds against caller_arg_area (callinfo[len-2]), which is always an interpreted frame because compiled pages are frameless — a page runs on the interpreted caller's frame, so the frame below the tail-caller is the true overlay owner even mid-page-chain, the same face the interpreted tail natives' span/total rides bounds against. The root door's serving arm mirrors die_current's Completed walk in order (one claim release per delivered Ref word, then pins, kstr rows, arena, Dead) with record_child_outcome and end_race_of no-ops at the root (the root has no nursery; a race closes before its owner proceeds past the wait), and finish_root's chan-fires drain, host_release, and per-word delivery run after exactly as the interpreted death's. No finding on this card.
+Landed and double-audited (r18audit, r18audit2): both classes discharged per the joined-kinds ruling, no finding; residuals carried to tier2-span-ref-claims (done) and tier2-root-span-rerun (done).

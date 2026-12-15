@@ -260,14 +260,6 @@ impl Objects {
         }
     }
 
-    /// Whether `obj` names a live string object holding exactly `text`:
-    /// the KSTR pool-const cache's hit validation — a cached id stays
-    /// servable only while its content still matches, so a dead or
-    /// recycled id never serves.
-    pub(crate) fn is_live_str_with(&self, obj: u32, text: &str) -> bool {
-        matches!(self.payload_of(obj), Some(Object::Str(s)) if &*s.text == text)
-    }
-
     /// The string content of object `obj` with its cached filter hash, when
     /// `obj` names a live string — the map probe's foreign-resolution read,
     /// so the probe's own heap hashes and copies the text once.

@@ -621,8 +621,8 @@ fn the_compiled_rc_shim_moves_the_count_the_interpreted_arm_moves() {
     };
     assert_eq!(
         off.objects().rc_at(off_id.id()),
-        Ok(1),
-        "the host claim alone before the run"
+        Ok(2),
+        "the host claim plus the row's pin before the run"
     );
     assert_eq!(
         off.run("rcmove", "main", &[]),
@@ -631,7 +631,7 @@ fn the_compiled_rc_shim_moves_the_count_the_interpreted_arm_moves() {
     assert_eq!(
         off.objects().rc_at(off_id.id()),
         Ok(2),
-        "the interpreted inc is the count that survived the run"
+        "the interpreted inc survived the run, the pin released at the root's death door"
     );
 
     let mut on = Vm::new(ModuleRegistry::new());
@@ -657,8 +657,8 @@ fn the_compiled_rc_shim_moves_the_count_the_interpreted_arm_moves() {
     };
     assert_eq!(
         on.objects().rc_at(on_id.id()),
-        Ok(1),
-        "the host claim alone before the run"
+        Ok(2),
+        "the host claim plus the row's pin before the run"
     );
     assert_eq!(
         on.run("rcmove", "main", &[]),
@@ -667,7 +667,8 @@ fn the_compiled_rc_shim_moves_the_count_the_interpreted_arm_moves() {
     assert_eq!(
         on.objects().rc_at(on_id.id()),
         Ok(2),
-        "the shim's inc is the count that survived the run: it moved through the context"
+        "the shim's inc survived the run: it moved through the context, the pin released at the \
+         door"
     );
 }
 

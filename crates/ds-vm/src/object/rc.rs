@@ -332,29 +332,42 @@ impl Objects {
     /// Interns `text`: one live object per distinct content, so string
     /// constants and host-provided arguments share objects — and the
     /// claim acquires a count (each `KSTR` load owns its own reference).
-    /// Concatenation (`alloc_str`) deliberately does not intern: its
-    /// results are transient by construction and content equality is
-    /// what EQSTR answers.
+    /// The row also holds its own canonical pin, one same-heap count
+    /// beside the claimants': the object dies only at the release doors,
+    /// so a claimant's dec-to-zero churn never frees it mid-frame and a
+    /// cached row entry serves on the pin alone. Concatenation
+    /// (`alloc_str`) deliberately does not intern: its results are
+    /// transient by construction and content equality is what EQSTR
+    /// answers.
     pub fn intern(&mut self, text: &str) -> u32 {
-        if let Some(&Interned { id, .. }) = self.interned.get(text) {
+        if let Some(&Interned { id, pinned }) = self.interned.get(text) {
+            if !pinned {
+                self.interned
+                    .get_mut(text)
+                    .expect("the row just read")
+                    .pinned = true;
+                self.inc(id).expect("an interned object is live");
+            }
             self.inc(id).expect("an interned object is live");
             return id;
         }
         let id = self.alloc_str(text.to_owned());
+        self.inc(id).expect("a fresh object is live");
         self.interned
-            .insert(text.into(), Interned { id, pinned: false });
+            .insert(text.into(), Interned { id, pinned: true });
         id
     }
 
     /// Interns `text` for a borrow load (KSTR_BORROW): the caller claims
-    /// no count, so the map owns the canonical one. A first intern of
-    /// unpinned content allocates with the birth count staying the
-    /// map's (the pin); already-interned content just gains the pin if
-    /// it lacks one — an unpinned entry's remaining count belongs to
-    /// its claimants and could dec away mid-borrow, so the pin inc keeps
-    /// the object live whatever they do. A pinned object never decs to
-    /// zero, so its row never unbinds and the id serves every later
-    /// borrow load; the store's teardown frees it with the heap.
+    /// no count, so the map's canonical pin is the whole support. A
+    /// fresh alloc keeps the birth count for the pin; already-interned
+    /// content just gains the pin if it lacks one — a surviving
+    /// unpinned row's remaining count belongs to its claimants and
+    /// could dec away mid-borrow, so the pin inc keeps the object live
+    /// whatever they do. A pinned object never decs to zero, so its row
+    /// never unbinds and the id serves every later load; the claiming
+    /// twin (`intern`) pins the same way with the caller's claim beside
+    /// it, and the release doors free what the pins alone held.
     pub fn intern_borrow(&mut self, text: &str) -> u32 {
         if let Some(&Interned { id, pinned }) = self.interned.get(text) {
             if !pinned {
@@ -372,9 +385,11 @@ impl Objects {
         id
     }
 
-    /// Releases the intern map's canonical pin counts: the owner's
-    /// frames never run again (a death door or a completed drive), so
-    /// no borrow word survives to need them. A pin whose object holds
+    /// Releases the intern map's canonical pin counts, the borrow
+    /// interns' and the claiming rows' alike: the owner's frames never
+    /// run again (a death door or a completed drive), so no borrow word
+    /// survives to need them and no claiming row's canonical copy
+    /// outlives its door. A pin whose object holds
     /// other claimants' counts survives their deaths; a last pin decs to
     /// zero, frees, and unbinds the row, so the next intern of the same
     /// content starts fresh. Idempotent — the pin bits clear as they

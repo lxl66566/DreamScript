@@ -14,7 +14,7 @@ use ds_vm::{
 #[test]
 fn a_mint_reads_back_and_the_deref_moves_no_count() {
     let mut objects = Objects::new(FIBER_ROOT);
-    let text = objects.intern("payload");
+    let text = objects.alloc_str("payload".to_owned());
     let arena = objects.alloc_arena().expect("the arena allocates");
     let handle = objects
         .arena_insert(arena, &[Value::Ref(RefId::new(FIBER_ROOT, text))])
@@ -165,7 +165,7 @@ fn a_freed_and_reused_arena_id_answers_reused() {
 fn the_one_word_element_policy_stands() {
     let mut objects = Objects::new(FIBER_ROOT);
     let arena = objects.alloc_arena().expect("the arena allocates");
-    let text = objects.intern("payload");
+    let text = objects.alloc_str("payload".to_owned());
     let scalar = objects
         .arena_insert(arena, &[Value::I64(5)])
         .expect("the scalar element stores");

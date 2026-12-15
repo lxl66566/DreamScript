@@ -232,8 +232,25 @@ pub mod ctx {
 /// and `list_insert`'s `ListIndex`, whose payload carries the index and
 /// length beside the object id) stay off the list until the record's
 /// payload spelling grows, as do the dispatch rows that park (the
-/// control, channel, and timer seams) and the hooked stores outside the
-/// list and map families (the box and arena seams).
+/// control, channel, and timer seams), the hooked stores outside the
+/// list and map families (the box and arena seams), the quoted string
+/// render (its `Ref` operand's borrowed read over the page boundary is
+/// its own slice), and the windowed bytes search (every caller today
+/// sits behind a park-capable platform row; the window class carries it
+/// the day a caller compiles).
+///
+/// The world-op slice's rows: the compare and hash families answer one
+/// i64 word over scalars or borrowed `Ref` reads (`UnknownObject` over
+/// a corrupted receiver, the payload riding the answer word), the
+/// scalar width bridges and checked constructions answer one word or
+/// the honest ok/none tag span (the miss payload the rejected number),
+/// the bytes family's pure members answer fresh `Ref` words whose
+/// counts the shim's marshal keeps, and the bare trap primitive never
+/// answers: its body raises the Die trap, the shim stashing the trap
+/// whole on the VM (the hosted-trap face, no kept rows) and answering
+/// the record's `HostedTrap` kind -- the message a String the record's
+/// one payload word cannot spell, the seam raising it with the page
+/// report naming the call site.
 pub mod native_call {
     use crate::native;
 
@@ -280,6 +297,41 @@ pub mod native_call {
         native::BUILTIN_STR_FLOAT,
         native::BUILTIN_STR_BOOL,
         native::BUILTIN_STR_CHAR,
+        // the world-op slice's native face: the compare and hash
+        // families (the ord/hash derive members' own rows), the scalar
+        // width bridges and checked constructions (char_of, byte_of,
+        // u32_of, byte_at, code_of, int_of_byte, int_of_u32), the bytes
+        // family's pure members (bytes_of, byte_list, bytes_concat,
+        // bytes_index_of, bytes_join), the trim/case pair, the utf8
+        // bridges, and the bare trap primitive (whose body raises the
+        // Die trap -- the stash face serves it, the record's one word
+        // cannot spell a message)
+        native::BUILTIN_TO_LOWER,
+        native::BUILTIN_TRIM,
+        native::BUILTIN_TOTAL_COMPARE,
+        native::BUILTIN_STR_COMPARE,
+        native::BUILTIN_CHAR_COMPARE,
+        native::BUILTIN_BYTE_COMPARE,
+        native::BUILTIN_STR_HASH,
+        native::BUILTIN_FLOAT_HASH,
+        native::BUILTIN_CHAR_HASH,
+        native::BUILTIN_CHAR_OF,
+        native::BUILTIN_CODE_OF,
+        native::BUILTIN_BYTES_OF,
+        native::BUILTIN_BYTE_LIST,
+        native::BUILTIN_BYTE_AT,
+        native::BUILTIN_BYTES_COMPARE,
+        native::BUILTIN_BYTES_HASH,
+        native::BUILTIN_TRAP,
+        native::BUILTIN_BYTE_OF,
+        native::BUILTIN_INT_OF_BYTE,
+        native::BUILTIN_U32_OF,
+        native::BUILTIN_INT_OF_U32,
+        native::BUILTIN_BYTES_CONCAT,
+        native::BUILTIN_UTF8_ENCODE,
+        native::BUILTIN_BYTES_INDEX_OF,
+        native::BUILTIN_UTF8_DECODE,
+        native::BUILTIN_BYTES_JOIN,
     ];
 
     /// The covered rows' builtin-table indices, the list the VM's shim
@@ -344,16 +396,22 @@ pub mod native_call {
 /// interpreted.
 ///
 /// The covered rows' audit: the console pair answers one total i64 word
-/// (the unit word the tail contract returns), raises `UnknownObject`
-/// over a corrupted receiver whose payload rides the answer word, and
-/// over honest input its only other trap is a failed sink write — a
-/// class the record names by its variant alone, the one-word payload
-/// too narrow to spell an io error's own kind. The loader's serving
-/// fence keeps an unserved row's call sites from ever loading, so a
-/// page reaching its slot reads a served entry; the span-shaped world
-/// ops (the fallible io reads) and the park-shaped ones stay off the
-/// list until their answers' spans and the record's payload spelling
-/// grow.
+/// (the unit word the tail contract returns); the never-park world ops
+/// answer one total word (the idempotent closes' inert unit, the local
+/// address and separator's fresh string) or the honest two-word tag
+/// span (the raw file trio and the process write's ok-or-io-class
+/// union), every payload a word the marshal spells. The bodies raise
+/// `UnknownObject` over a corrupted receiver whose payload rides the
+/// answer word; over honest input the console pair's only other trap
+/// is a failed sink write — a class the record names by its variant
+/// alone, the one-word payload too narrow to spell an io error's own
+/// kind. The loader's serving fence keeps an unserved row's call sites
+/// from ever loading, so a page reaching its slot reads a served
+/// entry; the park-shaped rows (the net send/recv/accept families and
+/// the proc read twins, whose bodies answer the park request under a
+/// bridge or parking reactor) stay off the list behind the shim
+/// invariant: the park delivery re-enters at an interpreted position
+/// the page does not own.
 pub mod platform_call {
     use crate::native;
 
@@ -362,7 +420,32 @@ pub mod platform_call {
     /// here needs its ds-vm audit pin and its differential leg
     /// together. Appends only: a row's slot is its position, and pages
     /// bake it.
-    const ROW_IDS: &[u32] = &[native::OP_PRINTLN, native::OP_PRINT];
+    const ROW_IDS: &[u32] = &[
+        native::OP_PRINTLN,
+        native::OP_PRINT,
+        // the never-park world ops: the synchronous local faces whose
+        // bodies answer on every path -- the raw file trio (read, write,
+        // seek), the idempotent close pair (connection, listener), the
+        // process write and its two closes, the local-addr query, the
+        // path separator, and the raw close. The park-capable rows (the
+        // net send/recv/accept families and the proc read twins, whose
+        // bodies answer `NativeResult::Park` under a bridge or parking
+        // reactor) stay off the list: a shim stands inside the page's
+        // frames with the fiber mid-page, and the park delivery
+        // re-enters at an interpreted position the page does not own --
+        // the parked-site face, not a shim's
+        native::OP_NET_CLOSE,
+        native::OP_READ_RAW,
+        native::OP_CLOSE_RAW,
+        native::OP_NET_LISTENER_CLOSE,
+        native::OP_PROC_WRITE,
+        native::OP_PROC_CLOSE,
+        native::OP_PROC_CLOSE_IN,
+        native::OP_NET_LOCAL_ADDR,
+        native::OP_WRITE_RAW,
+        native::OP_SEEK_RAW,
+        native::OP_FS_SEP,
+    ];
 
     /// The covered rows' platform-table indices, the list the VM's shim
     /// stamping iterates and the audit pin reads.
@@ -865,9 +948,19 @@ mod tests {
             );
         }
         assert_eq!(
-            platform_call::slot(native::OP_READ_FILE),
+            platform_call::slot(native::OP_NET_SEND),
             None,
-            "the span-shaped world ops are not page-covered"
+            "the park-shaped world ops are not page-covered"
+        );
+        assert_eq!(
+            platform_call::slot(native::OP_PROC_READ),
+            None,
+            "the proc read twins park under a parking reactor"
+        );
+        assert_eq!(
+            platform_call::slot(native::OP_FS_SEP),
+            Some(ctx::PLATFORM_BASE + platform_call::ROWS.len() - 1),
+            "the zero-arg query closes the never-park rows' run"
         );
         assert_eq!(
             ctx::INTERN,
@@ -921,8 +1014,15 @@ mod tests {
         );
         assert_eq!(
             native_call::slot(native::BUILTIN_STR_CHAR),
+            Some(ctx::NATIVE_BASE + 26),
+            "the show rows close the covered register run"
+        );
+        // the world-op slice's native rows append past the show rows, the
+        // bytes join closing the whole covered run
+        assert_eq!(
+            native_call::slot(native::BUILTIN_BYTES_JOIN),
             Some(ctx::NATIVE_BASE + native_call::ROWS.len() - 1),
-            "the show rows close the rows' run"
+            "the bytes join closes the rows' run"
         );
         for &row in native_call::ROWS {
             if !native_call::window_row(row) {

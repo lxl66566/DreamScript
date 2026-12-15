@@ -228,25 +228,19 @@ pub(super) type HookDirIndex =
 #[derive(Clone, Copy, Debug)]
 pub(super) struct KstrRowSlot(pub(super) u32);
 
-/// One cached KSTR serve: the interned object id plus whether the row's
-/// own store pins it. A pinned id is the borrow intern's canonical copy —
-/// the store's intern map holds a count on it for the row fiber's whole
-/// execution. The pin releases only at that fiber's death doors, which
-/// drop the fiber's intern rows in the same breath (a teardown hook pass
-/// still runs on the context after the release: its loads re-intern and
-/// re-pin fresh rows), and a slot reuse drops the rows before the id ever
-/// runs again — so while a frame can hit the row, the id is live
-/// and, string content being immutable, exactly what a fresh intern would
-/// serve: the per-hit content re-validation is pure waste for it. An
-/// unpinned id belongs to claimant slots that a rebind or a frame pop can
-/// dec away mid-frame — a freed id can even be recycled to different
-/// content — so only an acquiring hit validates its content and serves
-/// (the acquire owns a count); a borrow hit falls back to the borrow
-/// intern, whose map pin takes the entry over.
+/// One cached KSTR serve: the interned object id, whose intern-map row
+/// pins it — the store holds one same-heap count on it for the row
+/// fiber's whole execution. The pin releases only at that fiber's death
+/// doors, which drop the fiber's intern rows in the same breath (a
+/// teardown hook pass still runs on the context after the release: its
+/// loads re-intern and re-pin fresh rows), and a slot reuse drops the
+/// rows before the id ever runs again — so while a frame can hit the
+/// row, the id is live and, string content being immutable, exactly
+/// what a fresh intern would serve: no per-hit work or validation is
+/// needed, claiming or borrowing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct KstrId {
     pub(super) id: u32,
-    pub(super) pinned: bool,
 }
 
 /// One (pool, fiber) intern row: the object ids the pool's string
@@ -903,27 +897,23 @@ impl Vm {
     /// fiber, index) → object-id mapping from the first load — each heap
     /// interns its own copy of a constant, so a row is only ever served
     /// against the fiber whose store minted it — and a hit serves the id
-    /// with no per-hit work when it is the store's pinned canonical
-    /// copy. An unpinned hit — the row's first load went through a
-    /// claim, whose own count is the entry's only support — serves an
-    /// acquiring load alone, and only after validating that it still
-    /// names a live string with the pool constant's exact content: the
-    /// acquiring load owns a count, so no cache claim is held and a
-    /// program dropping its last reference still frees the object at
-    /// the same moment as without the cache. A borrow load holds no
-    /// count, so an unpinned entry cannot serve it — the hit falls
-    /// back to the borrow intern, whose map pin takes over the support
-    /// before the word is served (a dead or recycled id simply falls
-    /// back to the full intern). Every claiming load, first or
-    /// cached, acquires one count for the destination slot, exactly the
-    /// discipline a fresh intern follows; a borrow load (KSTR_BORROW,
-    /// the placement pass's proof that the word's count never moves)
-    /// claims nothing and the intern map pins the canonical copy. The
+    /// with no per-hit work and no per-hit validation: every entry is
+    /// the store's pinned canonical copy (the intern map's row-owned
+    /// count, the claiming intern's birth pin and the borrow intern's
+    /// canonical support alike), so the id cannot die or recycle while
+    /// the row's fiber runs and the content is fixed. Every claiming
+    /// load, first or cached, acquires one count for the destination
+    /// slot, exactly the discipline a fresh intern follows; a borrow
+    /// load (KSTR_BORROW, the placement pass's proof that the word's
+    /// count never moves) claims nothing and the pin is the whole
+    /// support. The rows drop at the doors that release the intern pins
+    /// (a recycled id's next claim revalidates through a fresh intern),
+    /// at the version-retiring swap, and at the pool-slot reuse. The
     /// row key is a hint, never an authority: a dead pool's row can meet
     /// a DIFFERENT pool at the reused address (wrong length, wrong kinds),
-    /// so the hit path validates kind as well as content and any mismatch
-    /// degrades to the miss path — the kind trap stays exactly where an
-    /// uncached load raises it. `slot` is the executing frame's
+    /// so the fetch validates the const's kind and any mismatch degrades
+    /// to the miss path — the kind trap stays exactly where an uncached
+    /// load raises it. `slot` is the executing frame's
     /// resolved row: the first load of a frame resolves it, every later
     /// load in that frame reads it, and a row reclaimed or shifted under
     /// the frame re-resolves through the key index once.
@@ -955,31 +945,25 @@ impl Vm {
             .copied()
             .flatten();
         if let Some(entry) = cached {
-            // a pinned entry serves both load shapes: the map's own count
-            // holds the id live and its content fixed for the row fiber's
-            // whole execution. An unpinned entry serves only the acquiring
-            // load, and only while its content still matches — the
-            // acquiring load owns a count of its own, so the claimant's
-            // later dec never strands it. A borrow load holds no count, so
-            // an unpinned entry cannot serve it: the id lives exactly
-            // while some claimant's count does, and that count can dec
-            // away mid-frame, leaving the borrowed word on a freed or
-            // recycled id — the miss path's borrow intern takes the entry
-            // over under the map's pin first.
-            if entry.pinned || (claim && self.objects.is_live_str_with(entry.id, text)) {
-                if claim {
-                    self.objects.inc(entry.id)?;
-                }
-                return Ok(entry.id);
+            // every entry is the store's pinned canonical copy: the
+            // intern map's row-owned count holds the id live and its
+            // content fixed for the row fiber's whole execution, so the
+            // hit serves with no validation. A claiming hit acquires its
+            // own count, exactly the discipline a fresh intern follows;
+            // a borrow hit claims nothing.
+            if claim {
+                self.objects.inc(entry.id)?;
             }
+            return Ok(entry.id);
         }
         let id = if claim { self.objects.intern(text) } else { self.objects.intern_borrow(text) };
         let (at, row) = self.kstr_cache.open(key, pool.len());
         *slot = Some(at);
-        // the borrow intern's map-owned pin is what makes the skip sound:
+        // the intern map's row-owned pin is what makes the skip sound:
         // the id is the store's canonical copy and cannot die or recycle
-        // while this row's fiber can run
-        row.ids[idx] = Some(KstrId { id, pinned: !claim });
+        // while this row's fiber can run, and the release doors drop the
+        // fiber's rows in the same breath they release the pins
+        row.ids[idx] = Some(KstrId { id });
         Ok(id)
     }
 }
@@ -1476,16 +1460,10 @@ mod tests {
     fn a_kstr_row_slot_serves_only_its_own_key() {
         let mut rows = KstrRows::default();
         let (slot, row) = rows.open((0x1000, 1), 2);
-        row.ids[0] = Some(KstrId {
-            id: 7,
-            pinned: true,
-        });
+        row.ids[0] = Some(KstrId { id: 7 });
         assert_eq!(
             rows.row(slot, (0x1000, 1)).and_then(|row| row.ids[0]),
-            Some(KstrId {
-                id: 7,
-                pinned: true
-            })
+            Some(KstrId { id: 7 })
         );
         assert!(
             rows.row(slot, (0x2000, 1)).is_none(),
@@ -1498,6 +1476,65 @@ mod tests {
         let (fresh, row) = rows.open((0x2000, 1), 2);
         assert_ne!(fresh.0, slot.0, "the foreign key opens its own row");
         assert_eq!(row.ids, vec![None, None], "the fresh row carries no ids");
+    }
+
+    /// The claiming row's pin: the first claiming load interns through
+    /// the map's pinned row, the claim's dec leaves the pin holding the
+    /// id (no death, no unbind), the next claiming load serves the same
+    /// id off the pin alone with no per-hit validation or re-intern,
+    /// and the release door frees what the pin alone held — the freed
+    /// id's next claim revalidates through a fresh intern, so a
+    /// recycled id never serves a stranger.
+    #[test]
+    fn a_claiming_kstr_hit_serves_the_row_pin_across_churn_and_the_drain_reclaims() {
+        let mut vm = Vm::new(registry());
+        let pool = vec![Const::Str("churn".into())];
+        let mut slot: Option<KstrRowSlot> = None;
+        let first = vm
+            .kstr_load(&pool, k(0), true, &mut slot)
+            .expect("the first claiming load interns");
+        assert_eq!(
+            vm.objects.rc_at(first),
+            Ok(2),
+            "the claim plus the row's birth pin"
+        );
+        // the claimant's dec mid-frame: the pin holds the object and the
+        // row, so the next claiming load serves the same id
+        vm.objects.dec(first).expect("the claim drops");
+        assert_eq!(vm.objects.rc_at(first), Ok(1), "the pin alone holds");
+        let second = vm
+            .kstr_load(&pool, k(0), true, &mut slot)
+            .expect("the churned claim serves the pinned entry");
+        assert_eq!(second, first, "the pinned row serves the one id");
+        assert_eq!(vm.objects.len(), 1, "no re-intern happened");
+        assert_eq!(
+            vm.objects.rc_at(first),
+            Ok(2),
+            "the fresh claim beside the pin"
+        );
+        vm.objects.dec(second).expect("the claim drops");
+        vm.objects.release_pins();
+        vm.reclaim_fiber_kstr_rows(vm.current);
+        assert_eq!(
+            vm.objects.str_at(first),
+            Err(Trap::UnknownObject { obj: first }),
+            "the drain freed what the pin alone held"
+        );
+        // the stale slot revalidates against the reclaimed row's key and
+        // misses: the reload re-interns through the full path
+        let reborn = vm
+            .kstr_load(&pool, k(0), true, &mut slot)
+            .expect("the freed content re-interns fresh");
+        assert_eq!(
+            reborn, first,
+            "the recycled id is claimed by the next intern"
+        );
+        assert_eq!(vm.objects.str_at(reborn), Ok("churn"));
+        assert_eq!(
+            vm.objects.rc_at(reborn),
+            Ok(2),
+            "the claim plus the fresh pin"
+        );
     }
 
     /// The shadow door's mint skip at the resolution refusal: a

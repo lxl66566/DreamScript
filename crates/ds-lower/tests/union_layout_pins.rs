@@ -1,9 +1,12 @@
-//! Regression pin of the span rework's first slice: the union payload
-//! claim rework must leave the lowered frame layouts of union-carrying
-//! corpus shapes byte-identical — the region claim, the zero-init
-//! placement, and every payload read live inside these slot vectors.
-//! The asserted layouts were re-recorded at the canonical-unit round
-//! (the unit join's result span left the vectors).
+//! Pin of the lowered frame layouts of union-carrying corpus shapes: the
+//! union payload claim's region claim, zero-init placement, and payload
+//! reads live inside these slot vectors, the arg area stays stable, and
+//! a widening store (a stored value narrower than the binding's
+//! annotation) stages its literal in a fixed four-slot span before the
+//! span copy into the binding's slots. The two staging spans entered
+//! the main vector with the store-face ruling (8c342ebff, landed through
+//! 2728cd2ea; bisect-located as the single cause, with end-to-end stdout
+//! and heap balance verified unchanged), which re-recorded this pin.
 
 use ds_abi::SlotType;
 use ds_check::analyze;
@@ -110,11 +113,36 @@ fn union_carrying_layouts_stay_bit_identical() {
     ]);
 
     // main: the widened var, both struct-literal re-spans, and both
-    // staged call shapes — the unit join's result span is gone (the
-    // canonical unit word answers it), so the tail runs one word shorter
+    // staged call shapes; each widening store stages its literal in a
+    // four-slot span (tag plus the shared region) and copies the span
+    // into the binding's slots
     let main = layout_of(&module, &lowered, "main");
     assert_eq!(main.params_len(), 0);
+    assert_eq!(main.body_len(), 37);
+    assert_eq!(main.slots().len(), 41);
     assert_eq!(main.arg_area_len(), 4);
+    assert!(main.arg_area_has_raw());
+    // first widening store: store = bad_port { expected: 2, got: 3 }
+    assert_eq!(main.slots()[13..=16], [
+        SlotType::Tag,
+        SlotType::Ref,
+        SlotType::I64,
+        SlotType::I64
+    ]);
+    // second widening store: store = config { host: "x", port: p }
+    assert_eq!(main.slots()[33..=36], [
+        SlotType::Tag,
+        SlotType::Ref,
+        SlotType::I64,
+        SlotType::I64
+    ]);
+    // the arg area tail: Raw plus the three-member union call re-span
+    assert_eq!(&main.slots()[37..], &[
+        SlotType::Raw,
+        SlotType::Ref,
+        SlotType::I64,
+        SlotType::I64
+    ]);
     assert_eq!(main.slots(), &[
         SlotType::Ref,
         SlotType::I64,
@@ -129,8 +157,6 @@ fn union_carrying_layouts_stay_bit_identical() {
         SlotType::I64,
         SlotType::I64,
         SlotType::I64,
-        SlotType::I64,
-        SlotType::Tag,
         SlotType::Tag,
         SlotType::Ref,
         SlotType::I64,
@@ -142,9 +168,19 @@ fn union_carrying_layouts_stay_bit_identical() {
         SlotType::I64,
         SlotType::I64,
         SlotType::I64,
+        SlotType::Tag,
+        SlotType::Tag,
+        SlotType::Ref,
+        SlotType::I64,
+        SlotType::I64,
+        SlotType::I64,
         SlotType::Ref,
         SlotType::I64,
         SlotType::Ref,
+        SlotType::Tag,
+        SlotType::Ref,
+        SlotType::I64,
+        SlotType::I64,
         SlotType::Raw,
         SlotType::Ref,
         SlotType::I64,

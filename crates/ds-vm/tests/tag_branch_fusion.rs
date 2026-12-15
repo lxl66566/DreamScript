@@ -354,21 +354,22 @@ fn an_intervening_rc_word_breaks_the_pair_and_still_executes() {
             tag: 9,
         }
         .into(), // pc3: its next word is the dec, not a branch
-        RcOp::Dec { src: 0 }.into(), // pc4 frees the string
-        Uop::Jmpif { cond: 2, target: 7 }.into(), /* pc5 unfused: reads the
+        RcOp::Dec { src: 0 }.into(), // pc4 spends the claim
+        Uop::Jmpif { cond: 2, target: 8 }.into(), /* pc5 unfused: reads the
                                       * held-false dst, falls through */
-        RcOp::Dec { src: 0 }.into(), // pc6 names the dead object
+        RcOp::Dec { src: 0 }.into(), // pc6 spends the pin: the string frees
+        RcOp::Dec { src: 0 }.into(), // pc7 names the dead object
         Uop::Ret { src: 0 }.into(),
     ])]);
     let mut vm = Vm::new(reg);
     assert_eq!(
         vm.run("tf", "rc_break", &[]),
         Err(Trap::UnknownObject { obj: 0 }),
-        "the first dec freed the string, so the second dec names a dead id"
+        "the first decs freed the string, so the last dec names a dead id"
     );
-    // the trap is the second RCDEC at pc 6 — the branch between ran as its
+    // the trap is the third RCDEC at pc 7 — the branch between ran as its
     // own dispatch
-    assert_eq!(vm.backtrace()[0].pc, FramePc::At(CodePc(6)));
+    assert_eq!(vm.backtrace()[0].pc, FramePc::At(CodePc(7)));
 }
 
 /// A JMPIF adjacent to the tag test but testing a different slot never

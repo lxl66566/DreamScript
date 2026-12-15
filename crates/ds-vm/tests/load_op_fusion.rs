@@ -270,6 +270,7 @@ fn an_intervening_rc_word_breaks_the_pair_and_still_executes() {
             }
             .into(),
             RcOp::Dec { src: 0 }.into(),
+            RcOp::Dec { src: 0 }.into(),
             Uop::Ret { src: 2 }.into(),
         ]),
     ]);
@@ -277,11 +278,11 @@ fn an_intervening_rc_word_breaks_the_pair_and_still_executes() {
     assert_eq!(
         vm.run("f", "rc_break", &[]),
         Err(Trap::UnknownObject { obj: 0 }),
-        "the first dec freed the string, so the second dec names a dead id"
+        "the first decs freed the string, so the last dec names a dead id"
     );
-    // the trap is the second RCDEC at pc 5 — the arith between ran as its
+    // the trap is the third RCDEC at pc 6 — the arith between ran as its
     // own dispatch
-    assert_eq!(vm.backtrace()[0].pc, FramePc::At(CodePc(5)));
+    assert_eq!(vm.backtrace()[0].pc, FramePc::At(CodePc(6)));
 }
 
 /// The end-of-code boundary: a load as the final word peeks nothing and

@@ -745,8 +745,8 @@ fn a_map_read_answers_one_word_and_wider_values_by_their_own_arms() {
     );
     assert_eq!(
         objects.rc_at(held),
-        Ok(2),
-        "the read moves no count: the map keeps its edge"
+        Ok(3),
+        "the read moves no count: the map keeps its edge (claim, pin, map)"
     );
 }
 
@@ -762,7 +762,7 @@ fn intern_shares_by_content_and_alloc_does_not() {
         a,
         "interning shares one object and acquires a count"
     );
-    assert_eq!(objects.rc_at(a), Ok(2));
+    assert_eq!(objects.rc_at(a), Ok(3), "two claims plus the row's pin");
     assert_ne!(
         d, a,
         "concatenation never interns: identity differs, content matches"
@@ -830,7 +830,7 @@ fn a_char_count_leaves_the_boundary_table_unbuilt() {
 #[test]
 fn lists_hold_any_value_words_and_concat_shares_elements() {
     let mut objects = Objects::new(FIBER_ROOT);
-    let a = objects.intern("a");
+    let a = objects.alloc_str("a".to_owned());
     let scalars = objects.alloc_list(vec![Value::I64(1), Value::Bool(false)]);
     let strings = objects.alloc_list(vec![Value::Ref(RefId::new(FIBER_ROOT, a))]);
     let joined = objects
@@ -1006,20 +1006,24 @@ fn a_borrow_intern_pins_the_canonical_copy_through_claimant_churn() {
     );
 }
 
-/// The pin over already-interned content: the first borrow of an
-/// unpinned entry incs once to become the map's canonical count, so
-/// the surviving claimants' decs can never strand a borrow word.
+/// The pin over already-interned content: a claiming intern's row is
+/// born pinned, so the borrow serves the pinned entry with no count
+/// of its own and the claimant's dec leaves exactly the pin.
 #[test]
 fn a_first_borrow_pins_an_already_interned_entry() {
     let mut objects = Objects::new(FIBER_ROOT);
     let claimed = objects.intern("shared");
-    assert_eq!(objects.rc_at(claimed), Ok(1), "the claimant alone");
+    assert_eq!(
+        objects.rc_at(claimed),
+        Ok(2),
+        "the claimant plus the row's birth pin"
+    );
     let borrowed = objects.intern_borrow("shared");
     assert_eq!(borrowed, claimed, "the borrow serves the live entry");
     assert_eq!(
         objects.rc_at(claimed),
         Ok(2),
-        "the pin incs past the claimant's count"
+        "a borrow adds nothing past the pinned entry"
     );
     // the claimant's dec leaves the pin: the object stays serving
     objects.dec(claimed).expect("the claimant drops");
@@ -1075,24 +1079,84 @@ fn release_pins_frees_last_pins_and_respects_claimants() {
     );
 }
 
-/// A count reaching zero frees the object: the id reuses on the next
-/// allocation, a freed reference names no object, and a dying interned
-/// string unbinds its intern entry (the next load of the same content
-/// reborns fresh).
+/// A count reaching zero frees the object and the id reuses on the
+/// next allocation; a freed reference names no object. An interned
+/// string's claim is not its only count — the row's pin outlives the
+/// claimant's dec and only the release door frees and unbinds the
+/// row, so the reborn literal of the same content reuses the freed
+/// id (the dec-to-alloc pairing).
 #[test]
 fn a_unique_death_frees_and_the_slot_reuses() {
     let mut objects = Objects::new(FIBER_ROOT);
-    let a = objects.intern("gone");
-    assert_eq!(objects.rc_at(a), Ok(1));
-    objects.dec(a).expect("the one owner drops");
-    assert_eq!(objects.str_at(a), Err(Trap::UnknownObject { obj: a }));
+    let owned = objects.alloc_str("gone".to_owned());
+    assert_eq!(objects.rc_at(owned), Ok(1));
+    objects.dec(owned).expect("the one owner drops");
+    assert_eq!(
+        objects.str_at(owned),
+        Err(Trap::UnknownObject { obj: owned })
+    );
     assert!(objects.is_empty(), "the heap drains");
-    assert_eq!(objects.dec(a), Err(Trap::UnknownObject { obj: a }));
+    assert_eq!(objects.dec(owned), Err(Trap::UnknownObject { obj: owned }));
+    // the interned literal's claim decs away but the row's pin holds
+    // it live past the frame
+    let a = objects.intern("held");
+    assert_eq!(objects.rc_at(a), Ok(2), "the claim plus the pin");
+    objects.dec(a).expect("the claimant drops");
+    assert_eq!(objects.str_at(a), Ok("held"), "the pin kept the object");
+    objects.release_pins();
+    assert_eq!(
+        objects.str_at(a),
+        Err(Trap::UnknownObject { obj: a }),
+        "the door freed what the pin alone held"
+    );
     // the reborn literal is a fresh object — but the freed id reuses
     // for it (the dec-to-alloc pairing)
-    let b = objects.intern("gone");
+    let b = objects.intern("held");
     assert_eq!(a, b, "the freed id is claimed by the next allocation");
-    assert_eq!(objects.str_at(b), Ok("gone"));
+    assert_eq!(objects.str_at(b), Ok("held"));
+}
+
+/// The claiming row's pin across claimant churn: a claimant's
+/// dec-to-zero churn never frees the object or unbinds the row — the
+/// churn reuses the one id with the content fixed — the release door
+/// frees what the pin alone holds, and the freed id's next claim
+/// revalidates through a fresh intern (a recycled id never serves a
+/// stranger).
+#[test]
+fn a_claiming_row_pins_through_churn_and_the_drain_reclaims_it() {
+    let mut objects = Objects::new(FIBER_ROOT);
+    let first = objects.intern("churn");
+    // the claimant churn: claim and dec repeatedly, the pin holds the
+    // object and the row, every claim serves the one id
+    for _ in 0..3 {
+        let claim = objects.intern("churn");
+        assert_eq!(claim, first, "the pinned row serves the one id");
+        objects.dec(claim).expect("the claim drops");
+    }
+    assert_eq!(objects.rc_at(first), Ok(2), "the first claim plus the pin");
+    objects.dec(first).expect("the first claim drops");
+    assert_eq!(objects.rc_at(first), Ok(1), "the pin alone");
+    assert_eq!(
+        objects.str_at(first),
+        Ok("churn"),
+        "the pin holds the object"
+    );
+    objects.release_pins();
+    assert_eq!(
+        objects.str_at(first),
+        Err(Trap::UnknownObject { obj: first }),
+        "the drain freed what the pin alone held"
+    );
+    assert!(objects.is_empty(), "the store drains once the door ran");
+    // the recycled id's second claim revalidates: a fresh intern mints
+    // the object anew (the freed id reuses) with its own fresh pin
+    let reborn = objects.intern("churn");
+    assert_eq!(
+        reborn, first,
+        "the freed id is claimed by the next allocation"
+    );
+    assert_eq!(objects.str_at(reborn), Ok("churn"));
+    assert_eq!(objects.rc_at(reborn), Ok(2), "the claim plus the fresh pin");
 }
 
 /// The death cascade runs on a work stack, not native recursion: a
@@ -1229,7 +1293,7 @@ fn maps_carry_two_word_value_spans() {
     let mut objects = Objects::new(FIBER_ROOT);
     let map = objects.alloc_map();
     // a two-word union-shaped span: tag word plus one Ref payload
-    let text = objects.intern("payload");
+    let text = objects.alloc_str("payload".to_owned());
     let span = [Value::Tag(3), Value::Ref(RefId::new(FIBER_ROOT, text))];
     objects
         .set_map(map, Value::I64(1), &ResolvedKey::Word, &span)
@@ -1286,7 +1350,7 @@ fn maps_carry_two_word_value_spans() {
 #[test]
 fn channels_carry_multi_word_element_spans() {
     let mut objects = Objects::new(FIBER_ROOT);
-    let text = objects.intern("payload");
+    let text = objects.alloc_str("payload".to_owned());
     let chan = objects.alloc_chan(2);
     // the first deposit fixes the two-word stride and takes the
     // buffer's edge count per Ref word
@@ -1377,7 +1441,7 @@ fn channels_carry_multi_word_element_spans() {
 #[test]
 fn arena_slots_retire_and_reuse_with_generation_bumps() {
     let mut objects = Objects::new(FIBER_ROOT);
-    let text = objects.intern("payload");
+    let text = objects.alloc_str("payload".to_owned());
     let arena = objects.alloc_arena().expect("the arena allocates");
     let first = objects
         .arena_insert(arena, &[Value::Ref(RefId::new(FIBER_ROOT, text))])

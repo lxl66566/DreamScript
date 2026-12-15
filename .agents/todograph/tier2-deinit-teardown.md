@@ -1,13 +1,14 @@
 ---
 id: tier2-deinit-teardown
 description: "Deinit hooks drop under compiled pages: kept-frame teardown fires lost at the drain, capture hooks defer to process exit; contract must match tier 1"
-status: open
+status: done
 priority: 1
 type: task
 tags: [jit, tier2, memory]
 assignee: r18deinit
 created_at: 2026-12-13T20:28:38.69190421Z
-updated_at: 2026-12-13T21:02:19.816775335Z
+updated_at: 2026-12-14T20:17:58.50595955Z
+done_at: 2026-12-14T20:17:58.50595955Z
 ---
 Class C of corpus-tier-pair-gate findings (2026-12-14). Fix the kept-frame census under compiled pages so the teardown drain and the frame-death path fire the same hooks in the same order as tier 1; loud Refused only for shapes a page cannot carry. Land tier-pair pins for teardown_deinit and closure_capture_hooks.
 ## Entries

@@ -112,6 +112,7 @@ fn main_def() -> FunctionDef {
             Uop::Kstr { dst: 1, kidx: k(0) }.into(),
             Uop::Kstr { dst: 2, kidx: k(1) }.into(),
             Inst::Rc(RcOp::Dec { src: 2 }),
+            Inst::Rc(RcOp::Dec { src: 2 }),
             Uop::Mov { dst: 4, src: 1 }.into(),
             Uop::Mov { dst: 5, src: 2 }.into(),
             Uop::Kimm { dst: 6, kidx: k(2) }.into(),
@@ -162,6 +163,8 @@ fn wrap_def() -> FunctionDef {
             Uop::Kstr { dst: 1, kidx: k(0) }.into(),
             Uop::Kstr { dst: 2, kidx: k(1) }.into(),
             Inst::Rc(RcOp::Dec { src: 1 }),
+            Inst::Rc(RcOp::Dec { src: 1 }),
+            Inst::Rc(RcOp::Dec { src: 2 }),
             Inst::Rc(RcOp::Dec { src: 2 }),
             Uop::Kconst { dst: 3, kidx: k(2) }.into(),
             Uop::Kconst { dst: 4, kidx: k(2) }.into(),
@@ -194,8 +197,8 @@ fn a_refused_closure_build_releases_the_captures_it_adopted() {
     );
     assert_eq!(
         vm.objects_at(FIBER_ROOT).rc_at(0),
-        Ok(1),
-        "the adopted capture's edge released"
+        Ok(2),
+        "the adopted capture's edge released: the frame claim and the pin stand"
     );
     assert!(
         vm.release_interrupted(FIBER_ROOT),

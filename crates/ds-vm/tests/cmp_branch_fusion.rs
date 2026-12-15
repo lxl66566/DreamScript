@@ -369,21 +369,22 @@ fn an_intervening_rc_word_breaks_the_pair_and_still_executes() {
             rhs: 1,
         }
         .into(), // pc2: its next word is the dec, not a branch
-        RcOp::Dec { src: 2 }.into(), // pc3 frees the string
-        Uop::JmpifNot { cond: 3, target: 6 }.into(), /* pc4 unfused: reads the held-true dst,
+        RcOp::Dec { src: 2 }.into(), // pc3 spends the claim
+        Uop::JmpifNot { cond: 3, target: 7 }.into(), /* pc4 unfused: reads the held-true dst,
                                       * falls through */
-        RcOp::Dec { src: 2 }.into(), // pc5 names the dead object
+        RcOp::Dec { src: 2 }.into(), // pc5 spends the pin: the string frees
+        RcOp::Dec { src: 2 }.into(), // pc6 names the dead object
         Uop::Ret { src: 0 }.into(),
     ])]);
     let mut vm = Vm::new(reg);
     assert_eq!(
         vm.run("cf", "rc_break", &[Value::I64(5), Value::I64(10)]),
         Err(Trap::UnknownObject { obj: 0 }),
-        "the first dec freed the string, so the second dec names a dead id"
+        "the first decs freed the string, so the last dec names a dead id"
     );
-    // the trap is the second RCDEC at pc 5 — the branch between ran as its
+    // the trap is the third RCDEC at pc 6 — the branch between ran as its
     // own dispatch
-    assert_eq!(vm.backtrace()[0].pc, FramePc::At(CodePc(5)));
+    assert_eq!(vm.backtrace()[0].pc, FramePc::At(CodePc(6)));
 }
 
 /// A JMPIF_NOT adjacent to the compare but testing a different slot never

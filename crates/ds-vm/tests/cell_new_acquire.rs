@@ -63,6 +63,7 @@ fn plain_def() -> FunctionDef {
             Uop::Kstr { dst: 1, kidx: k(0) }.into(),
             Uop::Kstr { dst: 3, kidx: k(1) }.into(),
             RcOp::Dec { src: 3 }.into(),
+            RcOp::Dec { src: 3 }.into(),
             Uop::Mov { dst: 2, src: 1 }.into(),
             Uop::Call {
                 callee: k(2),
@@ -98,6 +99,7 @@ fn shared_def() -> FunctionDef {
             Uop::Funcf { frame_slots: 5 }.into(),
             Uop::Kstr { dst: 1, kidx: k(0) }.into(),
             Uop::Kstr { dst: 4, kidx: k(1) }.into(),
+            RcOp::Dec { src: 4 }.into(),
             RcOp::Dec { src: 4 }.into(),
             Uop::Mov { dst: 3, src: 1 }.into(),
             Uop::TagNew {
@@ -136,8 +138,8 @@ fn assert_refused_construction(entry: &str) {
     );
     assert_eq!(
         vm.objects_at(FIBER_ROOT).rc_at(0),
-        Ok(1),
-        "the adopted word's edge released: the frame claim alone stands"
+        Ok(2),
+        "the adopted word's edge released: the frame claim and the row's pin stand"
     );
     assert!(
         vm.release_interrupted(FIBER_ROOT),
