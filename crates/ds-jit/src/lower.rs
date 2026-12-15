@@ -80,6 +80,18 @@ pub enum LowerError {
         /// The out-of-range index.
         kidx: u16,
     },
+    /// A string load's operand rebased onto the version-wide pool no u16
+    /// word carries: the module's merged pool grew past the operand
+    /// space, so the function stays interpreted and the rest of the
+    /// module lowers on.
+    PoolRebaseOverflow {
+        /// The instruction's pc.
+        pc: u32,
+        /// The function-local pool index.
+        kidx: u16,
+        /// The function's base in the merged pool.
+        base: usize,
+    },
     /// A pool entry's callee index addresses past the module's function table.
     CalleeIndexOutOfRange {
         /// The pool index.
@@ -325,6 +337,12 @@ pub struct LoweredModule {
     /// The first pass-2 refusal in table order: the whole-module fold's
     /// error when no pass-1 refusal stands.
     first_pass2: Option<LowerError>,
+    /// The version-wide pool: every function's constants in table order,
+    /// the table the string loads' rebased operands name and the entering
+    /// seam stamps. A record the lowering refused contributes its run
+    /// anyway — the index space is the records' own, independent of which
+    /// functions lower.
+    pub pool: Vec<PoolConst>,
 }
 
 impl LoweredModule {
@@ -408,6 +426,17 @@ pub fn lower_partial(module: &Module) -> LoweredModule {
     // in table order. The construction sites' capture facts ride in: a
     // named body binds its capture block as incoming words
     let captures = capture_facts(records);
+    // the version-wide pool bases: each function's constants occupy one
+    // run of the merged pool the entering seam stamps, the runs in table
+    // order, refused records included — the index space is the records'
+    // own, independent of which functions lower, and the loader builds
+    // the merged pool with the same walk
+    let mut pool_bases = Vec::with_capacity(len);
+    let mut pool_base = 0usize;
+    for record in records {
+        pool_bases.push(pool_base);
+        pool_base += record.constants().len();
+    }
     let mut functions: Vec<Option<SsaFunction>> = Vec::with_capacity(len);
     let mut first_pass2: Option<LowerError> = None;
     for (index, record) in records.iter().enumerate() {
@@ -415,7 +444,15 @@ pub fn lower_partial(module: &Module) -> LoweredModule {
             let own = answers[index]
                 .as_ref()
                 .expect("a decoded record staged its facts");
-            lower_function(record, body, own, &answers, &layouts, captures[index])
+            lower_function(
+                record,
+                body,
+                own,
+                &answers,
+                &layouts,
+                captures[index],
+                pool_bases[index],
+            )
         });
         match lowered {
             Some(Ok(func)) => functions.push(Some(func)),
@@ -428,12 +465,56 @@ pub fn lower_partial(module: &Module) -> LoweredModule {
             None => functions.push(None),
         }
     }
+    // the version-wide pool: one walk over the records' constants, the
+    // runs the string-load rebase prefixes over
+    let pool = records
+        .iter()
+        .flat_map(Function::constants)
+        .map(pool_const)
+        .collect();
     LoweredModule {
         name: module.name().to_owned(),
         functions,
         refusals,
         first_pass1,
         first_pass2,
+        pool,
+    }
+}
+
+/// One record constant's pool value: the merged pool's entry. The same
+/// value mapping `lower_pool` validates per function, without the
+/// refusal checks — the merged pool is the version's value table whose
+/// `Str` runs the string loads read, and a callee entry here is inert
+/// (the per-function lowering refuses the unsupported classes itself, so
+/// no lowered page reads one).
+fn pool_const(constant: &Constant) -> PoolConst {
+    match constant {
+        Constant::I64(v) => PoolConst::I64(*v),
+        Constant::F64(v) => PoolConst::F64(*v),
+        Constant::Bool(v) => PoolConst::Bool(*v),
+        Constant::Str(text) => PoolConst::Str(text.clone()),
+        Constant::FuncRef { key, func } => match key {
+            // position 0: the enclosing module, callees resolved within
+            FuncRefKey::Dep(0) => PoolConst::UopFunc(*func),
+            FuncRefKey::Native(name) if name == BUILTIN => PoolConst::Builtin(*func),
+            FuncRefKey::Native(name) if name == STD_PLATFORM_NAME => PoolConst::Platform(*func),
+            // the classes the per-function lowering refuses ride inert
+            _ => PoolConst::UopFunc(u32::MAX),
+        },
+        Constant::NativeCall { key, func, answer } => match key {
+            FuncRefKey::Dep(0) => PoolConst::UopFunc(*func),
+            FuncRefKey::Native(name) if name == BUILTIN => PoolConst::NativeCall {
+                index: *func,
+                answer: answer.clone(),
+            },
+            _ => PoolConst::UopFunc(u32::MAX),
+        },
+        Constant::Bound { .. } => PoolConst::UopFunc(u32::MAX),
+        Constant::CallsSpan { nargs, answer } => PoolConst::CallsSpan {
+            nargs: *nargs,
+            answer: answer.clone(),
+        },
     }
 }
 
@@ -714,6 +795,11 @@ struct Lowerer<'a> {
     answers: &'a [Option<AnswerFacts>],
     layouts: &'a [&'a FrameLayout],
     pool: Vec<PoolConst>,
+    /// This function's base in the version-wide pool the entering seam
+    /// stamps: the string loads' operands rebase by it, so a page hop
+    /// forwarding the context unchanged reads the right entry from every
+    /// page of the chain.
+    pool_base: usize,
     vregs: Vec<SlotType>,
     /// The mint each register carries: the module function's table index
     /// for a minted callable word (`LoadFunc`), `None` for everything
@@ -1177,9 +1263,16 @@ impl Lowerer<'_> {
                     });
                 }
                 let v = self.vreg(SlotType::Ref);
+                let pool = u16::try_from(self.pool_base + usize::from(kidx.0)).map_err(|_| {
+                    LowerError::PoolRebaseOverflow {
+                        pc,
+                        kidx: kidx.0,
+                        base: self.pool_base,
+                    }
+                })?;
                 insts.push(Ins::LoadStr {
                     dst: v,
-                    pool: kidx.0,
+                    pool,
                     claim: matches!(uop, Uop::Kstr { .. }),
                     pc,
                 });
@@ -1846,6 +1939,7 @@ fn lower_function(
     answers: &[Option<AnswerFacts>],
     layouts: &[&FrameLayout],
     captures: Captures,
+    pool_base: usize,
 ) -> Result<SsaFunction, LowerError> {
     let facts = facts_of(record);
     let slot_tys = facts.slot_tys.clone();
@@ -1911,6 +2005,7 @@ fn lower_function(
         answers,
         layouts,
         pool,
+        pool_base,
         vregs: Vec::new(),
         mints: Vec::new(),
         brackets: 0,

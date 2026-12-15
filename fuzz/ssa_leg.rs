@@ -369,6 +369,12 @@ fn check_refusal(error: &LowerError) {
                 "the staged evidence must outrun the parameter list"
             );
         },
+        LowerError::PoolRebaseOverflow { kidx, base, .. } => {
+            assert!(
+                usize::from(*kidx) + *base > u16::MAX as usize,
+                "a rebase overflow names an operand the u16 space carries"
+            );
+        },
         LowerError::Decode { .. }
         | LowerError::MissingFuncf
         | LowerError::FuncfNotAtEntry { .. }

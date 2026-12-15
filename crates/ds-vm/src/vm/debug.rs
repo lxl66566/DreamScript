@@ -510,25 +510,6 @@ impl Vm {
         if self.registry.pinned(version).word1(func_id).is_none() {
             return RootEntry::Interpreted;
         }
-        // the context stamps one pool per seam entry, and a page-to-page
-        // hop forwards it unchanged — a second page's string loads would
-        // read the entered function's pool. The door enters entries whose
-        // page calls no other page of the module until the hop restamps
-        // the pool per page; a calling entry keeps the interpreted
-        // dispatch, whose every seam entry stamps its own
-        if let Some(lowered) = self.registry.pinned(version).lowering() {
-            let calls_module_function = lowered.function(func_id as usize).is_some_and(|func| {
-                func.blocks.iter().flat_map(|b| b.insts.iter()).any(|ins| {
-                    matches!(ins, ds_jit::Ins::Call {
-                        callee: ds_jit::Callee::Uop(_),
-                        ..
-                    })
-                })
-            });
-            if calls_module_function {
-                return RootEntry::Interpreted;
-            }
-        }
         let layout = self.registry.pinned(version).functions()[func_id as usize]
             .layout
             .clone();
@@ -555,7 +536,6 @@ impl Vm {
             self.current,
             self.ctx_live,
             version,
-            func_id,
             vm,
             &mut self.out,
         );

@@ -391,7 +391,9 @@ impl Machine {
                 claim: _,
                 pc: _,
             } => {
-                let ds_jit::PoolConst::Str(text) = &frame.func.pool[*pool as usize] else {
+                // the operand names the version-wide pool, the merged
+                // table the string loads' rebased operands index
+                let ds_jit::PoolConst::Str(text) = &module.pool[*pool as usize] else {
                     return Err(Trap::Type);
                 };
                 let id = if let Some(&id) = self.interns.get(text) {

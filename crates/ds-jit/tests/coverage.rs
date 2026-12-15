@@ -290,6 +290,7 @@ fn err_name(error: &LowerError) -> &'static str {
         LowerError::FuncfNotAtEntry { .. } => "FuncfNotAtEntry",
         LowerError::FuncfSlotMismatch { .. } => "FuncfSlotMismatch",
         LowerError::PoolIndexOutOfRange { .. } => "PoolIndexOutOfRange",
+        LowerError::PoolRebaseOverflow { .. } => "PoolRebaseOverflow",
         LowerError::CalleeIndexOutOfRange { .. } => "CalleeIndexOutOfRange",
         LowerError::PoolKindMismatch { .. } => "PoolKindMismatch",
         LowerError::PoolCalleeUnsupported { .. } => "PoolCalleeUnsupported",
@@ -319,6 +320,7 @@ fn pc_of(error: &LowerError) -> Option<u32> {
         LowerError::Decode { pc }
         | LowerError::FuncfNotAtEntry { pc }
         | LowerError::PoolIndexOutOfRange { pc, .. }
+        | LowerError::PoolRebaseOverflow { pc, .. }
         | LowerError::PoolKindMismatch { pc, .. }
         | LowerError::ConstantNotConst { pc, .. }
         | LowerError::CallableWordUnsupported { pc, .. }

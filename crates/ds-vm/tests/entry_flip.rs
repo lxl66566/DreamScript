@@ -479,6 +479,142 @@ fn a_spawned_child_entry_answers_tier1_and_the_loop_leaves_the_dispatch() {
     assert_eq!(on_answer, FrameAnswer::one(Value::I64(2200)));
 }
 
+/// `hop()`: borrows the module pool's two strings and answers their
+/// equality — the KstrBorrow-holding hop-callee the version-wide pool
+/// serves.
+fn hop() -> Function {
+    Function::new(
+        "hop",
+        layout(&[Ref, Ref, Bool], 0, 0),
+        vec![
+            Constant::Str("ab".to_owned()), // 0
+            Constant::Str("ab".to_owned()), // 1
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 3 },          // 0
+            Uop::KstrBorrow { dst: 0, kidx: k(0) }, // 1
+            Uop::KstrBorrow { dst: 1, kidx: k(1) }, // 2
+            Uop::EqStr {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 3: T
+            Uop::Ret { src: 2 },                    // 4
+        ],
+    )
+    .expect("valid function")
+}
+
+/// `str_hop(n)`: calls `hop()` once per iteration while `i > 0`, folding
+/// one per true answer — the loop lives in the child's own page, whose
+/// every iteration hops to the borrow-holding callee. The answer `n`.
+fn str_hop() -> Function {
+    Function::new(
+        "str_hop",
+        layout(&[I64, Bool, I64, I64, I64, I64, Bool], 1, 1),
+        vec![
+            Constant::FuncRef {
+                key: FuncRefKey::Dep(0), // the enclosing module: hop, table index 0
+                func: 0,
+            }, // 0
+            Constant::I64(1), // 1: one
+            Constant::I64(0), // 2: zero
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 7 },    // 0
+            Uop::Kimm { dst: 4, kidx: k(1) }, // 1: one
+            Uop::Kimm { dst: 5, kidx: k(2) }, // 2: zero
+            Uop::Mov { dst: 3, src: 0 },      // 3: i = n
+            Uop::Kimm { dst: 2, kidx: k(2) }, // 4: r = 0
+            Uop::Call {
+                callee: k(0),
+                nargs: 0,
+            }, // 5: hop() -> Bool at the overlay
+            Uop::JmpifNot {
+                cond: 6,
+                target: 11,
+            }, // 6: a false hop ends the fold
+            Uop::WrapAddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 4,
+            }, // 7: r += one
+            Uop::WrapSubI64 {
+                dst: 3,
+                lhs: 3,
+                rhs: 4,
+            }, // 8: i -= 1
+            Uop::LtI64 {
+                dst: 1,
+                lhs: 5,
+                rhs: 3,
+            }, // 9: t = 0 < i
+            Uop::Jmpif { cond: 1, target: 5 }, // 10: the back edge
+            Uop::Ret { src: 2 },              // 11
+        ],
+    )
+    .expect("valid function")
+}
+
+/// The hop module: the borrow callee, then the hopping main.
+fn hop_module() -> Module {
+    Module::new("ef", TargetClass::Bytecode, Hash128::compute(b"hop entry"))
+        .with_function(hop())
+        .with_function(str_hop())
+}
+
+/// A string-hopping main flips through the entry seam: the page calls the
+/// KstrBorrow-holding `hop` every iteration — the borrowed loads read the
+/// version-wide pool through the forwarded context, the shape that red
+/// `PoolKind` while the context carried the entered function's pool — and
+/// the loop's back edges leave the interpreted dispatch. The answer stays
+/// tier 1's.
+#[test]
+fn a_string_hopping_entry_answers_tier1_and_the_hop_leaves_the_dispatch() {
+    let program = |vm: &mut Vm| -> FrameAnswer {
+        let n = vm.open_root_nursery();
+        vm.spawn_fiber_in(n, "ef", "str_hop", &[Value::I64(200)])
+            .expect("spawn");
+        match vm.join_nursery(n).expect("the join joins") {
+            JoinOutcome::Joined(spans) => spans.into_iter().next().expect("the child answers"),
+            outcome @ JoinOutcome::Failed(_) => panic!("the child completes: {outcome:?}"),
+        }
+    };
+
+    let mut off = Vm::new(ModuleRegistry::new());
+    off.install_dsmod(hop_module()).expect("module installs");
+    off.arm_sampling(1);
+    let off_answer = program(&mut off);
+    assert!(
+        !off.sampling_report().is_empty(),
+        "the interpreted loop takes sampled back edges"
+    );
+
+    let mut on = Vm::new(ModuleRegistry::new());
+    on.enable_tier2();
+    let row = on.install_dsmod(hop_module()).expect("module installs");
+    let version = on.registry().version(row).expect("the row is live");
+    let tier_of = |name: &str| {
+        version
+            .functions()
+            .iter()
+            .find(|f| f.name == name)
+            .expect("the fixture function is in the table")
+            .entry
+            .tier()
+    };
+    assert_eq!(tier_of("str_hop"), Tier::Compiled, "the hopping main flips");
+    assert_eq!(tier_of("hop"), Tier::Compiled, "the borrow callee flips");
+    on.arm_sampling(1);
+    let on_answer = program(&mut on);
+    assert!(
+        on.sampling_report().is_empty(),
+        "the hopping loop ran in the page: no sampled dispatch"
+    );
+    assert_eq!(on_answer, off_answer, "the hopping entry answers tier 1");
+    assert_eq!(on_answer, FrameAnswer::one(Value::I64(200)));
+}
+
 /// A callable-defaulted closure staged into a `Fn` entry parameter: the
 /// entry's raw word cannot carry the shape, so the seam refuses and the
 /// interpreted dispatch answers the call — the same gate the call seam's

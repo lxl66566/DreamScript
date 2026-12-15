@@ -2487,6 +2487,149 @@ fn tier_pair_a_string_chain_rides_one_context_through_the_page_hop() {
     ]);
 }
 
+/// A KstrBorrow-holding hop-callee behind a compiled hop: the borrowed
+/// loads' operands name the version-wide pool, so the leaf reads its own
+/// constants through the forwarded context — the chain shape that red
+/// `PoolKind` while the context carried the entered function's pool.
+#[test]
+fn tier_pair_a_borrow_leaf_behind_a_hop_answers_identically() {
+    let leaf = fix(
+        "leaf",
+        &[SlotType::Ref, SlotType::Ref, SlotType::Bool],
+        0,
+        0,
+        vec![Pool::Str("abc"), Pool::Str("abc")],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }, // 1
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(1),
+            }, // 2
+            Uop::EqStr {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 3: T
+            ret(2),                        // 4
+        ],
+    );
+    let mid = fix(
+        "mid",
+        &[SlotType::Bool, SlotType::Bool],
+        0,
+        1,
+        vec![Pool::Callee("leaf")],
+        vec![
+            Uop::Funcf { frame_slots: 2 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, /* 1: the hop; the empty overlay floors the answer
+                                            * kind to Raw */
+            mov(0, 1), // 2
+            // the bool re-types the answer register (the answer-kind gate)
+            Uop::EqBool {
+                dst: 0,
+                lhs: 0,
+                rhs: 0,
+            }, // 3
+            ret(0), // 4
+        ],
+    );
+    let entry = fix(
+        "entry",
+        &[SlotType::Bool, SlotType::Bool],
+        0,
+        1,
+        vec![Pool::Callee("mid")],
+        vec![
+            Uop::Funcf { frame_slots: 2 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1
+            mov(0, 1),                     // 2
+            Uop::EqBool {
+                dst: 0,
+                lhs: 0,
+                rhs: 0,
+            }, // 3
+            ret(0),                        // 4
+        ],
+    );
+    let defs = vec![leaf, mid, entry];
+    assert_tier_pair(MODULE, &defs, "entry", &[], Some(&[NWord::B(true)]), &[
+        "leaf", "mid", "entry",
+    ]);
+}
+
+/// The same hop chain trapping in the borrow-holding leaf: the checked
+/// add overflows past the borrowed loads, and the whole-backtrace report
+/// keeps every position across the two-page chain entered at the root —
+/// the entered page's row rides the standing frame, the hop's row pushes
+/// above it, both tiers rendering the same shape.
+#[test]
+fn tier_pair_a_borrow_hop_chain_trap_keeps_every_position() {
+    let leaf = fix(
+        "leaf",
+        &[
+            SlotType::Ref,
+            SlotType::Ref,
+            SlotType::I64,
+            SlotType::I64,
+            SlotType::I64,
+        ],
+        0,
+        0,
+        vec![
+            Pool::Str("abc"),
+            Pool::Str("abc"),
+            Pool::Int(i64::MAX),
+            Pool::Int(1),
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }, // 1
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(1),
+            }, // 2
+            kimm(2, 2),                    // 3: max
+            kimm(3, 3),                    // 4: one
+            Uop::AddI64 {
+                dst: 4,
+                lhs: 2,
+                rhs: 3,
+            }, // 5: the trapping word
+            ret(4),                        // 6
+        ],
+    );
+    let entry = fix(
+        "entry",
+        &[SlotType::I64, SlotType::I64],
+        0,
+        1,
+        vec![Pool::Callee("leaf")],
+        vec![
+            Uop::Funcf { frame_slots: 2 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1: the hop
+            ret(1),                        // 2
+        ],
+    );
+    let defs = vec![leaf, entry];
+    assert_tier_trap_pair(MODULE, &defs, "entry", &[], &["leaf", "entry"]);
+}
+
 /// The dynamic dispatch point stays an honest refusal: this CALLS's
 /// callable word is the entry parameter itself — its target is runtime
 /// data no mint names, a fact the lowered words do not carry — so the

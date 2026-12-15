@@ -288,6 +288,13 @@ pub struct ModuleVersion {
     /// descriptors name. Keeping them here pins each page's lifetime to
     /// the version's own, and a dying version's pages die with it.
     word1_bodies: Vec<ds_jit::word1::CompiledBody>,
+    /// The version-wide constant pool the word-1 context stamps: every
+    /// function's constants in table order, the string loads' operands
+    /// rebased onto it at lowering, so a page-to-page hop forwarding the
+    /// context unchanged reads the right entry from every page of the
+    /// chain. Empty for a switch-off load, where no context is ever
+    /// built.
+    word1_pool: Vec<Const>,
 }
 
 impl ModuleVersion {
@@ -327,6 +334,7 @@ impl ModuleVersion {
             lowering: None,
             word1: Vec::new(),
             word1_bodies: Vec::new(),
+            word1_pool: Vec::new(),
         })
     }
 
@@ -362,6 +370,7 @@ impl ModuleVersion {
             lowering: None,
             word1: Vec::new(),
             word1_bodies: Vec::new(),
+            word1_pool: Vec::new(),
         }
     }
 
@@ -470,6 +479,25 @@ impl ModuleVersion {
                 .expect("a fresh version's descriptor is null");
         }
         self
+    }
+
+    /// Attaches the version-wide word-1 pool the load built behind the
+    /// tier switch: the mapped functions' constants in table order, the
+    /// runs the lowering's string-load rebase prefixes over the same
+    /// records.
+    pub(crate) fn with_word1_pool(mut self, pool: Vec<Const>) -> Self {
+        assert!(
+            self.word1_pool.is_empty(),
+            "the word-1 pool attaches once per version"
+        );
+        self.word1_pool = pool;
+        self
+    }
+
+    /// The version-wide word-1 pool: the merged constants the word-1
+    /// context stamps, the string loads' operands naming its indices.
+    pub(crate) fn word1_pool(&self) -> &[Const] {
+        &self.word1_pool
     }
 
     /// The compiled-entry facts of one function, present exactly when its

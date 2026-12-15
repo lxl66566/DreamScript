@@ -538,27 +538,6 @@ pub(super) fn entry(
     if facts.words > 1 {
         return Ok(None);
     }
-    // the context stamps one pool per seam entry, and a page-to-page hop
-    // forwards it unchanged — a called page's string loads would read the
-    // entered function's pool — so an entry whose page names another
-    // module page keeps the interpreted dispatch, whose every seam entry
-    // stamps its own pool. The run door's compiled path rides the same
-    // leaf-entry face; a hop that restamps the pool per page widens both.
-    let hops_a_page = registry
-        .pinned(version)
-        .lowering()
-        .and_then(|lowered| lowered.function(func as usize))
-        .is_some_and(|lowered| {
-            lowered.blocks.iter().flat_map(|b| &b.insts).any(|ins| {
-                matches!(ins, ds_jit::Ins::Call {
-                    callee: ds_jit::Callee::Uop(_),
-                    ..
-                })
-            })
-        });
-    if hops_a_page {
-        return Ok(None);
-    }
     let target = &registry.pinned(version).functions()[func as usize];
     let kinds = target.layout.slots();
     let body_len = target.layout.body_len();
@@ -1961,8 +1940,8 @@ macro_rules! stamp_generic_shims {
 
 /// Builds the per-entry heap context a compiled page reaches through the
 /// record's context word: the running fiber's intern and count faces, the
-/// cross-heap routing faces with their claim ledgers, and the entered
-/// function's pool. The parts come in field-split, so a call site holding
+/// cross-heap routing faces with their claim ledgers, and the version's
+/// merged pool. The parts come in field-split, so a call site holding
 /// an unrelated staging borrow can still stamp one; the caller keeps the
 /// answer on its own frame for the call — the pages it starts never
 /// outlive that frame.
@@ -1978,11 +1957,13 @@ pub(super) fn word1_ctx(
     current: FiberId,
     ctx_live: bool,
     version: VersionIdx,
-    func: u32,
     vm: *const Vm,
     out: &mut OutputSink,
 ) -> Ctx {
-    let pool = &registry.pinned(version).functions()[func as usize].pool;
+    // the version-wide pool the string loads' rebased operands name: one
+    // pool per version, so a page-to-page hop forwarding this context
+    // unchanged reads the right entry from every page of the chain
+    let pool = registry.pinned(version).word1_pool();
     // the running fiber's frame arena, the bracket trio's receiver: the
     // slot lives in the pool and the pool outlives the call, the same
     // confinement every pool-routed face rides
@@ -3304,7 +3285,6 @@ mod native_call_pins {
             FIBER_ROOT,
             false,
             row,
-            0,
             std::ptr::null::<Vm>(),
             &mut sink,
         );
@@ -3370,7 +3350,6 @@ mod native_call_pins {
             FIBER_ROOT,
             false,
             row,
-            0,
             std::ptr::null::<Vm>(),
             &mut sink,
         );
@@ -3429,7 +3408,6 @@ mod native_call_pins {
             FIBER_ROOT,
             false,
             row,
-            0,
             std::ptr::null::<Vm>(),
             &mut sink,
         );
@@ -3461,7 +3439,6 @@ mod native_call_pins {
             FIBER_ROOT,
             false,
             row,
-            0,
             std::ptr::null::<Vm>(),
             &mut sink,
         );

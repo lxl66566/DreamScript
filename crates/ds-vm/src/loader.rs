@@ -483,6 +483,24 @@ pub fn build(
             registry, &name, own_id, local_len, &deps, function,
         )?);
     }
+    // the version-wide word-1 pool, behind the same switch as the
+    // lowering: the mapped functions' constants concatenated in table
+    // order, the runs the lowering's string-load rebase prefixes over the
+    // same records
+    let word1_pool = if tier2 {
+        let mut pool = Vec::new();
+        for def in &function_defs {
+            pool.extend(def.pool.iter().cloned());
+        }
+        debug_assert_eq!(
+            pool.len(),
+            lowering.as_ref().map_or(0, |lowered| lowered.pool.len()),
+            "the merged pool's walks agree"
+        );
+        pool
+    } else {
+        Vec::new()
+    };
     let dep_names = deps.iter().map(|dep| dep.name.clone()).collect();
     Ok(ModuleVersion::new(name, function_defs)
         .map_err(LoadError::Build)?
@@ -493,7 +511,8 @@ pub fn build(
         .with_content_hash(content_hash)
         .with_spans(spans)
         .with_lowering(lowering)
-        .with_word1(word1))
+        .with_word1(word1)
+        .with_word1_pool(word1_pool))
 }
 
 #[cfg(test)]

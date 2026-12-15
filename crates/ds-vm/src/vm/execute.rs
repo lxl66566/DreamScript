@@ -113,7 +113,6 @@ impl Vm {
                     self.current,
                     self.ctx_live,
                     active.version,
-                    active.func,
                     vm,
                     &mut self.out,
                 );
@@ -1886,7 +1885,6 @@ impl Vm {
                                     self.current,
                                     self.ctx_live,
                                     *version,
-                                    *func,
                                     vm,
                                     &mut self.out,
                                 );
@@ -1989,7 +1987,6 @@ impl Vm {
                                         self.current,
                                         self.ctx_live,
                                         version,
-                                        func,
                                         vm,
                                         &mut self.out,
                                     );
@@ -2256,7 +2253,6 @@ impl Vm {
                                     self.current,
                                     self.ctx_live,
                                     version,
-                                    func,
                                     vm,
                                     &mut self.out,
                                 );
@@ -2341,7 +2337,6 @@ impl Vm {
                                         self.current,
                                         self.ctx_live,
                                         version,
-                                        func,
                                         vm,
                                         &mut self.out,
                                     );
@@ -2829,7 +2824,6 @@ impl Vm {
                                     self.current,
                                     self.ctx_live,
                                     version,
-                                    func_id,
                                     vm,
                                     &mut self.out,
                                 );

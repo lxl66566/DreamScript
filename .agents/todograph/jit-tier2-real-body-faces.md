@@ -1,13 +1,12 @@
 ---
 id: jit-tier2-real-body-faces
 description: "Real-body tier-2 faces: the frame-close arena concat, the claiming loads, the callable rows, and the nursery boundary row's width"
-status: in_progress
+status: open
 priority: 2
 type: task
 tags: [perf, jit, tier2]
-assignee: r18maps
 created_at: 2026-12-08T21:00:15.553233231Z
-updated_at: 2026-12-13T19:48:49.237964867Z
+updated_at: 2026-12-13T20:25:58.095997669Z
 ---
 ## Measured evidence (lane/perf-survey, 2026-12-09, harness over the `ds run` chain in /tmp/tier-ab; wall ratios from benchmarks/README.md 2026-12-09)
 
@@ -194,3 +193,4 @@ r16frame landed the frame-close boundary bracket (2826fa77): maps/containers gol
 Root cause: word1's `scratch_map()` seeded the fresh-word pool at `body_len`, while a block parameter anchors its carried words by slot position (`params.len() == slot_tys.len()`, the overlay slots holding answer spans and staged arguments), so the pool could hand a fresh vreg a word sitting on an overlay slot position a block parameter still carries — the landing move and edge transfer keep reading it, and the pool's deterministic lowest-word reuse made the alias 100% reproducible. parse_int's tag-join shape hit it head-on (`CallSpan` dsts on the overlay slots, `Jmpif`, two dead mints per arm, the join reading the carried payload): tier1 answered 123 and tier2 answered 1 on the minimal fixture, and the flipped strings main printed `result: 0 100000` (expected 13735000) with lists drifting the same way. char_at's page happened to place its payload word off every carried slot position, so the row class was never the variable — the page shape was.
 
 Fix: one line — fresh words now start at `f.slot_tys.len()`, past every slot position — plus the scratch-budget pin rebased to the slot-span semantics (own = SCRATCH_SLOTS - TRAP_WORDS - 1; the three kernels' fresh demands 15/18/18 unchanged, so no regression). Pins: three differential legs (`tier_pair_a_parse_answer_survives_the_tag_join`, `tier_pair_a_parse_loop_folds_the_span_answer_across_its_edges`, `tier_pair_a_substring_answer_survives_the_tag_join`), revert-verified against the old origin — the parse leg reds (223 vs 100, the clobber) and the substring leg reds (107 vs 100) — and the real-chain flip pin `crates/ds-pins/tests/parse_flip.rs` (the minimal parse fixture's main flips behind the switch and both tiers print `result: 123`). Flip probe, the adjudication (dev profile, --no-cache, 3 interleaved rounds per kernel, flock -x, hard timeout per run): strings and lists goldens byte-identical between the tiers and against the committed golden in every round — the strings/lists flip this card's face list held blocked is unlocked, answering right on both tiers. Suites: ds-abi + ds-jit + ds-vm + ds-pins 1122 passed / 0 failed (flock -s, nextest -j 4), clippy -D warnings and cargo fmt clean over ds-jit and ds-pins. Remaining faces per the census stand: the nursery boundary row's answer width, and combinators/closures' callable rows (word1-calls).
+r18maps released: the maps face re-measured closed on tip 52626a16 (main flips whole, zero uncovered rows; the expected map-rows class landed upstream) — the census, the compiled root's death-walk fix, the pins, and the 0.80x wall read are on the card and lane/r18-maps (9d9b3432, 0e9450fd, 575607a3); the card stays open for the nursery boundary width and the callable rows, and pin_bake's seam fixture red (r17slots' main flip vs the stale only-hot bake) awaits its re-seat
