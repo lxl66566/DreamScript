@@ -299,12 +299,14 @@ fn drive_module(vm: &mut Vm, module: &str, entry: &str) -> Vec<Value> {
 /// The nursery kernel's leg: the spawn/join cycle main whose boundary
 /// seam's answer width the site-span landing solved. It pins main,
 /// `deep`, and the spawned grandchild lowering whole at their slots —
-/// the checked boundary row's span rides its pool record — and main's
-/// page still refusing at the writer by name: the boundary row parks
-/// its caller and no call-out row serves it, so the kernel's cycle
-/// stays interpreted until the parking call-out lands. Both tiers print
-/// the committed golden, and the drives answer equal words behind the
-/// switch.
+/// the checked boundary row's span rides its pool record — and each
+/// body's page still refusing at the writer by one name: the boundary
+/// row parks its caller and no call-out row serves it. `deep`'s ERR
+/// exit types by the dispatch mark (the delivered member's flat span
+/// heads with the member's tag), so its answer-kind fold joins and the
+/// parking row names the face the answer-kind conflict named before.
+/// Both tiers print the committed golden, and the drives answer equal
+/// words behind the switch.
 #[test]
 fn the_nursery_kernel_main_lowers_whole_and_refuses_the_parking_row() {
     const KERNEL: &str = "nursery";
@@ -338,6 +340,17 @@ fn the_nursery_kernel_main_lowers_whole_and_refuses_the_parking_row() {
             assert!(
                 lowered.refusals[pos].is_none(),
                 "{name} lowers whole: the boundary's site span rides its pool record"
+            );
+            let why = ds_jit::word1::compile(
+                lowered.functions[pos].as_ref().expect("the body lowered"),
+                u32::try_from(pos).expect("the table fits u32"),
+                0,
+            )
+            .expect_err("the parking row keeps every body interpreted");
+            assert_eq!(
+                format!("{why:?}"),
+                "Instruction",
+                "{name}'s face is the parking boundary row: deep's ERR exit types by the                  dispatch mark, so the answer-kind fold joins and the row names the face"
             );
             let pos = u32::try_from(pos).expect("the table fits u32");
             assert!(

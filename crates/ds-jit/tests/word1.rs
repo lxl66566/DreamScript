@@ -3161,6 +3161,180 @@ fn the_boundary_row_lowers_whole_and_refuses_the_writer_by_name() {
     );
 }
 
+/// The nursery boundary's ERR dispatch: the delivered member's flat span
+/// heads with the member's tag — the drive's containment check reads
+/// that word a tag — so the ERR exit's re-spanned union word types
+/// Tag by the dispatch's mark and the ret paths join per position with
+/// the ok arm's own TagNew. The boundary row itself still refuses the
+/// writer (the parking call-out's own slice), so the joined fold names
+/// the parking row's face instead of the answer-kind conflict. The twin
+/// whose payload slot is rewritten between the call and the dispatch
+/// keeps the unmarked join and refuses by the conflict's own name.
+#[test]
+fn the_boundary_err_exit_types_by_the_dispatch_mark() {
+    if !stencils() {
+        return;
+    }
+    let record = |name: &str, rewrite: bool| {
+        let constants = vec![
+            Constant::NativeCall {
+                key: FuncRefKey::Native("builtin".to_owned()),
+                func: ds_abi::native::BUILTIN_NURSERY_BOUNDARY,
+                answer: vec![SlotType::Tag, SlotType::Ref],
+            },
+            Constant::I64(7),   // the nursery id
+            Constant::I64(120), // the containment mask
+            Constant::Str(String::new()),
+            Constant::I64(0),
+        ];
+        let f = Function::new(
+            name,
+            FrameLayout::new(
+                vec![
+                    SlotType::I64,  // 0: the nursery id
+                    SlotType::I64,  // 1: the containment mask
+                    SlotType::Tag,  // 2: the union's tag word
+                    SlotType::I64,  // 3: the union's scalar word
+                    SlotType::Ref,  // 4: the union's ref word
+                    SlotType::Bool, // 5: the dispatch's test answer
+                    SlotType::Raw,  // 6: overlay head (the staged pair, then the answer)
+                    SlotType::Raw,  // 7: the boundary's payload word
+                ],
+                0,
+                2,
+            )
+            .expect("fixture layout"),
+            constants,
+            if rewrite {
+                vec![
+                    Uop::Funcf { frame_slots: 8 }, // 0
+                    Uop::Kimm {
+                        dst: 0,
+                        kidx: ConstIdx(1),
+                    }, // 1: the nursery id
+                    Uop::Kimm {
+                        dst: 1,
+                        kidx: ConstIdx(2),
+                    }, // 2: the containment mask
+                    Uop::Mov { dst: 6, src: 0 },   // 3: stage the id
+                    Uop::Mov { dst: 7, src: 1 },   // 4: stage the mask
+                    Uop::Call {
+                        callee: ConstIdx(0),
+                        nargs: 2,
+                    }, // 5: the boundary answers [Tag, Ref]
+                    Uop::KstrBorrow {
+                        dst: 7,
+                        kidx: ConstIdx(3),
+                    }, /* 6: the payload slot rewritten before the
+                                                    * dispatch */
+                    Uop::TagTest {
+                        dst: 5,
+                        src: 6,
+                        tag: ds_abi::native::NURSERY_BOUNDARY_ERR,
+                    }, // 7: the mark's validation keeps the join unmarked
+                    Uop::Jmpif {
+                        cond: 5,
+                        target: 14,
+                    }, // 8: the ERR arm
+                    Uop::Jmp { target: 10 },         // 9
+                    Uop::TagNew { dst: 2, tag: 17 }, // 10: the ok member's tag
+                    Uop::Kimm {
+                        dst: 3,
+                        kidx: ConstIdx(4),
+                    }, // 11: the scalar word
+                    Uop::Kstr {
+                        dst: 4,
+                        kidx: ConstIdx(3),
+                    }, // 12: the ref word
+                    Uop::RetSpan { src: 2, n: 3 },   // 13: the ok arm (Tag, I64, Ref)
+                    Uop::Mov { dst: 2, src: 7 },     // 14: the delivered word re-spanned
+                    Uop::Kimm {
+                        dst: 3,
+                        kidx: ConstIdx(4),
+                    }, // 15
+                    Uop::Kstr {
+                        dst: 4,
+                        kidx: ConstIdx(3),
+                    }, // 16
+                    Uop::RetSpan { src: 2, n: 3 },   // 17: the ERR arm, the head unmarked
+                ]
+            } else {
+                vec![
+                    Uop::Funcf { frame_slots: 8 }, // 0
+                    Uop::Kimm {
+                        dst: 0,
+                        kidx: ConstIdx(1),
+                    }, // 1: the nursery id
+                    Uop::Kimm {
+                        dst: 1,
+                        kidx: ConstIdx(2),
+                    }, // 2: the containment mask
+                    Uop::Mov { dst: 6, src: 0 },   // 3: stage the id
+                    Uop::Mov { dst: 7, src: 1 },   // 4: stage the mask
+                    Uop::Call {
+                        callee: ConstIdx(0),
+                        nargs: 2,
+                    }, // 5: the boundary answers [Tag, Ref]
+                    Uop::TagTest {
+                        dst: 5,
+                        src: 6,
+                        tag: ds_abi::native::NURSERY_BOUNDARY_ERR,
+                    }, // 6: the ERR dispatch the mark rides
+                    Uop::Jmpif {
+                        cond: 5,
+                        target: 13,
+                    }, // 7: the ERR arm
+                    Uop::Jmp { target: 9 },        // 8
+                    Uop::TagNew { dst: 2, tag: 17 }, // 9: the ok member's tag
+                    Uop::Kimm {
+                        dst: 3,
+                        kidx: ConstIdx(4),
+                    }, // 10: the scalar word
+                    Uop::Kstr {
+                        dst: 4,
+                        kidx: ConstIdx(3),
+                    }, // 11: the ref word
+                    Uop::RetSpan { src: 2, n: 3 }, // 12: the ok arm (Tag, I64, Ref)
+                    Uop::Mov { dst: 2, src: 7 },   // 13: the delivered member's tag re-spanned
+                    Uop::Kimm {
+                        dst: 3,
+                        kidx: ConstIdx(4),
+                    }, // 14
+                    Uop::Kstr {
+                        dst: 4,
+                        kidx: ConstIdx(3),
+                    }, // 15
+                    Uop::RetSpan { src: 2, n: 3 }, // 16: the ERR arm, the head typed Tag
+                ]
+            },
+        )
+        .expect("fixture function");
+        Module::new(name, TargetClass::Bytecode, Hash128::ZERO).with_function(f)
+    };
+    let lowered = lower(&record("w1bderr", false)).expect("the marked body lowers");
+    assert_eq!(
+        word1::compile(
+            lowered.function(0).expect("the function lowered"),
+            0,
+            TEST_MODULE_ID
+        )
+        .err(),
+        Some(word1::Refused::Instruction),
+        "the ERR exit's mark joins the ret paths; the parking row names the face"
+    );
+    let lowered = lower(&record("w1bderrrw", true)).expect("the rewritten body still lowers");
+    assert_eq!(
+        word1::compile(
+            lowered.function(0).expect("the function lowered"),
+            0,
+            TEST_MODULE_ID
+        )
+        .err(),
+        Some(word1::Refused::AnswerKindConflict),
+        "a payload slot rewritten before the dispatch keeps the conflict"
+    );
+}
+
 /// The answer-kind gate: a function whose answer register is the `Raw`
 /// wildcard — a `TotalByInstance` row's runtime-kind answer returned
 /// directly — refuses by name, the seam spelling the boundary's raw

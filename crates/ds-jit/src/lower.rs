@@ -789,23 +789,43 @@ fn write_admits(declared: SlotType, actual: SlotType) -> bool {
 }
 
 /// A fallible call site's payload fact: the overlay slot the payload
-/// word lands in, the register that holds it, and the row's own failure
-/// payload kind — the honest kind the fail side's edges carry.
+/// word lands in, the register that holds it, and the fail side's own
+/// kind — the row's `fail_payload`, or the delivered member's tag
+/// for the nursery boundary. `ok` names the tag that marks the ok side:
+/// `Some` for the fallible rows' ok discriminant, `None` for the
+/// boundary, whose ERR tag alone names its fail side.
 #[derive(Clone, Copy)]
 struct FallibleTag {
     slot: u8,
     payload: Vreg,
     fail: SlotType,
+    ok: Option<u8>,
 }
 
-/// A tag dispatch's mark: a TagTest over a fallible site's tag register,
-/// the split's edges typing the payload position by the row's
-/// `fail_payload` unless the tested tag is the ok discriminant.
+/// Which split's edges a tag dispatch marks with the payload position's
+/// honest kind.
+#[derive(Clone, Copy)]
+enum Mark {
+    /// The tested tag names the ok side: the taken arm keeps the natural
+    /// kind, the other edge marks (the fallible rows' ok dispatch).
+    OtherArm,
+    /// The tested tag names the fail side: only the taken arm marks, the
+    /// ok side's payload keeping its natural kind — the nursery
+    /// boundary's ERR dispatch, whose delivered member's flat span heads
+    /// with the member's tag.
+    TakenArm,
+    /// Both arms are fail-side (a class chain's two arms alike).
+    BothArms,
+}
+
+/// A tag dispatch's mark: a TagTest over a fallible site's (or the
+/// nursery boundary's) tag register, the split's edges typing the
+/// payload position by the site's own fail-side fact.
 #[derive(Clone, Copy)]
 struct Dispatch {
     slot: u8,
     fail: SlotType,
-    ok: bool,
+    mark: Mark,
     not: bool,
 }
 
@@ -958,11 +978,13 @@ impl Lowerer<'_> {
                     to: BlockId| {
             marks.insert((from.0, to.0), (d.slot, d.fail));
         };
-        if d.ok {
-            mark(&mut self.edge_marks, other);
-        } else {
-            mark(&mut self.edge_marks, matched);
-            mark(&mut self.edge_marks, other);
+        match d.mark {
+            Mark::OtherArm => mark(&mut self.edge_marks, other),
+            Mark::TakenArm => mark(&mut self.edge_marks, matched),
+            Mark::BothArms => {
+                mark(&mut self.edge_marks, matched);
+                mark(&mut self.edge_marks, other);
+            },
         }
     }
 
@@ -1220,6 +1242,28 @@ impl Lowerer<'_> {
                 slot,
                 payload,
                 fail,
+                ok: Some(ds_abi::native::PLATFORM_IO_OK),
+            });
+        }
+        // the nursery boundary's ERR fact: the fail side's delivered
+        // member flat span heads with the member's tag — the drive's
+        // containment check reads that word a tag — so the ERR
+        // edge's payload position types Tag while the ok side's
+        // collected list keeps the site span's own Ref kind
+        if kinds.len() >= 2
+            && kinds[0] == SlotType::Tag
+            && matches!(
+                callee,
+                Callee::Native(index) if index == ds_abi::native::BUILTIN_NURSERY_BOUNDARY
+            )
+            && let Some(&payload) = dsts.get(1)
+        {
+            let slot = u8::try_from(base + 1).expect("slot fits u8");
+            self.fallible_tags[dsts[0].index()] = Some(FallibleTag {
+                slot,
+                payload,
+                fail: SlotType::Tag,
+                ok: None,
             });
         }
         Ok(dsts)
@@ -1479,11 +1523,20 @@ impl Lowerer<'_> {
                 // unmarked join
                 if let Some(fact) = self.fallible_tags[src.index()]
                     && env.get(usize::from(fact.slot)).copied().flatten() == Some(fact.payload)
+                    && let Some(mark) = match fact.ok {
+                        Some(ok_tag) if tag == ok_tag => Some(Mark::OtherArm),
+                        Some(_) => Some(Mark::BothArms),
+                        None if tag == ds_abi::native::NURSERY_BOUNDARY_ERR => Some(Mark::TakenArm),
+                        // a non-ERR tag on the boundary's discriminant
+                        // names no arm: the runtime word is always the
+                        // ok or the err code
+                        None => None,
+                    }
                 {
                     self.dispatches[v.index()] = Some(Dispatch {
                         slot: fact.slot,
                         fail: fact.fail,
-                        ok: tag == ds_abi::native::PLATFORM_IO_OK,
+                        mark,
                         not: matches!(uop, Uop::TagTestNot { .. }),
                     });
                 }
