@@ -187,7 +187,7 @@ fn overlay_writes(
             }),
         Some(PoolConst::Builtin(index)) => {
             let site = |shape| {
-                crate::lower::answer_width(pc, *index, shape, None)
+                crate::lower::answer_width(pc, *index, shape, None, generic)
                     .ok()
                     .map_or(0, |kinds| kinds.len())
             };
@@ -205,7 +205,7 @@ fn overlay_writes(
         },
         Some(PoolConst::NativeCall { index, answer }) => {
             let site = |shape| {
-                crate::lower::answer_width(pc, *index, shape, Some(answer))
+                crate::lower::answer_width(pc, *index, shape, Some(answer), generic)
                     .ok()
                     .map_or(0, |kinds| kinds.len())
             };

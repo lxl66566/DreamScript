@@ -1685,6 +1685,25 @@ fn a_builtin_answer_width_split_is_pinned() {
         },
     }
     .check("list_get");
+    // the interior fold's solved fold kinds answer from the pool record
+    // too (the folded type's own span, the checker's per-site fact); a
+    // record spelling none refuses instead of guessing the fold span
+    let (defs, _) = generic_site("list_reduce", Some(&[SlotType::I64]));
+    Case {
+        defs,
+        want: Want::Accepts(vec!["LoadI64 CallGeneric->Ret"]),
+    }
+    .check("list_reduce");
+    let (defs, at) = generic_site("list_reduce", None);
+    Case {
+        defs,
+        want: Want::Refuses {
+            kind: "IndeterminateAnswerWidth",
+            at: Some(at),
+            detail: None,
+        },
+    }
+    .check("list_reduce");
     let (defs, at) = generic_site("list_partition", None);
     Case {
         defs,

@@ -122,6 +122,10 @@ fn assert_library_corpus_clean(rel: &str, noise: usize) {
 ///   self-contained under the ambient.
 /// * nursery_surface: zero noise — the nursery items are self-contained under the ambient (the net
 ///   failure taxonomy and the cancel seam are ambient-owned).
+/// * nursery_refusal: the one error is the file's own reject item (the conditional re-store of the
+///   declared union kills the `is` narrow past the bracket, so the narrowed member read refuses).
+/// * trait_default_refusal: the one error is the file's own reject item (the claim-carrying co-impl
+///   keeping the consuming default body's borrowed-window escape, DS3005).
 /// * tutorial_surface: zero noise — the interpolation and receiverless-default items are
 ///   self-contained under the ambient (the derive traits and `println` beside the primitives).
 /// * shift_bitwise: the one error is the file's own reject item (the float `&` operand); the value,
@@ -225,12 +229,21 @@ fn the_corpus_checks_clean_under_the_stdlib_ambient() {
     // zero noise — the spawn/join/cancel/unioning items are
     // self-contained under the ambient
     assert_corpus_clean("nursery_surface.ds", 0);
+    // the one error is the file's own reject item (the conditional
+    // re-store of the declared union killing the narrow past the
+    // bracket); the narrow maker and record check clean beside it
+    assert_corpus_clean("nursery_refusal.ds", 1);
     // zero noise — the defaulted-parameter spellings are self-contained
     // under the ambient
     assert_corpus_clean("trait_defaults.ds", 0);
     // zero noise — the consuming default bodies' per-impl receiver facts
     // are self-contained under the ambient
     assert_corpus_clean("trait_default_consume.ds", 0);
+    // the one error is the file's own reject item (the claim-carrying
+    // co-impl keeping the consuming default body's borrowed-window
+    // escape); the clean copyable sibling and the claim-carrying impl
+    // check clean beside it
+    assert_corpus_clean("trait_default_refusal.ds", 1);
     // zero noise — the list[record] items ride the ambient list surface
     assert_corpus_clean("records_lists.ds", 0);
     // zero noise — the generic impl heads and their nested dispatch are

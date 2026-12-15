@@ -679,7 +679,7 @@ fn tail_answer_kinds(
                     .map(|row| row.shape)
                     .ok_or(LowerError::UnknownBuiltinRow { pc, index: *func })?
             };
-            Ok(Some(answer_width(pc, *func, shape, None)?))
+            Ok(Some(answer_width(pc, *func, shape, None, generic)?))
         },
         Constant::FuncRef {
             key: FuncRefKey::Native(name),
@@ -689,7 +689,7 @@ fn tail_answer_kinds(
                 .iter()
                 .find(|row| row.module == NativeModule::Platform && row.index == *func)
                 .ok_or(LowerError::UnknownPlatformRow { pc, index: *func })?;
-            Ok(Some(answer_width(pc, *func, row.shape, None)?))
+            Ok(Some(answer_width(pc, *func, row.shape, None, false)?))
         },
         Constant::NativeCall {
             key: FuncRefKey::Native(name),
@@ -709,7 +709,7 @@ fn tail_answer_kinds(
                     .map(|row| row.shape)
                     .ok_or(LowerError::UnknownBuiltinRow { pc, index: *func })?
             };
-            Ok(Some(answer_width(pc, *func, shape, Some(answer))?))
+            Ok(Some(answer_width(pc, *func, shape, Some(answer), generic)?))
         },
         _ => Ok(None),
     }
@@ -938,7 +938,7 @@ impl Lowerer<'_> {
                     .ok_or(LowerError::UnknownBuiltinRow { pc, index: *index })?;
                 Ok((
                     Callee::Native(*index),
-                    answer_width(pc, *index, row.shape, None)?,
+                    answer_width(pc, *index, row.shape, None, false)?,
                 ))
             },
             PoolConst::NativeCall { index, answer } => {
@@ -948,7 +948,7 @@ impl Lowerer<'_> {
                     .ok_or(LowerError::UnknownBuiltinRow { pc, index: *index })?;
                 Ok((
                     Callee::Native(*index),
-                    answer_width(pc, *index, row.shape, Some(answer))?,
+                    answer_width(pc, *index, row.shape, Some(answer), false)?,
                 ))
             },
             PoolConst::Platform(index) => {
@@ -958,7 +958,7 @@ impl Lowerer<'_> {
                     .ok_or(LowerError::UnknownPlatformRow { pc, index: *index })?;
                 Ok((
                     Callee::Platform(*index),
-                    answer_width(pc, *index, row.shape, None)?,
+                    answer_width(pc, *index, row.shape, None, false)?,
                 ))
             },
             entry => Err(LowerError::PoolKindMismatch {
@@ -1023,7 +1023,7 @@ impl Lowerer<'_> {
                 Ok((
                     Callee::GenericNative(*index),
                     usize::from(row.evidence),
-                    answer_width(pc, *index, row.shape, None)?,
+                    answer_width(pc, *index, row.shape, None, true)?,
                 ))
             },
             PoolConst::NativeCall { index, answer } => {
@@ -1042,7 +1042,7 @@ impl Lowerer<'_> {
                 Ok((
                     Callee::GenericNative(*index),
                     usize::from(row.evidence),
-                    answer_width(pc, *index, row.shape, Some(answer))?,
+                    answer_width(pc, *index, row.shape, Some(answer), true)?,
                 ))
             },
             // the platform surface rides the plain dispatch alone: no
@@ -1822,17 +1822,26 @@ fn uop_name(uop: Uop) -> &'static str {
 /// tag-less, a borrowed, a keyed fallible, and a checked read's width, so those
 /// read the span their pool entry carries (the checked read's ok payload is the
 /// element's own span, a site fact); an entry without one refuses instead of
-/// describing a span the call's own result type sizes.
+/// describing a span the call's own result type sizes. A generic row keyed by
+/// its result type (the fold's answer is the folded type's own span) reads the
+/// same pool record on the generic path — the plain rows of the shape keep the
+/// raw floor, their honest sites the plain `FuncRef` spelling.
 pub(crate) fn answer_width(
     pc: u32,
     index: u32,
     shape: NativeShape,
     answer: Option<&[SlotType]>,
+    generic: bool,
 ) -> Result<Vec<SlotType>, LowerError> {
     match shape {
         NativeShape::Total(kind) => Ok(vec![kind]),
         NativeShape::Fallible { payload, .. } => Ok(vec![SlotType::Tag, payload]),
-        // one word, its kind the receiver's instance or the call's result type
+        NativeShape::TotalByResultType if generic => answer
+            .map(<[SlotType]>::to_vec)
+            .ok_or(LowerError::IndeterminateAnswerWidth { pc, index }),
+        // one word: its kind the receiver's instance, or the call's result
+        // type where only the plain path reads the row (the honest plain
+        // site spells no pool record)
         NativeShape::TotalByInstance | NativeShape::TotalByResultType => Ok(vec![SlotType::Raw]),
         NativeShape::TaglessTotal
         | NativeShape::Borrowed

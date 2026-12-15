@@ -564,7 +564,9 @@ impl FnLower<'_, '_, '_> {
     /// ok/none span joins the site-sized widths: the ok payload's span is
     /// the element's own, and the none side answers inside the same span
     /// (the discriminant plus the payload word), so the site solves the
-    /// whole width.
+    /// whole width. A result-type-keyed generic (the fold's answer is the
+    /// folded type's own span) joins them: the solved kind is the checker's
+    /// per-site fact no row table can spell.
     pub(super) fn call_const(&self, target: Callee, answer: &[SlotType]) -> Constant {
         let indeterminate = match target {
             Callee::Builtin(native) => matches!(
@@ -577,7 +579,9 @@ impl FnLower<'_, '_, '_> {
             Callee::Generic(generic) => {
                 matches!(
                     generic.shape,
-                    NativeShape::TaglessTotal | NativeShape::Checked
+                    NativeShape::TaglessTotal
+                        | NativeShape::Checked
+                        | NativeShape::TotalByResultType
                 )
             },
             _ => false,

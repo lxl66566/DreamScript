@@ -22,8 +22,8 @@ use ds_abi::{
 use ds_jit::lower::lower;
 use ds_mod::{Constant, FuncRefKey, Hash128, Module, TargetClass};
 use ds_vm::{
-    Const, ConstFuncRef, FiberId, FrameAnswer, FramePc, FunctionDef, ModuleRegistry, ModuleVersion,
-    Platform, RefId, Trap, Value, Vm,
+    Const, ConstFuncRef, FiberId, FrameAnswer, FramePc, FunctionDef, JoinOutcome, ModuleRegistry,
+    ModuleVersion, Platform, RefId, Trap, Value, Vm,
 };
 use interp::{Answer, Machine, Value as Word};
 
@@ -64,6 +64,11 @@ mod rows {
     pub const MIN_ROW: u32 = ds_abi::native::BUILTIN_MIN;
     /// The combinators and the sorts: the callable rows' pages.
     pub const FILTER_ROW: u32 = ds_abi::native::BUILTIN_FILTER;
+    /// The interior fold: the staged init span rides between the list and
+    /// the callable, the solved fold kinds the site's record carries.
+    pub const REDUCE_ROW: u32 = ds_abi::native::BUILTIN_REDUCE;
+    /// The fork-join pair's map row: its site stays the interpreter's.
+    pub const PAR_MAP_ROW: u32 = ds_abi::native::BUILTIN_PAR_MAP;
     pub const COUNT_ROW: u32 = ds_abi::native::BUILTIN_LIST_COUNT;
     pub const MAP_COUNT_ROW: u32 = ds_abi::native::BUILTIN_MAP_COUNT;
     pub const PARTITION_ROW: u32 = ds_abi::native::BUILTIN_PARTITION;
@@ -7662,9 +7667,9 @@ fn tier_pair_max_min_answers_identically() {
             2,
             3,
             vec![
-                Pool::Builtin(rows::MAX_ROW), // 0
-                Pool::Builtin(rows::MIN_ROW), // 1
-                Pool::Callee("ord"),          // 2
+                Pool::NativeCallBuiltin(rows::MAX_ROW, &[SlotType::I64]), // 0
+                Pool::NativeCallBuiltin(rows::MIN_ROW, &[SlotType::I64]), // 1
+                Pool::Callee("ord"),                                      // 2
             ],
             vec![
                 Uop::Funcf { frame_slots: 6 }, // 0
@@ -7742,7 +7747,10 @@ fn tier_pair_a_callable_trap_rides_the_hosted_report() {
         ],
         2,
         3,
-        vec![Pool::Builtin(rows::MAX_ROW), Pool::Callee("boom")],
+        vec![
+            Pool::NativeCallBuiltin(rows::MAX_ROW, &[SlotType::I64]),
+            Pool::Callee("boom"),
+        ],
         vec![
             Uop::Funcf { frame_slots: 6 }, // 0
             mov(3, 0),                     // 1: stage a
@@ -7822,7 +7830,7 @@ fn tier_pair_the_parameter_lambda_stays_interpreted() {
         ],
         3,
         3,
-        vec![Pool::Builtin(rows::MAX_ROW)],
+        vec![Pool::NativeCallBuiltin(rows::MAX_ROW, &[SlotType::I64])],
         vec![
             Uop::Funcf { frame_slots: 7 }, // 0
             mov(4, 0),                     // 1: stage a
@@ -8188,6 +8196,710 @@ fn tier_pair_the_combinator_pages_answer_identically() {
             "inc", "is_two", "yes_fn", "yes_kv", "no_fn", "comb", "drive",
         ],
     );
+}
+
+/// The fold pipelines' page: the interior staging one row spells — the
+/// staged init span rides between the leading named word (the list) and
+/// the final named word (the callable) — and the honest fold answer the
+/// site's pool record carries. The int fold's answer register feeds an
+/// `AddI64` directly (the Raw-register face the census named), the str
+/// fold's `Ref` answer rides the covered byte-length row; both tiers
+/// answer the same through the hosted seam.
+#[test]
+fn tier_pair_the_fold_pipelines_answer_identically() {
+    let add = fix(
+        "add",
+        &[SlotType::I64, SlotType::I64, SlotType::I64],
+        2,
+        0,
+        vec![],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 1: acc + x
+            ret(2),                        // 2
+        ],
+    );
+    let pick = fix(
+        "pick",
+        &[SlotType::Ref, SlotType::Ref, SlotType::Ref],
+        2,
+        0,
+        vec![],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            mov(2, 1),                     // 1: the later element
+            ret(2),                        // 2
+        ],
+    );
+    let foldpage = fix(
+        "foldpage",
+        &[
+            SlotType::Ref, // 0: xs_i
+            SlotType::I64, // 1: init_i
+            SlotType::Ref, // 2: xs_s
+            SlotType::Ref, // 3: init_s
+            SlotType::I64, // 4: r
+            SlotType::Ref, // 5: last
+            SlotType::Raw, // 6: overlay head
+            SlotType::Raw, // 7
+            SlotType::Raw, // 8
+            SlotType::Raw, // 9
+        ],
+        4,
+        4,
+        vec![
+            Pool::NativeCallBuiltin(rows::REDUCE_ROW, &[SlotType::I64]), // 0
+            Pool::NativeCallBuiltin(rows::REDUCE_ROW, &[SlotType::Ref]), // 1
+            Pool::Callee("add"),                                         // 2
+            Pool::Callee("pick"),                                        // 3
+            Pool::Builtin(rows::STR_BYTE_LEN),                           // 4
+            Pool::Int(LIST_INSTANCE),                                    // 5
+            Pool::Int(10),                                               // 6
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 10 }, // 0
+            mov(6, 0),                      // 1: stage xs_i
+            mov(7, 1),                      // 2: stage the int init
+            kconst(8, 2),                   // 3: the add mint
+            kimm(9, 5),                     // 4: evidence = list
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 3,
+            }, // 5: sum = 6 over init 1 = 7
+            Uop::AddI64 {
+                dst: 4,
+                lhs: 1,
+                rhs: 6,
+            }, // 6: the answer register folds typed
+            mov(6, 2),                      // 7: stage xs_s
+            mov(7, 3),                      // 8: stage the str init
+            kconst(8, 3),                   // 9: the pick mint
+            kimm(9, 5),                     // 10: evidence = list
+            Uop::Callg {
+                callee: ConstIdx(1),
+                nargs: 3,
+            }, // 11: last = "cde"
+            mov(5, 6),                      // 12
+            mov(6, 5),                      // 13: stage last
+            Uop::Call {
+                callee: ConstIdx(4),
+                nargs: 1,
+            }, // 14: byte_len("cde") = 3
+            kimm(7, 6),                     // 15: t = 10
+            Uop::MulI64 {
+                dst: 4,
+                lhs: 4,
+                rhs: 7,
+            }, // 16: r = 70
+            Uop::AddI64 {
+                dst: 4,
+                lhs: 4,
+                rhs: 6,
+            }, // 17: r = 73
+            ret(4),                         // 18
+        ],
+    );
+    let drive = fix(
+        "drive",
+        &[
+            SlotType::I64, // 0: r
+            SlotType::Ref, // 1: the list
+            SlotType::Ref, // 2: the str word
+            SlotType::Ref, // 3: the empty init
+            SlotType::Raw, // 4: overlay head
+            SlotType::Raw, // 5
+            SlotType::Raw, // 6
+            SlotType::Raw, // 7
+        ],
+        0,
+        4,
+        vec![
+            Pool::Builtin(rows::LIST_NEW),  // 0
+            Pool::Builtin(rows::LIST_PUSH), // 1
+            Pool::Callee("foldpage"),       // 2
+            Pool::Str("ab"),                // 3
+            Pool::Str("cde"),               // 4
+            Pool::Str(""),                  // 5
+            Pool::Int(3),                   // 6
+            Pool::Int(1),                   // 7
+            Pool::Int(2),                   // 8
+            Pool::Int(1),                   // 9
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 8 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1: []
+            mov(1, 4),                     // 2
+            mov(4, 1),                     // 3
+            kimm(5, 6),                    // 4: 3
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 5: [3]
+            mov(1, 4),                     // 6
+            mov(4, 1),                     // 7
+            kimm(5, 7),                    // 8: 1
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 9: [3, 1]
+            mov(1, 4),                     // 10
+            mov(4, 1),                     // 11
+            kimm(5, 8),                    // 12: 2
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 13: [3, 1, 2]
+            mov(1, 4),                     // 14
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 15: []
+            mov(2, 4),                     // 16
+            Uop::Kstr {
+                dst: 3,
+                kidx: ConstIdx(3),
+            }, // 17: "ab"
+            mov(4, 2),                     // 18
+            mov(5, 3),                     // 19
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 20: ["ab"]
+            mov(2, 4),                     // 21
+            Uop::Kstr {
+                dst: 3,
+                kidx: ConstIdx(4),
+            }, // 22: "cde"
+            mov(4, 2),                     // 23
+            mov(5, 3),                     // 24
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 25: ["ab", "cde"]
+            mov(2, 4),                     // 26
+            Uop::Kstr {
+                dst: 3,
+                kidx: ConstIdx(5),
+            }, // 27: "" — the init word, its own body slot
+            mov(4, 1),                     // 28: stage xs_i
+            kimm(5, 9),                    // 29: stage the int init
+            mov(6, 2),                     // 30: stage xs_s
+            mov(7, 3),                     // 31: stage the str init
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 4,
+            }, // 32: 83
+            mov(0, 4),                     // 33
+            ret(0),                        // 34
+        ],
+    );
+    let defs = vec![add, pick, foldpage, drive];
+    assert_tier_pair(MODULE, &defs, "drive", &[], Some(&[NWord::I(83)]), &[
+        "add", "pick", "foldpage", "drive",
+    ]);
+}
+
+/// The `list[int]#sum` face: the fold's call-to-ret chain — the ret
+/// rides the call's answer register, its boundary kind the solved fold
+/// kind the pool record carries (`Facts.answer == I64`, the
+/// `AnswerKindUnspelled` refusal retired green) — both tiers answering
+/// the same through the page hop.
+#[test]
+fn tier_pair_the_sum_ret_spells_its_boundary_kind() {
+    let add = fix(
+        "add",
+        &[SlotType::I64, SlotType::I64, SlotType::I64],
+        2,
+        0,
+        vec![],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 1
+            ret(2),                        // 2
+        ],
+    );
+    let sumf = fix(
+        "sumf",
+        &[
+            SlotType::Ref, // 0: xs
+            SlotType::I64, // 1: init
+            SlotType::I64, // 2: r — the ret slot, its kind the fold's
+            SlotType::Raw, // 3: overlay head
+            SlotType::Raw, // 4
+            SlotType::Raw, // 5
+            SlotType::Raw, // 6
+        ],
+        2,
+        4,
+        vec![
+            Pool::NativeCallBuiltin(rows::REDUCE_ROW, &[SlotType::I64]), // 0
+            Pool::Int(LIST_INSTANCE),                                    // 1
+            Pool::Callee("add"),                                         // 2
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 7 }, // 0
+            mov(3, 0),                     // 1: stage xs
+            mov(4, 1),                     // 2: stage the init
+            kconst(5, 2),                  // 3: the add mint
+            kimm(6, 1),                    // 4: evidence = list
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 3,
+            }, // 5: the fold answers the overlay head
+            mov(2, 3),                     // 6
+            ret(2),                        // 7
+        ],
+    );
+    let drive = fix(
+        "drive",
+        &[
+            SlotType::I64, // 0: r
+            SlotType::Ref, // 1: xs
+            SlotType::Raw, // 2: overlay head
+            SlotType::Raw, // 3
+        ],
+        0,
+        2,
+        vec![
+            Pool::Builtin(rows::LIST_NEW),  // 0
+            Pool::Builtin(rows::LIST_PUSH), // 1
+            Pool::Callee("sumf"),           // 2
+            Pool::Int(3),                   // 3
+            Pool::Int(1),                   // 4
+            Pool::Int(2),                   // 5
+            Pool::Int(1),                   // 6
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1: []
+            mov(1, 2),                     // 2
+            mov(2, 1),                     // 3
+            kimm(3, 3),                    // 4: 3
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 5: [3]
+            mov(1, 2),                     // 6
+            mov(2, 1),                     // 7
+            kimm(3, 4),                    // 8: 1
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 9: [3, 1]
+            mov(1, 2),                     // 10
+            mov(2, 1),                     // 11
+            kimm(3, 5),                    // 12: 2
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 13: [3, 1, 2]
+            mov(1, 2),                     // 14
+            mov(2, 1),                     // 15: stage xs
+            kimm(3, 6),                    // 16: stage the init
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 2,
+            }, // 17: sum = 7
+            mov(0, 2),                     // 18
+            ret(0),                        // 19
+        ],
+    );
+    let defs = vec![add, sumf, drive];
+    assert_tier_pair(MODULE, &defs, "drive", &[], Some(&[NWord::I(7)]), &[
+        "add", "sumf", "drive",
+    ]);
+}
+
+/// A trapping fold lambda rides the hosted-trap face: the fold's lambda
+/// divides by zero mid-drive, the shim stashes the trap and pops the
+/// kept reentry frame, and the report rebuilds the chain — the lambda
+/// innermost at the CALLG word, the fold page hosted behind the
+/// sentinel, the driver at its call site. Whole backtrace equality.
+#[test]
+fn tier_pair_a_fold_lambda_trap_rides_the_hosted_report() {
+    let boom = fix(
+        "boom",
+        &[
+            SlotType::I64, // 0: acc
+            SlotType::I64, // 1: x
+            SlotType::I64, // 2: the one
+            SlotType::I64, // 3: r
+        ],
+        2,
+        0,
+        vec![Pool::Int(1)],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            kimm(2, 0),                    // 1: one
+            Uop::SubI64 {
+                dst: 3,
+                lhs: 1,
+                rhs: 2,
+            }, // 2: x - 1
+            Uop::DivI64 {
+                dst: 3,
+                lhs: 0,
+                rhs: 3,
+            }, // 3: the zero divisor at x = 1
+            ret(3),                        // 4
+        ],
+    );
+    let foldpage = fix(
+        "foldpage",
+        &[
+            SlotType::Ref, // 0: xs
+            SlotType::I64, // 1: r
+            SlotType::Raw, // 2: overlay head
+            SlotType::Raw, // 3
+            SlotType::Raw, // 4
+            SlotType::Raw, // 5
+        ],
+        1,
+        4,
+        vec![
+            Pool::NativeCallBuiltin(rows::REDUCE_ROW, &[SlotType::I64]), // 0
+            Pool::Callee("boom"),                                        // 1
+            Pool::Int(LIST_INSTANCE),                                    // 2
+            Pool::Int(0),                                                // 3
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 6 }, // 0
+            kimm(1, 3),                    // 1: r = 0
+            mov(2, 0),                     // 2: stage xs
+            kimm(3, 3),                    // 3: the zero init
+            kconst(4, 1),                  // 4: the boom mint
+            kimm(5, 2),                    // 5: evidence = list
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 3,
+            }, // 6: the lambda traps mid-drive
+            mov(1, 2),                     // 7 (dead: the frame traps)
+            ret(1),                        // 8 (dead)
+        ],
+    );
+    let drive = fix(
+        "drive",
+        &[
+            SlotType::I64, // 0: r
+            SlotType::Ref, // 1: xs
+            SlotType::Raw, // 2: overlay head
+            SlotType::Raw, // 3
+        ],
+        0,
+        2,
+        vec![
+            Pool::Builtin(rows::LIST_NEW),  // 0
+            Pool::Builtin(rows::LIST_PUSH), // 1
+            Pool::Callee("foldpage"),       // 2
+            Pool::Int(2),                   // 3
+            Pool::Int(1),                   // 4
+            Pool::Int(3),                   // 5
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1: []
+            mov(1, 2),                     // 2
+            mov(2, 1),                     // 3
+            kimm(3, 3),                    // 4: 2
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 5: [2]
+            mov(1, 2),                     // 6
+            mov(2, 1),                     // 7
+            kimm(3, 4),                    // 8: 1
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 9: [2, 1]
+            mov(1, 2),                     // 10
+            mov(2, 1),                     // 11
+            kimm(3, 5),                    // 12: 3
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 13: [2, 1, 3]
+            mov(1, 2),                     // 14
+            mov(2, 1),                     // 15: stage xs
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 1,
+            }, // 16: the fold page traps inside its hosted drive
+            mov(0, 2),                     // 17 (dead)
+            ret(0),                        // 18 (dead)
+        ],
+    );
+    assert_tier_trap_pair(MODULE, &[boom, foldpage, drive], "drive", &[], &[
+        "boom", "foldpage", "drive",
+    ]);
+}
+
+/// The fold's staged callable word a mint does not name — a
+/// callable-defaulted parameter slot — keeps the fold page the
+/// interpreter's at the staged kinds, both tiers answering the same
+/// while the minted lambda's own page flips.
+#[test]
+fn tier_pair_the_parameter_fold_lambda_stays_interpreted() {
+    let add = fix(
+        "add",
+        &[SlotType::I64, SlotType::I64, SlotType::I64],
+        2,
+        0,
+        vec![],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 1
+            ret(2),                        // 2
+        ],
+    );
+    let holder = fix(
+        "holder",
+        &[
+            SlotType::Ref, // 0: xs
+            SlotType::I64, // 1: init
+            SlotType::Fn,  // 2: f — the parameter the body never mints
+            SlotType::I64, // 3: r
+            SlotType::Raw, // 4: overlay head
+            SlotType::Raw, // 5
+            SlotType::Raw, // 6
+            SlotType::Raw, // 7
+        ],
+        3,
+        4,
+        vec![
+            Pool::NativeCallBuiltin(rows::REDUCE_ROW, &[SlotType::I64]), // 0
+            Pool::Int(LIST_INSTANCE),                                    // 1
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 8 }, // 0
+            mov(4, 0),                     // 1: stage xs
+            mov(5, 1),                     // 2: stage the init
+            mov(6, 2),                     // 3: stage the parameter's word
+            kimm(7, 1),                    // 4: evidence = list
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 3,
+            }, // 5: the fold runs, the page stays interpreted
+            mov(3, 4),                     // 6
+            ret(3),                        // 7
+        ],
+    );
+    let drive = fix(
+        "drive",
+        &[
+            SlotType::I64, // 0: r
+            SlotType::Ref, // 1: xs
+            SlotType::Fn,  // 2: f
+            SlotType::Raw, // 3: overlay head
+            SlotType::Raw, // 4
+            SlotType::Raw, // 5
+        ],
+        0,
+        3,
+        vec![
+            Pool::Builtin(rows::LIST_NEW),  // 0
+            Pool::Builtin(rows::LIST_PUSH), // 1
+            Pool::Callee("add"),            // 2
+            Pool::Callee("holder"),         // 3
+            Pool::Int(3),                   // 4
+            Pool::Int(1),                   // 5
+            Pool::Int(2),                   // 6
+            Pool::Int(1),                   // 7
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 6 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1: []
+            mov(1, 3),                     // 2
+            mov(3, 1),                     // 3
+            kimm(4, 4),                    // 4: 3
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 5: [3]
+            mov(1, 3),                     // 6
+            mov(3, 1),                     // 7
+            kimm(4, 5),                    // 8: 1
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 9: [3, 1]
+            mov(1, 3),                     // 10
+            mov(3, 1),                     // 11
+            kimm(4, 6),                    // 12: 2
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 13: [3, 1, 2]
+            mov(1, 3),                     // 14
+            kconst(2, 2),                  // 15: the add mint
+            mov(3, 1),                     // 16: stage xs
+            kimm(4, 7),                    // 17: stage the init
+            mov(5, 2),                     // 18: stage f
+            Uop::Call {
+                callee: ConstIdx(3),
+                nargs: 3,
+            }, // 19: the refused fold answers interpreted
+            mov(0, 3),                     // 20
+            ret(0),                        // 21
+        ],
+    );
+    let defs = vec![add, holder, drive];
+    assert_tier_pair(MODULE, &defs, "drive", &[], Some(&[NWord::I(7)]), &["add"]);
+}
+
+/// The fork site stays the interpreter's: the fork-join pair stays off
+/// the covered list by the parked-site ruling, so the row-slot gate
+/// refuses the site before staging — the fold-adjacent page keeps its
+/// interpreted dispatch, the minted lambda's own page flips beside it.
+#[test]
+fn tier_pair_the_fork_site_stays_interpreted() {
+    let wrap = fix(
+        "wrap",
+        &[
+            SlotType::I64, // 0: x
+            SlotType::Ref, // 1: r
+            SlotType::Raw, // 2: overlay head
+        ],
+        1,
+        1,
+        vec![Pool::Builtin(rows::LIST_NEW)],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1: the fresh list
+            mov(1, 2),                     // 2
+            ret(1),                        // 3
+        ],
+    );
+    let parpage = fix(
+        "parpage",
+        &[
+            SlotType::Ref, // 0: xs
+            SlotType::I64, // 1: r
+            SlotType::Ref, // 2: mapped
+            SlotType::Raw, // 3: overlay head
+            SlotType::Raw, // 4
+            SlotType::Raw, // 5
+            SlotType::Raw, // 6
+        ],
+        1,
+        4,
+        vec![
+            Pool::Builtin(rows::PAR_MAP_ROW), // 0
+            Pool::Builtin(rows::COLL_LEN),    // 1
+            Pool::Callee("wrap"),             // 2
+            Pool::Int(LIST_INSTANCE),         // 3
+            Pool::Int(0),                     // 4
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 7 }, // 0
+            kimm(1, 4),                    // 1: r = 0
+            mov(3, 0),                     // 2: stage xs
+            kconst(4, 2),                  // 3: the wrap mint
+            kimm(5, 3),                    // 4: evidence = the list instance
+            kimm(6, 3),                    // 5: evidence = the answer instance
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 6: the fork site, the row-slot gate's refusal
+            mov(2, 3),                     // 7
+            mov(3, 2),                     // 8: stage mapped
+            kimm(4, 3),                    // 9: evidence = list
+            Uop::Callg {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }, // 10: len(mapped) = 3
+            Uop::AddI64 {
+                dst: 1,
+                lhs: 1,
+                rhs: 3,
+            }, // 11: r = 3
+            ret(1),                        // 12
+        ],
+    );
+    let drive = fix(
+        "drive",
+        &[
+            SlotType::I64, // 0: r
+            SlotType::Ref, // 1: xs
+            SlotType::Raw, // 2: overlay head
+            SlotType::Raw, // 3
+        ],
+        0,
+        2,
+        vec![
+            Pool::Builtin(rows::LIST_NEW),  // 0
+            Pool::Builtin(rows::LIST_PUSH), // 1
+            Pool::Callee("parpage"),        // 2
+            Pool::Int(3),                   // 3
+            Pool::Int(1),                   // 4
+            Pool::Int(2),                   // 5
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1: []
+            mov(1, 2),                     // 2
+            mov(2, 1),                     // 3
+            kimm(3, 3),                    // 4: 3
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 5: [3]
+            mov(1, 2),                     // 6
+            mov(2, 1),                     // 7
+            kimm(3, 4),                    // 8: 1
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 9: [3, 1]
+            mov(1, 2),                     // 10
+            mov(2, 1),                     // 11
+            kimm(3, 5),                    // 12: 2
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 13: [3, 1, 2]
+            mov(1, 2),                     // 14
+            mov(2, 1),                     // 15: stage xs
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 1,
+            }, // 16: 3
+            mov(0, 2),                     // 17
+            ret(0),                        // 18
+        ],
+    );
+    let defs = vec![wrap, parpage, drive];
+    assert_tier_pair(MODULE, &defs, "drive", &[], Some(&[NWord::I(3)]), &["wrap"]);
 }
 
 /// The sort's page: the ord-routed sort re-enters its comparator per
@@ -10475,10 +11187,10 @@ fn span_user() -> FnFix {
     )
 }
 
-/// The span-answer entry: its own answer is a span, so the entry seam
-/// refuses its page (an entry answers the completion word alone) and the
-/// drive runs it interpreted — the honest fall-through face the covered
-/// callees' pages ride under.
+/// The span-answer entry: its own answer is a span, and the pair's
+/// drive enters it through the root door, which serves the compiled
+/// span answer through the death boundary — the covered callees'
+/// pages ride the call windows beneath the serving arm.
 fn span_main() -> FnFix {
     fix(
         "span_main",
@@ -10505,9 +11217,9 @@ fn span_main() -> FnFix {
     )
 }
 
-/// The span answer's whole chain: the entry (a span answer the entry
-/// seam refuses) runs interpreted over the covered caller's page, whose
-/// span site rides the window to the covered leaf's page — the answers
+/// The span answer's whole chain: the entry's span answer rides the
+/// root door through the death boundary, the covered caller's span
+/// site rides the window to the covered leaf's page — the answers
 /// byte-identical, the descriptors flipping exactly the covered set.
 #[test]
 fn tier_pair_a_span_answer_rides_the_page_whole() {
@@ -10544,6 +11256,169 @@ fn tier_pair_a_span_answer_traps_identically_across_the_hop() {
         "span_user_trap",
         "span_main_trap",
     ]);
+}
+
+/// The spawned child's span-answer entry: a loop folds `2*n` into the
+/// head word, one mid-body print, then the two-word ret — the shape
+/// whose facts row answers a span width, so the spawned-child entry
+/// seam's one reachable fall-through is the facts-width face (the
+/// staged words fit the scratch, no `Fn` slot stages).
+fn span_child() -> FnFix {
+    fix(
+        "span_child",
+        &[
+            SlotType::I64,  // 0: n
+            SlotType::I64,  // 1: acc
+            SlotType::I64,  // 2: i
+            SlotType::I64,  // 3: two
+            SlotType::I64,  // 4: one
+            SlotType::I64,  // 5: zero
+            SlotType::Bool, // 6: t
+            SlotType::Ref,  // 7: the print's text
+            SlotType::Raw,  // 8: the staged argument, the arg area's head
+            SlotType::I64,  // 9: o0, the answer's head
+            SlotType::I64,  // 10: o1, the answer's tail
+        ],
+        1,
+        3,
+        vec![
+            Pool::Int(2),
+            Pool::Int(1),
+            Pool::Int(0),
+            Pool::Str("once"),
+            Pool::Platform(ds_abi::native::OP_PRINTLN),
+            Pool::Int(5),
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 11 }, // 0
+            kimm(1, 2),                     // 1: acc = 0
+            kimm(3, 0),                     // 2: two = 2
+            kimm(4, 1),                     // 3: one = 1
+            kimm(5, 2),                     // 4: zero = 0
+            mov(2, 0),                      // 5: i = n
+            Uop::KstrBorrow {
+                dst: 7,
+                kidx: ConstIdx(3),
+            }, // 6: the print's text
+            Uop::Jmp { target: 10 },        // 7: the condition
+            Uop::WrapAddI64 {
+                dst: 1,
+                lhs: 1,
+                rhs: 3,
+            }, // 8: acc += two — the back edge lands here
+            Uop::WrapSubI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 4,
+            }, // 9: i -= one
+            Uop::LtI64 {
+                dst: 6,
+                lhs: 5,
+                rhs: 2,
+            }, // 10: t = 0 < i
+            Uop::JmpifNot {
+                cond: 6,
+                target: 13,
+            }, // 11: the exit
+            Uop::Jmp { target: 8 },         // 12: the sampled back edge
+            mov(8, 7),                      // 13: stage the text at the arg area's head
+            Uop::Call {
+                callee: ConstIdx(4),
+                nargs: 1,
+            }, // 14: the once print
+            mov(9, 1),                      // 15: o0 = acc
+            kimm(10, 5),                    // 16: o1 = 5
+            Uop::RetSpan { src: 9, n: 2 },  // 17: the span (2n, 5)
+        ],
+    )
+}
+
+/// The spawned-child entry seam's span refusal: a spawned child whose
+/// entry answers a span stays interpreted pre-run — the seam consults
+/// the facts row before anything stages or runs and hands the dispatch
+/// back, so the body runs exactly once. The other fall-through faces
+/// are out by construction (the descriptor flips and the facts row
+/// stands with the span width, the staged words fit the scratch, no
+/// `Fn` slot stages), and the sampled back edges name the face's
+/// effect: the loop ran interpreted, the page never did. The pair
+/// answers identically, the print firing once either tier.
+#[test]
+fn a_spawned_span_answer_entry_refuses_pre_run_and_answers_interpreted_once() {
+    let defs = vec![span_child()];
+    let program = |vm: &mut Vm| -> FrameAnswer {
+        let n = vm.open_root_nursery();
+        vm.spawn_fiber_in(n, MODULE, "span_child", &[Value::I64(7)])
+            .expect("the child spawns");
+        match vm.join_nursery(n).expect("the join joins") {
+            JoinOutcome::Joined(spans) => spans.into_iter().next().expect("the child answers"),
+            outcome @ JoinOutcome::Failed(_) => panic!("the child completes: {outcome:?}"),
+        }
+    };
+
+    let mut off_reg = ModuleRegistry::new();
+    off_reg.install_platform(Platform::std());
+    let mut off = Vm::new(off_reg);
+    off.install_dsmod(record_module(MODULE, &defs))
+        .expect("the fixture installs");
+    off.capture_output();
+    let off_answer = program(&mut off);
+
+    let mut on_reg = ModuleRegistry::new();
+    on_reg.install_platform(Platform::std());
+    let mut on = Vm::new(on_reg);
+    on.enable_tier2();
+    let row = on
+        .install_dsmod(record_module(MODULE, &defs))
+        .expect("the fixture installs behind the switch");
+    on.capture_output();
+    let version = on.registry().version(row).expect("the row is live");
+    let compiled = ds_jit::word1::available();
+    let flipped = version
+        .functions()
+        .iter()
+        .find(|f| f.name == "span_child")
+        .expect("the child entry is in the table")
+        .entry
+        .tier();
+    assert_eq!(
+        flipped,
+        if compiled { Tier::Compiled } else { Tier::Interpreted },
+        "the child entry's flip disagrees with the writer's coverage"
+    );
+    if compiled {
+        let facts = version
+            .word1(0)
+            .expect("the child entry's facts row stands");
+        assert_eq!(
+            facts.words, 2,
+            "the facts row answers a span width: the seam's one reachable fall-through face"
+        );
+    }
+    on.arm_sampling(1);
+    let on_answer = program(&mut on);
+    assert_eq!(
+        vm_words(&off_answer),
+        vm_words(&on_answer),
+        "the spawned child answers identically either tier"
+    );
+    assert_eq!(
+        vm_words(&off_answer),
+        vec![NWord::I(14), NWord::I(5)],
+        "the golden drifted"
+    );
+    if compiled {
+        assert!(
+            !on.sampling_report().is_empty(),
+            "the child's loop ran interpreted: the entry seam refused before the page staged or \
+             ran"
+        );
+    }
+    assert_eq!(off.captured_output(), b"once\n", "the off body ran once");
+    assert_eq!(
+        on.captured_output(),
+        b"once\n",
+        "the on body ran once, interpreted"
+    );
 }
 
 // ---------------------------------------------------------------------------

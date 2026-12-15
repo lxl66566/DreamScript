@@ -73,8 +73,9 @@ const LINEARITY_AMBIENT: &str = concat!(
     "impl string {\n  fn len (self) -> int\n}\n",
 );
 
-/// Ambient for the linearity negative suite: types only, everything else
-/// the file declares itself.
+/// Ambient for the negative suites whose shapes the files declare
+/// themselves (the affine refusals, the trait default body's blanket):
+/// types only.
 const LINEARITY_NEG_AMBIENT: &str = concat!(
     "pub tag int\n",
     "pub tag string\n",
@@ -1138,6 +1139,50 @@ fn nursery_surface_items_check_clean() {
     assert!(
         rejects.is_empty(),
         "the nursery surface declares no reject item"
+    );
+}
+/// nursery_refusal.ds: the spawn-entry narrow family's kill face — the
+/// conditional re-store of the declared union kills the `is` narrow past
+/// the bracket, so the member read that rode the narrowed face refuses;
+/// the affirmative narrow and join faces live in nursery_surface.ds.
+#[test]
+fn nursery_refusal_stages_the_narrow_kill_rejection() {
+    let rejects = gate("../../conformance/nursery_refusal.ds", NURSERY_AMBIENT);
+    let [(id, what, diag)] = rejects.try_into().expect("exactly the one reject item");
+    assert_eq!(id, "narrow_kill");
+    assert!(what.contains("DS2001"), "the reject text names the code");
+    assert_eq!(diag.code.as_str(), "DS2001");
+    assert_eq!(
+        diag.message,
+        "field access needs one struct, `timeout | refused | narrow_rec` given; narrow with `is` \
+         first"
+    );
+}
+
+/// trait_default_refusal.ds: the blanket DS3005 the per-impl consume
+/// surface stages beside itself — one clean copyable sibling does not
+/// rescue a claim-carrying co-impl, the consuming dispatch off the
+/// default body's borrowed receiver keeping the escape refusal; the
+/// impl-less and generic-head faces stay in the linearity suite.
+#[test]
+fn trait_default_refusal_stages_the_blanket_rejection() {
+    let (rejects, all, ..) = gate_full(
+        "../../conformance/trait_default_refusal.ds",
+        LINEARITY_NEG_AMBIENT,
+    );
+    let [(id, what, diag)] = rejects.try_into().expect("exactly the one reject item");
+    assert_eq!(id, "releasable");
+    assert!(what.contains("DS3005"), "the reject text names the code");
+    assert_eq!(diag.code.as_str(), "DS3005");
+    assert_eq!(
+        diag.message,
+        "value `self` is borrowed for this call; a `~Copyable` value cannot escape its window"
+    );
+    assert_eq!(diag.labels[0].label, "escape of a borrowed value");
+    assert_eq!(diag.labels[1].label, "borrowed here");
+    assert!(
+        all.iter().all(|(item_id, ..)| item_id == "releasable"),
+        "the typecheck-staged items carry no diagnostic: {all:#?}"
     );
 }
 

@@ -1,12 +1,13 @@
 ---
 id: fuzz-target-health
 description: "Round r16 health sweep: all 15 fuzz targets build, per-target 120s classes, the ds-parse char-boundary double crash and the derive str drift fixed"
-status: open
+status: done
 priority: 2
 type: task
 tags: [fuzz, health]
 created_at: 2026-12-12T22:04:45.385464555Z
-updated_at: 2026-12-13T03:23:29.25979408Z
+updated_at: 2026-12-13T21:59:54.747137856Z
+done_at: 2026-12-13T21:59:54.747137856Z
 ---
 ## Current state
 
@@ -58,3 +59,8 @@ Machine-made (lane r16-parse).
 Landed on branch lane/r17-fmt as `fix(ds-fmt): line comments trim their trailing carriage returns before verbatim tracking`: the three line-comment emission sites (`push_comment`, the plain path of `push_tail_comment`, `push_doc`) converge on `Ctx::push_comment_text`, which trims trailing `\r`s before writing and records no verbatim range for the trimmed bytes (a tracked range must name source text present in the output — the demoted-doc path is the precedent), and the demoted-doc path trims before its `[..2]`/`[3..]` slice so no `\r` stays in the output. The witness input `//uoooon<U+FFFD>\r\r` (the c24368a9 crash artifact) pins in the ds-fmt suite: the first format prints the trimmed shape `//uoooon<U+FFFD>\n` and the second is byte-equal. A corpus fixed-point test walks the whole conformance tree (111 .ds files, package members included) plus the ds-cli test fixtures (140 .ds files) at `ds fmt`'s own reading (a `ds.pkg` beside the file the library grammar, a bare file the script entry; the fixtures' parse-refusal `negative/` suite skips), every parseable file reaching the fixed point. The comment-budget probe normalizes a trailing `\r` run in `budget_text` beside the doc-demotion respelling, so a `\r`-carrying source comment no longer false-fires the budget gate. The 120s fuzz_fmt rerun (asan release, private CARGO_HOME with a hardlink-copied registry, offline, under flock -s) is green: 401963 runs at ~3320 exec/s, the witness replayed clean as the first corpus seed, no crash artifacts. The ds-fmt suite is 84/84, ds-cli's fmt target 9/9, clippy `-D warnings` clean over ds-fmt. Left for a later round: a pin that the trivia reaching `write_block_inline`/`write_inline_stmt` is block-comment-only (a line comment would swallow the closing brace, so one-line blocks carry no trimmable spans).
 
 Machine-made (lane r17-fmt).
+## 2026-12-14 — lane r18-smallpins: the one-line-block trivia pin landed; the card closes
+
+The r17-fmt leftover closed on branch lane/r18-smallpins: `write_block_inline` and `write_inline_stmt` debug_assert the block-comment-only class (a line comment would swallow the closing brace, so one-line blocks carry no trimmable spans), the ds-fmt suite is green with no fixture firing the asserts and clippy -D warnings clean over ds-fmt; the same landing moves the ds-fmt corpus count pin 111 to 112, the move lane r18corpus2 missed when lists_refusal.ds landed. Nothing else remains on the card.
+
+Machine-made (lane r18-smallpins).

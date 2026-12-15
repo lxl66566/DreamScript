@@ -50,11 +50,11 @@ use ds_abi::{
         BUILTIN_LIST_COUNT, BUILTIN_LIST_EQ, BUILTIN_LIST_GET, BUILTIN_LIST_LEN, BUILTIN_LIST_NEW,
         BUILTIN_LIST_PUSH, BUILTIN_LIST_PUSH_UNIQUE, BUILTIN_MAP, BUILTIN_MAP_COUNT,
         BUILTIN_MAP_GET, BUILTIN_MAP_KEYS, BUILTIN_MAP_LEN, BUILTIN_MAP_NEW, BUILTIN_MAP_SET,
-        BUILTIN_MAX, BUILTIN_MIN, BUILTIN_PARSE_INT, BUILTIN_PARTITION, BUILTIN_REPLACE,
-        BUILTIN_SORT, BUILTIN_SORT_BY, BUILTIN_SPLIT, BUILTIN_SQRT, BUILTIN_STR_BOOL,
-        BUILTIN_STR_BYTE_LEN, BUILTIN_STR_CHAR, BUILTIN_STR_ENDS_WITH, BUILTIN_STR_FLOAT,
-        BUILTIN_STR_INT, BUILTIN_STR_STARTS_WITH, BUILTIN_SUBSTRING, BUILTIN_TAIL,
-        BUILTIN_TO_FLOAT, OP_PRINT, OP_PRINTLN,
+        BUILTIN_MAX, BUILTIN_MIN, BUILTIN_PARSE_INT, BUILTIN_PARTITION, BUILTIN_REDUCE,
+        BUILTIN_REPLACE, BUILTIN_SORT, BUILTIN_SORT_BY, BUILTIN_SPLIT, BUILTIN_SQRT,
+        BUILTIN_STR_BOOL, BUILTIN_STR_BYTE_LEN, BUILTIN_STR_CHAR, BUILTIN_STR_ENDS_WITH,
+        BUILTIN_STR_FLOAT, BUILTIN_STR_INT, BUILTIN_STR_STARTS_WITH, BUILTIN_SUBSTRING,
+        BUILTIN_TAIL, BUILTIN_TO_FLOAT, OP_PRINT, OP_PRINTLN,
     },
     word1::{self, Ctx},
 };
@@ -2212,7 +2212,8 @@ pub(super) fn word1_ctx(
         BUILTIN_MAP_COUNT,
         BUILTIN_PARTITION,
         BUILTIN_SORT,
-        BUILTIN_SORT_BY
+        BUILTIN_SORT_BY,
+        BUILTIN_REDUCE
     );
     stamp_platform_shims!(ctx, OP_PRINTLN, OP_PRINT);
     ctx
@@ -3549,6 +3550,11 @@ mod native_call_pins {
             word1::generic_call::slot(BUILTIN_MAP),
             Some(word1::ctx::GENERIC_BASE + 14),
             "the callable combinator stamps past the ord pair"
+        );
+        assert_eq!(
+            word1::generic_call::slot(BUILTIN_REDUCE),
+            Some(word1::ctx::GENERIC_BASE + 21),
+            "the interior fold stamps past the sorts, its body the hosted drive"
         );
         assert_eq!(
             word1::generic_call::slot(ds_abi::native::BUILTIN_PAR_MAP),

@@ -1,0 +1,27 @@
+// source: r18 small pins — the trait default body's blanket refusal face 2026-12-14
+// purpose: the blanket DS3005 the per-impl consume surface stages beside itself: one clean copyable sibling does not rescue a claim-carrying co-impl, the consuming dispatch off the default body's borrowed receiver keeping the escape refusal the unknown-affinity walk carries
+// items:
+// claim_free: stage: typecheck
+// claimed: stage: typecheck
+// releasable: stage: reject DS3005 the claim-carrying co-impl keeps the consuming default body's borrowed-window escape
+// impl-claim-free: stage: typecheck
+// impl-claimed: stage: typecheck
+
+struct claim_free { x: int }
+
+struct claimed: ~Copyable { id: int }
+
+trait releasable {
+  fn burn(move self) -> int
+  fn release(self) -> int {
+    self.burn()
+  }
+}
+
+impl releasable for claim_free {
+  fn burn(move self) -> int { self.x }
+}
+
+impl releasable for claimed {
+  fn burn(move self) -> int { self.id }
+}

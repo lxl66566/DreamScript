@@ -1,0 +1,20 @@
+// source: r18 small pins — the spawn-entry narrow family's kill face 2026-12-14
+// purpose: the narrow-kill reject the nursery surface's narrow faces stage beside themselves: the conditional re-store of the declared union kills the `is` narrow past the bracket, so the member read that rode the narrowed face refuses instead of answering through the reset
+// items:
+// narrow_rec: stage: typecheck
+// narrow_make: stage: typecheck
+// narrow_kill: stage: reject DS2001 the conditional re-store of the declared union kills the narrow past the bracket; the member read refuses
+
+struct narrow_rec { port: int }
+
+fn narrow_make() -> narrow_rec | net_err {
+  narrow_rec { port: 1 }
+}
+
+fn narrow_kill() -> int | net_err {
+  var x = narrow_make()
+  var go = 1
+  if x is net_err { return 0 }
+  if go != 0 { x = narrow_make() }
+  x.port
+}

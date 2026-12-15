@@ -3210,9 +3210,10 @@ fn a_callable_mint_compiles_and_the_parameter_word_refuses() {
             )
             .expect("fixture layout"),
             vec![
-                Constant::FuncRef {
+                Constant::NativeCall {
                     key: FuncRefKey::Native("builtin".to_owned()),
                     func: BUILTIN_MAX,
+                    answer: vec![SlotType::I64],
                 },
                 Constant::FuncRef {
                     key: FuncRefKey::Dep(0),
@@ -3258,9 +3259,10 @@ fn a_callable_mint_compiles_and_the_parameter_word_refuses() {
             )
             .expect("fixture layout"),
             vec![
-                Constant::FuncRef {
+                Constant::NativeCall {
                     key: FuncRefKey::Native("builtin".to_owned()),
                     func: BUILTIN_MAX,
+                    answer: vec![SlotType::I64],
                 },
                 Constant::I64(0),
             ],

@@ -347,6 +347,14 @@ fn block_one_line(ctx: &Ctx, b: &BlockExpr) -> bool {
 }
 
 fn write_block_inline(ctx: &Ctx, out: &mut String, b: &BlockExpr) {
+    // The body renders on one line, so a line comment would swallow the
+    // closing brace on re-parse: only block comments can ride here.
+    debug_assert!(
+        b.trailing_trivia
+            .iter()
+            .all(|t| t.kind == TriviaKind::Block),
+        "one-line block trivia is block-comment-only"
+    );
     if b.stmts.is_empty() && b.trailing_trivia.is_empty() {
         out.push_str("{}");
         return;
@@ -375,6 +383,15 @@ fn write_block_inline(ctx: &Ctx, out: &mut String, b: &BlockExpr) {
 /// block cannot carry a line comment (it would swallow the closing brace), so
 /// every comment here is a block comment riding its own element.
 fn write_inline_stmt(ctx: &Ctx, out: &mut String, stmt: &Stmt) {
+    // Same class as [`write_block_inline`]: the block's own span is one
+    // line, so the statement's comments cannot be line comments.
+    debug_assert!(
+        stmt.leading_trivia
+            .iter()
+            .chain(&stmt.trailing_trivia)
+            .all(|t| t.kind == TriviaKind::Block),
+        "one-line block statement trivia is block-comment-only"
+    );
     for t in &stmt.leading_trivia {
         ctx.push_verbatim(out, t.span);
         out.push(' ');

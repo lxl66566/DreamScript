@@ -103,11 +103,14 @@ fn the_callg_stages_the_list_init_callable_and_one_evidence_word() {
             };
             sites += 1;
             assert_eq!(*nargs, 3, "the fold stages list, init, callable");
+            // the fold's solved answer kinds ride the site's pool record
+            // (the result-type-keyed row's width is the call's own fact)
             assert_eq!(
                 f.constants()[usize::from(callee.0)],
-                ds_mod::Constant::FuncRef {
+                ds_mod::Constant::NativeCall {
                     key: FuncRefKey::Native("builtin".into()),
                     func: native::BUILTIN_PAR_REDUCE,
+                    answer: vec![ds_abi::SlotType::I64],
                 },
                 "the callee addresses the generic fork_reduce slot"
             );

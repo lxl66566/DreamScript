@@ -1,5 +1,5 @@
 // source: M5, the nursery/spawn surface round
-// purpose: the in-language nursery surface: spawn-in-scope, join at scope exit in spawn order collecting the children's answers into the block's list, first-failure cancellation at safe points, child error unioning out at the boundary, a completing child's deinit claim, and the payloaded cancel shapes (a struct member's flat span and a generic application's one Ref word)
+// purpose: the in-language nursery surface: spawn-in-scope, join at scope exit in spawn order collecting the children's answers into the block's list, first-failure cancellation at safe points, child error unioning out at the boundary, a completing child's deinit claim, the payloaded cancel shapes (a struct member's flat span and a generic application's one Ref word), and the refinement narrow faces (the `is` narrow riding a spawn body's copy and the join family's kept faces; the kill face lives in nursery_refusal.ds)
 // items:
 // seam_fail: stage: run
 // claimed: stage: run
@@ -9,6 +9,13 @@
 // guarded_claim: stage: run
 // payloaded: stage: run
 // captured: stage: run
+// narrow_rec: stage: typecheck
+// narrow_make: stage: typecheck
+// narrow_ok: stage: typecheck
+// spawn_narrow_keeps: stage: typecheck
+// join_store_keeps: stage: typecheck
+// retest_narrow_survives: stage: typecheck
+// diverging_keeps: stage: typecheck
 // main: stage: run
 
 struct seam_fail { code: int, detail: string }
@@ -93,6 +100,68 @@ fn captured(n: int) -> list[int] | net_err {
     }
   }
   list[int]()
+}
+
+// the narrow-face records: one struct the join family's shapes read
+// through, the union its maker answers, the narrower store the join
+// keeps
+struct narrow_rec { port: int }
+
+fn narrow_make() -> narrow_rec | net_err {
+  narrow_rec { port: 1 }
+}
+
+fn narrow_ok() -> narrow_rec {
+  narrow_rec { port: 2 }
+}
+
+// the `is` narrow rides the spawn body's copy: the child's member read
+// types against the narrowed face, not the declared union
+fn spawn_narrow_keeps() -> int | net_err {
+  const c = narrow_make()
+  if c is net_err { return 0 }
+  nursery {
+    spawn { c.port }
+  }
+  0
+}
+
+// the conditional reassignment keeps the binder's face past the bracket:
+// the stored narrower answer unions with the untouched path's narrow
+fn join_store_keeps() -> int | net_err {
+  var x = narrow_make()
+  var go = 1
+  if x is net_err { return 0 }
+  if go != 0 { x = narrow_ok() }
+  x.port
+}
+
+// the re-test's narrow survives the next bracket: the union store's
+// reset re-narrows at the second guard and the bracket carries no store
+fn retest_narrow_survives() -> int | net_err {
+  var x = narrow_make()
+  var go = 1
+  if x is net_err { return 0 }
+  if go != 0 { x = narrow_make() }
+  if x is net_err { return 0 }
+  {
+    const w = 1
+    w
+  }
+  x.port
+}
+
+// the diverging arm's store never poisons the continuation: the arm
+// returns inside the bracket, so the join reads the entry narrow
+fn diverging_keeps() -> int | net_err {
+  var x = narrow_make()
+  var go = 1
+  if x is net_err { return 0 }
+  if go != 0 {
+    x = narrow_ok()
+    return 1
+  }
+  x.port
 }
 
 fn main() -> () {

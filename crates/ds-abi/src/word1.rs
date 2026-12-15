@@ -428,8 +428,11 @@ pub mod platform_call {
 /// staged callable word a body did not mint — a callable-defaulted
 /// parameter slot, whose runtime word may be a closure `Ref` — refuses
 /// the function; the fork-join pair (`fork_map`, `fork_reduce`) parks
-/// its site and stays off the list, and `Interior` staging (the two
-/// folds) refuses as before. A callable body's
+/// its site and stays off the list, and the interior fold (`list_reduce`)
+/// stages the init span the staging contract names `Interior`: the
+/// leading named words and the final named word check by the dispatch's
+/// own kind check's arm, the span words between the call's own fact the
+/// kinds word carries. A callable body's
 /// trap rides the hosted-trap face: the shim stashes the full trap plus
 /// the kept reentry rows and answers the record's `HostedTrap` kind, the
 /// seam raising the stash through the page report so the backtrace
@@ -466,6 +469,10 @@ pub mod generic_call {
         native::BUILTIN_PARTITION,
         native::BUILTIN_SORT,
         native::BUILTIN_SORT_BY,
+        // the interior fold: the staged init span rides between the
+        // leading named words and the final named word, the site's own
+        // fact the kinds word carries; the fork pair stays off the list
+        native::BUILTIN_REDUCE,
     ];
 
     /// The covered rows' builtin-table indices, the list the VM's shim
@@ -818,14 +825,14 @@ mod tests {
         );
         assert_eq!(
             generic_call::slot(native::BUILTIN_REDUCE),
-            None,
-            "the interior fold is not page-covered"
+            Some(ctx::GENERIC_BASE + generic_call::ROWS.len() - 1),
+            "the interior fold closes the rows' run, the fork pair stays off"
         );
         let last = generic_call::ROWS[generic_call::ROWS.len() - 1];
         assert_eq!(
             generic_call::slot(last),
             Some(ctx::GENERIC_BASE + generic_call::ROWS.len() - 1),
-            "the checked reads close the rows' run"
+            "the last row's slot is the run's end"
         );
         assert_eq!(ctx::ARENA_MARK, ctx::ARENA + 1);
         assert_eq!(ctx::ARENA_RESTORE, ctx::ARENA + 2);

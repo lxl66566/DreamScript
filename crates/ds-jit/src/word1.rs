@@ -967,7 +967,14 @@ fn call_sites(
                     else {
                         return Err(Refused::Instruction);
                     };
-                    if matches!(row.staging, ds_abi::Staging::Interior) {
+                    // the staging contract's Interior mirror: the fold's
+                    // staged span rides between the leading named words and
+                    // the final named word, so the site stages strictly more
+                    // than the named words — a site staging fewer is the
+                    // corrupted module tier 1 traps at runtime
+                    if matches!(row.staging, ds_abi::Staging::Interior)
+                        && args.len() <= row.params.len()
+                    {
                         return Err(Refused::Instruction);
                     }
                     let staged: Vec<Vreg> = args.iter().chain(evidence.iter()).copied().collect();
@@ -977,20 +984,39 @@ fn call_sites(
                     // the named words' static kinds, the writer's face of
                     // the dispatch's own kind check: the fixed form checks
                     // every named word, the leading form its trailing ones
-                    // (the head span is the call site's own fact), and a
+                    // (the head span is the call site's own fact), the
+                    // interior form its leading words from the front plus
+                    // the final named word at the staged span's end — and a
                     // mismatched name is the corrupted module tier 1 traps
-                    // at runtime — the refusal keeps the tiers identical.
-                    // The named words ride the real arguments; the evidence
-                    // words past them are the dispatch's own i64 reads
-                    let named = match row.staging {
-                        ds_abi::Staging::Fixed => args.len().min(row.params.len()),
-                        ds_abi::Staging::Leading => row.params.len(),
-                        ds_abi::Staging::Interior => unreachable!("the arm refused Interior"),
-                    };
-                    for (at, &want) in row.params.iter().enumerate() {
-                        let found = f.ty(args[args.len() - named + at]);
+                    // at runtime, so the refusal keeps the tiers identical.
+                    // The named words ride the real arguments; the span
+                    // words between and the evidence past them are the
+                    // dispatch's own facts
+                    if row.staging == ds_abi::Staging::Interior {
+                        let lead = row.params.len() - 1;
+                        for (at, &want) in row.params[..lead].iter().enumerate() {
+                            let found = f.ty(args[at]);
+                            if found != want && want != ds_abi::SlotType::Raw {
+                                return Err(Refused::SlotKind);
+                            }
+                        }
+                        let want = row.params[lead];
+                        let found = f.ty(args[args.len() - 1]);
                         if found != want && want != ds_abi::SlotType::Raw {
                             return Err(Refused::SlotKind);
+                        }
+                    } else {
+                        let named = if row.staging == ds_abi::Staging::Fixed {
+                            args.len().min(row.params.len())
+                        } else {
+                            row.params.len()
+                        };
+                        let base = args.len() - named;
+                        for (at, &want) in row.params.iter().enumerate() {
+                            let found = f.ty(args[base + at]);
+                            if found != want && want != ds_abi::SlotType::Raw {
+                                return Err(Refused::SlotKind);
+                            }
                         }
                     }
                     let mut kinds = 0u64;

@@ -957,13 +957,15 @@ fn the_callable_row_flip_answers_tier1() {
             "pick",
             layout(&[I64, I64, I64, Raw, Raw, Raw], 2, 3),
             vec![
-                Constant::FuncRef {
+                Constant::NativeCall {
                     key: FuncRefKey::Native("builtin".to_owned()),
                     func: ds_abi::native::BUILTIN_MAX,
+                    answer: vec![I64],
                 },
-                Constant::FuncRef {
+                Constant::NativeCall {
                     key: FuncRefKey::Native("builtin".to_owned()),
                     func: ds_abi::native::BUILTIN_MIN,
+                    answer: vec![I64],
                 },
                 Constant::FuncRef {
                     key: FuncRefKey::Dep(0),

@@ -241,11 +241,10 @@ fn the_union_answer_over_callable_staging_crosses_the_span_seam() {
 }
 
 /// The root boundary's span-answer face: a main whose answer is a span
-/// (the tuple) whose page flips under the flag rode the page and then
-/// fell through to the interpreted dispatch — the body executed twice.
-/// The root door now reads the facts row's answer width before anything
-/// stages or runs and answers the interpreted dispatch, so the side
-/// effect fires once and both tiers answer tier 1's bytes.
+/// (the tuple) whose page flips under the flag, and the root door
+/// serves the compiled span answer through the death boundary — the
+/// span riding the completion whole — so the side effect fires once
+/// and both tiers answer tier 1's bytes.
 #[test]
 fn the_span_answer_main_runs_once_on_both_tiers() {
     let dir = support::guarded_dir("ds-cli-tier2-span-root-");
