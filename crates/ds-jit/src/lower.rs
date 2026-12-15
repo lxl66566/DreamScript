@@ -788,6 +788,27 @@ fn write_admits(declared: SlotType, actual: SlotType) -> bool {
         || (declared == SlotType::Fn && actual == SlotType::Ref)
 }
 
+/// A fallible call site's payload fact: the overlay slot the payload
+/// word lands in, the register that holds it, and the row's own failure
+/// payload kind — the honest kind the fail side's edges carry.
+#[derive(Clone, Copy)]
+struct FallibleTag {
+    slot: u8,
+    payload: Vreg,
+    fail: SlotType,
+}
+
+/// A tag dispatch's mark: a TagTest over a fallible site's tag register,
+/// the split's edges typing the payload position by the row's
+/// `fail_payload` unless the tested tag is the ok discriminant.
+#[derive(Clone, Copy)]
+struct Dispatch {
+    slot: u8,
+    fail: SlotType,
+    ok: bool,
+    not: bool,
+}
+
 struct Lowerer<'a> {
     facts: FuncFacts,
     /// Every function's staged answer facts, the callees' answer kinds
@@ -807,6 +828,17 @@ struct Lowerer<'a> {
     /// parameter starts a fresh register, so a mint is flow-local to a
     /// block.
     mints: Vec<Option<u32>>,
+    /// The fallible sites' payload facts, keyed by the tag word's
+    /// register: the TagTest over one marks its split's edges.
+    fallible_tags: Vec<Option<FallibleTag>>,
+    /// The tag dispatches' marks, keyed by the test's answer register:
+    /// the Jmpif consuming it marks the two edges' payload positions.
+    dispatches: Vec<Option<Dispatch>>,
+    /// The payload-position marks per edge, keyed by (predecessor,
+    /// successor): the successor's parameter join reads them.
+    edge_marks: std::collections::HashMap<(u32, u32), (u8, SlotType)>,
+    /// The block the walk sits in: the marks key the edges it emits.
+    block: BlockId,
     /// The open mark/restore brackets at the walk's current stream
     /// position. The blocks sit in stream order and the walk follows
     /// them, so the depth carries across block boundaries exactly as the
@@ -823,6 +855,8 @@ impl Lowerer<'_> {
         let v = Vreg(u32::try_from(self.vregs.len()).expect("vreg table fits u32"));
         self.vregs.push(ty);
         self.mints.push(None);
+        self.fallible_tags.push(None);
+        self.dispatches.push(None);
         v
     }
 
@@ -908,6 +942,30 @@ impl Lowerer<'_> {
             .collect()
     }
 
+    /// The payload-position marks a fallible dispatch's two edges carry.
+    /// The ok split's ok edge needs none — the site's answer register
+    /// already types the payload by `answer_width`; every other edge is
+    /// fail-side (a class-chain test's two arms alike), and the row's own
+    /// `fail_payload` names the word the edge transfers.
+    fn mark_dispatch_edges(&mut self, cond: Vreg, holds: BlockId, not_holds: BlockId) {
+        let Some(d) = self.dispatches[cond.index()] else {
+            return;
+        };
+        let matched = if d.not { not_holds } else { holds };
+        let other = if d.not { holds } else { not_holds };
+        let from = self.block;
+        let mark = |marks: &mut std::collections::HashMap<(u32, u32), (u8, SlotType)>,
+                    to: BlockId| {
+            marks.insert((from.0, to.0), (d.slot, d.fail));
+        };
+        if d.ok {
+            mark(&mut self.edge_marks, other);
+        } else {
+            mark(&mut self.edge_marks, matched);
+            mark(&mut self.edge_marks, other);
+        }
+    }
+
     fn block_of_pc(block_at: &[Option<BlockId>], pc: u32) -> Result<BlockId, LowerError> {
         block_at
             .get(pc as usize)
@@ -921,7 +979,7 @@ impl Lowerer<'_> {
         &self,
         pc: u32,
         callee: ConstIdx,
-    ) -> Result<(Callee, Vec<SlotType>), LowerError> {
+    ) -> Result<(Callee, Vec<SlotType>, Option<SlotType>), LowerError> {
         match self.pool_entry(pc, callee)? {
             PoolConst::UopFunc(index) => {
                 let at = usize::try_from(*index)
@@ -929,7 +987,7 @@ impl Lowerer<'_> {
                     .filter(|&i| i < self.answers.len())
                     .ok_or(LowerError::PoolIndexOutOfRange { pc, kidx: callee.0 })?;
                 let kinds = self.answer_facts(pc, at, *index)?.kinds.clone();
-                Ok((Callee::Uop(*index), kinds))
+                Ok((Callee::Uop(*index), kinds, None))
             },
             PoolConst::Builtin(index) => {
                 let row = NATIVES
@@ -939,6 +997,7 @@ impl Lowerer<'_> {
                 Ok((
                     Callee::Native(*index),
                     answer_width(pc, *index, row.shape, None, false)?,
+                    fail_payload_of(row.shape),
                 ))
             },
             PoolConst::NativeCall { index, answer } => {
@@ -949,6 +1008,7 @@ impl Lowerer<'_> {
                 Ok((
                     Callee::Native(*index),
                     answer_width(pc, *index, row.shape, Some(answer), false)?,
+                    fail_payload_of(row.shape),
                 ))
             },
             PoolConst::Platform(index) => {
@@ -959,6 +1019,7 @@ impl Lowerer<'_> {
                 Ok((
                     Callee::Platform(*index),
                     answer_width(pc, *index, row.shape, None, false)?,
+                    fail_payload_of(row.shape),
                 ))
             },
             entry => Err(LowerError::PoolKindMismatch {
@@ -979,7 +1040,7 @@ impl Lowerer<'_> {
         pc: u32,
         callee: ConstIdx,
         nargs: u8,
-    ) -> Result<(Callee, usize, Vec<SlotType>), LowerError> {
+    ) -> Result<(Callee, usize, Vec<SlotType>, Option<SlotType>), LowerError> {
         match self.pool_entry(pc, callee)? {
             PoolConst::UopFunc(index) => {
                 let at = usize::try_from(*index)
@@ -1005,7 +1066,7 @@ impl Lowerer<'_> {
                     });
                 }
                 let kinds = self.answer_facts(pc, at, *index)?.kinds.clone();
-                Ok((Callee::Uop(*index), ev_count, kinds))
+                Ok((Callee::Uop(*index), ev_count, kinds, None))
             },
             PoolConst::Builtin(index) => {
                 let row = GENERIC_NATIVES
@@ -1024,6 +1085,7 @@ impl Lowerer<'_> {
                     Callee::GenericNative(*index),
                     usize::from(row.evidence),
                     answer_width(pc, *index, row.shape, None, true)?,
+                    fail_payload_of(row.shape),
                 ))
             },
             PoolConst::NativeCall { index, answer } => {
@@ -1043,6 +1105,7 @@ impl Lowerer<'_> {
                     Callee::GenericNative(*index),
                     usize::from(row.evidence),
                     answer_width(pc, *index, row.shape, Some(answer), true)?,
+                    fail_payload_of(row.shape),
                 ))
             },
             // the platform surface rides the plain dispatch alone: no
@@ -1080,6 +1143,7 @@ impl Lowerer<'_> {
         callee: Callee,
         shape: SiteShape,
         kinds: &[SlotType],
+        fail: Option<SlotType>,
         env: &mut [Option<Vreg>],
         insts: &mut Vec<Ins>,
     ) -> Result<Vec<Vreg>, LowerError> {
@@ -1142,6 +1206,21 @@ impl Lowerer<'_> {
         for (offset, &dst) in dsts.iter().enumerate() {
             let slot = u8::try_from(base + offset).expect("slot fits u8");
             self.write(env, pc, slot, dst)?;
+        }
+        // the fallible site's payload fact: the TagTest over the
+        // discriminant marks the split's edges, the fail side typing the
+        // payload word by the row's own failure kind
+        if let Some(fail) = fail
+            && kinds.len() >= 2
+            && kinds[0] == SlotType::Tag
+            && let Some(&payload) = dsts.get(1)
+        {
+            let slot = u8::try_from(base + 1).expect("slot fits u8");
+            self.fallible_tags[dsts[0].index()] = Some(FallibleTag {
+                slot,
+                payload,
+                fail,
+            });
         }
         Ok(dsts)
     }
@@ -1386,6 +1465,22 @@ impl Lowerer<'_> {
             Uop::TagTest { dst, src, tag } | Uop::TagTestNot { dst, src, tag } => {
                 let src = self.read(env, pc, src, Some(SlotType::Tag))?;
                 let v = self.vreg(SlotType::Bool);
+                // the fallible dispatch: the test over the site's tag
+                // register marks its split, the fail side typing the
+                // payload position by the row's own failure kind — only
+                // while the payload slot still holds the site's own
+                // register, a stream that rewrote the word keeping the
+                // unmarked join
+                if let Some(fact) = self.fallible_tags[src.index()]
+                    && env.get(usize::from(fact.slot)).copied().flatten() == Some(fact.payload)
+                {
+                    self.dispatches[v.index()] = Some(Dispatch {
+                        slot: fact.slot,
+                        fail: fact.fail,
+                        ok: tag == ds_abi::native::PLATFORM_IO_OK,
+                        not: matches!(uop, Uop::TagTestNot { .. }),
+                    });
+                }
                 insts.push(if matches!(uop, Uop::TagTestNot { .. }) {
                     Ins::TagTestNot { dst: v, src, tag }
                 } else {
@@ -1419,6 +1514,7 @@ impl Lowerer<'_> {
                 let otherwise = Self::block_of_pc(block_at, pc + 1)?;
                 let targs = Self::exit_env(env, params);
                 let oargs = targs.clone();
+                self.mark_dispatch_edges(cond, target, otherwise);
                 Ok(Some(Term::Jmpif {
                     cond,
                     target,
@@ -1434,6 +1530,7 @@ impl Lowerer<'_> {
                 let target = Self::block_of_pc(block_at, pc + 1)?;
                 let targs = Self::exit_env(env, params);
                 let oargs = targs.clone();
+                self.mark_dispatch_edges(cond, target, otherwise);
                 Ok(Some(Term::Jmpif {
                     cond,
                     target,
@@ -1565,12 +1662,13 @@ impl Lowerer<'_> {
         env: &mut [Option<Vreg>],
         insts: &mut Vec<Ins>,
     ) -> Result<Option<Term>, LowerError> {
-        let (callee, kinds) = self.resolve_plain(pc, callee)?;
+        let (callee, kinds, fail) = self.resolve_plain(pc, callee)?;
         let dsts = self.emit_call(
             pc,
             callee,
             SiteShape::plain(nargs, tail),
             &kinds,
+            fail,
             env,
             insts,
         )?;
@@ -1589,12 +1687,13 @@ impl Lowerer<'_> {
         env: &mut [Option<Vreg>],
         insts: &mut Vec<Ins>,
     ) -> Result<Option<Term>, LowerError> {
-        let (callee, ev_count, kinds) = self.resolve_generic(pc, callee, nargs)?;
+        let (callee, ev_count, kinds, fail) = self.resolve_generic(pc, callee, nargs)?;
         let dsts = self.emit_call(
             pc,
             callee,
             SiteShape::generic(nargs, ev_count, tail),
             &kinds,
+            fail,
             env,
             insts,
         )?;
@@ -1748,6 +1847,7 @@ impl Lowerer<'_> {
             Callee::Uop(func),
             SiteShape::plain(nargs, false),
             &kinds,
+            None,
             env,
             insts,
         )?;
@@ -1826,6 +1926,16 @@ fn uop_name(uop: Uop) -> &'static str {
 /// its result type (the fold's answer is the folded type's own span) reads the
 /// same pool record on the generic path — the plain rows of the shape keep the
 /// raw floor, their honest sites the plain `FuncRef` spelling.
+/// The failure payload kind a fallible row declares, `None` for every
+/// other shape: the fact the fail side's dispatch marks carry.
+fn fail_payload_of(shape: NativeShape) -> Option<SlotType> {
+    match shape {
+        NativeShape::Fallible { fail_payload, .. }
+        | NativeShape::FallibleByResultType { fail_payload, .. } => Some(fail_payload),
+        _ => None,
+    }
+}
+
 pub(crate) fn answer_width(
     pc: u32,
     index: u32,
@@ -2017,6 +2127,10 @@ fn lower_function(
         pool_base,
         vregs: Vec::new(),
         mints: Vec::new(),
+        fallible_tags: Vec::new(),
+        dispatches: Vec::new(),
+        edge_marks: std::collections::HashMap::new(),
+        block: BlockId(0),
         brackets: 0,
         tail_exit_pc: tail_call_exit(body).map(|(pc, ..)| pc),
     };
@@ -2033,6 +2147,7 @@ fn lower_function(
 
     for (index, &start) in leaders.iter().enumerate() {
         let id = BlockId(u32::try_from(index).expect("block count fits u32"));
+        lowerer.block = id;
         let mut params = Vec::new();
         let mut env: Vec<Option<Vreg>> = vec![None; lowerer.facts.slots];
         let mut insts = Vec::new();
@@ -2135,6 +2250,70 @@ fn lower_function(
             return Err(LowerError::UnreachableBlock {
                 block: BlockId(u32::try_from(id).expect("block count fits u32")),
             });
+        }
+    }
+
+    // the parameters' static kinds: the join of the words the incoming
+    // edges transfer, the marks' fail-side fact where a fallible dispatch
+    // named it. The refinement is one-sided — only a `Raw` parameter
+    // moves, a real kind never does — so a function today's typing
+    // compiles the join cannot refuse: the strict gate's `Raw` refusals
+    // release, the boundary Facts' `Raw` refusals release, nothing else
+    // reads the parameter kinds. The entry keeps the layout's own kinds:
+    // the seam stages the frame by the record's own spelling.
+    for (index, block) in blocks.iter().enumerate().skip(1) {
+        let target = BlockId(u32::try_from(index).expect("block count fits u32"));
+        let vouched = overlay_defs.at(target);
+        for (slot, &param) in block.params.iter().enumerate() {
+            let slot = u8::try_from(slot).expect("slot fits u8");
+            if usize::from(slot) >= body_len && !vouched.contains(&slot) {
+                continue;
+            }
+            if slot_tys[usize::from(slot)] != SlotType::Raw {
+                continue;
+            }
+            let mut joined: Option<SlotType> = None;
+            let mut agreed = true;
+            for &pred in &preds[index] {
+                let args = match &blocks[pred.index()].term {
+                    Term::Jmp { args, .. } => args,
+                    Term::Jmpif {
+                        target: dest,
+                        targs,
+                        oargs,
+                        ..
+                    } => {
+                        if *dest == target {
+                            targs
+                        } else {
+                            oargs
+                        }
+                    },
+                    Term::Ret { .. } | Term::RetSpan { .. } | Term::Halt { .. } => continue,
+                };
+                let Some(&arg) = args.get(usize::from(slot)) else {
+                    agreed = false;
+                    break;
+                };
+                let kind = match lowerer.edge_marks.get(&(pred.0, target.0)) {
+                    Some(&(marked_slot, kind)) if marked_slot == slot => kind,
+                    _ => lowerer.vregs[arg.index()],
+                };
+                match joined {
+                    None => joined = Some(kind),
+                    Some(have) if have == kind => {},
+                    _ => {
+                        agreed = false;
+                        break;
+                    },
+                }
+            }
+            if agreed
+                && let Some(kind) = joined
+                && kind != SlotType::Raw
+            {
+                lowerer.vregs[param.index()] = kind;
+            }
         }
     }
 

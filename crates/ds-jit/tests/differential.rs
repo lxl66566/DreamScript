@@ -13496,3 +13496,285 @@ fn tier_pair_the_read_raw_ok_span_rides_the_page() {
     ]);
     std::fs::remove_file(path).ok();
 }
+
+/// The write_raw wrapper's fail side: the ok payload is the unit word
+/// (`I64`) and the failure payload the message `Ref`, so the release
+/// dec over the answer's payload word types only by the dispatch's
+/// fail-side mark — the natural join alone would hand the dec the ok
+/// word's `I64` kind and refuse. The unknown handle drives the fail
+/// arm on both tiers: the mark-typed dec releases the message's count
+/// inside the page, and the re-answered span carries the class tag and
+/// the substitute constant identically.
+#[test]
+fn tier_pair_the_fail_side_payload_types_the_release_dec() {
+    let wpage = fix_insts(
+        "wpage",
+        &[
+            SlotType::I64,  // 0: the handle
+            SlotType::Ref,  // 1: the bytes
+            SlotType::Tag,  // 2: the answer's tag word
+            SlotType::I64,  // 3: the answer's constant word
+            SlotType::Bool, // 4: t0
+            SlotType::Raw,  // 5: overlay head
+            SlotType::Raw,  // 6
+        ],
+        0,
+        2,
+        vec![
+            Pool::Platform(ds_abi::native::OP_WRITE_RAW), // 0
+            Pool::Builtin(rows::UTF8_ENCODE),             // 1
+            Pool::Str("x"),                               // 2
+            Pool::Int(0),                                 // 3
+            Pool::Int(42),                                // 4
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 7 }.into(), // 0
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(2),
+            }
+            .into(), // 1: "x"
+            mov(5, 1).into(),                     // 2: stage the string
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }
+            .into(), // 3: utf8_encode = the bytes
+            mov(1, 5).into(),                     // 4: the bytes
+            kimm(0, 4).into(),                    // 5: the unknown handle
+            mov(5, 0).into(),                     // 6: stage the handle
+            mov(6, 1).into(),                     // 7: stage the bytes
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }
+            .into(), // 8: write_raw = [io_other, the message]
+            Uop::TagTest {
+                dst: 4,
+                src: 5,
+                tag: ds_abi::native::PLATFORM_IO_OK,
+            }
+            .into(), // 9
+            Uop::Jmpif {
+                cond: 4,
+                target: 15,
+            }
+            .into(), // 10
+            Inst::Rc(RcOp::Dec { src: 6 }),       // 11: the release dec over the payload word
+            mov(2, 5).into(),                     // 12: the class tag
+            kimm(3, 3).into(),                    // 13: the substitute constant
+            Uop::Jmp { target: 18 }.into(),       // 14
+            mov(2, 5).into(),                     // 15: the ok tag
+            kimm(3, 4).into(),                    // 16: 42
+            Uop::Jmp { target: 18 }.into(),       // 17
+            Uop::RetSpan { src: 2, n: 2 }.into(), // 18
+        ],
+    );
+    let defs = vec![wpage];
+    assert_platform_pair(
+        MODULE,
+        &defs,
+        "wpage",
+        &[],
+        Some(&[NWord::T(ds_abi::native::PLATFORM_IO_OTHER), NWord::I(0)]),
+        &["wpage"],
+    );
+}
+
+/// The read_raw wrapper's two fail arms: the ok and failure payloads are
+/// both `Ref` (the bytes and the message), so the payload word's kind
+/// joins honestly at every dispatch arm, and the bare class's release
+/// dec runs inside the page. The unknown handle drives the keep arm (the
+/// message rides the answer, its byte length the fold), the opened empty
+/// file drives the release arm (the received detail decs, the interned
+/// empty string substitutes, the length fold answers zero).
+#[test]
+fn tier_pair_the_fail_side_arms_answer_their_classes_identically() {
+    let rwrap = || {
+        fix_insts(
+            "rwrap",
+            &[
+                SlotType::I64,  // 0: the handle
+                SlotType::I64,  // 1: the length
+                SlotType::Tag,  // 2: the answer's tag word
+                SlotType::I64,  // 3: the answer's length fold
+                SlotType::Bool, // 4: t0
+                SlotType::Bool, // 5: t1
+                SlotType::Ref,  // 6: the payload copy
+                SlotType::I64,  // 7: the fold word
+                SlotType::Raw,  // 8: overlay head
+                SlotType::Raw,  // 9
+            ],
+            1,
+            2,
+            vec![
+                Pool::Platform(ds_abi::native::OP_READ_RAW), // 0
+                Pool::Builtin(rows::STR_BYTE_LEN),           // 1
+                Pool::Int(4),                                // 2
+                Pool::Str(""),                               // 3
+            ],
+            vec![
+                Uop::Funcf { frame_slots: 10 }.into(), // 0
+                kimm(1, 2).into(),                     // 1: n = 4
+                mov(8, 0).into(),                      // 2: stage the handle
+                mov(9, 1).into(),                      // 3: stage the length
+                Uop::Call {
+                    callee: ConstIdx(0),
+                    nargs: 2,
+                }
+                .into(), // 4: read_raw = [the class, the payload]
+                mov(6, 9).into(),                      // 5: lit = the payload
+                Uop::TagTest {
+                    dst: 4,
+                    src: 8,
+                    tag: ds_abi::native::PLATFORM_IO_OK,
+                }
+                .into(), // 6
+                Uop::Jmpif {
+                    cond: 4,
+                    target: 20,
+                }
+                .into(), // 7
+                Uop::TagTest {
+                    dst: 4,
+                    src: 8,
+                    tag: ds_abi::native::PLATFORM_IO_UNEXPECTED_EOF,
+                }
+                .into(), // 8
+                Uop::Jmpif {
+                    cond: 4,
+                    target: 14,
+                }
+                .into(), // 9
+                mov(2, 8).into(),                      // 10: the keep arm's class tag
+                mov(8, 6).into(),                      // 11: stage the message
+                Uop::Call {
+                    callee: ConstIdx(1),
+                    nargs: 1,
+                }
+                .into(), // 12: byte_len = 34
+                Uop::Jmp { target: 24 }.into(),        // 13
+                Uop::KstrBorrow {
+                    dst: 6,
+                    kidx: ConstIdx(3),
+                }
+                .into(), // 14: the interned empty string
+                Inst::Rc(RcOp::Dec { src: 9 }),        // 15: the release dec over the payload word
+                mov(2, 8).into(),                      // 16: the bare class tag
+                mov(8, 6).into(),                      // 17: stage the substitute
+                Uop::Call {
+                    callee: ConstIdx(1),
+                    nargs: 1,
+                }
+                .into(), // 18: byte_len = 0
+                Uop::Jmp { target: 24 }.into(),        // 19
+                mov(2, 8).into(),                      // 20: the ok tag
+                mov(8, 6).into(),                      // 21: stage the bytes
+                Uop::Call {
+                    callee: ConstIdx(1),
+                    nargs: 1,
+                }
+                .into(), // 22: byte_len
+                Uop::Jmp { target: 24 }.into(),        // 23
+                mov(3, 8).into(),                      // 24: the fold lands
+                Uop::RetSpan { src: 2, n: 2 }.into(),  // 25
+            ],
+        )
+    };
+    // the keep arm: the unknown handle's io_other message rides the
+    // answer whole, its byte length the golden
+    let defs = vec![rwrap()];
+    assert_platform_pair(
+        MODULE,
+        &defs,
+        "rwrap",
+        &[Value::I64(42)],
+        Some(&[NWord::T(ds_abi::native::PLATFORM_IO_OTHER), NWord::I(34)]),
+        &["rwrap"],
+    );
+    // the release arm: the empty file's unexpected-eof detail decs
+    // inside the page, the substitute's length the golden
+    let path = temp_path("eof");
+    std::fs::write(path, b"").expect("the empty read fixture writes");
+    let eopen = fix(
+        "eopen",
+        &[
+            SlotType::Ref, // 0: the path
+            SlotType::I64, // 1: the handle
+            SlotType::Raw, // 2: overlay head
+            SlotType::Raw, // 3
+        ],
+        1,
+        2,
+        vec![
+            Pool::Platform(ds_abi::native::OP_OPEN_FILE), // 0
+            Pool::Str(path),                              // 1
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(1),
+            }, // 1: the path
+            mov(2, 0),                     // 2
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 3: [ok, the handle]
+            mov(1, 3),                     // 4
+            ret(1),                        // 5
+        ],
+    );
+    let edrive = fix(
+        "edrive",
+        &[
+            SlotType::Ref, // 0: the path
+            SlotType::I64, // 1: the handle
+            SlotType::Tag, // 2: the answer's tag word
+            SlotType::I64, // 3: the answer's length fold
+            SlotType::Raw, // 4: overlay head
+            SlotType::Raw, // 5
+        ],
+        0,
+        2,
+        vec![
+            Pool::Str(path),       // 0
+            Pool::Callee("eopen"), // 1
+            Pool::Callee("rwrap"), // 2
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 6 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }, // 1: the path
+            mov(4, 0),                     // 2
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }, // 3: the opener's [ok, handle]
+            mov(1, 5),                     // 4: the handle
+            mov(4, 1),                     // 5: stage it
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 1,
+            }, // 6: the wrapper's [eof, 0]
+            mov(2, 4),                     // 7
+            mov(3, 5),                     // 8
+            Uop::RetSpan { src: 2, n: 2 }, // 9
+        ],
+    );
+    let defs = vec![eopen, rwrap(), edrive];
+    assert_platform_pair(
+        MODULE,
+        &defs,
+        "edrive",
+        &[],
+        Some(&[
+            NWord::T(ds_abi::native::PLATFORM_IO_UNEXPECTED_EOF),
+            NWord::I(0),
+        ]),
+        &["rwrap"],
+    );
+    std::fs::remove_file(path).ok();
+}
