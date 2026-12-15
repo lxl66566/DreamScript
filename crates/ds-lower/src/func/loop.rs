@@ -1173,7 +1173,10 @@ impl FnLower<'_, '_, '_> {
             dst: Slot::overlay(2),
             kidx: evidence,
         });
-        let callee = self.pool(self.funcref_const(Callee::Generic(generic)));
+        // the fetch's ok/none span is the site's own fact (the element's
+        // words): the record carries it, so a record consumer reads the
+        // width the row table only floors
+        let callee = self.pool(self.call_const(Callee::Generic(generic), &result_words));
         self.emit(Op::Callg { callee, nargs: 2 });
         self.rc.native_done(&mut self.code);
         Ok(())

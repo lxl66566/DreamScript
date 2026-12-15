@@ -1053,7 +1053,9 @@ fn main() -> () {
 /// The lowering shape is pinned: one open seam call (zero arguments),
 /// one spawn seam call per `spawn` (nursery id plus the callable), and
 /// one boundary seam call (id plus the containment mask) — no CALLT or
-/// CALLG reaches a nursery seam.
+/// CALLG reaches a nursery seam. The open and spawn seams pool the plain
+/// `FuncRef` (their row tables state the widths); the boundary's record
+/// carries the site's solved answer span beside the row reference.
 #[test]
 fn every_nursery_site_is_one_plain_seam_call() {
     let (_, lowered) = build_vm(
@@ -1095,17 +1097,22 @@ fn main() -> () {
             else {
                 continue;
             };
-            let ds_mod::Constant::FuncRef {
-                key: FuncRefKey::Native(module),
-                func,
-            } = &f.constants()[usize::from(callee.0)]
-            else {
-                continue;
+            let (module, func, span) = match &f.constants()[usize::from(callee.0)] {
+                ds_mod::Constant::FuncRef {
+                    key: FuncRefKey::Native(module),
+                    func,
+                } => (module, *func, None),
+                ds_mod::Constant::NativeCall {
+                    key: FuncRefKey::Native(module),
+                    func,
+                    answer,
+                } => (module, *func, Some(answer)),
+                _ => continue,
             };
             if module != "builtin" {
                 continue;
             }
-            match *func {
+            match func {
                 41 => {
                     opens += 1;
                     assert_eq!(nargs, 0, "the open seam stages nothing");
@@ -1114,10 +1121,15 @@ fn main() -> () {
                 43 => {
                     boundaries += 1;
                     assert_eq!(nargs, 2, "the boundary seam stages id plus mask");
+                    assert_eq!(
+                        span,
+                        Some(&vec![ds_abi::SlotType::Tag, ds_abi::SlotType::Ref]),
+                        "the boundary's record carries the site's solved answer span"
+                    );
                 },
                 _ => {},
             }
-            if *func >= 41 && *func <= 44 {
+            if (41..=44).contains(&func) {
                 assert!(
                     !matches!(uop, ds_abi::Uop::Callt { .. } | ds_abi::Uop::Callg { .. }),
                     "the nursery seams never lower in tail or generic position"

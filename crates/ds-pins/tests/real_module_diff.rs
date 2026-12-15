@@ -295,3 +295,62 @@ fn drive_module(vm: &mut Vm, module: &str, entry: &str) -> Vec<Value> {
         .as_slice()
         .to_vec()
 }
+
+/// The nursery kernel's leg: the spawn/join cycle main whose boundary
+/// seam's answer width the site-span landing solved. It pins main,
+/// `deep`, and the spawned grandchild lowering whole at their slots —
+/// the checked boundary row's span rides its pool record — and main's
+/// page still refusing at the writer by name: the boundary row parks
+/// its caller and no call-out row serves it, so the kernel's cycle
+/// stays interpreted until the parking call-out lands. Both tiers print
+/// the committed golden, and the drives answer equal words behind the
+/// switch.
+#[test]
+fn the_nursery_kernel_main_lowers_whole_and_refuses_the_parking_row() {
+    const KERNEL: &str = "nursery";
+    const MODULE: &str = "nursery";
+    let golden = kernel_chain::golden_line(KERNEL);
+
+    let mut off = install_kernel(KERNEL, false);
+    let off_answer = drive_module(&mut off, MODULE, "main", &[]);
+    assert_eq!(
+        String::from_utf8_lossy(off.captured_output()).trim_end(),
+        golden,
+        "the tier-1 drive prints the committed golden"
+    );
+
+    let mut on = install_kernel(KERNEL, true);
+    let on_version = on
+        .registry()
+        .current_version(MODULE)
+        .expect("the tier-2 install lands");
+    if ds_jit::word1::available() {
+        let lowered = on_version
+            .lowering()
+            .expect("the tier-2 load builds the partial lowering");
+        let version_functions = on_version.functions();
+        for name in ["main", "deep", "deep$0"] {
+            let (pos, _) = version_functions
+                .iter()
+                .enumerate()
+                .find(|(_, function)| function.name == *name)
+                .unwrap_or_else(|| panic!("{name} rides the module table"));
+            assert!(
+                lowered.refusals[pos].is_none(),
+                "{name} lowers whole: the boundary's site span rides its pool record"
+            );
+            let pos = u32::try_from(pos).expect("the table fits u32");
+            assert!(
+                on_version.word1(pos).is_none(),
+                "{name}'s page stays interpreted: the parking boundary row refuses the writer"
+            );
+        }
+    }
+    let on_answer = drive_module(&mut on, MODULE, "main", &[]);
+    assert_eq!(off_answer, on_answer, "the tiers disagree on main");
+    assert_eq!(
+        String::from_utf8_lossy(on.captured_output()).trim_end(),
+        golden,
+        "the tier-2 drive prints the committed golden"
+    );
+}

@@ -55,13 +55,7 @@ pub(crate) fn member_one_body_defers(
     member: &str,
     body: &BlockExpr,
 ) -> bool {
-    let span = body.span;
-    let holds_loop = analyzed.checked.comptime_loops.iter().any(|(&at, info)| {
-        info.per_instance.is_some()
-            && at.file == span.file
-            && at.start >= span.start
-            && at.end <= span.end
-    });
+    let holds_loop = member_body_is_per_instance_only(analyzed, body.span);
     holds_loop
         && analyzed
             .checked
@@ -559,15 +553,16 @@ pub(super) fn enter_assumption_site(
             .get(&call_span)
             .cloned()
     });
-    let clause = match (&ctx.subst, clause) {
-        (Some(subst), Some(solved)) => Some(
+    // the function's top unwrapped `ctx.subst` into `subst`, so the
+    // substitution is always the entering body's own
+    let clause = match clause {
+        Some(solved) => Some(
             solved
                 .iter()
                 .map(|&ty| found.types.substitute(subst, ty, call_span))
                 .collect::<Result<Vec<_>, _>>()?,
         ),
-        (None, Some(solved)) => Some(solved),
-        (_, None) => None,
+        None => None,
     };
     if let Some(solved) = &clause {
         let universe = found.types.universe();

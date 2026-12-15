@@ -413,7 +413,10 @@ impl FnLower<'_, '_, '_> {
                 kidx,
             });
         }
-        let callee = self.pool(self.funcref_const(Callee::Generic(get)));
+        // the read's ok/none span is the site's own fact (the element's
+        // words): the record carries it, so a record consumer reads the
+        // width the row table only floors
+        let callee = self.pool(self.call_const(Callee::Generic(get), &result_words));
         self.emit(Op::Callg { callee, nargs: 2 });
         self.rc.native_done(&mut self.code);
         let base = self.alloc(&elem_words)?;

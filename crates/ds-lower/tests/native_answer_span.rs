@@ -151,6 +151,41 @@ fn the_checked_read_carries_its_solved_answer_span() {
     );
 }
 
+/// The nursery boundary seam: the join pools the boundary row's site
+/// span (the discriminant plus the answers list's `Ref`) — the producer
+/// solved the width at the seam, so a record consumer reads it instead
+/// of refusing.
+#[test]
+fn the_nursery_boundary_seam_carries_its_solved_answer_span() {
+    let spans = carried_spans(
+        "fn main () -> int {\n  const got = nursery {\n    spawn { 7 }\n  }\n  0\n}\n",
+    );
+    assert!(
+        spans.contains(&(ds_abi::native::BUILTIN_NURSERY_BOUNDARY, vec![
+            SlotType::Tag,
+            SlotType::Ref
+        ])),
+        "the boundary's site span rides its pool entry: {spans:?}"
+    );
+}
+
+/// The for-in fetch: the per-iteration `list_get` stages the element's
+/// own ok/none span beside the pool entry — the site fact, not the
+/// row's floor.
+#[test]
+fn the_for_in_fetch_carries_its_solved_answer_span() {
+    let spans = carried_spans(
+        "fn main () -> int {\n  var xs = list[int]()\n  var sum = 0\n  for x in xs {\n    sum          += x\n  }\n  0\n}\n",
+    );
+    assert!(
+        spans.contains(&(ds_abi::native::BUILTIN_LIST_GET, vec![
+            SlotType::Tag,
+            SlotType::I64
+        ])),
+        "the fetch's span rides its pool entry: {spans:?}"
+    );
+}
+
 /// A row whose table states the answer width carries no span: `list_new`
 /// answers one `Ref` word by its own row.
 #[test]

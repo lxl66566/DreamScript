@@ -370,10 +370,13 @@ impl FnLower<'_, '_, '_> {
     /// staged words are body slots with their word kinds, the result
     /// words land on the overlay for the caller to read. No seam site is
     /// ever in tail position — the emissions below keep them inside their
-    /// own blocks.
+    /// own blocks. A row whose answer width only the site sizes pools the
+    /// span beside its row reference (the same record the checked reads
+    /// mint), so a record consumer reads the width the site solved
+    /// instead of refusing.
     pub(super) fn seam_call(
         &mut self,
-        native: &Native,
+        native: &'static Native,
         staged: &[(u8, SlotType)],
         result: &[SlotType],
     ) -> Result<(), LowerError> {
@@ -392,10 +395,7 @@ impl FnLower<'_, '_, '_> {
             }
         }
         self.overlay_site(&kinds, result);
-        let kidx = self.pool(Constant::FuncRef {
-            key: self.native_key(native.module),
-            func: native.index,
-        });
+        let kidx = self.pool(self.call_const(Callee::Builtin(native), result));
         self.emit(Op::Call {
             callee: kidx,
             nargs: u8::try_from(staged.len()).expect("argument count fits u8"),

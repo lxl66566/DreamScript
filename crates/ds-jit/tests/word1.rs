@@ -3095,6 +3095,71 @@ fn a_register_row_stages_its_named_arities_and_kinds_or_refuses() {
         "a kind-mismatched platform site refuses"
     );
 }
+/// The nursery boundary row: the seam's record carries the site's solved
+/// answer span, so the boundary site lowers whole — and the writer
+/// refuses it by name, the row parking its caller and no call-out row
+/// serving it, so the parking row's frame stays interpreted (the
+/// parking call-out's own slice).
+#[test]
+fn the_boundary_row_lowers_whole_and_refuses_the_writer_by_name() {
+    if !stencils() {
+        return;
+    }
+    let f = Function::new(
+        "w1boundary",
+        FrameLayout::new(
+            vec![
+                SlotType::I64, // 0: the nursery id
+                SlotType::I64, // 1: the containment mask
+                SlotType::Raw, // 2: overlay head (the staged pair, then the answer)
+                SlotType::Raw, // 3
+            ],
+            0,
+            2,
+        )
+        .expect("fixture layout"),
+        vec![
+            Constant::NativeCall {
+                key: FuncRefKey::Native("builtin".to_owned()),
+                func: ds_abi::native::BUILTIN_NURSERY_BOUNDARY,
+                answer: vec![SlotType::Tag, SlotType::Ref],
+            },
+            Constant::I64(1),
+            Constant::I64(0),
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            Uop::Kimm {
+                dst: 0,
+                kidx: ConstIdx(1),
+            }, // 1: the id word
+            Uop::Kimm {
+                dst: 1,
+                kidx: ConstIdx(2),
+            }, // 2: the mask word
+            Uop::Mov { dst: 2, src: 0 },   // 3: stage the id
+            Uop::Mov { dst: 3, src: 1 },   // 4: stage the mask
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 5: the boundary answers [Tag, Ref]
+            Uop::Ret { src: 0 },           // 6
+        ],
+    )
+    .expect("fixture function");
+    let record = Module::new("w1boundary", TargetClass::Bytecode, Hash128::ZERO).with_function(f);
+    let lowered = lower(&record).expect("the carried span lowers whole");
+    assert_eq!(
+        word1::compile(
+            lowered.function(0).expect("the function lowered"),
+            0,
+            TEST_MODULE_ID
+        )
+        .err(),
+        Some(word1::Refused::Instruction),
+        "the parking boundary row refuses the writer by name"
+    );
+}
 
 /// The answer-kind gate: a function whose answer register is the `Raw`
 /// wildcard — a `TotalByInstance` row's runtime-kind answer returned
