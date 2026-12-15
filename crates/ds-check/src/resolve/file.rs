@@ -1350,6 +1350,13 @@ impl FileResolver<'_> {
             if self.lookup_local(&only.name).is_some() {
                 return None;
             }
+            // the ordinary name-use priority the doc names: a value of
+            // the same name keeps the value tiers (a package const
+            // shadowing a type name calls the value), so the type-keyed
+            // spelling stays the no-value-reading fallback
+            if self.package.lookup_value(&only.name).is_some() {
+                return None;
+            }
             let def = self
                 .package
                 .lookup_type(&only.name)

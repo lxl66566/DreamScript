@@ -2915,6 +2915,31 @@ fn never_typed_scrutinees_and_receivers_answer_their_covers() {
     ));
 }
 
+/// A value of a trait's name keeps the instance-call reading at the
+/// dot-call: the receiver reads value-first (the type-keyed tier is
+/// the no-value-reading fallback), so the call dispatches the value's
+/// own members — the module init's and the fn-local spelling alike —
+/// while a name no value carries still rides the type-keyed tier.
+#[test]
+fn a_value_shadowing_a_trait_name_keeps_the_instance_call() {
+    clean(concat!(
+        "trait label { fn spell(self) -> string }\n",
+        "impl label for string { fn spell(self) -> string { self } }\n",
+        "const label: string = \"hi\"\n",
+        "const shown = label.spell()\n",
+        "\n",
+        "fn f() -> string {\n",
+        "  const label = \"local\"\n",
+        "  label.spell()\n",
+        "}\n",
+    ));
+    clean(concat!(
+        "struct bag2 { n: int }\n",
+        "impl bag2 { fn make(n: int) -> bag2 { bag2 { n } } }\n",
+        "const b2 = bag2.make(3)\n",
+    ));
+}
+
 /// Checks a member source beside a first file that already declares the
 /// prelude's atoms, answering the diagnostics whole (message, notes,
 /// labels) — the two-file shape the shadowing tags mint under.
