@@ -51,10 +51,19 @@
 //! unconditional), and a declaration's requirement set is the union over
 //! its branches. A condition edge runs from an instance to every
 //! instance that could satisfy the condition: instance `j` satisfies `(T, Q)`
-//! when `j` implements `T` and `j`'s head contains `Q`. A conditional
-//! instance whose condition edges reach back to itself — directly
-//! (`show for json_t if show[json_t]`) or transitively through other
-//! conditional instances — is rejected ([`Error::ConditionCycle`]).
+//! when `j` implements `T` and `j`'s head covers `Q` — contains it, or is
+//! a single-atom head pattern unifying with every member of `Q`, the same
+//! head half the solve-time serve predicate applies. A variable head binds
+//! any receiver, so a condition naming its own head's variable is an edge
+//! to every variable-head instance of the bound trait, and the
+//! cross-variable cycle (`impl[t: b] a for t` beside `impl[t: a] b for t`)
+//! closes exactly as a concrete-head one — no grounding of either head
+//! escapes the regress, and any instance that would break it for a
+//! concrete type overlaps a variable-head row there and is refused by
+//! coherence first. A conditional instance whose condition edges reach
+//! back to itself — directly (`show for json_t if show[json_t]`),
+//! transitively through other conditional instances, or across head
+//! variables — is rejected ([`Error::ConditionCycle`]).
 //!
 //! Termination: the condition-dependency graph has the declared instances as
 //! its finite vertex set and the edge relation above ranges only over them,
@@ -341,7 +350,9 @@ impl CondEdges<'_> {
     ) -> bool {
         for cond in self.conditions[current.index() as usize] {
             for (j, cand) in instances.iter().enumerate() {
-                if cand.trait_id == cond.trait_id && universe.contains(self.heads[j], cond.ty) {
+                if cand.trait_id == cond.trait_id
+                    && crate::instance_solve::head_serves_shape(universe, self.heads[j], cond.ty)
+                {
                     let id = InstanceId::from_raw(narrow(j));
                     if id == start {
                         path.push(id);

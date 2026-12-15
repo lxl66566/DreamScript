@@ -529,6 +529,115 @@ fn transitive_three_instance_cycle_rejected() {
 }
 
 #[test]
+fn cross_variable_two_impl_cycle_rejected() {
+    let mut f = fixture();
+    // Two variable heads, each impl's bound naming the other's trait. The
+    // heads are separate minted atoms, so containment sees no edge; the
+    // unification edge closes the cycle at declaration, where today the
+    // shape would only surface as an unsatisfied bound at a call site.
+    let t1 = f.universe.declare_tag("$t#1").unwrap();
+    let t2 = f.universe.declare_tag("$t#2").unwrap();
+    f.declare_conditional(f.show, TypeExpr::atom(t1), vec![Condition::new(
+        f.eq,
+        TypeExpr::atom(t1),
+    )])
+    .unwrap();
+    let err = f
+        .declare_conditional(f.eq, TypeExpr::atom(t2), vec![Condition::new(
+            f.show,
+            TypeExpr::atom(t2),
+        )])
+        .unwrap_err();
+    let Error::ConditionCycle { cycle } = &err else {
+        panic!("expected ConditionCycle, got {err:?}");
+    };
+    assert_eq!(cycle, &[
+        ds_check::InstanceId::from_raw(1),
+        ds_check::InstanceId::from_raw(0),
+        ds_check::InstanceId::from_raw(1)
+    ]);
+    assert_eq!(f.env.len(), 1, "only the first instance stays");
+}
+
+#[test]
+fn cross_variable_three_impl_cycle_rejected() {
+    let mut f = fixture();
+    let draw = f.universe.declare_trait("draw").unwrap();
+    let t1 = f.universe.declare_tag("$t#1").unwrap();
+    let t2 = f.universe.declare_tag("$t#2").unwrap();
+    let t3 = f.universe.declare_tag("$t#3").unwrap();
+    f.declare_conditional(f.show, TypeExpr::atom(t1), vec![Condition::new(
+        draw,
+        TypeExpr::atom(t1),
+    )])
+    .unwrap();
+    f.declare_conditional(draw, TypeExpr::atom(t2), vec![Condition::new(
+        f.eq,
+        TypeExpr::atom(t2),
+    )])
+    .unwrap();
+    let err = f
+        .declare_conditional(f.eq, TypeExpr::atom(t3), vec![Condition::new(
+            f.show,
+            TypeExpr::atom(t3),
+        )])
+        .unwrap_err();
+    let Error::ConditionCycle { cycle } = &err else {
+        panic!("expected ConditionCycle, got {err:?}");
+    };
+    assert_eq!(cycle, &[
+        ds_check::InstanceId::from_raw(2),
+        ds_check::InstanceId::from_raw(0),
+        ds_check::InstanceId::from_raw(1),
+        ds_check::InstanceId::from_raw(2)
+    ]);
+    assert_eq!(f.env.len(), 2, "the two earlier instances stay");
+}
+
+#[test]
+fn variable_head_conditionals_without_cycle_declare() {
+    let mut f = fixture();
+    // The stdlib shape: show for int, and show for list[t] if show[t].
+    // The generic impl's condition names its own variable, but no show
+    // instance's head serves a bare variable — the concrete head never
+    // unifies with one and the application head is not a variable
+    // pattern — so no edge closes and both declare.
+    let list = f.universe.declare_struct("list").unwrap();
+    let t = f.universe.declare_tag("$t#1").unwrap();
+    let t_ty = f.universe.atom_ty(t).unwrap();
+    let list_t = f.universe.apply_atom(list, &[t_ty]).unwrap();
+    f.declare(f.show, TypeExpr::atom(f.int)).unwrap();
+    f.declare_conditional(f.show, TypeExpr::atom(list_t), vec![Condition::new(
+        f.show,
+        TypeExpr::atom(t),
+    )])
+    .unwrap();
+    assert_eq!(f.env.len(), 2);
+}
+
+#[test]
+fn variable_head_condition_chain_does_not_cycle() {
+    let mut f = fixture();
+    let draw = f.universe.declare_trait("draw").unwrap();
+    // A variable-head chain: show[t] if eq[t], eq[u] if draw[u], and no
+    // draw instance with a variable head — the walk dead-ends and both
+    // variable-head conditionals declare.
+    let t1 = f.universe.declare_tag("$t#1").unwrap();
+    let t2 = f.universe.declare_tag("$t#2").unwrap();
+    f.declare_conditional(f.show, TypeExpr::atom(t1), vec![Condition::new(
+        f.eq,
+        TypeExpr::atom(t1),
+    )])
+    .unwrap();
+    f.declare_conditional(f.eq, TypeExpr::atom(t2), vec![Condition::new(
+        draw,
+        TypeExpr::atom(t2),
+    )])
+    .unwrap();
+    assert_eq!(f.env.len(), 2);
+}
+
+#[test]
 fn benign_chains_are_not_rejected() {
     let mut f = fixture();
     let a = f.universe.declare_tag("a").unwrap();

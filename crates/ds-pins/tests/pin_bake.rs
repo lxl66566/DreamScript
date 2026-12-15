@@ -328,7 +328,7 @@ const KERNELS: &[Kernel] = &[
 /// a pin or a pin without a kernel fails the gate.
 const PINS: &[(&str, u64)] = &[
     ("scalar_loop::scalar_loop::scalar_dispatch", 4_854_244_962),
-    ("kernel_vm::seam::seam_dispatch_tier2", 736_909_198),
+    ("kernel_vm::seam::seam_dispatch_tier2", 736_686_761),
     ("strcat_temp::strcat_temp::serving_cats", 7_521_610_265),
     ("strcat_temp::strcat_temp::claiming_cats", 14_396_651_538),
     ("string_temp::string_temp::borrowing_loads", 3_791_630_300),

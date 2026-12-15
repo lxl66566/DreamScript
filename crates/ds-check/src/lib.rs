@@ -67,7 +67,7 @@
 //! set size. The link-time check re-runs the same procedures over the final
 //! closed instance environment; [`instance`] assembles that environment
 //! (union-head decomposition, conditional instances, the structural cycle
-//! check over self-satisfying instances).
+//! check over self-satisfying instances, concrete-head or cross-variable).
 //!
 //! # Union lowering contract
 //!

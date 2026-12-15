@@ -32,9 +32,9 @@
 //! unification. Every condition a branch carries names variables its own
 //! head mentions (per-branch solving), so the substitution binds each
 //! one; a branch naming no bound variable is unconditional. Recursion depth is capped: the declared
-//! set's condition cycles were already rejected structurally at declaration, so the cap
-//! is a safety net against pathological growth, and reaching it counts
-//! as unsatisfied.
+//! set's condition cycles — concrete-head and cross-variable alike — were
+//! already rejected structurally at declaration, so the cap is a safety
+//! net against pathological growth, and reaching it counts as unsatisfied.
 //!
 //! # Answers
 //!
@@ -341,6 +341,29 @@ fn covered_branches(
         table.push(server?);
     }
     Some(Resolution::CoveredMembers(table))
+}
+
+/// Whether one declared head could structurally serve a demand of
+/// `target`'s shape: containment, or a single-atom head pattern unifying
+/// with every target member — the head half of the solve-time serve
+/// predicate, read-only over declared atoms. The declaration-time cycle
+/// probe walks these edges: a variable head binds any receiver, so a
+/// condition whose type names the head's variable is an edge to every
+/// variable-head instance of the bound trait, and cross-variable
+/// conditional cycles (`impl[t: b] a for t` beside `impl[t: a] b for t`)
+/// close a cycle exactly as concrete-head ones do.
+#[must_use]
+pub(crate) fn head_serves_shape(universe: &Universe, head: Ty, target: Ty) -> bool {
+    if universe.contains(head, target) {
+        return true;
+    }
+    let [pattern] = universe.members(head) else {
+        return false;
+    };
+    universe
+        .members(target)
+        .iter()
+        .all(|&member| unify_atom(universe, &mut Vec::new(), *pattern, member))
 }
 
 /// Whether one instance serves the whole target under provable bounds:

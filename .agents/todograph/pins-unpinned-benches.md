@@ -1,12 +1,14 @@
 ---
 id: pins-unpinned-benches
 description: Four of the eight gungraun bench files carry no committed Ir row, so their measured costs have no drift gate
-status: open
+status: done
 priority: 3
 type: task
 tags: [M9, performance]
+assignee: r19bench
 created_at: 2026-12-04T10:02:49.6436249Z
-updated_at: 2026-12-13T20:35:10.862667963Z
+updated_at: 2026-12-14T21:39:16.934587933Z
+done_at: 2026-12-14T21:39:16.934587933Z
 ---
 `crates/ds-pins` carries eight gungraun bench files but the committed `PINS` table pins kernels from four of them (`scalar_loop`, `strcat_temp`, `string_temp`, `loop_claims`). `arena_bypass`, `ref_deref`, `mutation_kernel`, and `reentry_kernel` have measured costs recorded in prose only (the reference read's 3,532 against 9,425 Ir, the collection door's 1.136x mutation tax, the arena bypass's 3.47x), so a codegen change that moves them is caught by no gate — only by re-reading the prose.
 
@@ -93,3 +95,7 @@ The gate (`PIN_BAKE_REQUIRE=1`, no RECORD, `PIN_BAKE_JOBS=4`) answers 20/20 gree
 ## Landed here
 
 lane/r18-pins, this commit: the lane/benchpins 92628962 cherry-pick (pub(crate) drive/builders in the four bench files, the four #[path] modules, the 7 KERNELS rows), the 20-row PINS table, PIN_VALGRIND 3.27, the ci.yml toolchain pin move with the dev-host-relative statement, this card. Residual kept open: the 7 new rows' spread on the CI runner class is unmeasured — they ride the shared 0.8% band, and benchpins' two-environment deltas (bypass +1.47%, deref +1.42%, guard +1.35%, mutation +0.79% container-vs-host) predict a possible first red on ubuntu-latest; widen those rows from that measurement when it fires. The kache and CI-runner wall residuals live on their own cards and stay.
+
+## Closed 2026-12-15 (lane r19bench)
+
+The four files' rows are committed since the r18-pins landing above — all nine bench files' 20 kernels ride the bake gate, so the card's gap is empty on every tree containing it. This lane verified twice on lane/r19-bench (rustc nightly-2026-12-08, valgrind 3.27.1, the recording environment): `PIN_BAKE_RECORD=1` measured 20/20 with every committed row inside 0.03% of its value except arena_bypass::bypass at +0.26% (sub-0.3% flat, band unapproached), then `PIN_BAKE_REQUIRE=1` answered 20/20 green. The seam row's exact re-record (the 2061 residual) landed in the same commit: 736_686_761. The CI-runner-class spread residual above stays as written — it widens only from a fired ubuntu-latest red.
