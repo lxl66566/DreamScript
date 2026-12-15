@@ -1,12 +1,13 @@
 ---
 id: stencil-extract-assert-polarity
 description: ds-jit build.rs's stencil extraction failure assert is inverted vs its own contract, so the verified host degrades to an empty stencil table silently
-status: open
+status: done
 priority: 1
 type: task
 tags: [ds-jit, stencil, hygiene]
 created_at: 2026-12-14T21:09:33.030353704Z
-updated_at: 2026-12-14T21:09:33.030353704Z
+updated_at: 2026-12-14T22:02:28.78194398Z
+done_at: 2026-12-14T22:02:28.78194398Z
 ---
 Current state: crates/ds-jit/build.rs's extraction-failure branch reads `assert!(stencil_target::failure_is_regression(&host, &target), "the stencil build failed on the verified target: {reason}")` followed by the warn-and-degrade path. `failure_is_regression` is `host == target` (its doc: a failure on the host's own target is a build-host regression that "must fail here instead of shipping the empty table"; a cross-build "warns and degrades instead"). `assert!(cond, msg)` panics when cond is false, so the branch panics exactly on the cross-build shape the comment says must degrade, and warns-and-degrades on the host-own-target shape both doc comments say must stop the build. The polarity is inverted.
 

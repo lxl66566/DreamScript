@@ -8,8 +8,11 @@
 //! build: a compiler that stops satisfying the paste contract is a
 //! build-host regression, not an unsupported target. Every other target
 //! configuration takes the empty-table degradation rather than failing the
-//! build. The gate below is also the cfg the writer's modules compile
-//! under, so one expression names the verified target for both sides.
+//! build. The quarry compile answers to the contract's own flag set alone,
+//! deaf to the environment's C flags, its sanitizers, and the rustc codegen
+//! flags, so a sanitizer-instrumented world quarries the same bytes a
+//! release build ships. The gate below is also the cfg the writer's modules
+//! compile under, so one expression names the verified target for both sides.
 
 use std::{env, fmt::Write as _, fs, path::Path};
 
@@ -1114,8 +1117,13 @@ fn main() {
         Some(Err(reason)) => {
             let host = env::var("HOST").unwrap_or_default();
             let target = env::var("TARGET").unwrap_or_default();
+            // the assert answers false exactly on the regression face: a
+            // failure on the build host's own target fails the build here
+            // instead of shipping the empty table behind a warning a warm
+            // target dir never replays. The cross-build's own toolchain
+            // answers for its codegen, so that face warns and degrades.
             assert!(
-                stencil_target::failure_is_regression(&host, &target),
+                !stencil_target::failure_is_regression(&host, &target),
                 "the stencil build failed on the verified target: {reason}"
             );
             println!(
@@ -1175,6 +1183,36 @@ fn emit_trap() -> String {
     }
     out.push_str("            _ => None,\n        }\n    }\n}\n");
     out
+}
+
+/// The stencil compile is a quarry, not a link: the object's bytes are cut
+/// and pasted, so the compile answers to the contract's flag set alone. cc
+/// inherits the environment's C flags, the sanitizers cargo reports for the
+/// Rust code (the channel a sanitizer-instrumented build rides in), and the
+/// rustc codegen flags, and any of the three can reshape the bytes the paste
+/// contract must judge. Stripped here, before cc snapshots the environment,
+/// so a fuzzing build quarries the same bytes a release build ships.
+fn hermetic_env() {
+    // the target read stays outside the strip: cc consults the spellings
+    // below through the target's name
+    let target = env::var("TARGET").unwrap_or_default();
+    // safe: the build script is single-threaded here, before any compiler
+    // child exists, so no other thread reads the environment being
+    // stripped
+    unsafe {
+        for var in [
+            "CARGO_CFG_SANITIZE",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "CFLAGS",
+            "TARGET_CFLAGS",
+            "HOST_CFLAGS",
+        ] {
+            env::remove_var(var);
+        }
+        // cc's target-suffixed spellings ride the same inheritance
+        env::remove_var(format!("CFLAGS_{target}"));
+        env::remove_var(format!("CFLAGS_{}", target.replace('-', "_")));
+    }
 }
 
 /// Compiles and verifies the stencils, answering the generated Rust table.
@@ -1302,6 +1340,7 @@ struct ExtractedStencil {
 fn extract() -> Result<Vec<ExtractedStencil>, String> {
     let out_dir = Path::new(&env::var("OUT_DIR").map_err(|_| "OUT_DIR")?).to_path_buf();
     write_ids_header(&out_dir.join("stencil_ids.h"))?;
+    hermetic_env();
     let mut build = cc::Build::new();
     // The flags below are GCC-family dialect end to end: the stencil
     // source speaks GCC C (file-scope register variables, computed goto),
@@ -1346,8 +1385,10 @@ fn extract() -> Result<Vec<ExtractedStencil>, String> {
         .flag("-ffunction-sections")
         .debug(false)
         .opt_level(2);
-    let obj = build
-        .compile_intermediates()
+    let objects = build
+        .try_compile_intermediates()
+        .map_err(|e| e.to_string())?;
+    let obj = objects
         .first()
         .cloned()
         .ok_or("the stencil compiled to no object")?;
