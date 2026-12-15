@@ -77,14 +77,45 @@ fn focus_index(files: &Files, diagnostic: &Diagnostic) -> Option<usize> {
     first(true).or_else(|| first(false))
 }
 
+/// Excerpt block order: every label whose file is registered renders
+/// before every unregistered one, primaries before secondaries within
+/// each group, each group in insertion order. The header names the first
+/// registered primary (else the first registered label), so leading with
+/// the registered labels puts its excerpt directly under the header, and
+/// the sourceless `<unknown file>` stubs trail instead of interrupting
+/// the excerpts that can draw.
+fn excerpt_order<'a>(files: &Files, diagnostic: &'a Diagnostic) -> Vec<&'a LabeledSpan> {
+    let group = |registered: bool, style: LabelStyle| {
+        diagnostic
+            .labels
+            .iter()
+            .filter(|label| {
+                label.style == style && files.is_registered(label.span.file) == registered
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut ordered = Vec::new();
+    let mut stubs = Vec::new();
+    for style in [LabelStyle::Primary, LabelStyle::Secondary] {
+        ordered.extend(group(true, style));
+        stubs.extend(group(false, style));
+    }
+    ordered.append(&mut stubs);
+    ordered
+}
+
 /// Renders `diagnostic` against `files` as plain text.
 ///
 /// The header points at the first primary label (the first label when
 /// none is primary; a label in an unregistered file is skipped, naming no
-/// position). Excerpt blocks render primary labels first (each group in
-/// its insertion order): the excerpt directly under the header is always
-/// the location the header names, so the offense leads and the context
-/// follows. Each label gets one excerpt block; a label spanning
+/// position). Excerpt blocks render every label whose file is registered
+/// before every unregistered one — primaries before secondaries, each
+/// group in insertion order — and the sourceless `<unknown file>` stubs,
+/// which have no excerpt to draw, trail last: the first block is the
+/// first registered primary (or, when no primary registers, the first
+/// registered label), exactly the label the header names, so the excerpt
+/// directly under the header is always the location the header names.
+/// Each label gets one excerpt block; a label spanning
 /// multiple lines gets one caret line per line, with the label text on
 /// the first, up to `MAX_EXCERPT_LINES_PER_LABEL` shown lines: a longer
 /// span shows its first and last lines around a gutter-aligned ellipsis
@@ -128,17 +159,7 @@ pub fn human(diagnostic: &Diagnostic, files: &Files) -> String {
     }
 
     let width = gutter_width(diagnostic, files);
-    let ordered: Vec<&LabeledSpan> = diagnostic
-        .labels
-        .iter()
-        .filter(|label| label.style == LabelStyle::Primary)
-        .chain(
-            diagnostic
-                .labels
-                .iter()
-                .filter(|label| label.style == LabelStyle::Secondary),
-        )
-        .collect();
+    let ordered = excerpt_order(files, diagnostic);
     for label in ordered {
         emit!(out, "{:>width$} |\n", "");
         let Some(span) = resolved(files, label.span) else {
@@ -494,7 +515,9 @@ error[DS3001]: value `h` is no longer usable
     /// A label whose file the registry never held is producer misuse: the
     /// renderer names it `<unknown file>` in place of a location, drops its
     /// excerpt (there is no source to draw), and leaves the rest of the
-    /// report intact — the header still points at a span it can locate.
+    /// report intact — the header still points at a span it can locate,
+    /// the registered excerpt sits directly under the header, and the
+    /// `<unknown file>` stub trails the real excerpt instead of leading it.
     #[test]
     fn unregistered_label_file_degrades_to_unknown_file() {
         let mut files = Files::new();
@@ -512,13 +535,46 @@ error[DS3001]: value `h` is no longer usable
 error[DS3001]: value `h` is no longer usable
  --> main.ds:1:5
   |
+1 | log(h.path)
+  |     - used again here after move
+  |
   --> <unknown file>
+  |
+  = note: `h` is `~Copyable` and was consumed
+  = help: replace with `h2` at <unknown file>
+";
+        assert_eq!(human(&diag, &files), expected);
+    }
+
+    /// The drift shape generalized: every primary sits in a file the
+    /// registry never held while two registered secondaries follow. The
+    /// header names the first registered secondary, both registered
+    /// excerpts lead in insertion order so the block under the header is
+    /// the location the header names, and the `<unknown file>` stubs
+    /// trail in insertion order instead of interrupting them.
+    #[test]
+    fn ghost_primaries_leave_registered_excerpts_leading_and_stubs_trailing() {
+        let mut files = Files::new();
+        let main = files.add_source("main.ds", "log(h.path)\n");
+        let ghost = FileId::new(9);
+        let diag = Diagnostic::error(ErrorCode::MovedThenUsed, "value `h` is no longer usable")
+            .with_primary(Span::new(ghost, 3, 4), "ghost one")
+            .with_secondary(Span::new(main, 4, 5), "used again here after move")
+            .with_primary(Span::new(ghost, 5, 6), "ghost two")
+            .with_secondary(Span::new(main, 4, 5), "second look");
+        let expected = "\
+error[DS3001]: value `h` is no longer usable
+ --> main.ds:1:5
   |
 1 | log(h.path)
   |     - used again here after move
   |
-  = note: `h` is `~Copyable` and was consumed
-  = help: replace with `h2` at <unknown file>
+1 | log(h.path)
+  |     - second look
+  |
+  --> <unknown file>
+  |
+  --> <unknown file>
 ";
         assert_eq!(human(&diag, &files), expected);
     }
