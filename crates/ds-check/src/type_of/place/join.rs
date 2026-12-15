@@ -63,14 +63,22 @@ impl Bodies<'_> {
         }
     }
 
-    /// The whole-binding store's overlay write: the reset face is the
-    /// declared face (the binding's annotation is the store's contract),
-    /// recorded in the sticky map as absence so every enclosing bracket's
-    /// restore re-drops the overlay after its replay. A later re-test
-    /// narrows the sticky face back through `apply_narrow`'s hook.
-    pub(in crate::type_of) fn store_face(&mut self, bind: Span) {
-        self.stale_narrows.insert(bind, None);
-        self.refined.remove(bind);
+    /// The whole-binding store's overlay write: the store leaves the
+    /// binding at the stored value's own face (the value the store put
+    /// there is the runtime fact), folded against the declared face so a
+    /// store of the full annotation records as absence — the plain
+    /// overlay-removal reading. Poisoned, diverging, and non-contained
+    /// answers pass no value and reset to the declared face instead.
+    /// The face lands in the sticky map, so every enclosing bracket's
+    /// restore re-drops it after its replay; a later re-test narrows
+    /// the sticky face through `apply_narrow`'s hook.
+    pub(in crate::type_of) fn store_face(&mut self, bind: Span, value: Option<Ty>) {
+        let face = value.and_then(|ty| self.fold_face(bind, ty));
+        self.stale_narrows.insert(bind, face);
+        match face {
+            Some(face) => self.refined.insert_untracked(bind, face),
+            None => self.refined.remove(bind),
+        }
     }
 
     /// Writes one merged face into the continuation: the sticky map and

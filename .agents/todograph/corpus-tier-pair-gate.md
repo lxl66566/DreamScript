@@ -1,13 +1,15 @@
 ---
 id: corpus-tier-pair-gate
 description: "The corpus gate runs tier 1 only: a tier-pair leg byte-pinning each run golden under tier 2 on the stencil-gated host maps the tier-2 face set onto the corpus"
-status: open
+status: done
 priority: 2
 type: task
 deps: [tier2-span-ref-claims, tier2-root-span-rerun]
 tags: [conformance, corpus, jit, tier2]
+assignee: r18tg2
 created_at: 2026-12-13T19:55:09.01346227Z
-updated_at: 2026-12-13T21:05:48.789512894Z
+updated_at: 2026-12-13T21:40:54.438732686Z
+done_at: 2026-12-13T21:40:54.438732686Z
 ---
 # corpus-tier-pair-gate
 
@@ -60,3 +62,5 @@ fn main() -> () {
 tier 1 `start / freed / t`, tier 2 `start / t`. Control shapes: the child cancelling itself before any loop fires identically both tiers (so the drop is specific to the cut landing mid-loop through a compiled body), and a 10-iteration loop under tier 2 finishes before the sibling's cancel lands (a timing fact, distinct from the drop). The leg's diff was reverted unlanded and the golden untouched — no skip, no weakening.
 the tier-pair leg is built and blocked: 16/70 gate tests fail under --tier2 (two crash classes in the word1 seam, one deinit-hook divergence class); fix the seam and the teardown drain first, then re-land from the Entries entry of 2026-12-14
 Audit 2026-12-14 (lane r18audit, machine, against tip 0dac483e1): classes A and B are one face and stand discharged — both were the plain-call seam's span decode reading the callee's outgoing-argument overlay as a width/kind fact, and tier2-seam-overlay-facts ruled and landed the joined-kinds decode (the writer joins the span words' kinds per position and refuses an unspelled one, the seam reads `Facts::span_kind`), which removes the word1.rs:330 expect and the word1.rs:678 unreachable exactly as this card's findings named them. The honest-guard question resolves seam-side, not compile-side: refusing span-answering bodies at compile would over-refuse callees whose call sites ride the plain-call overlay copy, so the boundary seams keep refusing width past 1 pre-run — and the ROOT door rides `word1::call` and was the one seam that sentence missed: it answers the Span arm Interpreted after the page ran, double-executing the body (probe-verified; new card tier2-root-span-rerun, the gate's root-path blocker). No conflict with the joined-kinds contract, which governs decode at the seams that deliver spans; the boundary gates are admission control before the run. The corpus gate stays blocked on tier2-root-span-rerun plus tier2-span-ref-claims.
+
+2026-12-14 (lane r18tg2, machine, against 46b2b6fa7): the leg re-landed and green. crates/ds-cli/tests/conformance.rs carries the recorded wiring: `tier_pair_ask(ds_jit::word1::available())` the one decision point (the gate true staging the loader seam's own `--tier2` beside the item's argv, the gate false staging nothing — skip, never failure), the twin riding `run_golden_with`'s every single-file run-item golden, the package-fixture `run.golden` leg, the `tier_pair_seeded` fresh-root twins for the three seeded real programs (each twin byte-pinning the tier-1 drive's own bytes), the native binding twin, and the forced-false probe test `the_tier_pair_decision_stages_the_ask_only_on_the_gate` pinning both faces. The full corpus gate answers 71/71 green on the gate host — every golden byte-identical on both tiers, zero divergences: the four landed fixes (tier2-seam-overlay-facts, tier2-span-ref-claims, tier2-deinit-teardown, tier2-root-span-rerun) claim every class from the findings above, nothing re-opened. docs/en/conformance-coverage.md rows 16-22 re-classified CORPUS (CORPUS 16 / FIXTURE-ONLY 3 / GAP 6). ds-cli nextest 1080/1080 green, clippy -D warnings clean, fmt clean.

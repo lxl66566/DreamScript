@@ -95,3 +95,7 @@ A cargo-fuzz build wedged holding the host shared cargo package-cache lock and b
 ## 2026-12-14 — a card recorded face can be stale on arrival; re-verify at tip before building
 
 A card note recording a divergence names the tree state it was measured at, not a permanent fact: the r17slots flip probe ran at 12:00 and named the strings-kernel marshal rows as the strings tier-2 divergence face; r17-parse scratch-pool fix 905a64bf landed at 12:05 and retired it, so the r18marshal lane found no bug at tip and collapsed to pinning what the manual probe lacked (the durable differential and golden-parity legs). Before a lane codes a fix from a recorded face, re-run the minimal repro at tip; if it answers honestly the slice shrinks to pins. Found by lane r18marshal.
+
+## 2026-12-14 — a reused sp session inherits the last lane exports
+
+sp session shell state persists across lanes: a new lane on a reused session inherits the predecessor CARGO_TARGET_DIR and CARGO_HOME (two r18 lanes each found a stranger target dir or a dead offline CARGO_HOME at first build). Every lane re-exports both to its own private paths as its first setup step, before any cargo call.

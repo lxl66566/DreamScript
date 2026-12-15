@@ -102,11 +102,13 @@ fn branchy(text: string) -> config | parse_error {
   }
 }
 
-// G: a strict-sub-union initializer widens into the annotated binding,
-// and the assignment widens over the old value
+// G: a strict-sub-union initializer widens into the annotated binding;
+// the assignment keeps the stored value's own face — a store of the
+// annotation reads back as the annotation (the bare io_err labels probe
+// it), a narrower store keeps its own face for the second match's arms
 fn store(text: string) -> () {
   var kept: config | io_err | parse_error = parse_config(text)
-  kept = parse_config(text)
+  kept = load_config(text)
   match kept {
     not_found => ()
     permission_denied => ()
@@ -114,6 +116,11 @@ fn store(text: string) -> () {
     timed_out => ()
     unexpected_eof => ()
     io_other { msg } => ()
+    parse_error => ()
+    c => ()
+  }
+  kept = parse_config(text)
+  match kept {
     parse_error => ()
     c => ()
   }

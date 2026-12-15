@@ -8,6 +8,13 @@
 //! teardown deinit prints (their order deterministic across runs), and
 //! the tutorial's show-interpolation and receiverless-default answers.
 //!
+//! The tier-pair leg rides every run-item golden: the gate host drives
+//! each golden a second time under the loader seam's own `--tier2` ask
+//! and byte-pins the identical bytes (the package-fixture run goldens,
+//! the seeded-root real programs through fresh-root twins, the native
+//! binding run beside them), and the gate false stages nothing — skip,
+//! never failure, the differential's degradation convention.
+//!
 //! Beside the single-file gate stands the package-fixture gate: the
 //! multi-package corpus (conformance/packages/) composes producer and
 //! consumer through the same binary paths.
@@ -45,9 +52,21 @@ fn run_golden(name: &str, golden: &str) {
     run_golden_with(name, golden, &[]);
 }
 
+/// The tier-pair leg's one decision point: a verified stencil build
+/// answers the loader seam's own `--tier2` ask, every other host
+/// answers no ask — the twin stages nothing and the leg skips, never
+/// fails (the differential's degradation convention). The gate rides
+/// the parameter so the forced-false probe pins both faces on every
+/// host.
+fn tier_pair_ask(gate: bool) -> Option<&'static str> {
+    gate.then_some("--tier2")
+}
+
 /// The golden run with extra scheduler asks prepended — the
 /// `--multithread-executor` leg the nursery hook pins ride, the same
-/// golden bytes answering under the worker drives.
+/// golden bytes answering under the worker drives. The tier twin rides
+/// beside it: on the gate host the same binary answers the same argv
+/// under the `--tier2` ask and byte-pins the identical bytes.
 fn run_golden_with(name: &str, golden: &str, extra: &[&str]) {
     let out = ds()
         .arg("run")
@@ -60,6 +79,62 @@ fn run_golden_with(name: &str, golden: &str, extra: &[&str]) {
         String::from_utf8_lossy(&out.stdout),
         golden,
         "{name}: the golden stdout drifted"
+    );
+    if let Some(ask) = tier_pair_ask(ds_jit::word1::available()) {
+        let out = ds()
+            .arg("run")
+            .arg(ask)
+            .args(extra)
+            .arg(corpus(name))
+            .output()
+            .expect("the binary runs");
+        assert!(out.status.success(), "{name} tier 2 failed: {out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            golden,
+            "{name}: the tier-2 stdout drifted from the golden"
+        );
+    }
+}
+
+/// The seeded programs' tier twin: a seeded root mutates under its
+/// drive, so the twin answers a fresh guarded root of its own and
+/// byte-pins the tier-1 drive's own bytes — one extra drive, the same
+/// binary, the same argv with the ask staged beside them.
+fn tier_pair_seeded(program: &str, prefix: &str, tier1: &[u8]) {
+    if let Some(ask) = tier_pair_ask(ds_jit::word1::available()) {
+        let root = support::guarded_dir(prefix);
+        let out = ds()
+            .arg("run")
+            .arg(ask)
+            .arg(corpus(program))
+            .arg(format!("--args={}", root.display()))
+            .output()
+            .expect("the binary runs");
+        assert!(out.status.success(), "{program} tier 2 failed: {out:?}");
+        assert_eq!(
+            out.stdout.as_slice(),
+            tier1,
+            "{program}: the tier-2 seeded drive drifted from the tier-1 drive's own bytes"
+        );
+    }
+}
+
+/// The tier-pair decision's forced-false probe: both faces pinned on
+/// every host — a forced-false gate answers no ask (the leg stages
+/// nothing, skip never failure), the gate-true face answers the loader
+/// seam's own `--tier2` ask staged beside the item's argv.
+#[test]
+fn the_tier_pair_decision_stages_the_ask_only_on_the_gate() {
+    assert_eq!(
+        tier_pair_ask(false),
+        None,
+        "the forced-false gate stages nothing: the leg skips"
+    );
+    assert_eq!(
+        tier_pair_ask(true),
+        Some("--tier2"),
+        "the gate-true face stages the seam's own ask"
     );
 }
 
@@ -704,6 +779,20 @@ fn the_package_fixtures_compose_both_sides_and_pin_their_goldens() {
                 golden,
                 "{name}: the golden stdout drifted"
             );
+            if let Some(ask) = tier_pair_ask(ds_jit::word1::available()) {
+                let out = ds()
+                    .arg("run")
+                    .arg(ask)
+                    .arg(&entry)
+                    .output()
+                    .expect("the binary runs");
+                assert!(out.status.success(), "{name} tier 2 failed: {out:?}");
+                assert_eq!(
+                    String::from_utf8_lossy(&out.stdout),
+                    golden,
+                    "{name}: the tier-2 golden drifted"
+                );
+            }
         } else {
             assert!(
                 rejects > 0
@@ -1289,6 +1378,11 @@ fn the_directory_sync_program_mirrors_cleans_and_reports() {
          docs/readme.md\n\x20 35 lib/util.ds\n\x20 51 readme.txt\n\x20 24 tools/build.ds\n\x20 \
          files 7 dirs 4 bytes 285\n"
     );
+    tier_pair_seeded(
+        "real_dir_sync.ds",
+        "ds-cli-conformance-dirsync-twin-",
+        &out.stdout,
+    );
 }
 
 /// the rec catalog through both format legs: the fault report, the
@@ -1338,6 +1432,11 @@ fn the_format_conversion_program_round_trips_json_and_csv() {
          Else,1999,,123\nb4,Structures,Niklaus Wirth,1976,,400\ncsv round trip: 4 record(s) \
          identical\ndecades:\n\x20 1970s x2\n\x20 1990s x1\n\x20 2020s x1\n"
     );
+    tier_pair_seeded(
+        "real_format_convert.ds",
+        "ds-cli-conformance-convert-twin-",
+        &out.stdout,
+    );
 }
 
 /// the build script over the four-package graph: the unknown-dep
@@ -1386,6 +1485,11 @@ fn the_build_script_program_stamps_and_rebuilds_by_content() {
          43199b95e36576e1 (was 29b60429d829a68e)\n\x20 build net digest 79305ff4a679c007 (was \
          43c300cb6d53c316)\n\x20 build app digest 5c4e3641a74d260b (was -1607b42c472f5503)\n\x20 \
          round: 3 built 0 cached\n"
+    );
+    tier_pair_seeded(
+        "real_build_script.ds",
+        "ds-cli-conformance-buildscript-twin-",
+        &out.stdout,
     );
 }
 
@@ -1625,6 +1729,24 @@ fn the_native_binding_program_runs_over_the_installed_artifact() {
          match\nsummary: 19 of 19 checks match\n",
         "the native report: every C answer beside the pure-ds reference's own"
     );
+    let tier1 = out.stdout.clone();
+    if let Some(ask) = tier_pair_ask(ds_jit::word1::available()) {
+        let twin = ds()
+            .arg("run")
+            .arg(ask)
+            .arg(root.join("main.ds"))
+            .output()
+            .expect("the binary runs");
+        assert!(
+            twin.status.success(),
+            "the tier-2 bound run exits clean: {twin:?}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&twin.stdout),
+            String::from_utf8_lossy(&tier1),
+            "the tier-2 bound run drifted from the tier-1 drive's own bytes"
+        );
+    }
 }
 
 #[test]

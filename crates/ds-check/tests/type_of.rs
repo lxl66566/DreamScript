@@ -1,5 +1,6 @@
 //! The `type_of` pass over focused sources:
-//! boundary anchoring, monotone refinement with assignment reset, the
+//! boundary anchoring, monotone refinement with stores keeping the
+//! stored value's face, the
 //! union-error tokens, the numeric table, structural equality,
 //! method-candidate selection, and exhaustiveness by set difference.
 
@@ -172,23 +173,25 @@ fn none_tests_narrow_both_branches() {
 }
 
 #[test]
-fn refinement_resets_at_assignment() {
-    // `var` is the only rebindable binding; assignment resets refinement
-    // to the declared type, and the arms' exit faces merge over the
-    // entry state — the reset face is the declared union on every path
-    // that stored, so the arithmetic reads the union.
+fn refinement_stores_keep_the_stored_face() {
+    // `var` is the only rebindable binding; a store leaves the binding
+    // at the stored value's own face, and the arms' exit faces merge
+    // over the entry state — both arms storing `int` answer `int`, so
+    // the arithmetic reads the stored face, not the declared union.
     clean(concat!(
         "fn f(n: int | none) -> int {\n",
         "  var m: int | none = n\n",
         "  if m is none { m = 1 } else { m = 2 }\n",
-        "  3\n",
+        "  m + 1\n",
         "}\n",
     ));
+    // The mixed shape keeps the union: the arm storing the declared
+    // union folds to it, and the arithmetic reads `none | int`.
     assert_eq!(
         check(concat!(
             "fn f(n: int | none) -> int {\n",
             "  var m: int | none = n\n",
-            "  if m is none { m = 1 } else { m = 2 }\n",
+            "  if m is none { m = n } else { m = 2 }\n",
             "  m + 1\n",
             "}\n",
         ))
@@ -198,12 +201,13 @@ fn refinement_resets_at_assignment() {
     );
 }
 
-/// The assignment reset outruns every enclosing bracket: a store is a
-/// runtime fact, so a nested block, an inner branch, or a loop between
-/// the store and a read cannot revive the narrowed reading — each shape
-/// reads the declared union and refuses the member-only field access. A
-/// bracket carrying no store keeps the narrow, and a re-test after the
-/// store re-narrows from the declared face.
+/// The store's face outruns every enclosing bracket: a store is a
+/// runtime fact recorded in the frame's sticky map, so a nested block,
+/// an inner branch, or a loop between the store and a read cannot
+/// revive an older reading — each shape stores the declared union and
+/// refuses the member-only field access against it. A bracket carrying
+/// no store keeps the narrow, and a re-test after the store re-narrows
+/// from the store's own face.
 #[test]
 fn refinement_reset_survives_enclosing_brackets() {
     let refused = |diags: Vec<String>| {
@@ -265,7 +269,7 @@ fn refinement_reset_survives_enclosing_brackets() {
         "}\n",
     ));
     // The store, then a re-test: the narrow re-derives from the
-    // declared face and the read passes again.
+    // store's face and the read passes again.
     clean(concat!(
         "extern fn make() -> config | io_err\n",
         "fn main() -> int {\n",
@@ -282,8 +286,8 @@ fn refinement_reset_survives_enclosing_brackets() {
 
 /// The branch join: each arm walks from the branch's entry faces and
 /// the arms' exit faces merge member-wise over the entry state. A store
-/// resets to the declared face, so a path that never executed the store
-/// keeps the narrow wherever the store's paths never reach the join: a
+/// leaves its own face, so a path that never executed the store keeps
+/// the narrow wherever the store's paths never reach the join: a
 /// diverging then contributes nothing, and a straight-line re-test
 /// after a store re-narrows the sticky face and survives brackets.
 #[test]
@@ -306,7 +310,7 @@ fn branch_join_keeps_the_untouched_path_narrow() {
         "}\n",
     ));
     // A store under one path leaves the sibling binder's narrow alone:
-    // x's reset face refuses, y's untouched narrow reads through.
+    // x's stored union face refuses, y's untouched narrow reads through.
     let diags = check(concat!(
         "extern fn make() -> config | io_err\n",
         "fn main() -> int {\n",
@@ -348,7 +352,9 @@ fn branch_join_keeps_the_untouched_path_narrow() {
 
 /// The join's soundness faces: a genuinely mixed shape answers the
 /// union, never either arm's face alone — the P0's conditional
-/// reassignment still refuses, and disjoint store faces keep the union.
+/// reassignment still refuses (the store carries the declared union),
+/// the disjoint match arms' store faces keep the union, and a `break`
+/// keeps the widened exit over its untracked mid-body face.
 #[test]
 fn branch_join_mixed_shapes_answer_the_union() {
     let refused = |diags: Vec<String>| {
@@ -419,11 +425,21 @@ fn branch_join_mixed_shapes_answer_the_union() {
         "  0\n",
         "}\n",
     )));
-    // The store's reset face is the declared face even when the stored
-    // expression is narrower: a conditional store of a `config` value
-    // unions with the untouched path's narrow only through a re-test,
-    // never through the store itself.
-    refused(check(concat!(
+}
+
+/// The store's own face, positively: a store leaves the binding at the
+/// stored value's face, so a narrower store keeps the member read (and
+/// a disjoint re-test stays true on the second guard), the jump-free
+/// loop exit unions the stored face with the entry narrow, the mixed
+/// reassignment reads the stored members, the dead `is` test refuses in
+/// value position, and the back edge never claims the previous
+/// iteration's store.
+#[test]
+fn store_keeps_the_stored_value_face() {
+    // The if-store of a narrower value: the stored `config` unions
+    // with the untouched path's entry narrow, and the member read
+    // passes without a re-test.
+    clean(concat!(
         "extern fn make() -> config | io_err\n",
         "extern fn ok() -> config\n",
         "fn main() -> int {\n",
@@ -434,11 +450,26 @@ fn branch_join_mixed_shapes_answer_the_union() {
         "  x.port\n",
         "  0\n",
         "}\n",
-    )));
-    // A jump-free loop body's stores answer the union with the
-    // zero-iteration path's entry narrow: the store resets to the
-    // declared face, so the union stays the declared face.
-    refused(check(concat!(
+    ));
+    // The second guard over the stored face: the store keeps `config`,
+    // the disjoint re-test refines to the empty arm, and the read
+    // stays true after it.
+    clean(concat!(
+        "extern fn make() -> config | io_err\n",
+        "extern fn ok() -> config\n",
+        "fn main() -> int {\n",
+        "  var x = make()\n",
+        "  if x is io_err { return 0 }\n",
+        "  x = ok()\n",
+        "  if x is io_err { return 0 }\n",
+        "  x.port\n",
+        "  0\n",
+        "}\n",
+    ));
+    // The jump-free loop exit: the body's stored `config` unions with
+    // the zero-iteration path's entry narrow, and the member read
+    // passes.
+    clean(concat!(
         "extern fn make() -> config | io_err\n",
         "extern fn ok() -> config\n",
         "fn main() -> int {\n",
@@ -452,7 +483,85 @@ fn branch_join_mixed_shapes_answer_the_union() {
         "  x.port\n",
         "  0\n",
         "}\n",
-    )));
+    ));
+    // The match probe over the stored face: after a store of the
+    // narrower success union the bare `io_err` label names no member,
+    // while the stored face's own arms stay live.
+    let diags = check(concat!(
+        "tag parse_error\n",
+        "extern fn parse(text: string) -> config | parse_error\n",
+        "fn store(text: string) -> () {\n",
+        "  var kept: config | io_err | parse_error = parse(text)\n",
+        "  kept = parse(text)\n",
+        "  match kept {\n",
+        "    io_err => ()\n",
+        "    parse_error => ()\n",
+        "    c => ()\n",
+        "  }\n",
+        "}\n",
+    ));
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert!(
+        diags[0].starts_with("DS2045 a bare `io_err` names no member of `config | parse_error`"),
+        "{diags:?}"
+    );
+    clean(concat!(
+        "tag parse_error\n",
+        "extern fn parse(text: string) -> config | parse_error\n",
+        "fn store(text: string) -> () {\n",
+        "  var kept: config | io_err | parse_error = parse(text)\n",
+        "  kept = parse(text)\n",
+        "  match kept {\n",
+        "    parse_error => ()\n",
+        "    c => ()\n",
+        "  }\n",
+        "}\n",
+    ));
+    // The provably dead test: over the stored face the disjoint `is`
+    // test refuses in value position, and a condition position keeps
+    // its sound empty-arm refinement (the case above).
+    let diags = check(concat!(
+        "extern fn make() -> config | io_err\n",
+        "extern fn ok() -> config\n",
+        "fn main() -> int {\n",
+        "  var x = make()\n",
+        "  x = ok()\n",
+        "  const b = x is io_err\n",
+        "  0\n",
+        "}\n",
+    ));
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert!(
+        diags[0].starts_with("DS2045 the tested label `io_err` names no member of `config`"),
+        "{diags:?}"
+    );
+    // The back edge never claims the previous iteration's store: the
+    // pre-loop narrow store's sticky face demotes at the head, so the
+    // body walk after a bracket reads the declared union while the
+    // body re-stores the binder.
+    let diags = check(concat!(
+        "extern fn make() -> config | io_err\n",
+        "extern fn ok() -> config\n",
+        "fn main() -> int {\n",
+        "  var x = make()\n",
+        "  var n = 0\n",
+        "  x = ok()\n",
+        "  while n < 2 {\n",
+        "    {\n",
+        "      const w = x.port\n",
+        "      w\n",
+        "    }\n",
+        "    x = make()\n",
+        "    n += 1\n",
+        "  }\n",
+        "  0\n",
+        "}\n",
+    ));
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert!(
+        diags[0].starts_with("DS2001 field access needs one struct"),
+        "{diags:?}"
+    );
 }
 
 #[test]

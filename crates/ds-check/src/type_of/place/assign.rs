@@ -328,7 +328,7 @@ impl Bodies<'_> {
                 "assignment to a cell binding",
             );
         }
-        if op == ds_parse::AssignOp::Plain {
+        let stored = if op == ds_parse::AssignOp::Plain {
             let val = self.expr(right, Some(declared));
             // The same reach extension the `var` binding refuses: the
             // box's copied-out answer over a claimed held value is a
@@ -346,7 +346,9 @@ impl Bodies<'_> {
                     "deinit-carrying copy-out of a borrow",
                 );
             }
-            self.expect_contains(val, declared, right.span(), "assignment");
+            let (val_ty, val_poisoned, val_diverges) = (val.ty, val.poisoned, val.diverges);
+            let fits = self.expect_contains(val, declared, right.span(), "assignment");
+            (!val_poisoned && !val_diverges && fits).then_some(val_ty)
         } else {
             let current = bind_span
                 .and_then(|span| self.refined.get(span).copied())
@@ -361,17 +363,19 @@ impl Bodies<'_> {
                 span,
                 right_val.poisoned,
             );
-            self.expect_contains(result, declared, span, "compound assignment");
-        }
-        // Refinement resets at assignment: the store is a runtime fact,
-        // and the reset lands in the frame's sticky map, so every
+            let (result_ty, result_poisoned, result_diverges) =
+                (result.ty, result.poisoned, result.diverges);
+            let fits = self.expect_contains(result, declared, span, "compound assignment");
+            (!result_poisoned && !result_diverges && fits).then_some(result_ty)
+        };
+        // Refinement tracks the store: the store is a runtime fact, and
+        // the store's face lands in the frame's sticky map, so every
         // enclosing bracket's restore re-drops the overlay the replay
-        // would revive. The reset face is the declared face — the
-        // binding's annotation is the store's contract, so reads after a
-        // store see the annotation, never the stored expression's own
-        // narrower face.
+        // would revive. The face is the stored value's own — the value
+        // the store put there is what later reads see — folded back to
+        // the declared face when the store carries the annotation whole.
         if let Some(bind_span) = bind_span {
-            self.store_face(bind_span);
+            self.store_face(bind_span, stored);
         }
         Val {
             ty: unit,

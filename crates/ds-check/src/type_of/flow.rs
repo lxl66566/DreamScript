@@ -513,13 +513,20 @@ impl Bodies<'_> {
         let record_ty = self.comptime_record_ty(name.span);
         self.comptime_stack.push(span);
         let diag_start = self.diags.len();
-        let rewiden = self.collect_rewiden(&[body], &[]);
+        let (rewiden, stores) = self.collect_rewiden_splits(&[body], &[]);
         for index in 0..copies {
             self.comptime_path
                 .push(u32::try_from(index).expect("copy index fits u32"));
             let saved = self.snapshot();
             for bind in &rewiden {
                 self.refined.remove(*bind);
+            }
+            // The copies run in sequence over the same frame: the
+            // previous copy's whole-binding stores hand the binder the
+            // same doubt a runtime loop's back edge does, so the store
+            // roots' sticky faces demote alongside the overlay removal.
+            for bind in &stores {
+                self.stale_narrows.insert(*bind, None);
             }
             self.bind_local(name.span, Binding {
                 ty: record_ty,

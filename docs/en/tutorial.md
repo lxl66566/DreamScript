@@ -73,7 +73,7 @@ const level = loud(volume: 3)              // a case payload fills its fields by
 
 `T?` is exactly `T | none`, legal in every annotation position; `none` is an ordinary unit tag, so optionals, error unions, and enums share one mechanism, and no `?.` exists. A lone unit tag spells one Tag word in every value position (struct field, tuple element, case payload), while a slot written as `none` alone refuses at its own span (DS2042); `t | none` and `t?` agree as field spellings.
 
-Narrowing is `is`, Kotlin-shaped and never identity comparison, its right side a type expression, so `|` and `&` are legal there; refinement narrows monotonically through `is` tests, none tests, and match arms, resetting at assignment.
+Narrowing is `is`, Kotlin-shaped and never identity comparison, its right side a type expression, so `|` and `&` are legal there; refinement narrows monotonically through `is` tests, none tests, and match arms, a store leaving the binding at the stored value's own face (a store of the full annotation reads back as the annotation).
 
 ```ts refuses
 struct bad_port { got: int }
