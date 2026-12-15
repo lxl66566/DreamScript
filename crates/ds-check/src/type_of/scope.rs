@@ -62,6 +62,13 @@ impl<V> ScopedMap<V> {
         }
     }
 
+    /// Removes a key without logging: a state fact that outruns every
+    /// enclosing bracket. No log entry carries it, so no enclosing
+    /// restore's replay can bring it back.
+    pub(crate) fn remove_untracked(&mut self, key: Span) {
+        self.entries.remove(&key);
+    }
+
     /// Logically empties the map without touching the entries.
     pub(crate) fn clear(&mut self) {
         self.epoch += 1;

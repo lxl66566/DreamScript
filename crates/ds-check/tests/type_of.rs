@@ -197,6 +197,88 @@ fn refinement_resets_at_assignment() {
     );
 }
 
+/// The assignment reset outruns every enclosing bracket: a store is a
+/// runtime fact, so a nested block, an inner branch, or a loop between
+/// the store and a read cannot revive the narrowed reading — each shape
+/// reads the declared union and refuses the member-only field access. A
+/// bracket carrying no store keeps the narrow, and a re-test after the
+/// store re-narrows from the declared face.
+#[test]
+fn refinement_reset_survives_enclosing_brackets() {
+    let refused = |diags: Vec<String>| {
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert!(
+            diags[0].starts_with("DS2001 field access needs one struct"),
+            "{diags:?}"
+        );
+    };
+    // The store inside a plain nested block.
+    refused(check(concat!(
+        "extern fn make() -> config | io_err\n",
+        "fn main() -> int {\n",
+        "  var x = make()\n",
+        "  if x is io_err { return 0 }\n",
+        "  {\n",
+        "    x = make()\n",
+        "  }\n",
+        "  x.port\n",
+        "}\n",
+    )));
+    // The store on the taken side of an inner branch, the read after
+    // the join in the same arm.
+    refused(check(concat!(
+        "extern fn make() -> config | io_err\n",
+        "fn main() -> int {\n",
+        "  var x = make()\n",
+        "  var go = 1\n",
+        "  if x is io_err { return 0 }\n",
+        "  if go != 0 { x = make() }\n",
+        "  x.port\n",
+        "}\n",
+    )));
+    // The store inside a loop body, the read after the loop.
+    refused(check(concat!(
+        "extern fn make() -> config | io_err\n",
+        "fn main() -> int {\n",
+        "  var x = make()\n",
+        "  var n = 0\n",
+        "  if x is io_err { return 0 }\n",
+        "  while n < 1 {\n",
+        "    n += 1\n",
+        "    x = make()\n",
+        "  }\n",
+        "  x.port\n",
+        "}\n",
+    )));
+    // No store in the bracket: the narrow survives it.
+    clean(concat!(
+        "extern fn make() -> config | io_err\n",
+        "fn main() -> int {\n",
+        "  const x = make()\n",
+        "  if x is io_err { return 0 }\n",
+        "  {\n",
+        "    const p = x.port\n",
+        "    p\n",
+        "  }\n",
+        "  x.port\n",
+        "}\n",
+    ));
+    // The store, then a re-test: the narrow re-derives from the
+    // declared face and the read passes again.
+    clean(concat!(
+        "extern fn make() -> config | io_err\n",
+        "fn main() -> int {\n",
+        "  var x = make()\n",
+        "  if x is io_err { return 0 }\n",
+        "  {\n",
+        "    x = make()\n",
+        "  }\n",
+        "  if x is io_err { return 0 }\n",
+        "  x.port\n",
+        "}\n",
+    ));
+}
+
 #[test]
 fn match_arms_type_over_the_remainder() {
     // Sequential set semantics: the second arm binds what the first left;

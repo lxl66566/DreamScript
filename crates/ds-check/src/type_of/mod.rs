@@ -1019,6 +1019,7 @@ where
             comptime_path: Vec::new(),
             comptime_stack: Vec::new(),
             refined: ScopedMap::default(),
+            stale_narrows: FxHashSet::default(),
             type_vars: Vec::new(),
             assumptions: Vec::new(),
             assumption_marks: Vec::new(),
@@ -1099,6 +1100,7 @@ where
             comptime_path: Vec::new(),
             comptime_stack: Vec::new(),
             refined: ScopedMap::default(),
+            stale_narrows: FxHashSet::default(),
             type_vars: Vec::new(),
             assumptions: Vec::new(),
             assumption_marks: Vec::new(),
@@ -1699,6 +1701,7 @@ fn expand_comptime_instances(
             comptime_path: Vec::new(),
             comptime_stack: Vec::new(),
             refined: ScopedMap::default(),
+            stale_narrows: FxHashSet::default(),
             type_vars: Vec::new(),
             assumptions: Vec::new(),
             assumption_marks: Vec::new(),
@@ -2076,6 +2079,12 @@ struct Bodies<'a> {
     comptime_stack: Vec<Span>,
     /// The refinement overlay, keyed by binder span.
     refined: ScopedMap<Ty>,
+    /// The binders an assignment re-stored in this frame: the store is a
+    /// runtime fact, so its refinement reset outruns every enclosing
+    /// bracket's restore — each restore re-drops their overlays, and the
+    /// frame entry takes the set so a child body's stores never drop the
+    /// enclosing frame's own readings.
+    stale_narrows: FxHashSet<Span>,
     /// Type-variable scopes, innermost last (generic parameters, `Self`).
     type_vars: Vec<FxHashMap<String, Ty>>,
     /// In-scope trait assumptions from generic bounds (`[t: json]`), with

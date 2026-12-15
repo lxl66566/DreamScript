@@ -363,9 +363,13 @@ impl Bodies<'_> {
             );
             self.expect_contains(result, declared, span, "compound assignment");
         }
-        // Refinement resets at assignment.
+        // Refinement resets at assignment: the store is a runtime fact,
+        // so the reset also lands in the frame's sticky set — every
+        // enclosing bracket's restore re-drops the overlay the replay
+        // would revive.
         if let Some(bind_span) = bind_span {
             self.refined.remove(bind_span);
+            self.stale_narrows.insert(bind_span);
         }
         Val {
             ty: unit,

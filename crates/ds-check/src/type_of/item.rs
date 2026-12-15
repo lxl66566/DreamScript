@@ -127,6 +127,7 @@ impl Bodies<'_> {
             let saved = self.snapshot();
             self.locals.clear();
             self.refined.clear();
+            self.stale_narrows.clear();
             self.bind_local(*span, Binding {
                 ty: self_ty,
                 mutable: false,
@@ -305,6 +306,7 @@ impl Bodies<'_> {
         let saved = self.snapshot();
         self.locals.clear();
         self.refined.clear();
+        self.stale_narrows.clear();
         self.ret = None;
         self.ret_unresolved = false;
         // The initializer is its own frame: a lazily triggered fill
@@ -433,6 +435,7 @@ impl Bodies<'_> {
         let saved = self.snapshot();
         self.locals.clear();
         self.refined.clear();
+        self.stale_narrows.clear();
         self.ret = None;
         self.ret_unresolved = false;
         for (index, param) in f.params.iter().enumerate() {
