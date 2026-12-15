@@ -946,7 +946,38 @@ impl FnLower<'_, '_, '_> {
                     },
                 }));
             },
-            ds_check::instance_solve::BoundAnswer::One(instance) => instance,
+            ds_check::instance_solve::BoundAnswer::One(instance) => {
+                // A generic head absorbing a multi-atom union member-wise
+                // names one row for every application (the row serves
+                // each member under its own unification, the containment
+                // test telling the shapes apart): the keyed table
+                // decomposes, the live tag picking each application's own
+                // serving copy. A spelled containment head keeps the
+                // Static route.
+                let members = self.members(lensed);
+                if members.len() > 1 {
+                    let head = self
+                        .analyzed
+                        .decls
+                        .instances
+                        .head(instance)
+                        .map_err(|_| mismatch("a trait instance head"))?;
+                    if !self.universe().contains(head, lensed) {
+                        return Ok(Some(TraitDispatch::Covered {
+                            call: TraitCall {
+                                method,
+                                trait_id,
+                                instance,
+                                impl_site: None,
+                                recv: lensed,
+                                bounds: Vec::new(),
+                                member_table: Some(vec![instance; members.len()]),
+                            },
+                        }));
+                    }
+                }
+                instance
+            },
             // the bound answers no instance at this receiver: a lens-bound
             // seat refuses at its own span (its frame's slot word staged
             // dead), while an unsubstituted receiver keeps the runtime
@@ -1322,37 +1353,160 @@ impl FnLower<'_, '_, '_> {
 
     /// The sentinel callee of one member-keyed covered dispatch at a
     /// static site: the checker's per-member table baked into a keyed
-    /// chain object after the one-word boundary guard, with the chain
-    /// index stored in a caller word the VM dispatch reads. The receiver
-    /// the dispatch keys on is the call's first staged argument, so the
-    /// site itself stages no evidence word past the chain's riders.
+    /// chain object, with the chain index stored in a caller word the
+    /// VM dispatch reads. The receiver the dispatch keys on is the
+    /// call's first staged argument, so the site itself stages no
+    /// evidence word past the chain's riders. A union spanning past the
+    /// one Tag word takes the keyed serving tier — per member, the
+    /// serving copy whose receiver claims the staged span whole (the
+    /// discovery planned them; the row names the copy and the relayed
+    /// reads ride the member_fields offsets) — while the one-Tag-word
+    /// tier keeps the landed route verbatim.
     pub(in crate::func) fn covered_dispatch_target(
         &mut self,
         call: &TraitCall,
         span: Span,
     ) -> Result<Callee, LowerError> {
         let members = self.members(call.recv).to_vec();
-        self.guard_one_word_instantiation(&members, "a member-keyed union dispatch", span)?;
         let Some(table) = call.member_table.as_deref() else {
             return Err(LowerError::internal(
                 "the covered dispatch carries no member table; the record and the resolver \
                  disagree",
             ));
         };
-        let chain = self.member_chain_for(
-            call.method,
-            table,
-            &members,
-            "a member-keyed union dispatch",
-            span,
-        )?;
+        let union_words = self.shapes.words(call.recv)?;
+        let index = if union_words.len() > 1 {
+            let mut keyed = Vec::with_capacity(members.len());
+            for (instance, atom) in table.iter().zip(members.iter()) {
+                let tag = self.shapes.tag_id(*atom)?;
+                let chain = self.keyed_member_chain(call, *instance, *atom, span)?;
+                keyed.push((tag, chain));
+            }
+            let index = u32::try_from(self.plan.chains.len()).expect("chain table fits u32");
+            self.plan.chains.push(ds_mod::EvidenceChain {
+                func: 0,
+                dep: None,
+                next: Vec::new(),
+                keyed,
+            });
+            index
+        } else {
+            // the one-Tag-word floor stays the honest face for anything
+            // the keyed serving tier does not answer
+            self.guard_one_word_instantiation(&members, "a member-keyed union dispatch", span)?;
+            self.member_chain_for(
+                call.method,
+                table,
+                &members,
+                "a member-keyed union dispatch",
+                span,
+            )?
+        };
         let word = self.temp_word(SlotType::I64)?;
-        let kidx = self.pool(Constant::I64(i64::from(chain)));
+        let kidx = self.pool(Constant::I64(i64::from(index)));
         self.emit(Op::Kimm {
             dst: Slot::body(word),
             kidx,
         });
         Ok(Callee::Evidence(word))
+    }
+
+    /// One covered member's keyed serving chain at a wide union seat:
+    /// the serving copy the discovery planned (its receiver claiming
+    /// the staged span whole), the copy's own evidence demands resolved
+    /// as the tail chains — the same per-row walk the ONE-body route
+    /// runs, the relayed receiver the only difference. The tail links
+    /// keep the one-word boundary verbatim: a demand's own serving body
+    /// receives the demand's one Raw word, the ONE-body belt's own
+    /// envelope.
+    fn keyed_member_chain(
+        &mut self,
+        call: &TraitCall,
+        instance: InstanceId,
+        atom: TypeId,
+        span: Span,
+    ) -> Result<u32, LowerError> {
+        let what = "a member-keyed union dispatch";
+        let layout = self.keyed_layout_of(call.recv, atom)?;
+        let Some(func) = self.plan.member_keyed_target(instance, atom, &layout) else {
+            return Err(LowerError::unsupported(
+                span,
+                what,
+                "the covered member's serving body crosses no keyed serving copy here (a linked \
+                 member body, a trait's declared default, or a member whose own generics the \
+                 covering head does not bind); the container face waits on that seam",
+            ));
+        };
+        let key = (call.method, instance, atom, Rc::clone(&layout));
+        if let Some(&index) = self.plan.keyed_chain_memo.get(&key) {
+            return Ok(index);
+        }
+        self.plan.mark_exercised(instance.index());
+        // reserve the entry before the recursion so a cyclic demand
+        // graph closes over it
+        let index = u32::try_from(self.plan.chains.len()).expect("chain table fits u32");
+        self.plan.chains.push(ds_mod::EvidenceChain {
+            func,
+            dep: None,
+            next: Vec::new(),
+            keyed: Vec::new(),
+        });
+        self.plan.keyed_chain_memo.insert(key, index);
+        let pairs = self.plan.functions()[func as usize].evidence.clone();
+        let mut next = Vec::with_capacity(pairs.len());
+        for pair in pairs.iter() {
+            let pair_trait = self.pair_trait_id(pair, what, span)?;
+            let Some((next_members, Some(next_instance))) = ds_check::instance_solve::evidence_step(
+                self.universe(),
+                &self.analyzed.decls.instances,
+                instance,
+                &[atom],
+                Some(pair.var.as_str()),
+                pair_trait,
+            ) else {
+                return Err(LowerError::unsupported(
+                    span,
+                    what,
+                    "the covered member's transitive bound has no unique serving instance at this \
+                     site; runtime evidence resolves one body per bound",
+                ));
+            };
+            // the same boundary one level down: the next link's serving
+            // body receives this substitution as its receiver
+            self.guard_one_word_instantiation(&next_members, what, span)?;
+            next.push(self.chain_for(
+                pair.method,
+                next_instance,
+                Some(&next_members),
+                None,
+                what,
+                span,
+            )?);
+        }
+        self.plan.chains[index as usize].next = next;
+        Ok(index)
+    }
+
+    /// The relay layout one covered member's copy keys by, from this
+    /// site's own shapes: the substituted union's span words and the
+    /// member's claimed field offsets — the key the discovery planned
+    /// the copy under.
+    fn keyed_layout_of(&mut self, union: Ty, atom: TypeId) -> Result<Rc<KeyedLayout>, LowerError> {
+        let shape = self.shapes.shape(union)?;
+        let Shape::Union(u) = &*shape else {
+            return Err(mismatch("a keyed union's layout"));
+        };
+        let member = u
+            .member(atom)
+            .ok_or_else(|| mismatch("a keyed union member's layout"))?;
+        Ok(Rc::new(KeyedLayout {
+            words: u.words.clone(),
+            fields: member
+                .fields
+                .iter()
+                .map(|field| (field.word, field.slots.clone()))
+                .collect(),
+        }))
     }
 
     /// A member-keyed cover's staged parameter types: the checker's
@@ -1364,6 +1518,7 @@ impl FnLower<'_, '_, '_> {
     pub(in crate::func) fn covered_member_params(
         &mut self,
         span: Span,
+        recv: Ty,
     ) -> Result<Option<Vec<Ty>>, LowerError> {
         let Some(rows) = self.member_call_param_rows(span)? else {
             return Ok(None);
@@ -1372,7 +1527,10 @@ impl FnLower<'_, '_, '_> {
             return Ok(None);
         };
         for row in further {
-            for (agreed, staged) in representative.iter().zip(row.iter()) {
+            // the receiver stages the covered union's whole span for
+            // every row alike, so the agreement contract runs over the
+            // true arguments alone
+            for (agreed, staged) in representative.iter().zip(row.iter()).skip(1) {
                 if self.shapes.words(*agreed)? == self.shapes.words(*staged)? {
                     continue;
                 }
@@ -1385,7 +1543,12 @@ impl FnLower<'_, '_, '_> {
                 ));
             }
         }
-        Ok(Some(representative.clone()))
+        let mut staged = representative.clone();
+        if staged.is_empty() {
+            return Ok(None);
+        }
+        staged[0] = recv;
+        Ok(Some(staged))
     }
 
     /// The staged evidence words a call into a generic impl member's

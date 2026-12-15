@@ -89,6 +89,11 @@ pub(crate) struct PlannedFn {
     /// when it is an instance, the enclosing instance's for a lambda or a
     /// spawned child minted inside one, `None` everywhere else.
     pub(crate) subst: Option<Rc<Subst>>,
+    /// The keyed serving copy's receiver relay: the covered union whose
+    /// whole staged span the copy's `self` parameter claims, the body
+    /// reading the member's claimed words through the union layout's own
+    /// offsets. `None` for every other entry.
+    pub(crate) relay: Option<Rc<Ty>>,
     /// The per-instance `for comptime` expansion this entry lowers
     /// under: the walked fn's definition and solved arguments. The
     /// instance entry carries its own; a lambda or spawned child minted
@@ -142,6 +147,7 @@ impl PlannedFn {
             free_generic: false,
             instance: None,
             subst: None,
+            relay: None,
             comptime_instance: None,
             comptime_path: Vec::new(),
             comptime_stack: Vec::new(),

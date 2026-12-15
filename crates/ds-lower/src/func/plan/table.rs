@@ -29,6 +29,8 @@ impl Plan {
             generic_defaults: HashMap::new(),
             member_instances: HashMap::new(),
             member_instance_args: HashMap::new(),
+            member_keyed: HashMap::new(),
+            keyed_chain_memo: HashMap::new(),
             member_types: HashMap::new(),
             instances: HashMap::new(),
             instance_args: HashMap::new(),
@@ -338,6 +340,20 @@ impl Plan {
             self.carried_defaults.insert(name, index);
         }
         index
+    }
+
+    /// The keyed serving copy one covered dispatch's row names: keyed
+    /// by the serving instance, the member atom, and the relay layout
+    /// the seat's own shapes compute.
+    pub(crate) fn member_keyed_target(
+        &self,
+        instance: InstanceId,
+        atom: TypeId,
+        layout: &Rc<KeyedLayout>,
+    ) -> Option<u32> {
+        self.member_keyed
+            .get(&(instance, atom, Rc::clone(layout)))
+            .copied()
     }
 
     /// The impl-member body a solved instance plus member name address.

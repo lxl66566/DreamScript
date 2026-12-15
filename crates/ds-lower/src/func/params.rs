@@ -6,8 +6,12 @@
 use super::*;
 
 impl FnLower<'_, '_, '_> {
-    pub(super) fn bind_params(&mut self, params: &[Param]) -> Result<(), LowerError> {
-        for param in params {
+    pub(super) fn bind_params(
+        &mut self,
+        params: &[Param],
+        relay: Option<&Ty>,
+    ) -> Result<(), LowerError> {
+        for (index, param) in params.iter().enumerate() {
             use ds_parse::ParamMode;
             match param.mode {
                 // a comptime parameter binds only inside the evaluator's
@@ -35,21 +39,31 @@ impl FnLower<'_, '_, '_> {
                     "it has no checked type",
                 ));
             };
+            // A keyed serving copy's receiver relays: the union type the
+            // copy claims whole drives the frame words and the claims,
+            // while the binder fact keeps the member's own type — the
+            // body's reads stay member-keyed and the place walk re-spans
+            // them onto the union's claimed offsets (the narrowed-binder
+            // vocabulary, applied to a parameter).
+            let bind_ty = match relay {
+                Some(&union) if index == 0 => union,
+                _ => fact.ty,
+            };
             let words = self
                 .shapes
-                .words(fact.ty)
+                .words(bind_ty)
                 .map_err(|err| err.respanned(param.name.span))?;
             let base = self.alloc(&words)?;
-            let shape = match &*self.shapes.shape(fact.ty)? {
+            let shape = match &*self.shapes.shape(bind_ty)? {
                 Shape::Word(slot) => PlaceShape::Word(*slot),
-                _ => PlaceShape::Span(fact.ty),
+                _ => PlaceShape::Span(bind_ty),
             };
             let place = Place { base, shape };
             self.binders.insert(param.name.span, place.clone());
             // every parameter owns its incoming reference: the caller
             // handed a count (dup or forward at its staging) and this
             // frame's drops balance it
-            for word in self.count_words(base, fact.ty)? {
+            for word in self.count_words(base, bind_ty)? {
                 self.rc.produced(word);
             }
             // the owning/borrowing registration defers until every
@@ -62,7 +76,7 @@ impl FnLower<'_, '_, '_> {
             self.param_binds.push((
                 param.name.span,
                 place.clone(),
-                fact.ty,
+                bind_ty,
                 matches!(param.mode, ParamMode::Consume(_)),
             ));
             self.scopes

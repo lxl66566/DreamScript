@@ -382,13 +382,13 @@ fn payloadfree_union_list_renders_through_the_one_head() {
     );
 }
 
-/// A wider union element renders through the re-seated container copy:
-/// the element's member-keyed cover dispatches on the live tag at the
-/// keyed tier, the one-Tag-word floor guarding the staging — `int |
-/// none` spans the tag word plus the payload word, so the keyed seat
-/// keeps its refusal at the staging while the payload-free members run.
+/// A wider union element renders through the keyed serving tier: the
+/// element's member-keyed cover dispatches on the live tag at the keyed
+/// tier, each covered member's serving copy claiming the staged span
+/// whole (`int | none` spans the tag word plus the payload word) and
+/// reading the member's words through the union layout's own offsets.
 #[test]
-fn wider_union_element_keeps_the_keyed_floor() {
+fn wider_union_element_renders_through_the_keyed_copies() {
     let probe = concat!(
         "fn main() -> int {\n",
         "  const xs: list[int | none] = [1, none]\n",
@@ -396,10 +396,10 @@ fn wider_union_element_keeps_the_keyed_floor() {
         "  0\n",
         "}\n",
     );
-    let err = refuses_at_lower("wider_union_keyed_floor", probe);
-    assert!(
-        err.contains("a member-keyed union dispatch") && err.contains("spans more than one word"),
-        "the keyed tier's floor names the staged span: {err}"
+    assert_eq!(
+        runs("wider_union_keyed_copies", probe),
+        "[1, none]\n",
+        "the keyed serving copies answer each member's own rendering"
     );
 }
 
@@ -530,6 +530,110 @@ fn the_container_show_face_renders_wide_element_values() {
         runs("container_wide_elements", probe),
         "{\"a\": (1, 2)}\n[(1, \"a\")]\n",
         "the container show face answers elements spanning two words"
+    );
+}
+
+/// The keyed serving tier's consuming face: a deinit-carrying member
+/// consumed through the keyed dispatch re-anchors the claim under the
+/// serving copy's own band and fires exactly once (at the copy's
+/// death), the payload-free member fires nothing, and the container
+/// death over the surviving elements fires each remaining hook once.
+/// The dispatch rides a generic body's own bound (the carrier the
+/// checker's wide gate stands down on), the union riding the variable
+/// the same way the container faces do.
+#[test]
+fn a_consuming_keyed_member_fires_its_claim_exactly_once() {
+    let probe = concat!(
+        "struct held: ~Copyable {\n",
+        "  n: int\n",
+        "  deinit { println(\"dropped ${str(self.n)}\") }\n",
+        "}\n",
+        "tag gone\n",
+        "trait eat {\n",
+        "  fn eat(move self) -> ()\n",
+        "}\n",
+        "impl eat for held {\n",
+        "  fn eat(move self) -> () { println(\"ate ${str(self.n)}\") }\n",
+        "}\n",
+        "impl eat for gone {\n",
+        "  fn eat(move self) -> () { println(\"nothing\") }\n",
+        "}\n",
+        "fn take[t: eat](move v: t) -> () {\n",
+        "  v.eat()\n",
+        "}\n",
+        "fn main() -> int {\n",
+        "  take(held { n: 3 })\n",
+        "  take(gone)\n",
+        "  const keep: list[held | gone] = [gone, held { n: 9 }]\n",
+        "  println(\"scope ends\")\n",
+        "  0\n",
+        "}\n",
+    );
+    assert_eq!(
+        runs("consuming_keyed_member", probe),
+        "ate 3\ndropped 3\nnothing\nscope ends\ndropped 9\n",
+        "the consuming keyed member fires its claim once, the container death once"
+    );
+}
+
+/// The boundary face beside the keyed serving tier: a
+/// two-application-head union through a generic carrier keeps the
+/// belt's own honest refusal at the copy's re-seat — the seat's bound
+/// face lives in the checker's per-site records, and the live resolve
+/// stays face-blind (two applications of one trait over one written
+/// union head answer no unique serving instance per member). Lifting
+/// the face into the re-seat is the follower's scope, never this
+/// slice's.
+#[test]
+fn a_wide_two_application_head_union_keeps_the_belt_refusal() {
+    let probe = concat!(
+        "struct left { n: int }\n",
+        "struct right { n: int }\n",
+        "struct heavy { n: int }\n",
+        "struct light { n: int }\n",
+        "trait paint[d] {\n",
+        "  fn paint(self, doc: d) -> string\n",
+        "}\n",
+        "impl paint[heavy] for left | right {\n",
+        "  fn paint(self, doc: heavy) -> string { \"heavy\" }\n",
+        "}\n",
+        "impl paint[light] for left | right {\n",
+        "  fn paint(self, doc: light) -> string { \"light\" }\n",
+        "}\n",
+        "fn face_heavy[t: paint[heavy]](move u: t) -> () {\n",
+        "  println(u.paint(heavy { n: 1 }))\n",
+        "}\n",
+        "fn main() -> int {\n",
+        "  face_heavy(left { n: 1 })\n",
+        "  0\n",
+        "}\n",
+    );
+    let err = refuses_at_lower("wide_two_face_union", probe);
+    assert!(
+        err.contains("a bound dispatch over the copy's substituted element")
+            && err.contains("no unique serving instance"),
+        "the belt refusal names the face-blind seat: {err}"
+    );
+}
+
+/// An application-atom member renders through its own tag id at the
+/// keyed serving tier: `list[int] | list[string]` spans the tag word
+/// beside the element handle, the covering instances are the generic
+/// list-show body's per-shape servings, and the keyed dispatch picks
+/// each application's own rendering.
+#[test]
+fn an_application_atom_member_renders_through_its_own_tag_id() {
+    let probe = concat!(
+        "fn main() -> int {\n",
+        "  const xs: list[list[int] | list[string]] = [[1, 2], [\"a\"]]\n",
+        "  println(xs.show())\n",
+        "  0\n",
+        "}\n",
+    );
+    assert_eq!(
+        runs("application_atom_keyed", probe),
+        "[[1, 2], [\"a\"]]\n",
+        "the keyed dispatch answers each application's own rendering"
     );
 }
 

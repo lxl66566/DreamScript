@@ -264,6 +264,15 @@ pub(super) fn enter_member_site(
                 instance::walk_seeded_body(plan, found, index, call_span)?;
             }
         }
+        // the keyed serving copies beside the ONE bodies: a union whose
+        // span exceeds the one Tag word dispatches through per-member
+        // copies claiming the staged span whole — the lowering's keyed
+        // rows name them by the same (instance, member, layout) key
+        let recv = match &ctx.subst {
+            Some(subst) => found.types.substitute(subst, tc.recv, call_span)?,
+            None => tc.recv,
+        };
+        plan_keyed_covers(plan, found, tc.method, table, recv, call_span)?;
         return Ok(true);
     }
     let (generic, recv, site) = if let Some(tc) = trait_call
@@ -495,17 +504,58 @@ pub(super) fn enter_assumption_site(
         return Ok(());
     }
     let member = found.analyzed.package.method(*method).name.clone();
-    let ds_check::instance_solve::BoundAnswer::One(instance) = ds_check::instance_solve::resolve(
+    let answer = ds_check::instance_solve::resolve(
         found.types.universe(),
         &found.analyzed.decls.instances,
         &[],
         *trait_id,
         lensed,
         None,
-    )
-    .answer() else {
+    );
+    // the covered union answer anticipates the keyed serving copies: a
+    // span past the one Tag word dispatches through per-member copies
+    // claiming the staged span whole, and the re-seat's Covered arm
+    // names them at lowering. A one-Tag-word union keeps the slot belt
+    // (the landed keyed tier answers it through the staged word).
+    if let ds_check::instance_solve::BoundAnswer::Members(table) = answer.answer() {
+        let wide = {
+            let mut shapes = Shapes::new(found.analyzed, &*found.types, HashSet::new());
+            shapes
+                .member_words(found.types.universe().members(lensed))
+                .is_ok_and(|words| words.len() > 1)
+        };
+        if wide {
+            plan_keyed_covers(plan, found, *method, &table, lensed, call_span)?;
+        }
+        return Ok(());
+    }
+    let ds_check::instance_solve::BoundAnswer::One(instance) = answer.answer() else {
         return Ok(());
     };
+    // the absorbed-union answer anticipates the keyed serving copies the
+    // same way a Members answer does: a generic head serving a
+    // multi-atom union per member (the containment test telling the
+    // shapes apart) decomposes to one row per member, the live tag
+    // picking each application's own copy
+    let absorbed_table = {
+        let universe = found.types.universe();
+        let members = universe.members(lensed);
+        if members.len() <= 1 {
+            None
+        } else {
+            let head = found
+                .analyzed
+                .decls
+                .instances
+                .head(instance)
+                .map_err(|_| mismatch("a trait instance head"))?;
+            (!universe.contains(head, lensed)).then(|| vec![instance; members.len()])
+        }
+    };
+    if let Some(table) = absorbed_table {
+        plan_keyed_covers(plan, found, *method, &table, lensed, call_span)?;
+        return Ok(());
+    }
     let Some(&impl_site) = found.analyzed.decls.instance_impls.get(&instance) else {
         return Ok(());
     };
@@ -578,6 +628,83 @@ pub(super) fn enter_assumption_site(
     plan.note_one_body_seed(index, call_span);
     if planned {
         instance::walk_seeded_body(plan, found, index, call_span)?;
+    }
+    Ok(())
+}
+
+/// The declared member body one keyed mono copy mirrors, cloned out of
+/// the plan entry (the planner holds `&mut Plan`, so the source's facts
+/// come out as owned handles).
+fn plan_impl_body_source(
+    plan: &Plan,
+    impl_site: Span,
+    member: &str,
+) -> Result<PlannedFn, LowerError> {
+    let Some(&index) = plan.impl_index.get(&(impl_site, member.to_owned())) else {
+        return Err(LowerError::internal(
+            "the covered member's declared body did not plan; the walk and the discovery disagree",
+        ));
+    };
+    Ok(plan.functions()[index as usize].clone())
+}
+
+/// The keyed serving copies one covered dispatch's discovery anticipates:
+/// per (serving instance, member atom), a shape-keyed copy of the
+/// member's body whose receiver claims the union's whole staged span.
+/// The copy memo keys by the member's claimed field offsets beside the
+/// union's span words, so equal layouts share one body and the
+/// lowering's keyed row names it by the same key. A one-Tag-word union
+/// plans nothing (the landed keyed tier answers it), a linked member's
+/// row plans nothing (the lowering's lookup misses and refuses naming
+/// the seam), and a member whose own generics the covering head does
+/// not bind plans nothing for the same reason.
+pub(super) fn plan_keyed_covers(
+    plan: &mut Plan,
+    found: &mut Discovery<'_, '_>,
+    method: MethodId,
+    table: &[InstanceId],
+    recv: Ty,
+    site: Span,
+) -> Result<(), LowerError> {
+    let analyzed = found.analyzed;
+    let members = found.types.universe().members(recv).to_vec();
+    if table.len() != members.len() {
+        return Ok(());
+    }
+    // the span words decide the tier: a one-Tag-word union keeps the
+    // landed keyed route verbatim
+    let mut probe = Shapes::new(analyzed, &*found.types, HashSet::new());
+    let Ok(words) = probe.words(recv) else {
+        return Ok(());
+    };
+    if words.len() <= 1 {
+        return Ok(());
+    }
+    let member = analyzed.package.method(method).name.clone();
+    for (instance, atom) in table.iter().zip(members.iter()) {
+        let Some(&impl_site) = analyzed.decls.instance_impls.get(instance) else {
+            continue;
+        };
+        let atom_ty = found.types.set_of(&[*atom]);
+        let (index, planned) = if let Some(generic) = plan.generic_member(impl_site, &member) {
+            let head = analyzed
+                .decls
+                .instances
+                .head(*instance)
+                .map_err(|_| mismatch("a covered member's instance head"))?;
+            let Some(args) = member_args(found, head, atom_ty, &generic.generics) else {
+                continue;
+            };
+            plan.member_keyed_instance(found, *instance, &generic, &args, *atom, recv, site)?
+        } else if plan.impl_body(impl_site, &member).is_some() {
+            plan.member_keyed_mono(found, *instance, impl_site, &member, *atom, recv)?
+        } else {
+            continue;
+        };
+        plan.note_one_body_seed(index, site);
+        if planned {
+            instance::walk_seeded_body(plan, found, index, site)?;
+        }
     }
     Ok(())
 }
@@ -831,6 +958,208 @@ impl Plan {
         };
         self.member_instance_args.insert(key_args, index);
         Ok((index, planned))
+    }
+
+    /// The relay layout one keyed serving copy keys by: the covered
+    /// union's span words and the served member's claimed field
+    /// (offset, span) pairs. Two unions agreeing on both run the same
+    /// relayed code and share one copy; first-fit region allocation
+    /// gives the same atom different offsets under different member
+    /// orders, so the offsets ride the key.
+    fn keyed_layout(
+        found: &Discovery<'_, '_>,
+        atom: TypeId,
+        union: Ty,
+    ) -> Result<Rc<KeyedLayout>, LowerError> {
+        let mut probe = Shapes::new(found.analyzed, &*found.types, HashSet::new());
+        let shape = probe.shape(union)?;
+        let Shape::Union(u) = &*shape else {
+            return Err(mismatch("a keyed serving copy's union layout"));
+        };
+        let member = u
+            .member(atom)
+            .ok_or_else(|| mismatch("a keyed serving copy's member layout"))?;
+        Ok(Rc::new(KeyedLayout {
+            words: u.words.clone(),
+            fields: member
+                .fields
+                .iter()
+                .map(|field| (field.word, field.slots.clone()))
+                .collect(),
+        }))
+    }
+
+    /// The keyed serving copy of one generic member body: the per-shape
+    /// instance the covering row solves, its receiver parameter claiming
+    /// the covered union's whole staged span instead of the member's
+    /// own. Shares one body with every covered seat whose row instance,
+    /// member atom, and relay layout agree; the body's own reads stay
+    /// member-keyed (the written types the lens substitutes to the
+    /// member atom) and the place walk re-spans them onto the union's
+    /// claimed offsets — the narrowed-binder vocabulary on a parameter.
+    fn member_keyed_instance(
+        &mut self,
+        found: &mut Discovery<'_, '_>,
+        instance: InstanceId,
+        generic: &Rc<GenericMember>,
+        args: &[Ty],
+        atom: TypeId,
+        union: Ty,
+        site: Span,
+    ) -> Result<(u32, bool), LowerError> {
+        let layout = Self::keyed_layout(found, atom, union)?;
+        if let Some(&index) = self.member_keyed.get(&(instance, atom, Rc::clone(&layout))) {
+            return Ok((index, false));
+        }
+        let body = self.member_body_types(found.analyzed, generic);
+        let mut_vars = member_vars(found.analyzed, generic, args);
+        let subst = found.types.subst(mut_vars);
+        for &ty in body.iter() {
+            found.types.substitute(&subst, ty, site)?;
+        }
+        // the expansion scope the checker seeded for the member's own
+        // walk: the copy reads the same per-instance tables the plain
+        // instance does
+        let scope = ds_check::type_of::InstanceBody::Member {
+            impl_site: generic.impl_site,
+            member: generic.member.clone(),
+        };
+        let key = instance::instance_key(
+            self,
+            found,
+            &subst,
+            &body,
+            generic.body.span(),
+            &generic.body,
+            Some(&(scope.clone(), args)),
+            None,
+        )?;
+        let key = instance::reseat_key(key, &generic.pairs, args, &found.analyzed.decls.universe);
+        let mut planned = false;
+        let index =
+            if let Some(&index) = self.member_keyed.get(&(instance, atom, Rc::clone(&layout))) {
+                index
+            } else {
+                let substituted = |ty: Ty| {
+                    if let Some(hit) = found.types.substituted(&subst, ty) {
+                        return Ok(hit);
+                    }
+                    if subst.mentions(found.types.universe(), ty) {
+                        return Err(LowerError::unsupported(
+                            generic.body.span(),
+                            "a generic impl member's signature",
+                            "the discovery substituted every recorded type but this one; report \
+                             the                          construct",
+                        ));
+                    }
+                    Ok(ty)
+                };
+                let mut params = Vec::with_capacity(generic.params.len());
+                for param in generic.params.iter() {
+                    let fact = found
+                        .analyzed
+                        .checked
+                        .binders
+                        .get(&param.name.span)
+                        .copied()
+                        .expect("a planned member body carries checked parameter facts");
+                    params.push(substituted(fact.ty)?);
+                }
+                // the relay: the receiver claims the staged union span
+                // whole, the member's own words riding the layout's offsets
+                params[0] = union;
+                let ret = substituted(
+                    found
+                        .analyzed
+                        .decls
+                        .impl_fn_rets
+                        .get(&generic.decl_span)
+                        .copied()
+                        .expect("a planned member body carries a solved return"),
+                )?;
+                let name = self.instance_name(found, &generic.name, &key);
+                let index = self.push_fn(PlannedFn {
+                    decl: Some(Rc::new(DeclFn {
+                        params: Rc::clone(&generic.params),
+                        body: Rc::clone(&generic.body),
+                    })),
+                    ret: Some(ret),
+                    evidence: Rc::clone(&generic.pairs),
+                    bounds: Rc::clone(&generic.bounds),
+                    instance: Some(Rc::new(Instance {
+                        params: params.into(),
+                    })),
+                    subst: Some(subst),
+                    comptime_instance: Some(Rc::new((scope, Rc::new(args.to_vec())))),
+                    relay: Some(Rc::new(union)),
+                    ..PlannedFn::skeleton(name, Rc::clone(&generic.body))
+                });
+                self.member_keyed
+                    .insert((instance, atom, Rc::clone(&layout)), index);
+                planned = true;
+                index
+            };
+        Ok((index, planned))
+    }
+
+    /// The keyed serving copy of one monomorphic member body: the
+    /// declared entry mirrored, its receiver claiming the covered
+    /// union's whole staged span. Same sharing rule as the generic
+    /// copy.
+    fn member_keyed_mono(
+        &mut self,
+        found: &mut Discovery<'_, '_>,
+        instance: InstanceId,
+        impl_site: Span,
+        member: &str,
+        atom: TypeId,
+        union: Ty,
+    ) -> Result<(u32, bool), LowerError> {
+        let layout = Self::keyed_layout(found, atom, union)?;
+        if let Some(&index) = self.member_keyed.get(&(instance, atom, Rc::clone(&layout))) {
+            return Ok((index, false));
+        }
+        let source = plan_impl_body_source(self, impl_site, member)?;
+        let decl = source.decl.clone().expect("a declared member body");
+        let evidence = Rc::clone(&source.evidence);
+        let bounds = Rc::clone(&source.bounds);
+        let ret = source
+            .ret
+            .expect("a declared member body carries a solved return");
+        let mut params = Vec::with_capacity(decl.params.len());
+        for param in decl.params.iter() {
+            let fact = found
+                .analyzed
+                .checked
+                .binders
+                .get(&param.name.span)
+                .copied()
+                .expect("a planned member body carries checked parameter facts");
+            params.push(fact.ty);
+        }
+        // the relay: the receiver claims the staged union span whole
+        params[0] = union;
+        let body = Rc::clone(&decl.body);
+        let mut name = format!("{}@keyed", source.name);
+        let mut ordinal = 0u32;
+        while self.taken_names.contains(&name) {
+            ordinal += 1;
+            name = format!("{}@keyed{ordinal}", source.name);
+        }
+        let index = self.push_fn(PlannedFn {
+            decl: Some(decl),
+            ret: Some(ret),
+            evidence,
+            bounds,
+            instance: Some(Rc::new(Instance {
+                params: params.into(),
+            })),
+            relay: Some(Rc::new(union)),
+            ..PlannedFn::skeleton(name, body)
+        });
+        self.member_keyed
+            .insert((instance, atom, Rc::clone(&layout)), index);
+        Ok((index, true))
     }
 
     /// One generic member's recorded types, collected once per member.

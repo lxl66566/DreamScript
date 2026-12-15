@@ -669,12 +669,13 @@ impl FnLower<'_, '_, '_> {
             Callee::Foreign { def: None, .. } => member_params.map(<[Ty]>::to_vec),
             // a member-keyed cover stages one argument set for whichever
             // row serves the value at runtime: the representative row's
-            // types drive the site's union re-span, and a row that stages
-            // a parameter into different words refuses here
+            // types drive the site's re-span with the receiver riding the
+            // covered union's whole span, and a row that stages a
+            // parameter into different words refuses here
             Callee::Evidence(_)
-                if matches!(trait_dispatch, Some(TraitDispatch::Covered { .. })) =>
+                if let Some(TraitDispatch::Covered { ref call }) = trait_dispatch =>
             {
-                self.covered_member_params(call_span)?
+                self.covered_member_params(call_span, call.recv)?
             },
             // a builtin call reads the checker's per-site solved
             // parameter types: a union parameter (the string-separator

@@ -23,6 +23,17 @@ pub(crate) use records::{BodyId, BoundStub, DeclFn, Demands, EvidenceEnv, Planne
 pub(in crate::func) use site::EvidenceSrc;
 pub(crate) use site::{MintSite, Minted, TraitDispatch};
 
+/// The layout one keyed serving copy keys by: the covered union's span
+/// words and the served member's claimed field (offset, span) pairs, in
+/// claim order. Two unions agreeing on both run the same relayed code —
+/// the copy reads the member's words at those offsets inside that span —
+/// so they share one body; any other pair lowers its own.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct KeyedLayout {
+    pub(crate) words: Vec<SlotType>,
+    pub(crate) fields: Vec<(u8, Vec<SlotType>)>,
+}
+
 /// The module plan: lowered functions in function-table order.
 pub(crate) struct Plan {
     pub(super) functions: Vec<PlannedFn>,
@@ -125,6 +136,18 @@ pub(crate) struct Plan {
     /// solved clause segment: what a lowering site looks its target up
     /// by, the handles its lens reads.
     pub(super) member_instance_args: HashMap<MemberSiteKey, u32>,
+    /// The keyed serving copies one member body plans: the relayed
+    /// receiver claims the covered union's whole staged span, keyed by
+    /// (serving instance, member atom, relay layout) — two unions whose
+    /// span words and the member's claimed field offsets agree share one
+    /// copy, every other pair lowers its own.
+    pub(super) member_keyed: HashMap<(InstanceId, TypeId, Rc<KeyedLayout>), u32>,
+    /// The memo the keyed serving route resolves its chain rows by
+    /// (member, serving instance, member atom, relay layout): a repeated
+    /// row shares its entry, and a cyclic demand graph builds a cyclic
+    /// table the dispatches walk lazily. Distinct from the ONE-body
+    /// route's memo, whose entries name the un-relayed bodies.
+    pub(super) keyed_chain_memo: HashMap<(MethodId, InstanceId, TypeId, Rc<KeyedLayout>), u32>,
     /// Every generic member's recorded types, in a fixed order: the
     /// declared parameters, the solved return, and every type the
     /// checker recorded inside the body's block span.

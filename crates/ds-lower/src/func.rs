@@ -979,7 +979,8 @@ impl<'a, 'p, 's> FnLower<'a, 'p, 's> {
             this.params_len = this.slots.len();
             this.bind_evidence(&planned.evidence)?;
         } else {
-            this.bind_params(params)?;
+            let receiver_relay = planned.relay.clone();
+            this.bind_params(params, receiver_relay.as_deref())?;
             this.bind_captures(&planned.captures, planned.decl.is_none())?;
             if planned.decl.is_some() {
                 this.bind_evidence(&planned.evidence)?;

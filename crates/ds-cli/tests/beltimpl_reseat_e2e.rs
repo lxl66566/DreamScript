@@ -67,26 +67,13 @@ fn the_one_word_struct_place_reads_the_layout() {
     run_golden("beltimpl_one_word_struct.ds", "w(a);w(b);\n");
 }
 
-/// The keyed tier's floor: a concrete payloaded union substitution
-/// re-seats into the member-keyed cover, whose one-Tag-word chain refuses
-/// the wider staged span at the staging — check stays clean, the run
-/// names the seam, and no silent wrong answer ships.
+/// The keyed serving tier: a concrete payloaded union substitution
+/// re-seats into the member-keyed cover, whose rows name the per-member
+/// serving copies claiming the staged span whole — check stays clean,
+/// the run answers each member's own rendering.
 #[test]
-fn the_keyed_union_floor_refuses_the_wide_element() {
-    let out = ds()
-        .arg("run")
-        .arg(file("beltimpl_keyed_union_floor.ds"))
-        .output()
-        .expect("the binary runs");
-    assert_eq!(out.status.code(), Some(1), "the floor refuses");
-    assert_eq!(out.stdout, [] as [u8; 0], "stdout stays empty");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("error[DS4009]")
-            && stderr.contains("a member-keyed union dispatch")
-            && stderr.contains("spans more than one word"),
-        "the floor names the staged span: {stderr}"
-    );
+fn the_keyed_union_element_renders_through_the_serving_copies() {
+    run_golden("beltimpl_keyed_union_floor.ds", "1\n");
     let checked = ds()
         .arg("check")
         .arg(file("beltimpl_keyed_union_floor.ds"))
