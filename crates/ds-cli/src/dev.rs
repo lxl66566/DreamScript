@@ -75,9 +75,15 @@
 //! one round), and every other platform (or a refused watcher) keeps
 //! the poll twin reading each window; changes land when the next
 //! window's read sees different bytes either way. `--hot` off runs the
-//! one round and exits; on, the loop ends only when the process is
-//! killed (Ctrl-C during a running computation kills it; the VM has no
-//! step budget to observe an interrupt at).
+//! one round and exits; on, the loop ends when the host's shutdown door
+//! fires: the armed door translates SIGINT/SIGTERM into the drive's
+//! shutdown cut, observed at the parked entry's next window (the tick
+//! the loop already runs) or at a completed round's boundary, and the
+//! host answers the die split's exit code (128+signum on the unixes,
+//! the console-event row on Windows). The session's drop then runs the
+//! process surface's sink kill-and-reap — the dev-served program's own
+//! spawned children die with the session, never orphaned behind a
+//! default disposition.
 
 use std::{
     cell::RefCell,
@@ -100,7 +106,9 @@ use ds_vm::{
     native::{PLATFORM_NONE, PLATFORM_PARSE_ERR, PLATFORM_UTF8_ERR, is_io_class, is_net_class},
 };
 
-use crate::{package, repl, run, scheduler::SchedulerArgs, source, watch::FsWatch};
+use crate::{
+    package, repl, run, scheduler::SchedulerArgs, shutdown::ShutdownWatch, source, watch::FsWatch,
+};
 
 /// The `ds dev` surface: one .ds source, one entry, the watch loop.
 #[derive(Debug, Args)]
@@ -725,6 +733,16 @@ impl DevSession {
                 }
             },
             Ok(IoDrive::Parked) => {},
+            Err(Trap::Shutdown) => {
+                // the host's shutdown door cut the drive: no report
+                // stands — the loop answers the door's own exit code —
+                // and the interrupted root releases (the sentinel's cut
+                // already fired the deinit hooks, so the release is the
+                // run face's idempotent no-op)
+                if self.vm.release_interrupted(fiber) {
+                    self.fiber = None;
+                }
+            },
             Err(trap) => {
                 eprintln!("dev: {}", run::trap_error(&self.vm, &trap));
                 self.failed = true;
@@ -970,6 +988,12 @@ pub fn dev(args: &DevArgs) -> Result<ExitCode> {
             ));
         },
     }
+    // The host's shutdown door: installed before the session stands
+    // and armed on its VM once it does — a signal cut ends the loop
+    // with the die split's exit code and the session's drop running the
+    // process surface's kill-and-reap, the run face's teardown contract
+    // carried over the dev-served program's own children
+    let signals = ShutdownWatch::install()?;
     let manifest = package::manifest_beside(path);
     let name = source::script_module_name(path)?;
     let initial = read_watched(path, manifest.as_deref())?;
@@ -981,7 +1005,14 @@ pub fn dev(args: &DevArgs) -> Result<ExitCode> {
     // suspension request, so its one drive answers only at completion.
     let budget = args.hot.then_some(poll);
     let mut session = DevSession::new(args, manifest, &name, &initial);
+    signals.arm(&mut session.vm)?;
     session.round(Some(&initial), budget)?;
+    // the door cut the first round (the single-shot drive's own shape):
+    // the host's exit code overrides the round's outcome, the run
+    // face's override order
+    if let Some(code) = signals.exit_code() {
+        return Ok(code);
+    }
     if !args.hot {
         let code =
             if session.clean && !session.failed { ExitCode::SUCCESS } else { ExitCode::FAILURE };
@@ -1020,6 +1051,13 @@ pub fn dev(args: &DevArgs) -> Result<ExitCode> {
         if session.dir_epoch != epoch {
             signal = session.signal();
             session.reconcile();
+        }
+        // the door: a signal standing answers its exit code — the unix
+        // die split's 128+signum, the console-event row on windows —
+        // and the session drops at the return, the VM's sink killing
+        // and reaping the served program's still-running children
+        if let Some(code) = signals.exit_code() {
+            return Ok(code);
         }
     }
 }

@@ -35,7 +35,7 @@ use std::{
     fs,
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
-    process::{Command, ExitCode, Output, Stdio},
+    process::{Child, Command, ExitCode, Output, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -47,6 +47,7 @@ use crate::{
     package, run,
     run_cache::{AmbientMode, CacheKeys, RunCache},
     scheduler::SchedulerArgs,
+    shutdown::ShutdownWatch,
 };
 
 /// The per-test budget, the house nextest slow bound: one wedged test
@@ -104,15 +105,6 @@ pub struct TestArgs {
     target: Option<String>,
 }
 
-impl TestArgs {
-    /// Whether this invocation is the runner's per-test re-entry, the
-    /// one `ds test` shape that runs a module and owns the shutdown
-    /// door; the runner itself only spawns re-entries.
-    pub(crate) fn runs_one_entry(&self) -> bool {
-        self.run_one.is_some()
-    }
-}
-
 /// One discovered test: the source file and its name, the `/`-separated
 /// path relative to the root's `tests/` directory (the name `--filter`
 /// matches and every printed line carries).
@@ -164,9 +156,16 @@ pub fn test(args: &TestArgs) -> Result<ExitCode> {
         .root
         .canonicalize()
         .with_context(|| format!("resolving {}", args.root.display()))?;
+    // the runner's own shutdown door: no VM stands to arm a drive, but
+    // the door's event still answers the poll loop — the running
+    // re-entry's group dies with it and the host's exit code rides out
+    let signals = ShutdownWatch::install()?;
     let budget = test_budget();
     let mut failed = 0usize;
     let mut failures: Vec<Failure> = Vec::new();
+    // the door cut the run mid-test: the host's own exit code, read off
+    // the door once at the cut
+    let mut door: Option<ExitCode> = None;
     for test in &tests {
         let name = &test.name;
         let file = test
@@ -197,8 +196,8 @@ pub fn test(args: &TestArgs) -> Result<ExitCode> {
         if args.scheduler.tier2 {
             command.arg("--tier2");
         }
-        let (out, timed_out) =
-            run_under_budget(&mut command, budget).with_context(|| format!("running {name}"))?;
+        let (out, timed_out, cut) = run_under_budget(&mut command, budget, &signals)
+            .with_context(|| format!("running {name}"))?;
         let elapsed = started.elapsed();
         let passed = !timed_out && out.status.success();
         if !passed {
@@ -210,7 +209,9 @@ pub fn test(args: &TestArgs) -> Result<ExitCode> {
                 timed_out,
             });
         }
-        let (verdict, timing) = if timed_out {
+        let (verdict, timing) = if cut.is_some() {
+            ("FAILED", "interrupted".to_owned())
+        } else if timed_out {
             ("FAILED", format!("timed out after {}s", budget.as_secs()))
         } else if out.status.success() {
             ("ok", format!("{:.3}s", elapsed.as_secs_f64()))
@@ -218,6 +219,13 @@ pub fn test(args: &TestArgs) -> Result<ExitCode> {
             ("FAILED", format!("{:.3}s", elapsed.as_secs_f64()))
         };
         println!("test {name} ... {verdict} ({timing})");
+        // the door: the run stops answering tests here, the cut test's
+        // captured output still showing under its fence, the host's own
+        // exit code the run's whole answer
+        if let Some(code) = cut {
+            door = Some(code);
+            break;
+        }
     }
     for failure in &failures {
         println!("---- {} ----", failure.name);
@@ -229,6 +237,10 @@ pub fn test(args: &TestArgs) -> Result<ExitCode> {
         }
         print_captured(&failure.stdout);
         print_captured(&failure.stderr);
+    }
+    // the door cut: no summary stands in for the tests never run
+    if let Some(code) = door {
+        return Ok(code);
     }
     let passed = tests.len() - failed;
     println!(
@@ -243,10 +255,18 @@ pub fn test(args: &TestArgs) -> Result<ExitCode> {
 /// on their own threads, so a chatty child never wedges on a full pipe
 /// the way a plain poll loop would; the child that exits inside the
 /// budget answers with its collected output, and the child that
-/// doesn't is killed with `timed out` set — one wedged test dies named
-/// instead of hanging the whole run behind it.
-fn run_under_budget(command: &mut Command, budget: Duration) -> Result<(Output, bool)> {
-    let mut child = command.spawn().context("spawning the runner")?;
+/// doesn't is killed — group-and-tree, per host — with `timed out` set
+/// (one wedged test dies named instead of hanging the whole run behind
+/// it, and the process-surface children it spawned die with it: SIGKILL
+/// runs no VM drop the sink's kill-and-reap could answer). The door
+/// check rides the same loop: a signal standing kills the group the
+/// same way, and the read-off code rides out as the run's answer.
+fn run_under_budget(
+    command: &mut Command,
+    budget: Duration,
+    signals: &ShutdownWatch,
+) -> Result<(Output, bool, Option<ExitCode>)> {
+    let mut child = spawn_reentry(command).context("spawning the runner")?;
     let stdout = child
         .stdout
         .take()
@@ -260,16 +280,26 @@ fn run_under_budget(command: &mut Command, budget: Duration) -> Result<(Output, 
     let stderr = thread::spawn(move || drain(stderr));
     let started = Instant::now();
     let mut timed_out = false;
+    let mut cut = None;
     loop {
         match child.try_wait().context("waiting on the runner")? {
             Some(_) => break,
             None if started.elapsed() >= budget => {
                 timed_out = true;
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_reentry(&mut child);
                 break;
             },
-            None => thread::sleep(TEST_POLL),
+            None => {
+                // the door: the host's own event cuts the run, the
+                // running re-entry's group dying with it — the read
+                // consumes the event, so the code rides out of here
+                if let Some(code) = signals.exit_code() {
+                    cut = Some(code);
+                    kill_reentry(&mut child);
+                    break;
+                }
+                thread::sleep(TEST_POLL);
+            },
         }
     }
     let mut output = child
@@ -277,7 +307,69 @@ fn run_under_budget(command: &mut Command, budget: Duration) -> Result<(Output, 
         .context("collecting the runner's output")?;
     output.stdout = stdout.join().unwrap_or_default();
     output.stderr = stderr.join().unwrap_or_default();
-    Ok((output, timed_out))
+    Ok((output, timed_out, cut))
+}
+
+/// Spawns the re-entry, per host: the unixes seat it in its own process
+/// group — the group the budget's and the door's kills then name —
+/// while the other hosts spawn as ever, the windows kill carrying the
+/// tree by its own spelling.
+#[cfg(unix)]
+fn spawn_reentry(command: &mut Command) -> std::io::Result<Child> {
+    use std::os::unix::process::CommandExt as _;
+    command.process_group(0).spawn()
+}
+
+#[cfg(not(unix))]
+fn spawn_reentry(command: &mut Command) -> std::io::Result<Child> {
+    command.spawn()
+}
+
+/// The re-entry's kill, per host. Unix: SIGKILL the re-entry's process
+/// group — the children it spawned through the process surface stand in
+/// the same group, so the kill reaps the tree (a double-fork or setsid
+/// grandchild escapes the group, the residual every host shares) — and
+/// the direct kill stands behind the group one. Windows: taskkill's
+/// tree walk is the tree spelling, TerminateProcess the fallback when
+/// taskkill refuses or is absent — the re-entry alone then, the
+/// documented residual.
+#[cfg(unix)]
+fn kill_reentry(child: &mut Child) {
+    unsafe extern "C" {
+        fn killpg(pgrp: i32, sig: i32) -> i32;
+    }
+    const SIGKILL: i32 = 9;
+    // process_group(0) birthed the re-entry as its own group's leader,
+    // so its pid IS the group id; the try_wait poll just saw it running
+    let pgid = i32::try_from(child.id()).unwrap_or(-1);
+    if pgid > 0 {
+        // SAFETY: the group id is the spawned child's own
+        unsafe { killpg(pgid, SIGKILL) };
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(windows)]
+fn kill_reentry(child: &mut Child) {
+    let pid = child.id().to_string();
+    let tree = Command::new("taskkill")
+        .args(["/PID", &pid, "/T", "/F"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    if !tree.is_ok_and(|out| out.status.success()) {
+        // taskkill absent or refusing: the re-entry alone, the
+        // documented residual
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+}
+
+#[cfg(not(any(unix, windows)))]
+fn kill_reentry(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// One piped stream drained to its end, partial output kept: the bytes
@@ -532,13 +624,21 @@ mod tests {
         command
     }
 
+    /// The door the direct run_under_budget calls read: no test here
+    /// sends a signal, the watch answering None at every poll.
+    fn watch() -> ShutdownWatch {
+        ShutdownWatch::install().expect("the shutdown watch installs")
+    }
+
     #[test]
     fn a_wedged_child_dies_marked_timed_out() {
         let mut slow = slow_command();
         slow.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let (out, timed_out) =
-            run_under_budget(&mut slow, Duration::from_millis(150)).expect("the slow child runs");
+        let (out, timed_out, cut) =
+            run_under_budget(&mut slow, Duration::from_millis(150), &watch())
+                .expect("the slow child runs");
         assert!(timed_out, "the child past the budget is killed");
+        assert!(cut.is_none(), "no signal stands in the test's own process");
         assert!(!out.status.success(), "a killed child never reads success");
     }
 
@@ -546,9 +646,10 @@ mod tests {
     fn a_fast_child_answers_untimed_whole() {
         let mut fast = fast_command();
         fast.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let (out, timed_out) =
-            run_under_budget(&mut fast, Duration::from_secs(30)).expect("the fast child runs");
+        let (out, timed_out, cut) = run_under_budget(&mut fast, Duration::from_secs(30), &watch())
+            .expect("the fast child runs");
         assert!(!timed_out, "a child inside the budget is never killed");
+        assert!(cut.is_none(), "no signal stands in the test's own process");
         assert!(out.status.success(), "the fast child exits clean");
         assert!(!out.stdout.is_empty(), "the collected output arrives");
     }

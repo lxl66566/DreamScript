@@ -1767,3 +1767,181 @@ fn a_dep_edit_inside_the_signal_rebuild_gap_still_loads() {
     }
     panic!("no free loopback port answered the bind");
 }
+
+/// The dev session's shutdown door, end to end on the Linux host (the
+/// signalfd door, the kill extern, and the 128+signum die split live
+/// only there): a session serving a program that spawned a sleeper
+/// through the process surface dies on SIGINT with the host's own exit
+/// code, and the session's drop runs the process surface's
+/// kill-and-reap — the sleeper never survives as an orphan. The
+/// sleeper's pid rides a marker file the child itself writes at birth
+/// (`echo $$`), the honest observable; every wait is bounded, no fixed
+/// port, no sleep-dependent ordering — the marker's birth is the
+/// spawn's own signal, and a pending signal cuts whatever window the
+/// loop stands in.
+#[cfg(target_os = "linux")]
+mod shutdown_door {
+    use std::{
+        fs,
+        process::{Child, ExitStatus, Stdio},
+        thread,
+        time::Duration,
+    };
+
+    use super::{Dev, WAIT, ds};
+
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+
+    const SIGINT: i32 = 2;
+
+    /// Kill-on-drop guard: a failed assertion between spawn and the
+    /// bounded exit never leaks the process.
+    struct Guard {
+        child: Child,
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    /// The sleeper the served program spawns: a shell script beside
+    /// the watched source (written by the test, so the ds string holds
+    /// no `$` — the interpolation hole grammar would refuse one), its
+    /// pid riding the marker file at birth, then `exec sleep` keeping
+    /// the same pid alive long past every bound here.
+    fn sleeper_script(dir: &std::path::Path, marker: &std::path::Path) -> String {
+        let script = dir.join("sleeper.sh");
+        fs::write(
+            &script,
+            format!("echo $$ > {}\nexec sleep 120\n", marker.display()),
+        )
+        .expect("the sleeper script writes");
+        script.to_string_lossy().replace('\\', "/")
+    }
+
+    /// The hot-loop serving program: one sleeper spawned through the
+    /// process surface, then the entry parked forever at the spin
+    /// loop's back edge — the kill, not the script, bounds the session.
+    fn hot_program(script: &str) -> String {
+        format!(
+            "fn main() -> () {{\n  const p = proc_spawn(\"sh\", [\"{script}\"])\n  if p is io_err \
+             {{\n    return\n  }}\n  var i = 0\n  while i < 1000000000 {{\n    i = i + 1\n  \
+             }}\n}}\n",
+        )
+    }
+
+    /// The single-shot serving program: the same spawn, then the entry
+    /// parked on the sleeper's wait — the blocking drive a plain run's
+    /// holds, no suspension rounds to observe the door through.
+    fn parked_program(script: &str) -> String {
+        format!(
+            "fn main() -> () {{\n  const p = proc_spawn(\"sh\", [\"{script}\"])\n  if p is io_err \
+             {{\n    return\n  }}\n  if wait(p) is int {{\n    exit(0)\n  }}\n}}\n",
+        )
+    }
+
+    /// Polls until the marker file a spawned child wrote at birth
+    /// exists, answering the pid it recorded.
+    fn spawned_pid(marker: &std::path::Path) -> i32 {
+        let deadline = std::time::Instant::now() + WAIT;
+        while std::time::Instant::now() < deadline {
+            if let Ok(text) = fs::read_to_string(marker)
+                && let Ok(pid) = text.trim().parse::<i32>()
+            {
+                return pid;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        panic!("the served program never spawned its sleeper");
+    }
+
+    /// Polls until the pid's /proc entry is gone: the reap's honest
+    /// observable (the kill-and-reap took the entry down whole — no
+    /// zombie stands behind it).
+    fn reaped(pid: i32) -> bool {
+        let entry = format!("/proc/{pid}");
+        let deadline = std::time::Instant::now() + WAIT;
+        while std::time::Instant::now() < deadline {
+            if !std::path::Path::new(&entry).exists() {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    /// The child's exit status behind a wall bound: a poll loop, the
+    /// bound failing the test (the guard's kill answers the leak)
+    /// instead of hanging.
+    fn exit_within(child: &mut Child) -> ExitStatus {
+        let deadline = std::time::Instant::now() + WAIT;
+        loop {
+            if let Some(status) = child.try_wait().expect("the dev child's wait reads") {
+                return status;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the dev child never exited within {WAIT:?}"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// SIGINT cuts the hot session: the door answers 128+signum (a
+    /// default-disposition kill would carry no exit code at all), and
+    /// the session's drop reaps the served program's spawned sleeper.
+    #[test]
+    fn a_sigint_cuts_the_hot_session_and_reaps_the_served_programs_children() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let marker = dir.path().join("sleeper.pid");
+        let script = sleeper_script(dir.path(), &marker);
+        let prog = dir.path().join("prog.ds");
+        fs::write(&prog, hot_program(&script)).expect("the source writes");
+        let mut dev = Dev::spawn(&prog, 100);
+        // the marker's birth is the child's own signal: the served
+        // program spawned it and the session stands mid-loop
+        let pid = spawned_pid(&marker);
+        // SAFETY: the pid belongs to the spawned dev loop alone
+        let _ = unsafe { kill(i32::try_from(dev.child.id()).expect("a pid"), SIGINT) };
+        let status = exit_within(&mut dev.child);
+        assert_eq!(status.code(), Some(130), "the door answers 128+signum");
+        assert!(
+            reaped(pid),
+            "the sleeper died with the session, never orphaned"
+        );
+    }
+
+    /// SIGINT cuts the single-shot session at its blocking drive (the
+    /// run face's own shape): the same door, the same reap.
+    #[test]
+    fn a_sigint_cuts_the_single_shot_session_at_its_blocking_drive() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let marker = dir.path().join("sleeper.pid");
+        let script = sleeper_script(dir.path(), &marker);
+        let prog = dir.path().join("prog.ds");
+        fs::write(&prog, parked_program(&script)).expect("the source writes");
+        let mut dev = Guard {
+            child: ds()
+                .arg("dev")
+                .arg(&prog)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("the dev run spawns"),
+        };
+        let pid = spawned_pid(&marker);
+        // SAFETY: the pid belongs to the spawned dev run alone
+        let _ = unsafe { kill(i32::try_from(dev.child.id()).expect("a pid"), SIGINT) };
+        let status = exit_within(&mut dev.child);
+        assert_eq!(status.code(), Some(130), "the door answers 128+signum");
+        assert!(
+            reaped(pid),
+            "the sleeper died with the session, never orphaned"
+        );
+    }
+}

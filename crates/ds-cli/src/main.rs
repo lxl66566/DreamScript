@@ -103,16 +103,14 @@ enum Command {
 }
 
 impl Command {
-    /// Whether the subcommand drives the run path that installs the
-    /// host's shutdown door: `ds test` installs one only in its
-    /// per-test re-entry, the runner itself spawning children that
-    /// carry their own.
+    /// Whether the subcommand drives a path that installs the host's
+    /// shutdown door: `ds run` arms the drive's reactor interest, `ds
+    /// dev` checks the door at every hot window (the session's drop
+    /// then runs the process surface's kill-and-reap), and `ds test`
+    /// carries one in both shapes — the runner reads the door to kill
+    /// the running re-entry's group, the re-entry arms its own drive.
     fn owns_shutdown_door(&self) -> bool {
-        match self {
-            Self::Run(_) => true,
-            Self::Test(args) => args.runs_one_entry(),
-            _ => false,
-        }
+        matches!(self, Self::Run(_) | Self::Dev(_) | Self::Test(_))
     }
 
     /// The reporting format the subcommand serves, when it carries the

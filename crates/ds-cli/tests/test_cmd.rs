@@ -945,3 +945,194 @@ fn the_target_flag_folds_the_host_selection_on_test() {
         "the tests pass under the folded row (stdout: {stdout})"
     );
 }
+
+/// The runner's kill faces, end to end on the Linux host (the process
+/// group kill, the kill extern, and the 128+signum die split live only
+/// there): the budget cut and the door cut both kill the running
+/// re-entry's whole process group — the process-surface children the
+/// wedged test spawned die with it, never orphaned. The child's pid
+/// rides a marker file the child itself writes at birth (`echo $$`),
+/// the honest observable; every wait is bounded, no fixed port, no
+/// sleep-dependent ordering — the marker's birth is the spawn's own
+/// signal, and the kills name the group by the re-entry's own pid.
+#[cfg(target_os = "linux")]
+mod group_kill {
+    use std::{
+        fs,
+        io::Read as _,
+        process::{Child, Command, ExitStatus, Stdio},
+        thread,
+        time::{Duration, Instant},
+    };
+
+    use super::{cache_dir, run_path, support};
+
+    /// The wall bound one cut may take to land: generous against
+    /// parallel load, short enough that a wedged run never holds the
+    /// gate.
+    const BOUND: Duration = Duration::from_secs(60);
+
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+
+    const SIGINT: i32 = 2;
+
+    /// Kill-on-drop guard: a failed assertion between spawn and the
+    /// bounded exit never leaks the runner.
+    struct Runner {
+        child: Child,
+    }
+
+    impl Drop for Runner {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    /// The wedged fixture: the test spawns a sleeper through the
+    /// process surface (the sleeper's pid rides the marker file), then
+    /// parks the re-entry on the sleeper's wait forever — the kill, not
+    /// the script, bounds the run. The sleeper is a shell script beside
+    /// the package root (written by the fixture, so the ds string holds
+    /// no `$` — the interpolation hole grammar would refuse one).
+    fn wedged() -> (std::path::PathBuf, std::path::PathBuf) {
+        let root = support::guarded_dir("ds-cli-test-cmd-groupkill-");
+        let marker = root.join("sleeper.pid");
+        let script = root.join("sleeper.sh");
+        fs::write(
+            &script,
+            format!("echo $$ > {}\nexec sleep 120\n", marker.display()),
+        )
+        .expect("the sleeper script writes");
+        fs::create_dir_all(root.join("tests")).expect("the tests dir creates");
+        fs::write(
+            root.join("tests").join("wedged.ds"),
+            format!(
+                "fn main() -> () {{\n  const p = proc_spawn(\"sh\", [\"{script}\"])\n  if p is \
+                 io_err {{\n    return\n  }}\n  if wait(p) is int {{\n    exit(0)\n  }}\n}}\n",
+                script = script.to_string_lossy().replace('\\', "/"),
+            ),
+        )
+        .expect("the wedged test writes");
+        (root, marker)
+    }
+
+    /// Polls until the marker file a spawned child wrote at birth
+    /// exists, answering the pid it recorded.
+    fn spawned_pid(marker: &std::path::Path) -> i32 {
+        let deadline = Instant::now() + BOUND;
+        while Instant::now() < deadline {
+            if let Ok(text) = fs::read_to_string(marker)
+                && let Ok(pid) = text.trim().parse::<i32>()
+            {
+                return pid;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        panic!("the wedged test never spawned its sleeper");
+    }
+
+    /// Polls until the pid's /proc entry is gone: the reap's honest
+    /// observable (the kill-and-reap took the entry down whole — no
+    /// zombie stands behind it).
+    fn reaped(pid: i32) -> bool {
+        let entry = format!("/proc/{pid}");
+        let deadline = Instant::now() + BOUND;
+        while Instant::now() < deadline {
+            if !std::path::Path::new(&entry).exists() {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    /// The child's exit status behind a wall bound: a poll loop, the
+    /// bound failing the test (the guard's kill answers the leak)
+    /// instead of hanging.
+    fn exit_within(child: &mut Child) -> ExitStatus {
+        let deadline = Instant::now() + BOUND;
+        loop {
+            if let Some(status) = child.try_wait().expect("the runner's wait reads") {
+                return status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the runner never exited within {BOUND:?}"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// The budget cut reaps the wedged test's spawned sleeper: the
+    /// re-entry stood in its own process group, the kill named the
+    /// group, the sleeper died with it.
+    #[test]
+    fn the_budget_cut_reaps_the_wedged_tests_spawned_children() {
+        let (root, marker) = wedged();
+        let root_arg = run_path(&root);
+        let produced = Command::new(env!("CARGO_BIN_EXE_ds"))
+            .env("DS_CACHE", cache_dir("groupkill").join("run"))
+            .env("DS_TEST_TIMEOUT_SECS", "3")
+            .arg("test")
+            .arg(&root_arg)
+            .output()
+            .expect("the ds binary runs");
+        assert!(!produced.status.success(), "the wedged test fails the run");
+        let stdout = String::from_utf8_lossy(&produced.stdout).into_owned();
+        assert!(
+            stdout.contains("test wedged.ds ... FAILED (timed out after 3s)"),
+            "{stdout}"
+        );
+        let pid = spawned_pid(&marker);
+        assert!(
+            reaped(pid),
+            "the sleeper died with the budget cut, never orphaned"
+        );
+    }
+
+    /// The door cut reaps the same way: SIGINT to the runner kills the
+    /// running re-entry's group and answers 128+signum, the run
+    /// stopping before the summary line.
+    #[test]
+    fn a_sigint_cuts_the_runner_and_reaps_the_running_tests_children() {
+        let (root, marker) = wedged();
+        let root_arg = run_path(&root);
+        let mut spawned = Command::new(env!("CARGO_BIN_EXE_ds"))
+            .env("DS_CACHE", cache_dir("groupkill-door").join("run"))
+            .arg("test")
+            .arg(&root_arg)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the ds binary spawns");
+        let mut stdout_pipe = spawned.stdout.take().expect("stdout pipes");
+        let mut runner = Runner { child: spawned };
+        // the marker's birth is the child's own signal: the running
+        // test spawned its sleeper, the runner sits in its poll loop
+        let pid = spawned_pid(&marker);
+        // SAFETY: the pid belongs to the spawned runner alone
+        let _ = unsafe { kill(i32::try_from(runner.child.id()).expect("a pid"), SIGINT) };
+        let status = exit_within(&mut runner.child);
+        assert_eq!(status.code(), Some(130), "the door answers 128+signum");
+        drop(runner);
+        let mut text = String::new();
+        stdout_pipe
+            .read_to_string(&mut text)
+            .expect("the runner's stdout reads");
+        assert!(
+            text.contains("test wedged.ds ... FAILED (interrupted)"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("test result:"),
+            "the cut run prints no summary: {text}"
+        );
+        assert!(
+            reaped(pid),
+            "the sleeper died with the door cut, never orphaned"
+        );
+    }
+}
