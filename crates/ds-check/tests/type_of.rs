@@ -1510,14 +1510,14 @@ fn interpolation_rejects_unprintable_and_union_holes() {
             "const s = \"${c}\"\n",
         )),
         [
-            "DS2001 interpolation hole has type `config`; the printable primitives (bool, char, \
-             float, int, string) convert implicitly, every other type carries `show`"
+            "DS2001 interpolation hole has type `config`; the printable primitives (bool, byte, \
+             char, float, int, string) convert implicitly, every other type carries `show`"
         ]
     );
     // a union operand extracts first (or carries a whole-union impl)
     assert_eq!(check("fn f(x: int | io_err) -> string { \"${x}\" }\n"), [
-        "DS2001 interpolation hole has type `int | io_err`; the printable primitives (bool, char, \
-         float, int, string) convert implicitly, every other type carries `show`"
+        "DS2001 interpolation hole has type `int | io_err`; the printable primitives (bool, byte, \
+         char, float, int, string) convert implicitly, every other type carries `show`"
     ]);
 }
 
@@ -1618,8 +1618,8 @@ fn interpolation_accepts_show_carrying_operands() {
     assert!(
         boundless[0].starts_with("DS2001 interpolation hole has type `$t#")
             && boundless[0].ends_with(
-                "the printable primitives (bool, char, float, int, string) convert implicitly, \
-                 every other type carries `show`"
+                "the printable primitives (bool, byte, char, float, int, string) convert \
+                 implicitly, every other type carries `show`"
             ),
         "the boundless variable hole keeps the standard refusal: {boundless:?}"
     );

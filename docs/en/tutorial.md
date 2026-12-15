@@ -28,7 +28,7 @@ s = rand_next(s)                  // the state step the caller threads
 println("draws differ ${rand(s) != first}")
 ```
 
-The float's own member tier carries the ambient math family: `x.sqrt()`, `x.sin()`, `x.cos()`, `y.atan2(x)`, `x.floor()`, `x.ceil()`, `x.pow(e)`, `x.abs()` (the int pair too), `x.round()`, `x.trunc()`, `x.ln()`, `x.exp()`, `x.tan()`, f64 throughout and total (a negative `x.sqrt()` or `x.ln()` answers NaN, `x.ln()` over 0.0 answers `-inf`, an infinite operand answers itself), plus `x.max(y)`/`x.min(y)` (a NaN first operand the poisoned result, a NaN second operand the other side; the flat `max`/`min` are the generic ord-routed pair). `str` and `show` of a float spell the shortest round-tripping decimal: the dot always present (`2.0` prints `2.0`), the exponent form past a decimal exponent of 16 or of -5, `nan`/`inf`/`-inf` lowercase, so `str(x)` reads back through `parse_float`.
+The float's own member tier carries the ambient math family: `x.sqrt()`, `x.sin()`, `x.cos()`, `y.atan2(x)`, `x.floor()`, `x.ceil()`, `x.pow(e)`, `x.abs()` (the int pair too), `x.round()`, `x.trunc()`, `x.ln()`, `x.exp()`, `x.tan()`, f64 throughout and total (a negative `x.sqrt()` or `x.ln()` answers NaN, `x.ln()` over 0.0 answers `-inf`, an infinite operand answers itself), plus `x.max(y)`/`x.min(y)` (a NaN first operand the poisoned result, a NaN second operand the other side; the flat `max`/`min` are the generic ord-routed pair). `str` and `show` of a float spell the shortest round-tripping decimal: the dot always present (`2.0` prints `2.0`), the exponent form past a decimal exponent of 15 or of -5, `nan`/`inf`/`-inf` lowercase, so `str(x)` reads back through `parse_float`.
 
 Strings are immutable UTF-8 with escapes `\n \t \r \\ \" \' \$ \0 \u{...}`; raw `r"..."` and nestable `r#"..."#` take no escapes and cover multiline needs. `'x'` is a Unicode scalar char, `b'x'` a byte (`\u{..}` spelling 0-255, a raw non-ASCII byte char refusing); `code_of(c)` reads the char's scalar, checked `char_of(code)` answers `char | none`. Interpolation is string-only: `"$x"` and `"${e}"` desugar to `str(e)` for a printable primitive (`int`, `float`, `bool`, `char`, `byte`, `string`) or a `show` carrier staged at its own span (a union receiver through its covering impls when the union spans one word — every member payload-free, the keyed chain staging the receiver as its one tag word — so a union over payloaded members refuses; a union or optional operand without a `show` carrier is an error). `str` of a string and the interpolation stay the raw text, while `show` renders the quoted, escaped spelling, so a derived show's string parts never splice raw newlines.
 
@@ -352,7 +352,7 @@ struct file: ~Copyable {
 }
 
 fn size(s: string) -> int { s.len() }          // borrow: immutable for the call
-fn read_all(f: mut file) -> string { "" }      // exclusive mutable window
+fn read_all(mut f: file) -> string { "" }      // exclusive mutable window
 fn close(move h: file) -> int { h.fd }         // consume: dies and deinits here
 
 println("${size("x")} ${close(file { fd: 3 })}")
@@ -787,11 +787,11 @@ println("bounded ${bounded.ok((s: string) => s).err((_) => "race expired")}")
 The @std http face serves HTTP/1.1 over the net face: `serve(l, handler)` binds a listener, hands every accepted connection to one of four worker fibers over a rendezvous channel, parses each request into `http_req` — `method`, `target`, the lowercased `headers` map, the `body` as bytes framed by the Content-Length count or the request's own chunked coding — and answers with the handler's `http_resp`, the client face's own response record so one record serves both sides. Keep-alive is the HTTP/1.1 default: a connection stays open until the request's `connection: close`, a 5-second idle deadline reaps a silent one, and a zero-length read (the peer's end of file) always ends the loop. Routing stays user code — the target branches in the handler:
 
 ```
-fn hello (req: http_req) -> http_resp {
+fn hello(req: http_req) -> http_resp {
   http_resp { status: 200, headers: map[string, string](), body: "hello" }
 }
 
-fn main () -> int {
+fn main() -> int {
   const l = net_listen("127.0.0.1", 8080)
   if l is net_listener {
     serve(l, hello)

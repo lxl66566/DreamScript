@@ -51,167 +51,17 @@ fn parse_ok(name: &str, src: &str) -> Ast {
     parse(&files, file).unwrap_or_else(|d| panic!("{name} should parse: {}", d[0].message))
 }
 
-/// The positive surface of `crates/ds-parse/tests/parse_suite.rs`, mirrored
-/// here as the formatter's fixture corpus (kept as raw sources, like rustfmt
-/// keeps its own fixtures): every feature-positive the parser accepts must
-/// round-trip through the formatter.
-#[allow(clippy::too_many_lines)]
-pub const POSITIVE: &[&str] = &[
-    // braces, newline termination, trailing commas
-    "",
-    "  \n\n\t\n",
-    "const a = 1\r\nconst b = 2\r\n",
-    "fn f(a: int,\n  b: int,\n) -> int { g(a, b,) }\n",
-    "fn f() { const x = if c { 1 } else { 2 }\n x\n}\n",
-    "fn f() {\nif a { 1 } else if b { 2 } else { 3 }\n}\n",
-    "fn f(x: int) -> int { x }\n",
-    "fn f() { }\nfn h() -> int { 0 }\n",
-    "tag a\ntag b\n",
-    "tag a\n##\ntag b\n##\ntag c\n",
-    "tag a\n## section: types\ntag b\n",
-    "tag a\n##\n",
-    "##\n##\ntag a\n",
-    // bindings, const-arrow functions, annotations, returns
-    "const one = 1\n",
-    "var n: int = 0\n",
-    "fn parse_age(s: string) -> int | parse_error { s.len() }\n",
-    "fn f() { const g = (a: int, b: int) => a + b\n g\n}\n",
-    "fn f() { const lens = ws.map(w => w.len()).collect()\n lens\n}\n",
-    "fn loop(n: int) -> int { loop(n)\n}\n",
-    "fn f() { return badport { got: -1 }\n}\n",
-    "fn f() { return\n}\n",
-    "fn f() {\nwhile c { break }\nwhile c { continue }\n}\n",
-    "fn f() { const (a, b) = xs.partition((r) => r is pe)\n a\n}\n",
-    "fn f() {\nvar t = 0\nt += 1\nt -= 2\nt *= 3\nt /= 4\nt %= 5\nt <<= 1\nt >>= 1\nt\n}\n",
-    "fn f() {\nvar n = 0\nwhile n < 3 { n += 1 }\nn\n}\n",
-    "fn f() {\nfor u in us { g(u) }\nfor i in 0..n { g(i) }\nfor i in 0..=n { g(i) }\n}\n",
-    "fn f() {\nfor comptime u in us { g(u) }\nfor comptime (u in us) println(\"u ${u.n}\")\n}\n",
-    "fn f() {\nfor (u in us) println(\"u ${u.n}\")\n}\n",
-    "fn f() { with_file(p, f) { body(f) }\n}\n",
-    "fn f() { g() { 42 }\n}\n",
-    // The trailing block's no-parens sugar keeps the parenthesis pair where
-    // the bare form would read as a struct literal or a selection would lose
-    // its paren call.
-    "fn f() {\ng() { }\ng() { body }\ng() { x.y }\ng() { body }.len()\nx.show() as fast { 42 }\n}\n",
-    "fn with_file(p: string, body: fn(file) -> int) -> int { body }\n",
-    // UFCS and paths
-    "fn f() { ord::compare(a, b)\n}\n",
-    "fn f() { xs.push(1)\n}\n",
-    "fn f() { s.trim().parse_int().unwrap()\n}\n",
-    "fn f() { p.x + p.y\n}\n",
-    "fn f() { xs[0]\n}\n",
-    "fn f() { read(path)?\n g(read(path)?)?\n}\n",
-    // pattern matching
-    "fn f() {\nmatch x { a | b if g(x) => 1, _ => 2, }\n}\n",
-    "fn f() {\nmatch (a, b.first()) { (_, e) => 1, (0, _) => 2, (t, _) => t, }\n}\n",
-    "fn f() {\nmatch e { b: badport => g(b.got), _ => 0, }\n}\n",
-    "fn f() {\nmatch x { badnumber(s) => s, missing() => \"\", unit_case => 0, }\n}\n",
-    "fn f() {\nmatch p { point { x, y: yy } => x + yy, }\n}\n",
-    "fn f() {\nmatch x { 1 => 1, -2 => 2, 1.5 => 3, 'c' => 4, b'x' => 5, true => 6, \"s\" => 7, _ \
-     => 0, }\n}\n",
-    "fn f() {\nmatch x { a => { g(a) }, _ => { 0 }, }\n}\n",
-    // the frozen operator set
-    "fn f() { a + b +% c - d -% e * f *% g / h % i\n}\n",
-    "fn f() { a << 2 >> 3\n}\n",
-    "fn f() { a == b\n a != c\n a < d\n a <= e\n a > f\n a >= g\n}\n",
-    "fn f() { a && b || !c\n}\n",
-    "fn f() { a & b | c ^ d\n}\n",
-    "fn f() { -%a + -b + -% -%c\n}\n",
-    "fn f() { pv is int && pv is not_a_keyword\n}\n",
-    "fn f() { x in 0..10\n y in xs\n}\n",
-    "fn f() { g(0..n)\n g(0..=n)\n}\n",
-    // strings, chars, numbers
-    "const s = \"a ${1 + 2} $name b\"\n",
-    "const s = \"a ${ \"inner ${deep}\" } b\"\n",
-    "fn f() { println(\"user ${u.name} total $t\")\n}\n",
-    "const s = \"\\$literal \\n \\t \\r \\0 \\\\ \\\" \\u{1F600}\"\n",
-    "const s = r\"no $interp \\n here\"\n",
-    "const s = r#\"has \"quotes\" inside\"#\n",
-    "const s = r###\"deeper \"## hash\"###\n",
-    "const c = 'x'\nconst n = '\\n'\nconst u = '\\u{65}'\nconst q = '\\''\n",
-    "const b = b'x'\nconst n = b'\\n'\nconst q = b'\\''\nconst s = b'\\\\'\nconst u = \
-     b'\\u{7f}'\nconst z = b'\\0'\n",
-    "const a = 1_000_000i64\nconst b = 42u8\nconst c = 0xFFi64\nconst d = 0b1010_1010u8\nconst e \
-     = 0o777i32\nconst f = 0i64\n",
-    "const a = 2.0f32\nconst b = 1e5\nconst c = 1.0e-5f64\nconst d = 2.5\n",
-    "fn f() { g(1..5)\n}\n",
-    // optionals and type expressions
-    "fn f(a: int?, b: list<int>?, c: (a | b)?) -> t? { a }\n",
-    "type t = a | b & c - d\n",
-    "struct f: ~Copyable { fd: int }\ntype t = circle & ~shadowed\n",
-    "type h = fn(a: int) -> int\n",
-    "type h = fn(req, map[string, string]) -> resp\n",
-    "fn route(h: fn(req, map[string, string]) -> resp) -> resp { h }\n",
-    "type deep = fn(f: fn(req) -> resp, table[req, list[resp]]) -> resp\n",
-    "type slots = fn(req, x: int) -> int\n",
-    "fn f() { const fns = list[fn(int) -> int]()\n const m = map[string, fn(int) -> int]()\n \
-     const n = list[list[fn() -> int]]()\n}\n",
-    "fn main() -> () | io_error { 0 }\n",
-    "type e = badnumber(string) | missingfield(string)\n",
-    "type e = badnumber() | missing\n",
-    "enum color { red, green(int), blue { shade: int } }\n",
-    "tag timeout\ntag missing\n",
-    // declarations: traits, impls, generics, comptime, extern, imports
-    "trait animal { fn speak(self) -> string { \"\" }\n type food\n}\n",
-    "impl json_val for int { fn to_json(self) -> string { \"\" }\n}\n",
-    "impl json_val for int as fast { fn to_json(self) -> string { \"\" }\n}\n",
-    "impl json_val for int as fast\n{ fn to_json(self) -> string { \"\" }\n}\n",
-    "fn f() { x.show() as fast\n}\n",
-    "fn f() { x.show() as fast + 1\n}\n",
-    "fn f() { ord::compare(a, b) as stable\n}\n",
-    "impl[t: json_val] json_val for list<t> { fn to_json(self) -> string { \"\" }\n}\n",
-    "impl[t: ~Copyable] stack<t> {\n  fn push(mut self, x: t) { self.items = cons(x, self.items) \
-     }\n}\n",
-    "struct pair[k, v] { key: k, val: v }\n",
-    "type st[t] = list<t>\n",
-    "#[derive(hash, show)]\nstruct point { x: int, y: int }\n",
-    "fn schema(comptime T: type) -> string { \"\" }\n",
-    "extern fn open(path: *const c.char) -> int\nextern fn close(fd: *mut int) -> int\n",
-    "extern fn sqlite3_open(p: *const c.char) -> (handle | c.int)\n",
-    "struct file: ~Copyable {\n  fd: rawfd,\n  deinit { close(self.fd) }\n}\n",
-    "struct dog: animal\n",
-    "import @std/csv (reader)\nimport acme/pipeline/schema (row, parse_row)\nimport \
-     acme/pipeline/io as pio\nimport acme/pipeline/fs if os == \"windows\"\n",
-    "pub import acme/pipeline/api (parse_row as parse)\n",
-    "pub fn f(x: int) -> int { x }\npub(pkg) fn g(x: int) -> int { x }\npub const c = 1\n",
-    "fn f() {\nnursery {\n  for u in us {\n    spawn { g(u) }\n  }\n}\ndefer { cleanup()\n}\n}\n",
-    "fn f() { g(x.type)\n}\n",
-    // named arguments, signature defaults, and newline arm/member
-    // separation
-    "fn f() { g(x: a + b, y: h(c))\n}\n",
-    "fn f() { g(x: 1,)\n}\n",
-    "fn f(a: int = 0, b: string = \"s\", c: float = -1.5) -> int { a }\n",
-    "fn f() { const g = (a: int = 0) => a\n g\n}\n",
-    "trait t {\nfn g(a: int = 0) -> int\n}\n",
-    "trait t {\nfn f(a: int) -> int,\nfn g(a: int) -> int,\n}\n",
-    "impl u {\nfn f() -> int { 0 },\nfn g(a: int) -> int { a },\n}\n",
-    "trait t {\nfn f() -> int,\nfn g() -> int\n}\n",
-    "fn f() {\nmatch x {\na => 1\nb => 2\n}\n}\n",
-    // pattern shape regression corpus (parse_suite tail)
-    "const one = 1\nconst (a, b) = pair\nfn f(x) -> () {\n  match x {\n    p | q => p,\n    (c, \
-     d) => c,\n    _ => x,\n  }\n}\n",
-    // doc runs, attached and loose
-    "/// parses one row\nfn parse(s: string) -> int { 0 }\n/// loose\n\nfn other() -> int { 1 }\n",
-    // doc runs in declaration bodies (member/field slots) and the `////`
-    // separator-comment form
-    "//// helpers\n/// the trait\ntrait animal {\n/// speaks\nfn speak(self) -> string\n}\nenum \
-     shape {\npoint {\n/// radius\nr: int\n}\n}\nstruct spot {\n/// x\nx: int\n}\nimpl animal for \
-     spot {\n/// the impl\nfn speak(self) -> string { \"\" }\n}\n",
-    // a bare case's doc run (no parse-layer slot: the formatter recovers
-    // it at its own case line)
-    "enum kind {\n/// A string.\nstring\n/// A table.\ntable\n}\n",
-    // a one-line payload case's doc run (the field slots claim it, the
-    // one-line print has no site: the case recovers it at its own line)
-    "enum shape {\n/// Center and radius.\npoint { x: int, y: int }\nnone\n}\n",
-    // a multi-line payload case's doc run (no field slot holds it: the
-    // case recovers it at its own line, the field's slot prints inside)
-    "enum shape {\n/// Center and radius.\npoint {\n/// x\nx: int,\ny: int\n}\nnone\n}\n",
-    // a block-local `fn`'s and a lambda's parameter doc runs (no parse-layer
-    // slot: the recovery reads the enclosing statement's deep trivia), and the
-    // same opened list inside a struct literal, a tuple, and a nested literal
-    // (the literal folds inline, so the list indents from its own line)
-    "fn f() {\nfn g(\n/// the x param\nx: int\n) -> int { x }\nconst h = (\n/// the a param\n      a: int\n) => a\n}\nfn f() {\n  const p = point { f: (\n    /// the f field\n    x: int\n  ) => x }\n  const t = ((\n    /// the t item\n    a: int\n  ) => a, 1)\n  const n = outer { inner: point { f: (\n    /// the n field\n    x: int\n  ) => x } }\n}\n",
-];
+/// Expands the parser's shared positive fixtures into the formatter's
+/// fixture corpus: raw sources only, like rustfmt keeps its own fixtures.
+macro_rules! positive_fixtures {
+    ($($name:ident => $src:expr),+ $(,)?) => { &[$($src),+] };
+}
+
+/// The parser's positive fixture corpus, included from
+/// `crates/ds-parse/tests/positives.rs` (the same file `parse_suite.rs`
+/// expands into its parse tests): a new parser positive reaches this gate
+/// on landing, so the mirror cannot fall behind the parse suite.
+pub const POSITIVE: &[&str] = include!("../../../ds-parse/tests/common/positives.rs");
 
 // ===== AST shape (the AST-preservation comparison) =====
 //

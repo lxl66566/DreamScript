@@ -208,11 +208,6 @@ fn corpus_files_reach_a_fixed_point() {
 
 #[test]
 fn positive_fixtures_round_trip() {
-    assert_eq!(
-        POSITIVE.len(),
-        118,
-        "fixture count drifted; keep in sync with ds-parse positives"
-    );
     for (i, src) in POSITIVE.iter().enumerate() {
         check(&format!("positive[{i}]"), src);
     }

@@ -498,7 +498,7 @@ impl Bodies<'_> {
     }
 
     /// Interpolated strings: every hole is an explicit string context —
-    /// a printable primitive (bool, char, float, int, string)
+    /// a printable primitive (bool, byte, char, float, int, string)
     /// converts through `str(e)` implicitly; every other operand is
     /// legal exactly when its type carries `show`, the same
     /// solved-instance proof a written `.show()` runs, the dispatch
@@ -552,8 +552,9 @@ impl Bodies<'_> {
                 Diagnostic::error(
                     ErrorCode::TypeMismatch,
                     format!(
-                        "interpolation hole has type `{}`; the printable primitives (bool, char, \
-                         float, int, string) convert implicitly, every other type carries `show`",
+                        "interpolation hole has type `{}`; the printable primitives (bool, byte, \
+                         char, float, int, string) convert implicitly, every other type carries \
+                         `show`",
                         self.decls.universe.render(hole_ty)
                     ),
                 )
