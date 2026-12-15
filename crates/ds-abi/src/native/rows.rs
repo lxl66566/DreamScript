@@ -2017,4 +2017,17 @@ pub const NATIVES: &[Native] = &[
         doors: &[],
         shape: NativeShape::Checked,
     },
+    // the multi-chunk join: the parts' payloads laid end to end into one fresh counted block, the
+    // byte cursor's chunk accumulator (every byte copies once, where a per-part concat copies the
+    // whole grown prefix per part)
+    Native {
+        name: "bytes_join",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Builtin,
+        index: BUILTIN_BYTES_JOIN,
+        params: &[SlotType::Ref],
+        variadic: false,
+        doors: &[],
+        shape: NativeShape::Total(SlotType::Ref),
+    },
 ];

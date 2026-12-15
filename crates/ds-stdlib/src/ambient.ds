@@ -1556,7 +1556,9 @@ extern fn ref_deref[t] (r: ref[t]) -> t
 // clamp and never a trap), and the two string bridges one UTF-8 face
 // each way: `utf8_encode` takes the string's own bytes,
 // and `utf8_decode` validates UTF-8 on the way back, an invalid
-// sequence answering the taxonomy's utf8_err tag.
+// sequence answering the taxonomy's utf8_err tag — and `bytes_join`
+// the multi-chunk assembly, the parts' payloads laid end to end into
+// one fresh block.
 /// Builds bytes from the byte list, one payload byte per element.
 pub extern fn bytes_of (xs: list[byte]) -> bytes
 /// The bytes back out as a byte list, one element per payload
@@ -1568,6 +1570,9 @@ pub extern fn byte_at (b: bytes, i: int) -> byte | none
 pub extern fn utf8_encode (s: string) -> bytes
 /// Validates the bytes as UTF-8, answering the text or utf8_err.
 pub extern fn utf8_decode (b: bytes) -> string | utf8_err
+/// The byte parts' payloads laid end to end into one fresh block: the
+/// empty list the empty block, one part a fresh copy of its own bytes.
+pub extern fn bytes_join (parts: list[bytes]) -> bytes
 // The generic count's native seam: the collection `len` family's
 // member spellings (list, map, string, bytes, arena) each route here
 // over the instance table, the private seam the member calls lower

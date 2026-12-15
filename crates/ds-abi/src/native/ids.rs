@@ -556,8 +556,14 @@ pub const BUILTIN_BYTES_INDEX_OF: u32 = 136;
 /// at `from` itself. The bytes type's `find` member lowers here, the search family's progressive
 /// scan.
 pub const BUILTIN_BYTES_FIND: u32 = 137;
+/// `bytes_join(parts: list[bytes]) -> bytes` — the multi-chunk join: the parts' payloads laid end
+/// to end into one fresh counted block, the empty list the empty block, one part a fresh copy of
+/// its own bytes (the value semantics never aliasing the part). The exact size reads first, so the
+/// answer's buffer allocates once and every byte copies once — the byte cursor's chunk accumulator,
+/// where a per-part `concat` copies the whole grown prefix per part.
+pub const BUILTIN_BYTES_JOIN: u32 = 138;
 /// The builtin table's length: one entry past the highest reserved index.
-pub const BUILTIN_TABLE_LEN: u32 = BUILTIN_BYTES_FIND + 1;
+pub const BUILTIN_TABLE_LEN: u32 = BUILTIN_BYTES_JOIN + 1;
 
 // The comptime reflection module's rows.
 

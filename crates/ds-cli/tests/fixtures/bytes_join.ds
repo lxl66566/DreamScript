@@ -1,0 +1,29 @@
+// The bytes join over the ambient through the `ds` binary: the multi-
+// chunk answer lays the parts end to end into one fresh block, the
+// empty list the empty block, the one-element list a fresh copy of its
+// own bytes, and the empty parts inside a list ride whole.
+
+fn main() -> () {
+  const ab = bytes_of([b'a', b'b'])
+  const cd = utf8_encode("cd")
+  const ef = bytes_of([b'e', b'f'])
+  const empty = bytes_of(list[byte]())
+  var parts = list[bytes]()
+  parts.push(ab)
+  parts.push(cd)
+  parts.push(ef)
+  println(bytes_join(parts).show())
+  println(str(bytes_join(parts).len()))
+  println(str(bytes_join(list[bytes]()).len()))
+  println(str(bytes_join(list[bytes]()) == empty))
+  var one = list[bytes]()
+  one.push(ab)
+  println(str(bytes_join(one) == ab))
+  var mixed = list[bytes]()
+  mixed.push(empty)
+  mixed.push(ab)
+  mixed.push(empty)
+  println(str(bytes_join(mixed) == ab))
+  println(str(bytes_join(mixed).len()))
+  println(bytes_join(list[bytes]()).show())
+}

@@ -758,6 +758,7 @@ mod tests {
             "byte_list",
             "byte_at",
             "bytes_concat",
+            "bytes_join",
             "bytes_index_of",
             "bytes_find",
             "unwrap_or",

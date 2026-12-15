@@ -1255,9 +1255,15 @@ fn both_native_modules_are_installed_and_resolvable() {
             "the bytes search member's seam {index}"
         );
     }
+    // the bytes join's seam (138): the multi-chunk parts laid end to
+    // end into one fresh counted block
     assert!(
-        reg.resolve_native("builtin", 138).is_none(),
-        "138 table entries: the core's, the list block, the fiber pair, the push, the map
+        reg.resolve_native("builtin", 138).is_some(),
+        "the bytes join member's seam (138)"
+    );
+    assert!(
+        reg.resolve_native("builtin", 139).is_none(),
+        "139 table entries: the core's, the list block, the fiber pair, the push, the map
  block, the generic container closes, the reentrant combinators, the nursery seams, the
  join, the partition, the fork-join combinator, the fork-join fold, the float sort key,
  the string, char, and byte sort keys, the string, float, and char content hashes, the
@@ -1275,7 +1281,8 @@ fn both_native_modules_are_installed_and_resolvable() {
  checked reference's mint and borrowed deref, the owning container's claimed-read seam,
  the numeric width bridges, the counting twins' reserved seats, the shared cell's
  identity compare, the construction push's unique door, the string face's byte facts
- and its walk step, the bytes concatenation's fresh block"
+ and its walk step, the bytes concatenation's fresh block, the bytes join's
+ end-to-end assembly"
     );
     // the installed platform handler: the dense world-call ABI, every op
     // served by the default platform

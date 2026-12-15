@@ -602,6 +602,42 @@ pub(super) fn bytes_concat_fn(
     ))
 }
 
+/// `bytes_join(parts: list[bytes]) -> bytes` — the multi-chunk join: the
+/// parts' payloads laid end to end into one fresh counted block. The
+/// exact size reads first, so the answer's buffer allocates once and
+/// every part's bytes copy once — the byte cursor's chunk accumulator,
+/// where a per-part concat would copy the grown prefix per part.
+pub(super) fn bytes_join_fn(
+    heaps: &mut Heaps,
+    _out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    let (elems, stride) = heaps.list_at(ref_arg(args, 0)?)?;
+    // one bytes Ref per element is the surface's contract (list[bytes]);
+    // a wider stride reaches here only hand-assembled
+    if stride > 1 {
+        return Err(Trap::ElementStride {
+            obj: ref_arg(args, 0)?.id(),
+            stride,
+            given: 1,
+        });
+    }
+    // the element words copy out of the list's borrow: the reads below
+    // reach the store through the heap again
+    let elems: Vec<Value> = elems.to_vec();
+    let mut capacity = 0usize;
+    for (at, part) in elems.iter().enumerate() {
+        capacity += heaps.bytes_ref(join_element(*part, at)?)?.len();
+    }
+    let mut joined = Vec::with_capacity(capacity);
+    for (at, part) in elems.into_iter().enumerate() {
+        joined.extend_from_slice(heaps.bytes_ref(join_element(part, at)?)?);
+    }
+    Ok(NativeResult::Word(
+        heaps.new_bytes(joined.into_boxed_slice()),
+    ))
+}
+
 /// The bytes search's body: the first occurrence of the needle at or
 /// after `from`, the empty needle sitting at `from` itself, a from
 /// past the payload (or a needle the tail cannot hold) answering none.

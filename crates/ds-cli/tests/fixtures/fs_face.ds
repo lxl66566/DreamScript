@@ -5,7 +5,7 @@
 // from `fs_sep()`, so the golden stdout is the same on every host —
 // no hardcoded absolute path and no host-shaped literal anywhere.
 
-fn dir_answer (path: string) -> string {
+fn dir_answer(path: string) -> string {
   const probe = fs_is_dir(path)
   if probe is io_err {
     "err"
@@ -17,12 +17,12 @@ fn dir_answer (path: string) -> string {
 // The optional answers narrowed to their print faces: an equality over
 // the bare union against one member's value is outside the lowering
 // contract, so the pins compare the narrowed strings.
-fn parent_of (path: string) -> string {
+fn parent_of(path: string) -> string {
   const p = path_parent(path)
   if p is string { p } else { "<none>" }
 }
 
-fn name_of (path: string) -> string {
+fn name_of(path: string) -> string {
   const n = path_file_name(path)
   if n is string { n } else { "<none>" }
 }
@@ -30,14 +30,14 @@ fn name_of (path: string) -> string {
 // The drive root's parent answer per host: windows parents the
 // drive-colon head to the drive's own root (the addressable prefix),
 // unix keeps the plain directory name.
-fn drive_answer (sep: string) -> string {
+fn drive_answer(sep: string) -> string {
   if sep == "/" { "C:" } else { "C:${sep}" }
 }
 
 // The path members over literal spellings: the composition around the
 // host separator, the empty-part pass-throughs, the never-doubled
 // joining edge, the parent and file-name splits.
-fn path_pins () -> () {
+fn path_pins() -> () {
   const sep = fs_sep()
   println("join ${path_join("dir", "name") == "dir${sep}name"}")
   println("join-empty ${path_join("", "name") == "name" && path_join("dir", "") == "dir"}")
@@ -56,7 +56,7 @@ fn path_pins () -> () {
 // The fs operations over the working directory: mkdir, the probe's
 // three faces (a directory true, a file and a missing path the false
 // side), the rename round, and the missing source's class.
-fn fs_pins () -> () {
+fn fs_pins() -> () {
   const dir = "fs-probe.d"
   const made = mkdir(dir)
   if made is io_err {
