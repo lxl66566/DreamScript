@@ -55,9 +55,12 @@ impl Bodies<'_> {
                 // borrowed receiver's consuming dispatch refuses at the
                 // check the same way an inherent member's borrowed
                 // non-copyable receiver does, and a `move self` receiver
-                // moves instead of silently copying. A default body that
-                // needs a consuming receiver re-declares the member in the
-                // impl, where the concrete facts track the moves.
+                // moves instead of silently copying. This declaration-side
+                // row stays the shared default body's lowering story; the
+                // affine pass re-walks each body per concrete impl head
+                // with the receiver's real affinity, so a consuming
+                // default body checks over impls whose receivers make it
+                // honest.
                 self.linear_vars.insert(self_var, false);
                 // A trait's members see `Self` as satisfying their own
                 // trait: a default body calls sibling members on `self`

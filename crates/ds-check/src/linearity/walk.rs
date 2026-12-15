@@ -130,6 +130,21 @@ pub(super) struct Lin<'a> {
     /// ([`ErrorCode::BorrowEscapes`]); every other consuming read (a local
     /// alias, a display hole) keeps the borrow-copy discipline.
     pub(super) escaping: bool,
+    /// One binder's fact substituted for the tables' row while set: a
+    /// trait default body's per-impl re-walk drives its receiver's
+    /// affinity from the impl's concrete head instead of the declaration
+    /// walk's blanket row. The binder span it answers plus the fact.
+    pub(super) fact_override: Option<(Span, BinderFact)>,
+}
+
+/// The impl heads one trait's default bodies check against. See
+/// [`Lin::default_impl_heads`].
+struct ImplHeads {
+    /// The fully concrete heads, deduplicated, in instance order.
+    concrete: Vec<Ty>,
+    /// Whether some head names a variable (a generic impl) — the blanket
+    /// fact's diagnostics stand for it.
+    blanket: bool,
 }
 
 impl<'a> Lin<'a> {
@@ -179,11 +194,12 @@ impl<'a> Lin<'a> {
                 }
             },
             ItemKind::Trait(t) => {
+                let heads = self.default_impl_heads(&t.name.name);
                 for member in &t.members {
                     if let TraitMember::Fn(f) = member
                         && f.body.is_some()
                     {
-                        self.fn_decl(f);
+                        self.default_body(f, &heads);
                     }
                 }
             },
@@ -206,6 +222,94 @@ impl<'a> Lin<'a> {
             | ItemKind::Import(_)
             | ItemKind::Platform(_) => {},
         }
+    }
+
+    /// One trait default member body's affine walk. The declaration walk's
+    /// blanket fact — the minted `Self` registered non-copyable — stays the
+    /// receiver's answer wherever no instance fact stands, and it is the
+    /// rows the ONE shared default body lowers over. Every concrete impl
+    /// head additionally walks the body once under its own receiver fact,
+    /// so a consuming dispatch that is honest for every impl that can hand
+    /// the body a receiver checks, and a finding any impl's receiver makes
+    /// dishonest reports once. The lowering story never changes: the
+    /// per-impl walks' rows die with them, and the blanket walk's rows
+    /// stand.
+    fn default_body(&mut self, f: &'a FnDecl, heads: &ImplHeads) {
+        let Some(receiver) = f.params.first().filter(|p| p.name.name == "self") else {
+            self.fn_decl(f);
+            return;
+        };
+        if heads.concrete.is_empty() {
+            // No instance fact stands — no impl, or only generic heads: the
+            // blanket fact answers alone, diagnostics included.
+            self.fn_decl(f);
+            return;
+        }
+        // One walk per concrete head, the receiver's fact the head's own
+        // affinity. The rows the walk records die with it: a per-impl move
+        // or last use must never reach the shared body's lowering, and a
+        // per-impl copyable receiver's borrowed last use would overwrite
+        // the blanket walk's move row at the same span.
+        let saved_moves = std::mem::take(&mut self.out.moves);
+        let saved_drops = std::mem::take(&mut self.out.drops);
+        let saved_last_use = std::mem::take(&mut self.last_use);
+        for &head in &heads.concrete {
+            if let Some(base) = self.facts.get(&receiver.name.span).copied() {
+                self.fact_override = Some((receiver.name.span, BinderFact {
+                    copyable: ty_copyable(self.decls, head, no_linear_vars()),
+                    ty: head,
+                    ..base
+                }));
+            }
+            self.fn_decl(f);
+            self.fact_override = None;
+        }
+        self.out.moves = saved_moves;
+        self.out.drops = saved_drops;
+        self.last_use = saved_last_use;
+        // The blanket walk keeps its rows (the shared body's lowering
+        // story). Its diagnostics surface only when a generic head stands —
+        // a head no instance fact answers can hand the body a
+        // deinit-carrying receiver, and the blanket refusal is its honest
+        // answer. Every finding the concrete heads can report they already
+        // reported once, deduped by the walk's reported set.
+        let saved_diags = std::mem::take(&mut self.out.diags);
+        self.fn_decl(f);
+        let blanket_diags = std::mem::take(&mut self.out.diags);
+        self.out.diags = saved_diags;
+        if heads.blanket {
+            self.out.diags.extend(blanket_diags);
+        }
+    }
+
+    /// The impl heads a trait's default bodies check against, deduplicated
+    /// in instance order: each concrete head walks the bodies under its own
+    /// receiver fact; a head naming a variable sets `blanket`, whose
+    /// honesty the declaration walk's non-copyable receiver answers.
+    fn default_impl_heads(&self, trait_name: &str) -> ImplHeads {
+        let mut heads = ImplHeads {
+            concrete: Vec::new(),
+            blanket: false,
+        };
+        let Some(def) = self.package.lookup_type(trait_name) else {
+            return heads;
+        };
+        let Some(&trait_id) = self.decls.traits.get(&def) else {
+            return heads;
+        };
+        for id in self.decls.instances.of_trait(trait_id) {
+            let Ok(head) = self.decls.instances.head(id) else {
+                continue;
+            };
+            if crate::type_of::names_no_variable(&self.decls.universe, head) {
+                if !heads.concrete.contains(&head) {
+                    heads.concrete.push(head);
+                }
+            } else {
+                heads.blanket = true;
+            }
+        }
+        heads
     }
 
     /// One function body: parameters bind (owned only in `move` mode),
@@ -316,19 +420,24 @@ impl<'a> Lin<'a> {
     /// the per-instance expansions' folded rows ahead of the once
     /// check's written copies (the same precedence every other record
     /// read takes), before falling to the body-wide table.
-    fn binder_fact(&self, span: Span) -> Option<&'a BinderFact> {
+    fn binder_fact(&self, span: Span) -> Option<BinderFact> {
+        if let Some((at, fact)) = self.fact_override
+            && at == span
+        {
+            return Some(fact);
+        }
         for depth in (0..self.copy_path.len()).rev() {
             let key = (self.copy_path[..=depth].to_vec(), span);
             if let Some(fact) = self.instance_facts.get(&key) {
-                return Some(fact);
+                return Some(*fact);
             }
             if let Some(rec) = self.copy_facts.get(&key)
                 && let Some(fact) = &rec.binder
             {
-                return Some(fact);
+                return Some(*fact);
             }
         }
-        self.facts.get(&span)
+        self.facts.get(&span).copied()
     }
 
     /// Pattern binders of a local or arm: owned, facts from the walk.

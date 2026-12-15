@@ -2533,3 +2533,154 @@ fn a_move_self_default_body_tracks_its_receiver_moves() {
         lin.drops
     );
 }
+
+// ---- trait default bodies: the per-impl receiver facts ----------------------
+
+/// The copyable-impl surface: a plain struct whose receiver copies freely,
+/// the consuming sibling the default body dispatches, and the impl handing
+/// the body that receiver.
+const COPYABLE_IMPL_HEAD: &str = concat!(
+    "pub struct point { x: int }\n",
+    "pub trait releasable {\n",
+    "  fn burn(move self) -> int\n",
+);
+
+#[test]
+fn a_consuming_default_body_rescues_over_claim_free_copyable_impls() {
+    // Every impl handing the body a receiver is claim-free and copies: the
+    // per-impl walk drives the receiver's fact from the impl's own head, so
+    // the consuming dispatch off the borrowed receiver takes the
+    // borrow-copy discipline the inherent member over the same receiver
+    // takes. The declaration walk's blanket row still stands underneath —
+    // the shared body's lowering story — so no move or drop appears.
+    let source = format!(
+        "{PRELUDE}{COPYABLE_IMPL_HEAD}  fn release(self) -> int {{\n    self.burn()\n  \
+         }}\n}}\nimpl releasable for point {{\n  fn burn(move self) -> int {{ self.x }}\n}}\n"
+    );
+    let (checked, lin) = check(&source);
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    assert!(lin.diags.is_empty(), "{:#?}", lin.diags);
+    assert!(
+        lin.moves.is_empty() && lin.drops.is_empty(),
+        "the blanket walk's rows, not a per-impl walk's, stand: {:#?}",
+        (lin.moves, lin.drops)
+    );
+    // The inherent member over the same copyable receiver answers the same.
+    let inherent = format!(
+        "{PRELUDE}pub struct point {{ x: int }}\nimpl point {{\n  fn burn(move self) -> int {{ \
+         self.x }}\n  fn release(self) -> int {{\n    self.burn()\n  }}\n}}\n"
+    );
+    let (checked, lin) = check(&inherent);
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    assert!(lin.diags.is_empty(), "{:#?}", lin.diags);
+}
+
+#[test]
+fn a_double_consuming_default_body_rescues_over_a_copyable_impl() {
+    // Two consuming dispatches off a `move self` receiver copy twice over a
+    // copyable impl: the per-impl fact answers, the body checks, and no
+    // use-after-move fires — the same answer the inherent member gives.
+    let source = format!(
+        "{PRELUDE}{COPYABLE_IMPL_HEAD}  fn release(move self) -> int {{\n    self.burn()\n    \
+         self.burn()\n  }}\n}}\nimpl releasable for point {{\n  fn burn(move self) -> int {{ \
+         self.x }}\n}}\n"
+    );
+    let (checked, lin) = check(&source);
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    assert!(lin.diags.is_empty(), "{:#?}", lin.diags);
+    let inherent = format!(
+        "{PRELUDE}pub struct point {{ x: int }}\nimpl point {{\n  fn burn(move self) -> int {{ \
+         self.x }}\n  fn release(move self) -> int {{\n    self.burn()\n    self.burn()\n  \
+         }}\n}}\n"
+    );
+    let (checked, lin) = check(&inherent);
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    assert!(lin.diags.is_empty(), "{:#?}", lin.diags);
+}
+
+#[test]
+fn a_claim_carrying_impl_keeps_the_consuming_default_refusal() {
+    // A `~Copyable` impl's receiver claims: its walk keeps the blanket
+    // fact, the consuming dispatch off the borrowed receiver refuses, and
+    // one clean copyable sibling does not rescue the pair.
+    let linear = format!(
+        "{PRELUDE}{COPYABLE_IMPL_HEAD}  fn release(self) -> int {{\n    self.burn()\n  \
+         }}\n}}\nimpl releasable for point {{\n  fn burn(move self) -> int {{ self.x }}\n}}\nimpl \
+         releasable for handle {{\n  fn burn(move self) -> int {{ self.fd }}\n}}\n"
+    );
+    let (checked, lin) = check(&linear);
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3005");
+    assert_eq!(diag.labels[0].label, "escape of a borrowed value");
+}
+
+#[test]
+fn the_per_impl_walks_report_each_finding_once() {
+    // A body walked under N impls reports each finding once: two
+    // claim-carrying heads both find the second dispatch dishonest, the
+    // reported set dedupes them to one diagnostic, and the blanket walk's
+    // single move row stands (a per-impl row never reaches the shared
+    // body's lowering story).
+    let source = format!(
+        "{PRELUDE}pub struct ticket: ~Copyable {{ id: int }}\npub trait releasable {{\n  fn \
+         burn(move self) -> int\n  fn release(move self) -> int {{\n    self.burn()\n    \
+         self.burn()\n  }}\n}}\nimpl releasable for handle {{\n  fn burn(move self) -> int {{ \
+         self.fd }}\n}}\nimpl releasable for ticket {{\n  fn burn(move self) -> int {{ self.id \
+         }}\n}}\n"
+    );
+    let (checked, lin) = check(&source);
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3001");
+    assert_eq!(diag.labels[0].label, "moved here");
+    assert_eq!(diag.labels[1].label, "used again here after move");
+    assert_eq!(
+        lin.moves.len(),
+        1,
+        "the blanket walk's row alone stands: {:#?}",
+        lin.moves
+    );
+}
+
+#[test]
+fn an_impl_less_consuming_default_body_still_refuses() {
+    // No impl stands: the blanket fact answers alone, the honest refusal
+    // the declaration walk has carried all along.
+    let source = format!(
+        "{PRELUDE}{COPYABLE_IMPL_HEAD}  fn release(self) -> int {{\n    self.burn()\n  }}\n}}\n"
+    );
+    let (checked, lin) = check(&source);
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3005");
+    assert_eq!(diag.labels[0].label, "escape of a borrowed value");
+}
+
+#[test]
+fn a_generic_impl_keeps_the_blanket_refusal() {
+    // A generic head names no concrete receiver, so no instance fact
+    // stands for it: the blanket refusal answers, and a concrete copyable
+    // sibling's clean walk does not rescue the pair.
+    let generic = format!(
+        "{PRELUDE}{COPYABLE_IMPL_HEAD}  fn release(self) -> int {{\n    self.burn()\n  \
+         }}\n}}\nimpl releasable for point {{\n  fn burn(move self) -> int {{ self.x }}\n}}\npub \
+         struct pair[t] {{ rest: t, weight: int }}\nimpl[t] releasable for pair[t] {{\n  fn \
+         burn(move self) -> int {{ self.weight }}\n}}\n"
+    );
+    let (checked, lin) = check(&generic);
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3005");
+    assert_eq!(diag.labels[0].label, "escape of a borrowed value");
+    // The generic impl alone answers the same way.
+    let alone = format!(
+        "{PRELUDE}{COPYABLE_IMPL_HEAD}  fn release(self) -> int {{\n    self.burn()\n  \
+         }}\n}}\npub struct pair[t] {{ rest: t, weight: int }}\nimpl[t] releasable for pair[t] \
+         {{\n  fn burn(move self) -> int {{ self.weight }}\n}}\n"
+    );
+    let (checked, lin) = check(&alone);
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3005");
+}

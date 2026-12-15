@@ -1,0 +1,43 @@
+// source: r16 per-impl receiver facts — the trait default body's consuming dispatch over claim-free impls 2026-12-13
+// purpose: a consuming sibling dispatch off a default body's borrowed receiver checks and runs once every impl handing the body a receiver is claim-free (the copy discipline keeps the caller's value), a move-self default body over a claim-carrying impl keeps its move story, and the mixed spelling answers identically
+// items:
+// point: stage: run
+// token: stage: run
+// releasable: stage: typecheck
+// impl-point: stage: run
+// keeper: stage: typecheck
+// impl-token: stage: run
+// main: stage: run
+
+struct point { x: int }
+
+struct token: ~Copyable { id: int }
+
+trait releasable {
+  fn burn(move self) -> int
+  fn release(self) -> int {
+    self.burn()
+  }
+}
+
+impl releasable for point {
+  fn burn(move self) -> int { self.x }
+}
+
+trait keeper {
+  fn burn(move self) -> int
+  fn release(move self) -> int {
+    self.burn()
+  }
+}
+
+impl keeper for token {
+  fn burn(move self) -> int { self.id }
+}
+
+fn main() -> () {
+  const p = point { x: 7 }
+  println("point ${p.release()} still ${p.x} qualified ${releasable::release(p)}")
+  const t = token { id: 9 }
+  println("token ${t.release()}")
+}

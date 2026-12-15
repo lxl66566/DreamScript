@@ -1,12 +1,15 @@
 ---
 id: trait-default-body-per-impl-facts
 description: Re-walk trait default bodies per impl so consuming default bodies over claim-free bounded impls check instead of refusing
-status: in_progress
+status: done
 priority: 2
 type: task
 tags: [check, linearity, trait]
 assignee: r16pimpl
 created_at: 2026-12-12T21:06:54.50172647Z
-updated_at: 2026-12-12T21:16:45.473745072Z
+updated_at: 2026-12-12T21:45:43.605948888Z
+done_at: 2026-12-12T21:45:43.605948888Z
 ---
 The landed ruling (trait-default-receiver-consume, 2026-12-13) stamps the trait's minted `Self` non-copyable, so a default body's receiver has the conservative unknown-affinity fact: every consuming dispatch off it refuses DS3005, even over a provably claim-free impl, and consuming default bodies must re-declare the member in the impl. This card is the precision half of the original option 2: re-walk each trait default member body per impl (the way the type walk's instance expansions re-walk bodies), driving the receiver's affinity and claims from the concrete receiver type, so a consuming default body over a bounded claim-free impl checks and runs instead of refusing. Scope guards: the trait-level walk keeps the conservative fact as the fallback (an impl-less trait still checks honestly); per-impl diagnostics must dedup so a body walked under N impls reports each finding once; the lowering keeps the ONE shared default body, so the re-walk is a check-side fact pass only, never per-impl bodies. The sibling face this ruling recorded: a statement-position consuming dispatch off a borrowed claim-carrying receiver keeps the borrow-copy discipline at the check (value dies in frame) while the lowerer's staging refuses DS4009 — pre-existing, shared with inherent receivers, runtime-sound; the same per-impl fact pass or an escape widening may close it, measure before widening.
+
+Ruled 2026-12-13 (machine, landed): the affine pass owns the per-impl facts. Each trait default body re-walks once per concrete impl head with the receiver's fact driven by the head's own copyability; a generic head or the impl-less trait keeps the blanket refusal; one clean copyable sibling never rescues a claim-carrying or generic co-impl; the walks' shared reported set dedupes a body walked under N impls to one finding. The per-impl walks record nothing — the declaration walk's blanket rows stay the ONE shared default body's lowering story (run-sound: a claim-free receiver's conservative story is a copy hand-off plus a no-op body-end drop), which is also why the per-walk registration trap keeps its two answers: the declaration walk stamps the blanket, the comptime instance expansion answers from the concrete site shape. Landed on lane/r16-pimpl: default_body/default_impl_heads in the affine trait arm, the receiver fact override in binder_fact, six pins in linearity.rs, conformance/trait_default_consume.ds run row, the pitfalls entry sharpened. Base 363008f3.

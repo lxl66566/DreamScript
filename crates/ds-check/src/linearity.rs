@@ -191,6 +191,7 @@ where
         spawn_depth: 0,
         epoch: 0,
         escaping: false,
+        fact_override: None,
     };
     // Two package-wide passes: every file's top-level binder
     // patterns come live before any initializer or body walks — bodied
@@ -300,6 +301,7 @@ where
         spawn_depth: 0,
         epoch: 0,
         escaping: false,
+        fact_override: None,
     };
     let parked = park.get();
     let mut prefix = None;
@@ -574,6 +576,7 @@ mod tests {
             spawn_depth: 0,
             epoch: 0,
             escaping: false,
+            fact_override: None,
         };
         lin.read(place, binder, false);
         let [diag] = lin.out.diags.as_slice() else {

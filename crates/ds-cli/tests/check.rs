@@ -221,6 +221,9 @@ fn the_corpus_checks_clean_under_the_stdlib_ambient() {
     // zero noise — the defaulted-parameter spellings are self-contained
     // under the ambient
     assert_corpus_clean("trait_defaults.ds", 0);
+    // zero noise — the consuming default bodies' per-impl receiver facts
+    // are self-contained under the ambient
+    assert_corpus_clean("trait_default_consume.ds", 0);
     // zero noise — the list[record] items ride the ambient list surface
     assert_corpus_clean("records_lists.ds", 0);
     // zero noise — the generic impl heads and their nested dispatch are

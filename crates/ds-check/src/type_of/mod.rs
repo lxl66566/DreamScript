@@ -1256,8 +1256,9 @@ pub(in crate::type_of) const FAILURE_TAXONOMY: [&str; 4] =
     ["io_err", "net_err", "parse_err", "utf8_err"];
 
 /// Whether `ty` names no minted type variable anywhere in its shape: a
-/// solved argument the expansion worklist can walk.
-fn names_no_variable(universe: &crate::Universe, ty: Ty) -> bool {
+/// solved argument the expansion worklist can walk, and an impl head the
+/// affine pass can drive a default body's receiver fact from.
+pub(crate) fn names_no_variable(universe: &crate::Universe, ty: Ty) -> bool {
     universe
         .members(ty)
         .iter()

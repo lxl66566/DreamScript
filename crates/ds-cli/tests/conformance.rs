@@ -75,6 +75,18 @@ fn trait_defaults_stages_one_authority_across_every_spelling() {
 }
 
 #[test]
+fn trait_default_consume_answers_per_impl_receiver_facts() {
+    // the consuming default body over a claim-free copyable impl keeps
+    // the caller's value (the copy discipline), the qualified spelling
+    // answers identically, and the move-self default body over a
+    // claim-carrying impl keeps its move story
+    run_golden(
+        "trait_default_consume.ds",
+        "point 7 still 7 qualified 7\ntoken 9\n",
+    );
+}
+
+#[test]
 fn records_lists_read_whole_elements_through_the_checked_span() {
     // list_push stages whole record spans, the missing index answers on
     // the none side of the `.ok`/`.err` chain, and the field projections
