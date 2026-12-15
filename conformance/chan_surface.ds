@@ -1,11 +1,13 @@
-// source: the channel payload round (item 80, the deinit-carrying payload), the failure taxonomy's qualified spellings
-// purpose: the bounded channel's deinit-carrying payload doors: a delivered element's claim transfers to the receiving binding and fires at its death, a never-delivered buffered element fires at the channel's death (the send is the handle's last use), and the same channel over a guarded union releases the error arm silently; the parked and deadline twins stay in the ds-cli chan and ds-lower chan_e2e suites
+// source: the channel payload round (item 80, the deinit-carrying payload), the failure taxonomy's qualified spellings; the close drain joins per todo card corpus-http-server-lifecycle
+// purpose: the bounded channel's deinit-carrying payload doors: a delivered element's claim transfers to the receiving binding and fires at its death, a never-delivered buffered element fires at the channel's death (the send is the handle's last use), and the same channel over a guarded union releases the error arm silently; the close-and-drain door serves the buffered element past the terminal fact (its claim firing at the received binding's death), answers the drained `none` miss, and proves the second close idempotent, while the send landed after the close is the declared-but-uncalled trap item; the parked and deadline twins stay in the ds-cli chan and ds-lower chan_e2e suites
 // items:
 // held: stage: run
 // outcome: stage: run
 // delivered: stage: run
 // never-delivered: stage: run
 // error-arm: stage: run
+// close-drain: stage: run
+// closed-send: stage: run (the send after the close refuses deterministically at the run; the send stays uncalled from main, exactly shift_bitwise's own trap items)
 // main: stage: run
 
 struct held: ~Copyable {
@@ -47,9 +49,43 @@ fn error_arm() -> int {
   0
 }
 
+// the close-and-drain door: the terminal fact leaves the buffer
+// servable, the drained channel answers the `none` miss, and the second
+// close is the idempotent no-op the handle's copies observe
+fn close_drain() -> int {
+  const ch = chan[held](1)
+  ch.send(held { id: 3 })
+  ch.close()
+  const got = ch.recv()
+  match got {
+    none => {}
+    got => println("drained ${got.id}")
+  }
+  const miss = ch.recv()
+  match miss {
+    none => println("miss none")
+    extra => println("unexpected ${extra.id}")
+  }
+  ch.close()
+  println("closed ${ch.closed()}")
+  0
+}
+
+// the refusal face of the close: a send landed after the terminal fact
+// traps naming it, the staged payload's hook firing at the refusal — the
+// face pinned in the ds-cli chan suite's own refusal leg, the probe
+// staying uncalled from main
+fn closed_send() -> int {
+  const ch = chan[held](1)
+  ch.close()
+  ch.send(held { id: 9 })
+  0
+}
+
 fn main() -> int {
   delivered()
   never_delivered()
   error_arm()
+  close_drain()
   0
 }

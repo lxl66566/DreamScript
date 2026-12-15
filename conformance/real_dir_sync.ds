@@ -1,10 +1,9 @@
-// source: the real-program corpus slice 2 (todo card corpus-real-programs, the 2026-11-27 review 5.3)
-// purpose: a directory sync and cleanup tool: it seeds a source tree under the argv root, mirrors it into a second tree discovered through fs_list (copying new and changed files, removing extraneous files and emptied directories), cleans scratch suffixes out of the source between rounds, and prints every plan and the final mirror report with relative paths only, so the output never depends on where the root sits
+// source: the real-program corpus slice 2 (todo card corpus-real-programs, the 2026-11-27 review 5.3); the path seams ride the @std fs face per todo card corpus-fs-path-tree-walk
+// purpose: a directory sync and cleanup tool: it seeds a source tree under the argv root, mirrors it into a second tree discovered through fs_list (copying new and changed files, removing extraneous files and emptied directories), cleans scratch suffixes out of the source between rounds, and prints every plan and the final mirror report with relative paths only, so the output never depends on where the root sits; the fs-facing joins compose through path_join around the host separator and the directory probe through fs_is_dir, while the printed labels stay `/`-separated so any host answers identically
 // items:
 // act: stage: run
 // step: stage: run
-// join_path: stage: run
-// parent_of: stage: run
+// rel_join: stage: run
 // depth_of: stage: run
 // ends_with: stage: run
 // die_io: stage: run
@@ -47,27 +46,11 @@ struct step {
   now: int
 }
 
-fn join_path(dir: string, name: string) -> string {
+// the relative label's composition: the display vocabulary the plan and
+// the reports carry, always `/`-separated so any root and any host
+// answer identically; every fs-facing join rides path_join instead
+fn rel_join(dir: string, name: string) -> string {
   if dir == "" { name } else { "${dir}/${name}" }
-}
-
-// the directory part of a relative path: everything before the last
-// separator, empty for a bare name
-fn parent_of(rel: string) -> string {
-  var out = ""
-  var i = 0
-  var last = 0
-  while i < rel.len() {
-    const c = rel.char_at(i)
-    match c {
-      none => { i = rel.len() }
-      ch => {
-        if ch == '/' { last = i }
-      }
-    }
-    i += 1
-  }
-  if last == 0 { "" } else { rel.substring(0, last).ok((v: string) => v).err((_: none) => "") }
 }
 
 // the separator count: the nesting depth an rmdir order reads
@@ -96,16 +79,17 @@ fn die_io(what: string, path: string) -> never {
   exit(1)
 }
 
-// a directory answers its entry list; a file answers io_other and an
-// absent path not_found, so the probe separates files from directories
-// without a stat member
+// the directory probe: the @std face's fs_is_dir with every failure
+// class on the false side — a file and a missing path answer false, the
+// walk's own probe vocabulary over the face's union
 fn is_dir(path: string) -> bool {
-  const probe = fs_list(path)
-  if probe is io_err { false } else { true }
+  const probe = fs_is_dir(path)
+  if probe is io_err { false } else { probe }
 }
 
 // the relative file paths under the tree, depth-first with fs_list's
-// own sorted order fixing the walk order
+// own sorted order fixing the walk order; the probe is the @std face's
+// fs_is_dir (a file and a missing path answer the false side)
 fn walk_files(dir: string, rel: string) -> list[string] {
   var out = list[string]()
   const names = fs_list(dir)
@@ -113,12 +97,12 @@ fn walk_files(dir: string, rel: string) -> list[string] {
     die_io("list", dir)
   } else {
     for name in names {
-      const full = join_path(dir, name)
+      const full = path_join(dir, name)
       if is_dir(full) {
-        const inner = walk_files(full, join_path(rel, name))
+        const inner = walk_files(full, rel_join(rel, name))
         for f in inner { out.push(f) }
       } else {
-        out.push(join_path(rel, name))
+        out.push(rel_join(rel, name))
       }
     }
   }
@@ -133,9 +117,9 @@ fn walk_dirs(dir: string, rel: string) -> list[string] {
     die_io("list", dir)
   } else {
     for name in names {
-      const full = join_path(dir, name)
+      const full = path_join(dir, name)
       if is_dir(full) {
-        const here = join_path(rel, name)
+        const here = rel_join(rel, name)
         out.push(here)
         const inner = walk_dirs(full, here)
         for d in inner { out.push(d) }
@@ -158,8 +142,8 @@ fn ensure_tree(base: string, rel: string) -> () | io_err {
     if part == "" {
       // a trailing or doubled separator: nothing to create
     } else {
-      cur = join_path(cur, part)
-      const made = ensure_dir(join_path(base, cur))
+      cur = rel_join(cur, part)
+      const made = ensure_dir(path_join(base, cur))
       if made is io_err { return made }
     }
   }
@@ -207,13 +191,13 @@ fn sync_plan(src: string, dst: string) -> list[step] {
   const s_dirs = walk_dirs(src, "")
   const d_dirs = walk_dirs(dst, "")
   for f in s_files {
-    const dp = join_path(dst, f)
+    const dp = path_join(dst, f)
     const there = file_exists(dp)
     if there is io_err {
       die_io("stat", dp)
     } else {
       if there {
-        const s_text = read_text(join_path(src, f))
+        const s_text = read_text(path_join(src, f))
         const d_text = read_text(dp)
         if s_text == d_text {
           plan.push(step { act: a_skip, path: f, was: s_text.len(), now: s_text.len() })
@@ -221,7 +205,7 @@ fn sync_plan(src: string, dst: string) -> list[step] {
           plan.push(step { act: a_over, path: f, was: d_text.len(), now: s_text.len() })
         }
       } else {
-        const s_text = read_text(join_path(src, f))
+        const s_text = read_text(path_join(src, f))
         plan.push(step { act: a_copy, path: f, was: 0, now: s_text.len() })
       }
     }
@@ -256,22 +240,24 @@ fn rmdirs_last(plan: list[step]) -> list[step] {
 }
 
 // the plan applies in order: each copy and overwrite writes through the
-// created parent tree, each remove deletes one entry, the rmdirs last
+// created parent tree (the parent seam the @std face's path_parent
+// splits — a bare name answers none, nothing to create), each remove
+// deletes one entry, the rmdirs last
 fn apply_plan(src: string, dst: string, plan: list[step]) -> () {
   for s in plan {
     match s.act {
       a_copy => {
-        const parent = parent_of(s.path)
-        if parent != "" {
+        const parent = path_parent(s.path)
+        if parent is string {
           const made = ensure_tree(dst, parent)
           if made is io_err { die_io("mkdir", parent) } else {}
-        }
-        write_text(join_path(dst, s.path), read_text(join_path(src, s.path)))
+        } else {}
+        write_text(path_join(dst, s.path), read_text(path_join(src, s.path)))
       }
-      a_over => write_text(join_path(dst, s.path), read_text(join_path(src, s.path)))
+      a_over => write_text(path_join(dst, s.path), read_text(path_join(src, s.path)))
       a_skip => {}
-      a_rm => remove_entry(join_path(dst, s.path))
-      a_rmdir => remove_entry(join_path(dst, s.path))
+      a_rm => remove_entry(path_join(dst, s.path))
+      a_rmdir => remove_entry(path_join(dst, s.path))
     }
   }
 }
@@ -334,28 +320,28 @@ fn seed_tree(src: string) -> () {
   if made2 is io_err { die_io("mkdir", src) } else {}
   const made3 = ensure_tree(src, "notes")
   if made3 is io_err { die_io("mkdir", src) } else {}
-  write_text(join_path(src, "readme.txt"), "the mirror keeps this tree in step with the source\n")
-  write_text(join_path(src, "docs/readme.md"), "# docs\n\nthe first sync copies every file.\n")
-  write_text(join_path(src, "docs/guides/tour.md"), "# tour\n\na guide file two levels deep.\n")
-  write_text(join_path(src, "docs/guides/quickstart.md"), "# quickstart\n\nanother guide beside the tour.\n")
-  write_text(join_path(src, "lib/util.ds"), "fn twice (n: int) -> int { n * 2 }\n")
-  write_text(join_path(src, "lib/old.ds"), "fn retired (n: int) -> int { n }\n")
-  write_text(join_path(src, "notes/a.txt"), "note one\n")
-  write_text(join_path(src, "draft.tmp"), "scratch that the cleanup removes\n")
-  write_text(join_path(src, "lib/util.ds.bak"), "fn twice (n: int) -> int { n * 2 }\n")
+  write_text(path_join(src, "readme.txt"), "the mirror keeps this tree in step with the source\n")
+  write_text(path_join(src, "docs/readme.md"), "# docs\n\nthe first sync copies every file.\n")
+  write_text(path_join(src, "docs/guides/tour.md"), "# tour\n\na guide file two levels deep.\n")
+  write_text(path_join(src, "docs/guides/quickstart.md"), "# quickstart\n\nanother guide beside the tour.\n")
+  write_text(path_join(src, "lib/util.ds"), "fn twice (n: int) -> int { n * 2 }\n")
+  write_text(path_join(src, "lib/old.ds"), "fn retired (n: int) -> int { n }\n")
+  write_text(path_join(src, "notes/a.txt"), "note one\n")
+  write_text(path_join(src, "draft.tmp"), "scratch that the cleanup removes\n")
+  write_text(path_join(src, "lib/util.ds.bak"), "fn twice (n: int) -> int { n * 2 }\n")
 }
 
 // the source moves between rounds: one file rewrites, one file lands,
 // one directory retires whole, and a new directory arrives
 fn mutate_tree(src: string) -> () {
-  write_text(join_path(src, "docs/readme.md"), "# docs\n\nthe rewrite the second sync overwrites with.\n")
-  write_text(join_path(src, "docs/news.md"), "# news\n\na file the second sync copies.\n")
+  write_text(path_join(src, "docs/readme.md"), "# docs\n\nthe rewrite the second sync overwrites with.\n")
+  write_text(path_join(src, "docs/news.md"), "# news\n\na file the second sync copies.\n")
   const made = ensure_tree(src, "tools")
   if made is io_err { die_io("mkdir", src) } else {}
-  write_text(join_path(src, "tools/build.ds"), "fn main () -> int { 0 }\n")
-  remove_entry(join_path(src, "lib/old.ds"))
-  remove_entry(join_path(src, "notes/a.txt"))
-  remove_entry(join_path(src, "notes"))
+  write_text(path_join(src, "tools/build.ds"), "fn main () -> int { 0 }\n")
+  remove_entry(path_join(src, "lib/old.ds"))
+  remove_entry(path_join(src, "notes/a.txt"))
+  remove_entry(path_join(src, "notes"))
 }
 
 // the scratch sweep: every source file with a scratch suffix removes,
@@ -365,7 +351,7 @@ fn cleanup_scratch(src: string) -> () {
   var swept = 0
   for f in walk_files(src, "") {
     if ends_with(f, ".tmp") || ends_with(f, ".bak") {
-      remove_entry(join_path(src, f))
+      remove_entry(path_join(src, f))
       println("  removed ${f}")
       swept += 1
     } else {}
@@ -381,7 +367,7 @@ fn mirror_report(dst: string) -> () {
   const dirs = walk_dirs(dst, "")
   var total = 0
   for f in files {
-    const sz = file_size(join_path(dst, f))
+    const sz = file_size(path_join(dst, f))
     if sz is io_err {
       die_io("size", f)
     } else {
@@ -401,8 +387,8 @@ fn main() -> () {
   const root = argv.get(0).ok((v: string) => v).err((_: none) => "")
   const made = ensure_dir(root)
   if made is io_err { die_io("mkdir", root) } else {}
-  const src = join_path(root, "src")
-  const dst = join_path(root, "mirror")
+  const src = path_join(root, "src")
+  const dst = path_join(root, "mirror")
   const made1 = ensure_dir(src)
   if made1 is io_err { die_io("mkdir", src) } else {}
   const made2 = ensure_dir(dst)

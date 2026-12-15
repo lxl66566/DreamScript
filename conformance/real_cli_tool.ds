@@ -1,10 +1,12 @@
-// source: the real-program corpus slice 1 (todo card corpus-real-programs, the 2026-11-27 review 5.3)
-// purpose: a subcommand CLI over the process face: wordtool dispatches its subcommands through args(), parses value flags and boolean flags into one options record, reports word frequency, line search, and length distribution over an embedded corpus, and answers unknown usage with exit(2) on stderr
+// source: the real-program corpus slice 1 (todo card corpus-real-programs, the 2026-11-27 review 5.3); the flags ride the @std args_parse face per todo card corpus-args-parse-cli
+// purpose: a subcommand CLI over the process face: wordtool dispatches its subcommands through args(), splits each subcommand's rest through the @std args_parse face (the valued `--flag=value` words, the `--` terminator staging the words after it positionally, an unknown flag answering the args_err word), folds the flags into one options record, reports word frequency, line search, and length distribution over an embedded corpus, and answers unknown usage with exit(2) on stderr
 // items:
 // opts: stage: run
+// opts_err: stage: run
 // default_opts: stage: run
 // usage: stage: run
-// parse_opts: stage: run
+// opts_of: stage: run
+// dispatch: stage: run
 // is_word_char: stage: run
 // word_chars: stage: run
 // words: stage: run
@@ -28,6 +30,10 @@ struct opts {
   rest: list[string]
 }
 
+// a value flag whose `=` value spells no number, carrying the flag key
+// and the word it saw
+tag opts_err { flag: string, value: string }
+
 fn default_opts() -> opts {
   opts { min_count: 1, limit: 0, ignore_case: false, rest: list[string]() }
 }
@@ -37,52 +43,69 @@ fn usage() -> string {
 usage: wordtool <command> [flags] [args]
 commands:
   help                      this text
-  freq   [--min N] [--limit N] [--ignore-case]   word frequency
+  freq   [--min=N] [--limit=N] [--ignore-case]   word frequency
   find   <needle> [--ignore-case]               matching lines, numbered
   len                                          word length distribution
 flags:
-  --min N          words below N occurrences drop (freq)
-  --limit N        only the first N rows print (freq)
-  --ignore-case    fold the corpus to lower case first"
+  --min=N          words below N occurrences drop (freq)
+  --limit=N        only the first N rows print (freq)
+  --ignore-case    fold the corpus to lower case first
+  --               ends the flags, the words after it positional"
 }
 
-// the flags after the subcommand, one while pass: the two value flags
-// take the next argv slot, a stray leading dash is a usage error, every
-// other slot is positional; a malformed answer exits 2 on stderr
-fn parse_opts(argv: list[string]) -> opts {
+// the face's parse over the tool's record: the two value flags read
+// their `=` values, the bare boolean answers present, every other word
+// rides the rest; a malformed number names the flag and the word it saw
+fn opts_of(parsed: parsed_args) -> opts | opts_err {
   var o = default_opts()
-  var i = 0
-  while i < argv.len() {
-    const a = argv.get(i).ok((v: string) => v).err((_: none) => "")
-    if a == "--ignore-case" {
-      o.ignore_case = true
+  o.rest = parsed.positional
+  if parsed.flags.contains("ignore-case") {
+    o.ignore_case = true
+  } else {}
+  const min_raw = parsed.flags.get("min")
+  if min_raw is string {
+    const min = min_raw.parse_int()
+    if min is parse_err {
+      return opts_err(flag: "min", value: min_raw)
+    }
+    o.min_count = min
+  } else {}
+  const limit_raw = parsed.flags.get("limit")
+  if limit_raw is string {
+    const limit = limit_raw.parse_int()
+    if limit is parse_err {
+      return opts_err(flag: "limit", value: limit_raw)
+    }
+    o.limit = limit
+  } else {}
+  o
+}
+
+// the subcommand's answer: freq folds and sorts, find numbers its
+// matches, len counts lengths, anything else answers the usage with
+// exit 2
+fn dispatch(cmd: string, o: opts) -> () {
+  if cmd == "freq" {
+    print(freq_report(o))
+  } else {
+    if cmd == "find" {
+      const needle = o.rest.get(0)
+      if needle is none {
+        eprintln("wordtool: find needs a needle")
+        eprintln(usage())
+        exit(2)
+      }
+      print(find_report(needle, o))
     } else {
-      if a == "--min" || a == "--limit" {
-        const value = argv.get(i + 1).ok((v: string) => v).err((_: none) => "")
-        const parsed = value.parse_int()
-        if parsed is parse_err {
-          eprintln("wordtool: flag ${a} needs a number, saw '${value}'")
-          exit(2)
-        }
-        if a == "--min" {
-          o.min_count = parsed
-        } else {
-          o.limit = parsed
-        }
-        i += 1
+      if cmd == "len" {
+        println(len_report(words(corpus_text())))
       } else {
-        if a.len() >= 2 && a.char_at(0).ok((c: char) => c).err((_: none) => '-') == '-' {
-          eprintln("wordtool: unknown flag ${a}")
-          eprintln(usage())
-          exit(2)
-        } else {
-          o.rest.push(a)
-        }
+        eprintln("wordtool: unknown command '${cmd}'")
+        eprintln(usage())
+        exit(2)
       }
     }
-    i += 1
   }
-  o
 }
 
 ## the corpus walk
@@ -228,27 +251,23 @@ fn main() -> () {
   if cmd == "help" {
     println(usage())
   } else {
-    if cmd == "freq" {
-      const o = parse_opts(argv.drop(1))
-      print(freq_report(o))
-    } else {
-      if cmd == "find" {
-        const o = parse_opts(argv.drop(1))
-        const needle = o.rest.get(0)
-        if needle is none {
-          eprintln("wordtool: find needs a needle")
-          eprintln(usage())
-          exit(2)
-        }
-        print(find_report(needle, o))
-      } else {
-        if cmd == "len" {
-          const o = parse_opts(argv.drop(1))
-          println(len_report(words(corpus_text())))
-        } else {
-          eprintln("wordtool: unknown command '${cmd}'")
-          eprintln(usage())
-          exit(2)
+    // the face splits the subcommand's rest: the known flags by key
+    // (one dash or two spelling the same key), `--` staging the words
+    // after it positionally, an unknown flag the args_err word
+    match args_parse(argv.drop(1), ["min", "limit", "ignore-case"]) {
+      args_err { word } => {
+        eprintln("wordtool: unknown flag '${word}'")
+        eprintln(usage())
+        exit(2)
+      }
+      parsed => {
+        match opts_of(parsed) {
+          opts_err { flag, value } => {
+            eprintln("wordtool: flag --${flag} needs a number, saw '${value}'")
+            eprintln(usage())
+            exit(2)
+          }
+          o => dispatch(cmd, o)
         }
       }
     }

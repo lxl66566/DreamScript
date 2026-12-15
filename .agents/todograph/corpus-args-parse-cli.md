@@ -1,13 +1,14 @@
 ---
 id: corpus-args-parse-cli
 description: "Move the corpus's args-driven CLI onto @std args_parse: the spec-driven split never runs under the corpus gate, real_cli_tool.ds still hand-rolls it"
-status: in_progress
+status: done
 priority: 2
 type: task
 tags: [conformance, corpus, std]
 assignee: r16corp
 created_at: 2026-12-12T21:11:47.895508065Z
-updated_at: 2026-12-12T21:12:42.053711705Z
+updated_at: 2026-12-12T21:34:05.993165425Z
+done_at: 2026-12-12T21:34:05.993165425Z
 ---
 # corpus-args-parse-cli
 
@@ -37,3 +38,8 @@ fn main() -> () {
 ```
 
 The parse consumes the tool's real flag spec: `--top=5` valued, `-t` short beside it, `--` before a literal-pattern needle, a repeated flag keeping its last value. Accept: the conformance gate runs args_parse under `ds run` with pinned stdout; no fixture changes; records-real-programs.md's wordtool row updated in the same landing.
+
+
+## Landed (2026-12-13, lane r16-corpus, 61638c23, base 363008f3)
+
+real_cli_tool.ds rides args_parse: opts_of folds the parsed flags into the tool record, dispatch keeps the subcommand faces. Honest deltas, noted in the golden update: the usage value-flag lines spell --min=N/--limit=N (the two-slot form no longer parses), the unknown-flag message quotes the word in the unknown-command style, and the freq leg stages --min=3. The freq/find answers stayed byte-identical; the golden grew 3 to 7 argv shapes (valued, repeat last-wins, find through `--` onto a dash-prefixed needle, unknown flag, malformed number, unknown command). records-real-programs.md wordtool row and program note updated. Flow-typing fact met at the migration: `if x is parse_err { diverge }` narrows the binder only without a trailing empty else arm — the else join re-widens.

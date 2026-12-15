@@ -1,0 +1,40 @@
+// source: todo card corpus-http-server-lifecycle (the r16 coverage audit)
+// purpose: the @std http face's pure routing surface over requests constructed in source: the route table composes through router(), a hit captures and percent-decodes its `:word` segment with the query split off the target, the wrong method on a matched path answers 405, a path no pattern matches answers 404, and the face's decode and status-text helpers answer beside — no listener is opened, the socket-framing facts staying with the fixtures/http_server fixture suite, the corpus's scripted-transport convention real_rest_fetcher.ds rides
+// items:
+// hello: stage: run
+// echo: stage: run
+// route_walk: stage: run
+// main: stage: run
+
+## the handlers
+
+fn hello(req: http_req) -> http_resp {
+  http_resp { status: 200, headers: map[string, string](), body: "hello to ${req.method}" }
+}
+
+// the captured segment rides the request's params map, percent-decoded
+fn echo(req: http_req) -> http_resp {
+  const word = req.params.get("word").unwrap_or("")
+  http_resp { status: 200, headers: map[string, string](), body: "word ${word}" }
+}
+
+## the walk
+
+fn route_walk() -> int {
+  const routes = [http_route { method: "GET", pattern: "/hello", handler: hello }, http_route { method: "GET", pattern: "/w/:word", handler: echo }]
+  const route = router(routes)
+  const hit = route(http_req { method: "GET", target: "/w/alfa?x=1", headers: map[string, string](), body: utf8_encode(""), params: map[string, string]() })
+  const said = route(http_req { method: "GET", target: "/w/a%20b", headers: map[string, string](), body: utf8_encode(""), params: map[string, string]() })
+  const wrong = route(http_req { method: "POST", target: "/hello", headers: map[string, string](), body: utf8_encode(""), params: map[string, string]() })
+  const miss = route(http_req { method: "GET", target: "/nope", headers: map[string, string](), body: utf8_encode(""), params: map[string, string]() })
+  println("${hit.status} ${hit.body} ${wrong.status} ${miss.status}")
+  println("decoded ${said.body}")
+  println(percent_decode("a%20b"))
+  println(status_text(404))
+  println(status_text(200))
+  0
+}
+
+fn main() -> int {
+  route_walk()
+}

@@ -353,11 +353,15 @@ fn the_arena_surface_builds_traverses_and_reuses() {
 fn the_channel_payload_doors_fire_once_at_the_ending_death() {
     // a delivered element's claim transfers to the receiving binding and
     // fires at its death, a never-delivered buffered element fires at the
-    // channel's death (the send being the handle's last use), and the
-    // guarded union's error arm releases silently — no extra line prints
+    // channel's death (the send being the handle's last use), the guarded
+    // union's error arm releases silently, and the close-and-drain door
+    // serves the buffered element past the terminal fact, answers the
+    // drained `none` miss, and reads the idempotent second close — the
+    // received claim firing at the frame's own death door
     run_golden(
         "chan_surface.ds",
-        "got 1\nheld 1 gone\nheld 2 gone\nsent\nerror\n",
+        "got 1\nheld 1 gone\nheld 2 gone\nsent\nerror\ndrained 3\nmiss none\nclosed true\nheld 3 \
+         gone\n",
     );
 }
 
@@ -1047,11 +1051,29 @@ error: bad character '#' at 10
 }
 
 /// The subcommand CLI over the process face: the no-args run prints the
-/// usage, the freq subcommand parses its value flags and folds case, the
-/// find subcommand numbers its matches, and the unknown command answers
-/// the usage on stderr with exit 2 — the staged argv driving every leg.
+/// usage, the freq subcommand rides the @std args_parse split (the valued
+/// `--min=N` word, a repeated flag keeping its last value), the find
+/// subcommand takes its needle positionally with `--` staging a
+/// dash-prefixed needle, and the unknown flag, the malformed number, and
+/// the unknown command answer the usage on stderr with exit 2.
+fn cli_tool_usage() -> &'static str {
+    r"wordtool: text analysis over the embedded corpus
+usage: wordtool <command> [flags] [args]
+commands:
+  help                      this text
+  freq   [--min=N] [--limit=N] [--ignore-case]   word frequency
+  find   <needle> [--ignore-case]               matching lines, numbered
+  len                                          word length distribution
+flags:
+  --min=N          words below N occurrences drop (freq)
+  --limit=N        only the first N rows print (freq)
+  --ignore-case    fold the corpus to lower case first
+  --               ends the flags, the words after it positional"
+}
+
 #[test]
 fn the_cli_tool_program_dispatches_subcommands_over_staged_args() {
+    let usage = cli_tool_usage();
     let out = ds()
         .arg("run")
         .arg(corpus("real_cli_tool.ds"))
@@ -1060,28 +1082,13 @@ fn the_cli_tool_program_dispatches_subcommands_over_staged_args() {
     assert!(out.status.success(), "the no-args run exits clean");
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        r"wordtool: text analysis over the embedded corpus
-usage: wordtool <command> [flags] [args]
-commands:
-  help                      this text
-  freq   [--min N] [--limit N] [--ignore-case]   word frequency
-  find   <needle> [--ignore-case]               matching lines, numbered
-  len                                          word length distribution
-flags:
-  --min N          words below N occurrences drop (freq)
-  --limit N        only the first N rows print (freq)
-  --ignore-case    fold the corpus to lower case first
-"
+        format!("{usage}\n"),
+        "the no-args run prints the usage"
     );
     let out = ds()
         .arg("run")
         .arg(corpus("real_cli_tool.ds"))
-        .args([
-            "--args=freq",
-            "--args=--ignore-case",
-            "--args=--min",
-            "--args=3",
-        ])
+        .args(["--args=freq", "--args=--ignore-case", "--args=--min=3"])
         .output()
         .expect("the binary runs");
     assert!(out.status.success(), "the freq run exits clean");
@@ -1094,6 +1101,32 @@ a             8
 are           5
 that          3
 "
+    );
+    let out = ds()
+        .arg("run")
+        .arg(corpus("real_cli_tool.ds"))
+        .args([
+            "--args=freq",
+            "--args=--min=5",
+            "--args=--min=3",
+            "--args=--ignore-case",
+        ])
+        .output()
+        .expect("the binary runs");
+    assert!(
+        out.status.success(),
+        "the repeated-flag run exits clean: {out:?}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        r"words 104 distinct 60 min 3
+is            12
+the           10
+a             8
+are           5
+that          3
+",
+        "the repeated flag keeps its last value"
     );
     let out = ds()
         .arg("run")
@@ -1111,6 +1144,55 @@ that          3
     let out = ds()
         .arg("run")
         .arg(corpus("real_cli_tool.ds"))
+        .args(["--args=find", "--args=--", "--args=--min"])
+        .output()
+        .expect("the binary runs");
+    assert!(
+        out.status.success(),
+        "the terminator run exits clean: {out:?}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "matches for '--min':\n(no matches)\n",
+        "the words after `--` stage positionally"
+    );
+    let out = ds()
+        .arg("run")
+        .arg(corpus("real_cli_tool.ds"))
+        .args(["--args=freq", "--args=--bogus"])
+        .output()
+        .expect("the binary runs");
+    assert_eq!(out.status.code(), Some(2), "the unknown flag answers 2");
+    assert_eq!(
+        out.stdout,
+        [] as [u8; 0],
+        "the error leg keeps stdout empty"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        format!("wordtool: unknown flag '--bogus'\n{usage}\n"),
+        "the refusal names the flag word beside the usage"
+    );
+    let out = ds()
+        .arg("run")
+        .arg(corpus("real_cli_tool.ds"))
+        .args(["--args=freq", "--args=--min=abc"])
+        .output()
+        .expect("the binary runs");
+    assert_eq!(out.status.code(), Some(2), "the malformed number answers 2");
+    assert_eq!(
+        out.stdout,
+        [] as [u8; 0],
+        "the error leg keeps stdout empty"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        format!("wordtool: flag --min needs a number, saw 'abc'\n{usage}\n"),
+        "the refusal names the flag and the word beside the usage"
+    );
+    let out = ds()
+        .arg("run")
+        .arg(corpus("real_cli_tool.ds"))
         .args(["--args=bogus"])
         .output()
         .expect("the binary runs");
@@ -1122,19 +1204,8 @@ that          3
     );
     assert_eq!(
         String::from_utf8_lossy(&out.stderr),
-        r"wordtool: unknown command 'bogus'
-wordtool: text analysis over the embedded corpus
-usage: wordtool <command> [flags] [args]
-commands:
-  help                      this text
-  freq   [--min N] [--limit N] [--ignore-case]   word frequency
-  find   <needle> [--ignore-case]               matching lines, numbered
-  len                                          word length distribution
-flags:
-  --min N          words below N occurrences drop (freq)
-  --limit N        only the first N rows print (freq)
-  --ignore-case    fold the corpus to lower case first
-"
+        format!("wordtool: unknown command 'bogus'\n{usage}\n"),
+        "the refusal names the command beside the usage"
     );
 }
 
@@ -1287,6 +1358,21 @@ fn the_build_script_program_stamps_and_rebuilds_by_content() {
          43199b95e36576e1 (was 29b60429d829a68e)\n\x20 build net digest 79305ff4a679c007 (was \
          43c300cb6d53c316)\n\x20 build app digest 5c4e3641a74d260b (was -1607b42c472f5503)\n\x20 \
          round: 3 built 0 cached\n"
+    );
+}
+
+/// The URL router program over the http face's pure surface: the route
+/// table composes through router(), the hit captures and percent-decodes
+/// its `:word` segment with the query split off the target, the wrong
+/// method on a matched path answers 405, a path no pattern matches 404,
+/// and the decode and status-text helpers answer beside — no listener is
+/// opened, the socket-framing facts staying with the http_server fixture
+/// suite (the corpus's scripted-transport convention)
+#[test]
+fn the_url_router_program_routes_constructed_requests() {
+    run_golden(
+        "real_url_router.ds",
+        "200 word alfa 405 404\ndecoded word a b\na b\nNot Found\nOK\n",
     );
 }
 

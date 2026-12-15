@@ -1,13 +1,14 @@
 ---
 id: corpus-http-server-lifecycle
 description: "A corpus slice for the @std http server face and chan close: the router's pure surface and the close drain never answer under the corpus gate"
-status: in_progress
+status: done
 priority: 2
 type: task
 tags: [conformance, corpus, std, net]
 assignee: r16corp
 created_at: 2026-12-12T21:11:47.971624214Z
-updated_at: 2026-12-12T21:12:42.054304024Z
+updated_at: 2026-12-12T21:34:05.993769767Z
+done_at: 2026-12-12T21:34:05.993769767Z
 ---
 # corpus-http-server-lifecycle
 
@@ -44,3 +45,8 @@ println(status_text(404))                 // pub, http.ds:76
 ```
 
 Every printed fact is deterministic: route match, the query split off the target, `:word` capture percent-decoded, the wrong-method and miss statuses, the decode and the status text. The bytes body rides utf8_encode; no listener is opened. Accept: two new corpus run items with pinned goldens — the http face's deterministic core and the chan close drain both answer under the corpus gate.
+
+
+## Landed (2026-12-13, lane r16-corpus, 8cda88cd, base 363008f3)
+
+chan_surface.ds carries the close-and-drain run item (buffered element serving past close with its claim firing at the frame death, the none miss, the idempotent second close, closed true) and the send-after-close as a declared-but-uncalled trap item — staged `run` with the shift_bitwise trap-item note, not `reject`: closedness is runtime state, the checker fires no diagnostic on a send after close, so a reject staging would claim a refusal that never checks. real_url_router.ds joins the corpus: router() dispatch over constructed requests, the :word capture percent-decoded with the query split off the target, 405 and 404 faces, percent_decode and status_text beside, no listener. Goldens: chan row extended in place; the router row pins 200 word alfa 405 404 / decoded word a b / a b / Not Found / OK.

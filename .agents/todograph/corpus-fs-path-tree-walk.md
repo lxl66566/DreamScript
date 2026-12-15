@@ -1,13 +1,14 @@
 ---
 id: corpus-fs-path-tree-walk
 description: "Migrate real_dir_sync.ds's hand-rolled path helpers onto the @std fs face: the face's composition facts never run inside a corpus workload"
-status: in_progress
+status: done
 priority: 2
 type: task
 tags: [conformance, corpus, std]
 assignee: r16corp
 created_at: 2026-12-12T21:11:47.933774381Z
-updated_at: 2026-12-12T21:12:42.054079476Z
+updated_at: 2026-12-12T21:34:05.993502918Z
+done_at: 2026-12-12T21:34:05.993502918Z
 ---
 # corpus-fs-path-tree-walk
 
@@ -30,3 +31,8 @@ if fs_is_dir(full) { ... }               // was is_dir probing fs_list
 ```
 
 walk_files/walk_dirs, the sync plan and the report keep their structure and their `// items:` staging. Accept: the corpus gate exercises path_join/path_parent/fs_is_dir inside the tree walk with pinned goldens; fs_face.ds and fs_face.rs unchanged.
+
+
+## Landed (2026-12-13, lane r16-corpus, 2e04a689, base 363008f3)
+
+real_dir_sync.ds rides the face: fs-facing joins through path_join, the copy parent seam through path_parent (bare name answering none), the walks probing fs_is_dir with every class on the false side. The printed labels keep their own /-separated rel_join so the goldens stay host-independent (path_join would print the windows separator on windows); the mirror plan output stayed byte-identical and the drive-root rows stayed fixture-side. Lowering fact met at the migration: a literal `true` arm over the bool | io_err probe union refuses DS4009 (member-test position), so the probe keeps a helper narrowing io_err onto the false side before the plain-bool if.
