@@ -653,6 +653,47 @@ fn a_negative_numeric_literal_argument_stages() {
     assert_eq!(out, "-10 -9223372036854775808 -1.5\n");
 }
 
+/// A float answer keeps its exact bits through the embed: the sign
+/// word of -0.0 survives the literal spelling, so the bit-structural
+/// equality face answers the same at run as the unfixed computation.
+#[test]
+fn a_float_answer_keeps_its_bits_through_the_embed() {
+    let out = output_of(&source(concat!(
+        "tag float\n",
+        "fn nz(comptime x: float) -> float {\n",
+        "  (0.0 - 1.0) * 0.0\n",
+        "}\n",
+        "fn main() -> () {\n",
+        "  println(\"${nz(1.0) == (0.0 - 1.0) * 0.0} ${nz(1.0) == 0.0}\")\n",
+        "}\n",
+    )));
+    assert_eq!(out, "true false\n");
+}
+
+/// A NaN answer refuses at the embed: the literal spelling carries no
+/// NaN bits, and the bit-structural equality face would compare the
+/// embedded value against the runtime's own NaN bits differently than
+/// the unfixed computation does.
+#[test]
+fn a_nan_answer_refuses_at_the_embed() {
+    let rendered = evaluate_refused(
+        "nan_answer",
+        &source(concat!(
+            "tag float\n",
+            "fn nan(comptime x: float) -> float {\n",
+            "  0.0 / 0.0\n",
+            "}\n",
+            "fn main() -> () {\n",
+            "  println(\"${nan(1.0) == 0.0 / 0.0}\")\n",
+            "}\n",
+        )),
+    );
+    assert!(
+        rendered.contains("carries no NaN sign or payload bits"),
+        "the refusal names the NaN embed seam: {rendered}"
+    );
+}
+
 #[test]
 fn a_parenthesized_type_name_argument_stages() {
     let out = output_of(&source(concat!(

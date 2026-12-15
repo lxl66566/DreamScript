@@ -143,9 +143,14 @@ impl Budgets {
 
     /// Draws the pool down by the steps one charged run spent: the
     /// charge minus what the drive never consumed, so a site answering
-    /// well inside its charge costs the pool only what it ran.
+    /// well inside its charge costs the pool only what it ran. The
+    /// subtraction saturates: a run the entry door refused before any
+    /// step decoded can leave a leftover count past its own charge, and
+    /// the pool only ever draws down.
     fn spend(&mut self, charge: u64, unconsumed: u64) {
-        self.pool_left = self.pool_left.saturating_sub(charge - unconsumed);
+        self.pool_left = self
+            .pool_left
+            .saturating_sub(charge.saturating_sub(unconsumed));
     }
 
     /// Whether the pool, not the site's own wall, cut a dry run off:
@@ -1791,6 +1796,20 @@ fn parse_int_word(text: &str, negative: bool) -> Option<i64> {
     i64::try_from(magnitude).ok()
 }
 
+/// One NaN answer's refusal: the embed spells floats as text, and the
+/// text carries no sign or payload bits, while the runtime's own float
+/// arithmetic answers the platform's NaN bits — under bit-structural
+/// equality the embedded value would compare differently from the same
+/// computation at run, so the answer refuses instead of embedding a
+/// value the source cannot reproduce.
+fn nan_answer_refusal() -> String {
+    "a NaN answer does not embed: the embed spells floats as text, and the text carries no NaN \
+     sign or payload bits, while the runtime's own arithmetic answers the platform's NaN bits, so \
+     the embedded value would compare differently from the same computation at run; compute the \
+     NaN at run instead"
+        .to_owned()
+}
+
 /// The embeddable answer vocabulary, the clause every embed refusal's
 /// tail names.
 const EMBEDDABLE: &str = "the embeddable answers are int, float, bool, string, a list over \
@@ -1873,6 +1892,9 @@ fn embed(
             Ok(ComptimeConst::Int(word))
         },
         Value::F64(word) => {
+            if word.is_nan() {
+                return Err(nan_answer_refusal());
+            }
             gate_scalar_answer(call_ty, "float", analyzed, site)?;
             Ok(ComptimeConst::Float(word))
         },
@@ -1998,7 +2020,12 @@ fn embed_tuple(
         let name = tuple_elem_name(*elem, analyzed);
         let item = match (word, name.as_deref()) {
             (Value::I64(word), Some("int")) => ComptimeConst::Int(*word),
-            (Value::F64(word), Some("float")) => ComptimeConst::Float(*word),
+            (Value::F64(word), Some("float")) => {
+                if word.is_nan() {
+                    return Err(nan_answer_refusal());
+                }
+                ComptimeConst::Float(*word)
+            },
             (Value::Bool(word), Some("bool")) => ComptimeConst::Bool(*word),
             (Value::Ref(word), Some("string")) => ComptimeConst::Str(
                 vm.objects()
@@ -2069,7 +2096,12 @@ fn embed_list(
     for elem in elems {
         items.push(match elem {
             Value::I64(word) => ComptimeConst::Int(*word),
-            Value::F64(word) => ComptimeConst::Float(*word),
+            Value::F64(word) => {
+                if word.is_nan() {
+                    return Err(nan_answer_refusal());
+                }
+                ComptimeConst::Float(*word)
+            },
             Value::Bool(word) => ComptimeConst::Bool(*word),
             Value::Ref(word) => ComptimeConst::Str(
                 objects
