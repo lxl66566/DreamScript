@@ -25,7 +25,7 @@ leftovers() {
 }
 
 cleanup() {
-    rm -f "$tmp/ds" "$tmp/ds-bad" "$tmp/ds-stale" "$tmp/ds-other" "$tmp/ds-park" "$tmp/park.pid" "$tmp/out.txt"
+    rm -f "$tmp/ds" "$tmp/ds-bad" "$tmp/ds-stale" "$tmp/ds-other" "$tmp/ds-park" "$tmp/park.pid" "$tmp/out.txt" "$tmp/sweep-mirror.txt" "$tmp/ds-sweep-test.lock"
     rm -rf "$tmp/tmpdir"
     rmdir "$tmp" 2>/dev/null
 }
@@ -90,7 +90,7 @@ chmod +x "$tmp/ds" "$tmp/ds-bad" "$tmp/ds-stale" "$tmp/ds-other" "$tmp/ds-park"
 
 # ---- syntax ------------------------------------------------------------------
 
-for script in run.sh startup.sh ab.sh; do
+for script in run.sh startup.sh ab.sh sweep.sh; do
     if sh -n "$here/$script" 2>"$tmp/out.txt"; then
         echo "ok   $script parses"
     else
@@ -231,7 +231,69 @@ else
     fail "ab.sh lost a side's identity: $(cat "$tmp/out.txt")"
 fi
 
-# ---- interrupt cleanup -------------------------------------------------------
+# ---- sweep.sh arguments and exit codes ---------------------------------------
+
+# --dry-run resolves paths textually, probes no binary, and executes nothing,
+# so it answers green with no ds built at all.
+watchdog sh "$here/sweep.sh" --dry-run --kernels fib --rounds 2 >"$tmp/out.txt" 2>&1
+expects "sweep.sh dry-run passes with no binary" 0 $?
+if grep -q '^dry: .* --tier2 .* # tier2 round 2' "$tmp/out.txt" && grep -q 'nothing executed' "$tmp/out.txt"; then
+    echo "ok   sweep.sh dry-run prints the planned commands"
+else
+    fail "sweep.sh dry-run lost its plan: $(cat "$tmp/out.txt")"
+fi
+
+watchdog sh "$here/sweep.sh" --rounds abc >/dev/null 2>&1
+expects "sweep.sh refuses a non-numeric round count" 2 $?
+
+watchdog sh "$here/sweep.sh" --rounds 0 >/dev/null 2>&1
+expects "sweep.sh refuses a zero round count" 2 $?
+
+watchdog sh "$here/sweep.sh" --profile jit >/dev/null 2>&1
+expects "sweep.sh refuses an unknown profile" 2 $?
+
+watchdog sh "$here/sweep.sh" --kernels nope --dry-run >/dev/null 2>&1
+expects "sweep.sh refuses an unmatched kernel name" 2 $?
+
+# The subject rule is run.sh bench's: a build whose baked identity is not the
+# one the tree folds now refuses before any round runs.
+DS_BIN="$tmp/ds-stale" watchdog sh "$here/sweep.sh" --kernels fib >/dev/null 2>&1
+expects "sweep.sh refuses a stale build" 1 $?
+
+# A run that exits nonzero is no wall: the row prints WALL-INVALID, the miss
+# names itself on stderr, and the invocation carries the failure.
+DS_BIN="$tmp/ds-bad" watchdog sh "$here/sweep.sh" --kernels fib --rounds 1 >"$tmp/out.txt" 2>&1
+expects "sweep.sh fails on a dead interpreter" 1 $?
+if grep -q 'WALL-INVALID' "$tmp/out.txt"; then
+    echo "ok   sweep.sh names the invalid row instead of dropping it"
+else
+    fail "sweep.sh lost the WALL-INVALID row: $(cat "$tmp/out.txt")"
+fi
+
+# One green stand-in round answers a valid row (the fake binary prints the
+# fib golden both tiers), and the saved stream carries its own record.
+DS_BIN="$tmp/ds" watchdog sh "$here/sweep.sh" --kernels fib --rounds 1 --out "$tmp/sweep-mirror.txt" >"$tmp/out.txt" 2>&1
+expects "sweep.sh passes a green round" 0 $?
+if grep -q '^fib ' "$tmp/out.txt" && grep -q '# sweep: .* lock=' "$tmp/out.txt"; then
+    echo "ok   sweep.sh prints the kernel row and the header"
+else
+    fail "sweep.sh printed no row: $(cat "$tmp/out.txt")"
+fi
+if grep -q '^fib ' "$tmp/sweep-mirror.txt" && grep -q 'lock=' "$tmp/sweep-mirror.txt"; then
+    echo "ok   sweep.sh --out mirrors the stream"
+else
+    fail "sweep.sh --out mirror broken"
+fi
+
+DS_BIN="$tmp/ds" watchdog sh "$here/sweep.sh" --kernels fib --rounds 1 --json >"$tmp/out.txt" 2>&1
+expects "sweep.sh bench --json passes a green round" 0 $?
+if grep -q '"profile":"dev"' "$tmp/out.txt" && grep -q '"t1_ms"' "$tmp/out.txt"; then
+    echo "ok   sweep.sh --json records the meta and the row"
+else
+    fail "sweep.sh --json lost its rows: $(cat "$tmp/out.txt")"
+fi
+
+# ---- interrupt cleanup ------------------------------------------------------- -------------------------------------------------------
 # A trap cannot fire while the shell waits on a foreground command, and a
 # parked interpreter outlives the TERM its `timeout` wrapper forwards: the
 # harness must end its own subtree and remove its temp files. The harness is
@@ -281,6 +343,7 @@ interrupt_case() {
 interrupt_case run.sh check fib
 interrupt_case startup.sh bench -n 2
 interrupt_case ab.sh "$tmp/ds-park" "$tmp/ds" 2 fib
+interrupt_case sweep.sh --kernels fib --rounds 5 --lock "$tmp/ds-sweep-test.lock"
 
 if [ "$failures" -gt 0 ]; then
     echo "selftest: $failures failure(s)"

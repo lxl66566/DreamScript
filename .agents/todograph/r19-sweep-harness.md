@@ -1,0 +1,24 @@
+---
+id: r19-sweep-harness
+description: One-command kernel wall sweep harness per the re-measure plan protocol; pipeline dry-run only
+status: done
+priority: 2
+type: task
+tags: [M9, performance, tooling]
+assignee: r19sweep
+created_at: 2026-12-14T23:07:34.755917482Z
+updated_at: 2026-12-14T23:13:01.01511741Z
+done_at: 2026-12-14T23:13:01.01511741Z
+---
+
+## Harness shape ruling (2026-12-15, machine-made, lane r19sweep)
+
+New orthogonal `benchmarks/sweep.sh`, no existing script extended: `ab.sh`'s contract is two binaries over one tier (it refuses a pair carrying one identity, so one binary's two tiers cannot ride it), and `run.sh bench` times one tier per cell with no golden gate on the timed path. The sweep's contract is one binary, two tier asks, per-round golden equality gating the wall data — a different refusal surface, so a fourth script beside the three, reusing their machinery verbatim: the TIMEOUT guard with the KILL grace, the descendants/kill_tree signal traps, the GNU `date +%s%N` scale probe, the `median_of` awk, the run.sh-style build-identity gate (baked digest must equal the tree's fresh fold), and the run.sh check-style golden extraction (`^result:` last line, CR-stripped, against `kernels/<name>.golden`).
+
+Protocol per kernel (the tier2-entry-osr-plan re-measure plan, the same shape the r15-t2f wallclock record rode and pitfalls/testing-and-perf.md holds): N interleaved rounds (default 3; tier 1 then tier 2 per round), every run `ds run --print-result --no-cache <kernel.ds>` with `--tier2` only on the tier-2 leg, whole-process wall clock. Profile: `--profile dev|release`, default dev (the dev-host precedent — the r15-t2f record's band is dev-profile provisional), release optional; the default binary path follows the profile (`target/debug/ds` vs `target/release/ds`), `DS_BIN` overrides both and is recorded. Validity gate: a kernel's wall row exists only if every run of every round (both tiers) exits 0, its `result:` line equals the golden, and all runs' stdout bytes are identical (tier 1's output is the reference, `cmp`-checked — the digest assertion); any miss marks the row `WALL-INVALID(<detail>)` in the table and JSON, no partial medians, the invocation exits nonzero. Summary row per kernel: t1 median ms, t2 median ms, t2x = t1/t2 speedup, digest `eq`/`WALL-INVALID`. Output: stdout table; `--json` answers one object per row, meta line first (date, git, ds version, build digest, path, profile, rounds, lock); `--out FILE` mirrors everything to a file (the results/ snapshot convention stays run.sh's `> results/<date>-tier2-sweep.jsonl`).
+
+Lock and bounds: the whole invocation holds `flock -x` on one lock file (`--lock PATH`, default `${TMPDIR:-/tmp}/ds-tier2-sweep.lock`) acquired before the first run and released at exit; per run the TIMEOUT guard caps the wall (the "one kernel one timeout cap" discipline). A host without `flock` (Windows git bash) warns and records `lock=none` in the header and meta — portability over refusal, honesty via the record, the TIMEOUT passthrough precedent. Parameters: `--kernels "a b"` filter (default the kernels/ full set; an unmatched name refuses), `--rounds N` (positive integer), `--profile`, `--json`, `--out`, `--lock`, `--dry-run`. `--dry-run` prints the resolved binary and every command the run would execute (kernel x round x tier), acquires no lock, runs nothing, and refuses only on argument errors — the pipeline-validation mode.
+
+## Pipeline validation (2026-12-15, machine-made, lane r19sweep): one kernel, one round, dry-run only
+
+The single end-to-end run this round was allowed: `sweep.sh --kernels maps --rounds 1 --out /tmp/...` (maps, the smallest dev-profile wall), the whole invocation under `timeout 300` with the harness's own exclusive flock held (`/tmp/ds-tier2-sweep.lock`), dev profile, the freshly built `target/debug/ds` whose baked digest equals the tree's fold (the identity gate's first real pass). Result: tier 1 695.7 ms, tier 2 566.4 ms, t2x 1.23x, digest eq, exit 0. The equality row is the honest reading — maps main still refuses its uncovered row face (the jit-tier2-real-body-faces census), so both tiers run interpreted and only a face landing moves the wall; the 1.23x spread is dev-host noise under concurrent lane load (load average 7-41 across the round). No wall claim is made; the /tmp validation artifacts are deleted. `selftest.sh` grew the sweep cases (13 new, all green): dry-run answers with no binary built, the argument refusals (rounds/profile/kernel), the stale-build refusal, the WALL-INVALID row naming a dead interpreter, the `--out` mirror, `--json` meta+row, and the interrupt case (parked child reaped, temp files removed, lock kept outside the counted tmpdir). Format gates: `shfmt -d -i 4` clean on both touched scripts (wallclock.sh's pre-existing shfmt delta on main untouched); no rust or toml touched, so cargo fmt/tombi/clippy do not apply.

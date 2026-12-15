@@ -16,3 +16,15 @@ How to run:
 - CI mirror: `cargo nextest run -p ds-cli --test fuzz_parity` — the corpus sweep (conformance, probes, examples, benchmarks, the seed corpora, package members excluded) reds on any gap outside `carded()`, the pins red when a fix lands, and the raw-byte arm panics on `DS4030`.
 
 The corpus `corpus/parity/` seeds every in-parity .ds source in the repo's corpora, mirroring their repo-relative layout; a source the differential flags mechanically (any `Verdict::Gap`) stays out. The mirror's `carded()` pins the known gap classes by path, code, and finding card — a fix landing reds `carded_gaps_stay_carded`, and the entry leaves in the fix's own commit. A file beside its own `ds.pkg` is a package member: its reading is the package graph's, outside the single-package scope, and the sweep leaves it to the package probes.
+
+## Campaign discipline
+
+A campaign runs one target under a hard wall budget, never unbounded: `flock -s <lock> -c 'timeout <budget+60> cargo fuzz run <target> -j <workers> -- -dict=... -max_total_time=<budget> -timeout=... -rss_limit_mb=... -print_final_stats=1'` in the background, with `-j` sized to host RAM under a sanitizer and two campaigns at most in flight. Pass `-dict=` explicitly wherever a text grammar is under mutation (`dict/parse.dict`, `dict/check.dict`); a binary-format or generator target runs dict-less because its bytes drive framing gates or a generator's rolls, not text mutation — the campaign record names the dictionary and the corpus start either way, beside the budget and the outcome.
+
+When a campaign finds a crash:
+1. Preserve the artifact under `fuzz/artifacts/<target>/`; the finding card carries the target, the input, and the panic/assert/ASan report verbatim.
+2. Reproduce deterministically against the built binary before minimizing anything.
+3. Minimize with `cargo fuzz tmin <target> <artifact>`. A Rust panic aborts before libFuzzer's deadly-signal callback registers, so tmin can miss panic crashes entirely — shrink by hand from the panic message instead.
+4. Classify against the mirrors' `carded()` pins and the finding cards: a carded class is excluded from the campaign (the input patched around it), not re-filed.
+5. A new class lands as one commit: the fix, the minimized reproducer as a corpus seed (`git add -f`; `fuzz/corpus` is gitignored yet tracked; the dsmod seed sets regenerate through `tools/gen_dsmod_seeds.rs` / `gen_lower_seeds.rs` whenever the accepted-bytes set moves), the nextest-pinned fixture in the target's mirror (a seed-is-a-module mirror demands an accepted input, a never-panic mirror tolerates a refused one), and the `carded()` entry's removal — the pin reds the moment the fix lands, so the entry leaves in that same commit.
+6. Close the round with every corpus mirror green (`cargo nextest run -j 4` over the mirror suites under the flock).
