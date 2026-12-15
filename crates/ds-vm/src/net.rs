@@ -1285,7 +1285,7 @@ pub(crate) fn net_recv_fn(
     out: &mut OutputSink,
     args: &[Value],
 ) -> Result<NativeResult, Trap> {
-    recv_impl(heaps, out, args, "net_recv", false, None)
+    recv_impl(heaps, out, args, "net_recv", false, None, 1)
 }
 
 /// `net_recv_raw(conn: int, max_bytes: int) -> bytes | net_err`: the
@@ -1296,7 +1296,7 @@ pub(crate) fn net_recv_raw_fn(
     out: &mut OutputSink,
     args: &[Value],
 ) -> Result<NativeResult, Trap> {
-    recv_impl(heaps, out, args, "net_recv_raw", true, None)
+    recv_impl(heaps, out, args, "net_recv_raw", true, None, 1)
 }
 
 /// `net_recv_deadline(conn: int, nanos: int, max_bytes: int) -> string |
@@ -1337,7 +1337,7 @@ fn deadline_recv_impl(
     if nanos <= 0 {
         return Ok(expired(heaps, op, &conn.to_string(), bound));
     }
-    recv_impl(heaps, out, args, op, raw, Some(bound))
+    recv_impl(heaps, out, args, op, raw, Some(bound), 2)
 }
 
 /// The read's shared body: the bridge's offloaded read, the parking
@@ -1352,9 +1352,12 @@ fn recv_impl(
     op: &'static str,
     raw: bool,
     bound: Option<Duration>,
+    max_at: usize,
 ) -> Result<NativeResult, Trap> {
     let conn = i64_arg(args, 0)?;
-    let max = i64_arg(args, 1)?;
+    // the plain recv's max rides the second argument, the deadline
+    // twins' own max the third (the deadline word holds the second)
+    let max = i64_arg(args, max_at)?;
     if max < 1 {
         return Ok(net_err(
             heaps,

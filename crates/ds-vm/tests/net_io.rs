@@ -35,8 +35,8 @@ use ds_vm::{
     assemble,
     native::{PLATFORM_IO_OK, PLATFORM_NET_OTHER, PLATFORM_NET_REFUSED, PLATFORM_NET_TIMEOUT},
     platform::{
-        Capability, OP_HTTP_GET, OP_NET_CLOSE, OP_NET_CONNECT, OP_NET_RECV, OP_NET_SEND, Platform,
-        STD_NAME,
+        Capability, OP_HTTP_GET, OP_NET_CLOSE, OP_NET_CONNECT, OP_NET_RECV, OP_NET_RECV_DEADLINE,
+        OP_NET_SEND, Platform, STD_NAME,
     },
 };
 
@@ -55,12 +55,13 @@ fn platform(index: u32) -> Const {
 /// recv cap immediate.
 fn pool() -> Vec<Const> {
     vec![
-        platform(OP_NET_CONNECT), // k0
-        platform(OP_NET_SEND),    // k1
-        platform(OP_NET_RECV),    // k2
-        platform(OP_NET_CLOSE),   // k3
-        platform(OP_HTTP_GET),    // k4
-        Const::I64(4096),         // k5: net_recv max_bytes in `echo`
+        platform(OP_NET_CONNECT),       // k0
+        platform(OP_NET_SEND),          // k1
+        platform(OP_NET_RECV),          // k2
+        platform(OP_NET_CLOSE),         // k3
+        platform(OP_HTTP_GET),          // k4
+        Const::I64(4096),               // k5: net_recv max_bytes in `echo`
+        platform(OP_NET_RECV_DEADLINE), // k6
     ]
 }
 
@@ -280,6 +281,83 @@ fn recv_payload() -> FunctionDef {
     )
 }
 
+/// `(host: string, port: int, nanos: int, max: int) -> string`: connect,
+/// the bounded-timeout recv, close — the read's payload string (or the
+/// failing call's message under either error class). The pin body rides
+/// it to prove the deadline read answers its own max_bytes word, never
+/// the deadline's slot rendering of the nanos argument.
+///
+/// Slots: [host, port, nanos, max, conn, got, t, overlay tag, overlay payload].
+fn deadline_recv_payload() -> FunctionDef {
+    def(
+        "deadline_recv_payload",
+        &[Ref, I64, I64, I64, I64, Ref, Bool, Raw, Raw, Raw],
+        4,
+        3,
+        &[
+            Uop::Funcf { frame_slots: 10 },
+            Uop::Mov { dst: 7, src: 0 },
+            Uop::Mov { dst: 8, src: 1 },
+            Uop::Call {
+                callee: k(0),
+                nargs: 2,
+            },
+            Uop::TagTest {
+                dst: 6,
+                src: 7,
+                tag: PLATFORM_NET_REFUSED,
+            },
+            Uop::Jmpif {
+                cond: 6,
+                target: 21,
+            },
+            Uop::TagTest {
+                dst: 6,
+                src: 7,
+                tag: PLATFORM_NET_TIMEOUT,
+            },
+            Uop::Jmpif {
+                cond: 6,
+                target: 21,
+            },
+            Uop::Mov { dst: 4, src: 8 },
+            Uop::Mov { dst: 7, src: 4 },
+            Uop::Mov { dst: 8, src: 2 },
+            Uop::Mov { dst: 9, src: 3 },
+            Uop::Call {
+                callee: k(6),
+                nargs: 3,
+            },
+            Uop::TagTest {
+                dst: 6,
+                src: 7,
+                tag: PLATFORM_NET_REFUSED,
+            },
+            Uop::Jmpif {
+                cond: 6,
+                target: 21,
+            },
+            Uop::TagTest {
+                dst: 6,
+                src: 7,
+                tag: PLATFORM_NET_TIMEOUT,
+            },
+            Uop::Jmpif {
+                cond: 6,
+                target: 21,
+            },
+            Uop::Mov { dst: 5, src: 8 },
+            Uop::Mov { dst: 7, src: 4 },
+            Uop::Call {
+                callee: k(3),
+                nargs: 1,
+            },
+            Uop::Ret { src: 5 },
+            Uop::Ret { src: 8 }, // the failing call's message payload
+        ],
+    )
+}
+
 /// `(host: string, port: int, data: string) -> string`: connect, close,
 /// then send — the send on a closed handle yields the `net_err` message
 /// (the close itself is total, so no failure branch follows it).
@@ -373,6 +451,7 @@ fn net_registry() -> ModuleRegistry {
         fetch(),
         connect_payload(),
         recv_payload(),
+        deadline_recv_payload(),
         stale_send(),
         close_tag(),
         leak(),
@@ -477,6 +556,36 @@ fn an_orderly_close_recvs_the_empty_string() {
         .run("net", "recv_payload", &args)
         .expect("connect, recv, close succeed");
     assert_eq!(payload_string(&mut vm, &result), "", "close yields empty");
+}
+
+/// The deadline read answers its own max_bytes word: a socket holding
+/// 100 bytes read under `net_recv_deadline(conn, nanos, 5)` yields
+/// exactly 5 — the deadline word never doubles as the read bound (the
+/// arg-index bug that made every deadline read ride the 1 MiB cap).
+#[test]
+fn a_deadline_recv_answers_its_own_max_bytes() {
+    let (listener, port) = local_listener();
+    thread::spawn(move || {
+        let (mut sock, _) = listener.accept().expect("accept");
+        sock.write_all(&[b'x'; 100]).expect("write the payload");
+        thread::sleep(Duration::from_millis(300));
+    });
+    let mut vm = Vm::new(net_registry());
+    let args = [
+        string(&mut vm, "127.0.0.1"),
+        Value::I64(i64::from(port)),
+        Value::I64(1_000_000_000),
+        Value::I64(5),
+    ];
+    let result = vm
+        .run("net", "deadline_recv_payload", &args)
+        .expect("the bounded read answers, never traps");
+    let text = payload_string(&mut vm, &result);
+    assert_eq!(
+        text.len(),
+        5,
+        "the read rides its own max, not the deadline word: {text:?}"
+    );
 }
 
 #[test]
