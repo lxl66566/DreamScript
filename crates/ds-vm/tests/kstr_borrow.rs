@@ -8,6 +8,7 @@
 //! with its death, so the borrowed words cost nothing that outlives
 //! the frame that hosted them).
 
+use ds_mod::{Constant, Function, Hash128, Module, TargetClass};
 use ds_vm::{
     Const, ConstKind, FrameAnswer, FunctionDef, ModuleBuildError, ModuleRegistry, ModuleVersion,
     Value, Vm,
@@ -186,5 +187,102 @@ fn a_borrow_hit_on_a_claim_installed_entry_pins_before_serving() {
         vm.objects().is_empty(),
         "the completed root released the pin and the claims: {} live",
         vm.objects().len()
+    );
+}
+
+/// The same borrow shape as a dsmod module, for the tier-2 install: the
+/// loader compiles the pages at install (the switch arms at VM creation),
+/// so the compiled root's completion boundary rides this fixture.
+fn pins_module() -> Module {
+    let code: Vec<Inst> = vec![
+        Uop::Funcf { frame_slots: 5 }.into(),          // 0
+        Uop::KstrBorrow { dst: 0, kidx: k(0) }.into(), // 1: the borrow load
+        Uop::Kstr { dst: 1, kidx: k(0) }.into(),       // 2: the acquiring load
+        Uop::EqStr {
+            dst: 2,
+            lhs: 0,
+            rhs: 1,
+        }
+        .into(), // 3
+        RcOp::Dec { src: 1 }.into(),                   // 4: the acquire's claimant dec
+        Uop::KstrBorrow { dst: 3, kidx: k(1) }.into(), // 5
+        Uop::EqStr {
+            dst: 4,
+            lhs: 0,
+            rhs: 3,
+        }
+        .into(), // 6
+        Uop::Ret { src: 2 }.into(),                    // 7
+    ];
+    let main = Function::new(
+        "main",
+        FrameLayout::new(
+            vec![
+                SlotType::Ref,
+                SlotType::Ref,
+                SlotType::Bool,
+                SlotType::Ref,
+                SlotType::Bool,
+            ],
+            0,
+            0,
+        )
+        .expect("valid fixture layout"),
+        vec![
+            Constant::Str("pinned".into()),
+            Constant::Str("other".into()),
+        ],
+        code,
+    )
+    .expect("valid fixture function");
+    Module::new(
+        "kstr_borrow",
+        TargetClass::Bytecode,
+        Hash128::compute(b"kstr borrow pins"),
+    )
+    .with_function(main)
+}
+
+/// The compiled root's completion runs the death walk the interpreted
+/// drive's death does: the delivered word's claim crosses with it, the
+/// store's intern pins release (the canonical copies the page's borrow
+/// loads named), the kstr rows drop, and the fiber's arena releases
+/// whole. Without the walk the page's borrow pins outlive the drive —
+/// the store the tiers leave behind disagrees with tier 1's.
+#[test]
+fn a_compiled_root_releases_the_pins_at_its_completion_boundary() {
+    let mut off = Vm::new(ModuleRegistry::new());
+    off.install_dsmod(pins_module())
+        .expect("the fixture installs");
+    let want = off
+        .run("kstr_borrow", "main", &[])
+        .expect("the drive answers");
+    assert_eq!(want, FrameAnswer::one(Value::Bool(true)));
+    assert!(
+        off.objects().is_empty(),
+        "the interpreted death released the pins: {} live",
+        off.objects().len()
+    );
+
+    let mut on = Vm::new(ModuleRegistry::new());
+    on.enable_tier2();
+    on.install_dsmod(pins_module())
+        .expect("the fixture installs");
+    let version = on
+        .registry()
+        .current_version("kstr_borrow")
+        .expect("the tier-2 install lands");
+    assert!(
+        version.word1(0).is_some(),
+        "the fixture's page flips: the borrow shape compiles"
+    );
+    let got = on
+        .run("kstr_borrow", "main", &[])
+        .expect("the drive answers");
+    assert_eq!(got, want, "the tiers agree on the answer");
+    assert!(
+        on.objects().is_empty(),
+        "the compiled root's completion released the pins: {} live",
+        on.objects().len()
     );
 }

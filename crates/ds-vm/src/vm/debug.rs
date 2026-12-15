@@ -550,8 +550,24 @@ impl Vm {
             &[],
         ) {
             // the page answered the root: the death boundary runs the
-            // same drain and delivery the interpreted drive's did
+            // same walk the interpreted drive's death did — the
+            // delivered word's claim crosses with it, the store's
+            // intern pins release (the canonical copies the page's
+            // borrow loads named), the kstr rows drop, and the fiber's
+            // arena releases whole (the page's boundary bracket left
+            // the cursor at the frame entry; the death rewinds to the
+            // base the interpreted death rewinds to) — then the drain
+            // and delivery
             Ok(Some(word1::SeamAnswer::Word(value))) => {
+                if let Value::Ref(word) = value {
+                    self.claims[self.current.index()].release(word);
+                }
+                self.objects.release_pins();
+                self.reclaim_fiber_kstr_rows(self.current);
+                self.pool[self.current.index()].arena.release_all();
+                let fiber = &mut self.pool[self.current.index()];
+                fiber.state = FiberState::Dead;
+                fiber.resume = None;
                 RootEntry::Done(self.finish_root(FrameAnswer::one(value)))
             },
             // the span answer rides a caller's overlay; the root
