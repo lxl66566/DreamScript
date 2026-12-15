@@ -60,7 +60,13 @@ const COMPILED_LEAF: &str = "clone#int#clone";
 /// the module, so each tier state compiles the deterministic chain
 /// afresh.
 fn install(tier2: bool) -> Vm {
-    let module = kernel_chain::compiled(KERNEL, &kernel_chain::source(KERNEL));
+    install_kernel(KERNEL, tier2)
+}
+
+/// The same install over any kernel file, the strings golden-parity leg
+/// sharing the seam.
+fn install_kernel(name: &str, tier2: bool) -> Vm {
+    let module = kernel_chain::compiled(name, &kernel_chain::source(name));
     let mut registry = ModuleRegistry::new();
     registry.install_platform(Platform::std());
     let mut vm = Vm::new(registry);
@@ -218,4 +224,74 @@ fn the_real_kernel_module_answers_identically_behind_the_tier_switch() {
         on.objects().len(),
         "the tiers disagree on the drive's leftover liveness"
     );
+}
+
+/// The strings kernel's golden-parity leg: the kernel whose flipped
+/// helpers ride the checked/fallible str rows' marshal (the substring
+/// window answer and the parse_int span over the tag-test joins). Both
+/// tiers drive the real `ds run` chain's module and must print the
+/// committed golden byte for byte; the tier-2 side pins the helper the
+/// face rode (`view_slice`, the substring cut over the checked window)
+/// really flipping, so the marshal's marshaler can never go stale
+/// silently.
+#[test]
+fn the_strings_kernel_answers_the_golden_on_both_tiers() {
+    const KERNEL: &str = "strings";
+    const MODULE: &str = "strings";
+    let golden = kernel_chain::golden_line(KERNEL);
+
+    let mut off = install_kernel(KERNEL, false);
+    let off_answer = drive_module(&mut off, MODULE, "main");
+    assert_eq!(
+        String::from_utf8_lossy(off.captured_output()).trim_end(),
+        golden,
+        "the tier-1 drive prints the committed golden"
+    );
+
+    let mut on = install_kernel(KERNEL, true);
+    let on_version = on
+        .registry()
+        .current_version(MODULE)
+        .expect("the tier-2 install lands");
+    if ds_jit::word1::available() {
+        let lowered = on_version
+            .lowering()
+            .expect("the tier-2 load builds the partial lowering");
+        let (pos, _) = on_version
+            .functions()
+            .iter()
+            .enumerate()
+            .find(|(_, function)| function.name == "view_slice")
+            .expect("view_slice rides the module table");
+        assert!(
+            lowered.refusals[pos].is_none(),
+            "view_slice's own lowering stands"
+        );
+        let pos = u32::try_from(pos).expect("the table fits u32");
+        assert!(
+            on_version.word1(pos).is_some(),
+            "view_slice's page flips: the covered str rows serve its sites"
+        );
+    }
+    let on_answer = drive_module(&mut on, MODULE, "main");
+    assert_eq!(off_answer, on_answer, "the tiers disagree on main");
+    assert_eq!(
+        String::from_utf8_lossy(off.captured_output()).trim_end(),
+        golden,
+        "the tier-1 drive prints the committed golden"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(on.captured_output()).trim_end(),
+        golden,
+        "the tier-2 drive prints the committed golden"
+    );
+}
+
+/// Runs one module's entry and answers the frame's words, the module
+/// name spelled because the leg rides two kernels.
+fn drive_module(vm: &mut Vm, module: &str, entry: &str) -> Vec<Value> {
+    vm.run(module, entry, &[])
+        .unwrap_or_else(|trap| panic!("{module}.{entry} traps: {trap:?}"))
+        .as_slice()
+        .to_vec()
 }

@@ -5,9 +5,9 @@ status: in_progress
 priority: 1
 type: task
 tags: [perf, jit, tier2]
-assignee: r15osr
+assignee: r18hop
 created_at: 2026-12-10T19:52:00.88290084Z
-updated_at: 2026-12-12T19:59:06.681099512Z
+updated_at: 2026-12-13T19:48:39.218628133Z
 ---
 ## Current state
 Review section 4.3 of docs/reviews/2026-12-11-language-and-dx-review.md: fib gains 6.9x under --tier2; the other nine kernels are unchanged because every hot loop sits in main, built by push_entry_frame which never consults the word-1 writer. Direct probes show compiled scalar (2.59x) and float (4.27x) pages are real once entered. Related open card: jit-tier2-real-body-faces (per-face refusals), word1-calls (word-1 lanes).
@@ -69,3 +69,4 @@ Route: `word1_stop_door` answers the suspension observation last, after the canc
 - Pins, all green: the tier-pair differential `a_suspension_request_parks_the_page_resident_child_identically` (entry_flip.rs — spawned child's spin page flipped, both tiers park Yielded(bare tag) Preempted, the disarmed resume answers 220000), the unit pin `a_suspension_request_parks_the_entry_and_the_resume_restarts_the_body_whole` (word1.rs entry_pins — park at pc 0, guard re-armed, request consumed, restart answers 200000), the run-door leg `a_requested_root_run_restarts_the_page_whole_and_answers` (both tiers 200000 through vm.run), the callee-page leg `a_suspension_request_over_a_page_resident_callee_answers_identically` (tier_stopdoor.rs — the door parks the ride at the call site, both tiers answer 5000050000), and the rank leg `a_standing_cancel_outranks_a_standing_suspension_request` (a raised shutdown over an armed request cuts both tiers, the request never masking the cut).
 - Suites on this tree: ds-jit + ds-vm 1037/1037 green (nextest -j 4 under the shared lock, the whole affected packages), clippy -D warnings clean on both (the lib re-checked after a touch as positive evidence), fmt clean. No timing claims, no benches, no wall-clock probes.
 - Residuals unchanged in priority order: face 1 (the Uop-callee hop dodge) stands as ruled this round — the fix is a writer face, spelled two ways on the ruling entry (caller-side CALL-stencil restamp with spill/restore and post-layout pool relocations, or version-wide pooled constants in the lowering); the entry report's hop push and the tail-hop rename stay landed-correct-unreachable until it lands. New observation from this slice, same exposure class, not built: the door serves neither `fair_yield_due` (the interpreted cadence's turn ceiling under contained drives — a page-resident looper under the single-thread executor's sweep delays the owner's bounded pass until it completes) nor the sampling tick; unnamed by this card, recorded for the next ruling. The ride-end restart's observable staying the unit pin (the batch resolution cuts parked siblings at the sweep) also stands.
+stale lane claims (r15osr/r17slots) released at round r18 start; lanes re-pick fresh

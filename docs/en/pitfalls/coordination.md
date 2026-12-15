@@ -91,3 +91,7 @@ rg content search without an explicit path argument silently returns zero matche
 ## 2026-12-13 — cargo fuzz builds need a private CARGO_HOME
 
 A cargo-fuzz build wedged holding the host shared cargo package-cache lock and blocked every other lane's cargo until killed. Fuzz lanes export a private CARGO_HOME (hardlink-copied registry, offline build) before building; the recipe lives on the fuzz-target-health card. Found by lane r16-fuzz.
+
+## 2026-12-14 — a card recorded face can be stale on arrival; re-verify at tip before building
+
+A card note recording a divergence names the tree state it was measured at, not a permanent fact: the r17slots flip probe ran at 12:00 and named the strings-kernel marshal rows as the strings tier-2 divergence face; r17-parse scratch-pool fix 905a64bf landed at 12:05 and retired it, so the r18marshal lane found no bug at tip and collapsed to pinning what the manual probe lacked (the durable differential and golden-parity legs). Before a lane codes a fix from a recorded face, re-run the minimal repro at tip; if it answers honestly the slice shrinks to pins. Found by lane r18marshal.

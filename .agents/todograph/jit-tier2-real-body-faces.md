@@ -1,12 +1,13 @@
 ---
 id: jit-tier2-real-body-faces
 description: "Real-body tier-2 faces: the frame-close arena concat, the claiming loads, the callable rows, and the nursery boundary row's width"
-status: open
+status: in_progress
 priority: 2
 type: task
 tags: [perf, jit, tier2]
+assignee: r18maps
 created_at: 2026-12-08T21:00:15.553233231Z
-updated_at: 2026-12-13T03:18:27.759360888Z
+updated_at: 2026-12-13T19:48:49.237964867Z
 ---
 ## Measured evidence (lane/perf-survey, 2026-12-09, harness over the `ds run` chain in /tmp/tier-ab; wall ratios from benchmarks/README.md 2026-12-09)
 

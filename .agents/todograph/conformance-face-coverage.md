@@ -1,12 +1,14 @@
 ---
 id: conformance-face-coverage
 description: "The last two weeks' faces mapped against the conformance corpus and the crates fixtures: CORPUS/FIXTURE-ONLY/GAP per face, the concrete gap spelled"
-status: open
+status: done
 priority: 2
 type: task
 tags: [conformance, corpus, audit]
+assignee: r18conf
 created_at: 2026-12-12T21:11:44.351927601Z
-updated_at: 2026-12-12T21:11:44.351927601Z
+updated_at: 2026-12-13T19:55:53.222198842Z
+done_at: 2026-12-13T19:55:53.222198842Z
 ---
 # The r16 conformance-face coverage matrix
 
@@ -31,3 +33,15 @@ Audit (2026-12-13, lane r16-cov, machine) against main af0503e3. Method: for eac
 ## Counts
 
 Eleven faces audited: CORPUS 1 (fn-type slots, base face), FIXTURE-ONLY 8 (args_parse, map entry update, text-trait join + bytes_join, fs/path + drive roots, chan close + pool stop, http server/framing/refusals, net_err show, codec split + member path), GAP 2 (spawn narrows + assignment reset, never-typed covers — both pinned solely by ds-check unit tests). No face lacks suite-level pins entirely; the corpus deficit concentrates in the @std program faces landed this week, and three of them are carded (corpus-args-parse-cli, corpus-fs-path-tree-walk, corpus-http-server-lifecycle).
+
+## Delta audit 2026-12-14 (lane r18conf, machine, against main 52626a16)
+
+The consolidated matrix moved to docs/en/conformance-coverage.md: the 2026-12-13 matrix above is re-classified in place there and the window's delta faces are rows 12-25, beside the corpus-driving mechanics and the boundaries that are not gaps.
+
+The three corpus gap cards closed on their programs (27f73128, b2664cc8, b4a594af), re-classifying four rows CORPUS: args_parse rides real_cli_tool.ds:257 with 7 argv goldens; the fs/path members ride real_dir_sync.ds's path_join/path_parent/fs_is_dir; the chan close drain rides chan_surface.ds's close-drain run item and the closed-send trap item; the pure http router surface rides the new real_url_router.ds (router dispatch, the percent-decoded :word capture with the query split, 405/404, percent_decode, status_text).
+
+The delta faces (rows 12-25): CORPUS 1 — the trait default body's per-impl receiver facts (14896d55 landed trait_default_consume.ds; the unknown-affinity fallback stays ds-check-only, not carded); FIXTURE-ONLY 2 — the dev-gate reconcile (5eea71a4) and the session child lifetime (f55554eb), both pinned by the ds-cli dev/test suites, the right layer; GAP 11 — the refinement join's per-path face (b7219aa8, type_of.rs only, extending row 9's not-carded verdict), the tier-2 cluster (the claiming string load c18dc23c, the span answers, the UndefSlotRead fix 1a9c82cb, the arena brackets 2826fa77, the answer crossing f532d9c2, the scratch pool fix 905a64bf, the entry seam and suspension door 32f5a868 — all ds-jit/ds-vm suite pins, because the corpus gate runs tier 1 only), and the fuzz/fmt-layer faces (the lossy-refusal scanners bb76adc4, the fmt CR trim ba374f58, the derive str-cast episode 83f444c1, whose inputs the canonical UTF-8 LF corpus cannot express).
+
+Counts across the consolidated matrix (25 rows): CORPUS 6, FIXTURE-ONLY 6, GAP 13.
+
+Four cards created: corpus-map-entry-update (p2), corpus-text-join-bytes (p3), corpus-net-err-show (p3), corpus-tier-pair-gate (p2) — the last maps the whole tier-2 cluster onto the corpus with one tier-pair leg instead of seven cards.
