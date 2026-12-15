@@ -580,7 +580,7 @@ pub enum Type {
     },
     /// `()`, the unit type.
     Unit(Span),
-    /// Function type `fn(mut file) -> t`.
+    /// Function type `fn(file) -> t`.
     Fn {
         /// Span of the whole type.
         span: Span,

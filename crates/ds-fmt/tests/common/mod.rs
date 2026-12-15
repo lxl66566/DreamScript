@@ -93,7 +93,7 @@ pub const POSITIVE: &[&str] = &[
     // the bare form would read as a struct literal or a selection would lose
     // its paren call.
     "fn f() {\ng() { }\ng() { body }\ng() { x.y }\ng() { body }.len()\nx.show() as fast { 42 }\n}\n",
-    "fn with_file(p: string, body: fn(mut file) -> int) -> int { body }\n",
+    "fn with_file(p: string, body: fn(file) -> int) -> int { body }\n",
     // UFCS and paths
     "fn f() { ord::compare(a, b)\n}\n",
     "fn f() { xs.push(1)\n}\n",
@@ -143,7 +143,7 @@ pub const POSITIVE: &[&str] = &[
     "type h = fn(req, map[string, string]) -> resp\n",
     "fn route(h: fn(req, map[string, string]) -> resp) -> resp { h }\n",
     "type deep = fn(f: fn(req) -> resp, table[req, list[resp]]) -> resp\n",
-    "type vestige = fn(mut req, x: int = 0) -> int\n",
+    "type slots = fn(req, x: int) -> int\n",
     "fn f() { const fns = list[fn(int) -> int]()\n const m = map[string, fn(int) -> int]()\n \
      const n = list[list[fn() -> int]]()\n}\n",
     "fn main() -> () | io_error { 0 }\n",

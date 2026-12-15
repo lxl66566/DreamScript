@@ -917,6 +917,114 @@ fn last_keyword_outside_literals(line: &str, word: &str) -> Option<usize> {
     found
 }
 
+/// The `fn(` head enclosing a failure position: the nearest unclosed
+/// group scanning back over the same line — matched pairs skipped — is
+/// a fn type's slot list when its head spells `fn`. Every other closer
+/// (a brace, `;`, a newline) between ends the walk.
+fn fn_slot_head(src: &str, pos: usize) -> Option<(usize, usize)> {
+    let bytes = src.as_bytes();
+    let mut depth = 0usize;
+    let mut i = pos;
+    while i > 0 {
+        i -= 1;
+        match bytes[i] {
+            b'\n' | b';' | b'{' | b'}' => return None,
+            b')' => depth += 1,
+            b'(' => {
+                if depth > 0 {
+                    depth -= 1;
+                    continue;
+                }
+                let mut j = i;
+                while j > 0 && (bytes[j - 1] == b' ' || bytes[j - 1] == b'\t') {
+                    j -= 1;
+                }
+                let head_sep = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+                if j >= 2 && &src[j - 2..j] == "fn" && (j == 2 || !head_sep(bytes[j - 3])) {
+                    return Some((j - 2, i + 1));
+                }
+                return None;
+            },
+            _ => {},
+        }
+    }
+    None
+}
+
+/// The fn-type slot refusals named at their own tokens: the slot rule
+/// admits a type or a `name: type` spelling alone, so a failure at a
+/// mode keyword or a `=` default inside `fn(...)` is a binder face the
+/// slot never reads — the diagnostic names it instead of the generic
+/// token expectation.
+fn fn_slot_vestige(file: FileId, src: &str, pos: usize) -> Option<Diagnostic> {
+    let (head_start, head_end) = fn_slot_head(src, pos)?;
+    let rest = src.get(pos..)?;
+    let word_len = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .map(char::len_utf8)
+        .sum::<usize>();
+    let mode = |at: usize, len: usize| -> Option<(String, &'static str, usize)> {
+        let word = &src[at..at + len];
+        matches!(word, "mut" | "move" | "comptime").then(|| {
+            (
+                format!(
+                    "a fn-type slot takes no `{word}` prefix: the slot never binds, so a \
+                     parameter mode has nothing to modify"
+                ),
+                "the mode prefix",
+                len,
+            )
+        })
+    };
+    // A mode word failing at the position itself (`mut` and `comptime`
+    // are reserved, so nothing can open there); a default failing at its
+    // own `=`; or a contextual `move` heading the failing slot — the
+    // bare-ident reading swallows it and the failure lands later, so the
+    // slot's head word names the vestige.
+    let (message, label, span_len, span_start) = if let Some(found) = mode(pos, word_len) {
+        (found.0, found.1, found.2, pos)
+    } else if rest.starts_with('=') {
+        (
+            "a fn-type slot takes no default: slots are types, and no call site can omit one"
+                .to_owned(),
+            "the `=` default",
+            1,
+            pos,
+        )
+    } else {
+        let between = &src[head_end..pos];
+        let head = between.rfind(['(', ',', ':']).map_or(0, |i| i + 1);
+        let slot_start = head
+            + between[head..]
+                .chars()
+                .take_while(|c| *c == ' ' || *c == '\t')
+                .map(char::len_utf8)
+                .sum::<usize>();
+        let slot_len = src[head_end + slot_start..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .map(char::len_utf8)
+            .sum::<usize>();
+        if pos <= head_end + slot_start {
+            return None;
+        }
+        let found = mode(head_end + slot_start, slot_len)?;
+        (found.0, found.1, found.2, head_end + slot_start)
+    };
+    Some(
+        Diagnostic::error(ErrorCode::UnexpectedToken, message)
+            .with_primary(
+                Span::from_offsets(file, span_start, span_start + span_len),
+                label,
+            )
+            .with_secondary(
+                Span::from_offsets(file, head_start, head_end),
+                "the fn type's slot list",
+            ),
+    )
+}
+
 /// One missing-body refusal at the head keyword, with the failure position
 /// as the secondary label naming where the body never opened.
 fn bodyless_diagnostic(
@@ -956,6 +1064,9 @@ fn pest_error(file: FileId, src: &str, err: pest::error::Error<Rule>) -> Diagnos
             }
             if let Some(head) = head_without_body(file, src, pos) {
                 return head;
+            }
+            if let Some(refusal) = fn_slot_vestige(file, src, pos) {
+                return refusal;
             }
             if let Some(word) = reserved_at(src, pos) {
                 if let Some((start, end)) = for_flag_before(src, pos) {
@@ -1199,8 +1310,7 @@ fn format_rule(rule: Rule) -> &'static str {
         Rule::param
         // A fn type's slot list: the slot is a type positionally, so the
         // expectation names the type spelling the slot admits.
-        | Rule::fn_param
-        | Rule::param_ann => "a parameter",
+        | Rule::fn_param => "a parameter",
         Rule::param_mode => "a parameter mode",
         Rule::args => "call arguments",
         Rule::arg => "an argument",

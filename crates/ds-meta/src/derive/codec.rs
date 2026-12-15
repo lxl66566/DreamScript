@@ -145,7 +145,7 @@ pub(super) fn driver_encode(
                         let window = static_call(
                             mint,
                             &decl.name.name,
-                            &format!("to_{driver}_g{group_index}"),
+                            &encode_group_name(driver, group_index),
                             args,
                         );
                         stmts.push(assign(mint, &map, window));
@@ -435,6 +435,26 @@ fn struct_fields(members: &[StructMember]) -> Vec<&FieldDecl> {
         .collect()
 }
 
+/// The split helpers mint past the identifier grammar: a space joins
+/// the family and the part label (`to_json g0`, `from_json f1`), a
+/// separator no declaration can carry (`ident` admits letters, digits
+/// and underscore alone), so a user member named like a minted helper
+/// (`from_json_g0`) never collides and the checker's duplicate-method
+/// refusal stays a user-conflict report.
+fn encode_group_name(driver: &str, index: usize) -> String {
+    format!("to_{driver} g{index}")
+}
+
+/// The decode group helper's minted name; see [`encode_group_name`].
+fn decode_group_name(driver: &str, index: usize) -> String {
+    format!("from_{driver} g{index}")
+}
+
+/// The fallback field helper's minted name; see [`encode_group_name`].
+fn decode_field_name(driver: &str, index: usize) -> String {
+    format!("from_{driver} f{index}")
+}
+
 /// The parts' shared attribute-level refusals: a function-typed or
 /// `~Copyable` part, and a part mentioning the declaration's own type
 /// variable — the inherent walkers' rows spell no dispatch over a
@@ -698,7 +718,7 @@ fn member_row(
 
 /// The wide decode walk's split form: the entry keeps the shared fail
 /// seed and the object guard, then hands each consecutive field group
-/// to its own helper (`from_<driver>_g<n>`) whose answer is the group's
+/// to its own helper (`from_<driver> g<n>`) whose answer is the group's
 /// decoded field values as one tuple — a required field one element,
 /// an optional field its presence flag beside its plain value — and
 /// the entry peels each answer through a match whose tuple pattern
@@ -815,7 +835,7 @@ fn split_decode_struct(
         let call = static_call(
             mint,
             &name.name,
-            &format!("from_{driver}_g{group_index}"),
+            &decode_group_name(driver, group_index),
             vec![arg],
         );
         stmts.push(local(mint, &binder, call, false));
@@ -946,7 +966,7 @@ fn split_decode_struct(
         let field = fields[index];
         let binder = format!("r{index}");
         let arg = path_expr("v", mint.span());
-        let member = format!("from_{driver}_f{index}");
+        let member = decode_field_name(driver, index);
         let call = static_call(mint, &name.name, &member, vec![arg]);
         let answer = minted_type(&field.ty, mint);
         if is_optional_field(field) {
@@ -1231,7 +1251,7 @@ fn flush_group(
     }
 }
 
-/// One decode group's helper: `fn from_<driver>_g<n>(v: <driver>) ->
+/// One decode group's helper: `fn from_<driver> g<n>(v: <driver>) ->
 /// (elems...) | parse_err`, its body the group's fields' rows whole —
 /// the member reads, the none-tests, the value routes — answering the
 /// tuple of decoded values, an optional field contributing its
@@ -1305,7 +1325,7 @@ fn decode_group_helper(
     }));
     let params = vec![borrowed_param(mint, "v", driver)];
     Some(helper_fn(mint, HelperMember {
-        fn_name: format!("from_{driver}_g{index}"),
+        fn_name: decode_group_name(driver, index),
         params,
         ret,
         body,
@@ -1391,7 +1411,7 @@ fn is_test(mint: &mut Mint<'_>, name: &str, ty: Type) -> Expr {
     }
 }
 
-/// One fallback field's decode helper: `fn from_<driver>_f<i>(v:
+/// One fallback field's decode helper: `fn from_<driver> f<i>(v:
 /// <driver>) -> <field> | parse_err`, its body the field's own rows —
 /// the member read off the document, the required member's none-test,
 /// the value route — answering the decoded value, with one shared fail
@@ -1431,7 +1451,7 @@ fn decode_field_helper(
     body.push(expr_stmt(value));
     let params = vec![borrowed_param(mint, "v", driver)];
     Some(helper_fn(mint, HelperMember {
-        fn_name: format!("from_{driver}_f{index}"),
+        fn_name: decode_field_name(driver, index),
         params,
         ret,
         body,
@@ -1461,7 +1481,7 @@ fn encode_groups(widths: &[usize]) -> Vec<Vec<usize>> {
     groups
 }
 
-/// One encode group's helper: `fn to_<driver>_g<n>(mut m: map[string,
+/// One encode group's helper: `fn to_<driver> g<n>(mut m: map[string,
 /// <driver>], d0: <driver>, a0: T0, ...) -> map[string, <driver>]`,
 /// its body setting the group's members into the map window it
 /// receives — each row keyed and presented at its own field's written
@@ -1508,7 +1528,7 @@ fn encode_group_helper(
     let mut body = rows;
     body.push(expr_stmt(path_expr(&map, mint.span())));
     Some(helper_fn(mint, HelperMember {
-        fn_name: format!("to_{driver}_g{index}"),
+        fn_name: encode_group_name(driver, index),
         params,
         ret,
         body,

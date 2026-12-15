@@ -5,9 +5,9 @@
 
 use ds_check::corpus::stages;
 use ds_corpus_path::resolve as corpus_path;
-use ds_diag::{Diagnostic, Files, Span};
+use ds_diag::{Diagnostic, Files, Span, human};
 use ds_meta::analyze;
-use ds_parse::{Ast, Item, parse};
+use ds_parse::{Ast, Item, ItemKind, Type, parse};
 
 /// Ambient for the derive slice: the show, ord, hash, and clone traits
 /// the derives target beside the primitives' own impls (ord's int
@@ -383,4 +383,95 @@ fn gate(corpus: &str, ambient: &str) -> Vec<(String, String, Diagnostic)> {
         }
     }
     out
+}
+
+/// The minted split helpers spell past the identifier grammar: a space
+/// joins the family and the part label (`from_json g0`, `to_json g0`), a
+/// separator no declaration can carry, so a user member named like a
+/// former helper (`from_json_g0`, `to_json_g0`) checks clean beside the
+/// derive — the duplicate-method refusal answers real user conflicts
+/// only, never a minted slice inside the attributed declaration's own
+/// bytes. The expanded impls pin the minted spellings beside the
+/// surviving user members.
+#[test]
+fn the_split_helpers_mint_outside_the_identifier_grammar() {
+    let fields = (0..15)
+        .map(|i| format!("f{i}: int"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source = format!(
+        concat!(
+            "#[derive(from_json)]\n",
+            "struct wide {{ {fields}, w: byte }}\n",
+            "impl wide {{\n",
+            "  fn from_json_g0(doc: json) -> wide | parse_err {{ parse_err(pos: 0, path: \"\") \
+             }}\n",
+            "}}\n",
+            "#[derive(to_json)]\n",
+            "struct tall {{ {fields} }}\n",
+            "impl tall {{\n",
+            "  fn to_json_g0(m: map[string, json]) -> map[string, json] {{ m }}\n",
+            "}}\n",
+        ),
+        fields = fields,
+    );
+    let mut files = Files::new();
+    let amb = files.add_source("ambient.ds", DERIVES_AMBIENT);
+    let cor = files.add_source("corpus.ds", &source);
+    let asts = [parse(&files, amb).unwrap(), parse(&files, cor).unwrap()];
+    let analyzed = analyze(&files, &asts);
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the user members beside the derive check clean:\n{}",
+        analyzed
+            .checked
+            .diags
+            .iter()
+            .map(|d| human(d, &files))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    // The expanded impls carry the minted helpers under the unspellable
+    // spellings beside the user's own members, untouched.
+    let member_names = |ast: &Ast, target: &str| -> Vec<String> {
+        ast.blocks
+            .iter()
+            .flat_map(|b| b.items.iter())
+            .filter_map(|item| match &item.kind {
+                ItemKind::Impl(decl) => match &decl.target {
+                    Type::Path { path, .. } if path.text() == target => Some(
+                        decl.fns
+                            .iter()
+                            .map(|f| f.name.name.clone())
+                            .collect::<Vec<_>>(),
+                    ),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    };
+    let decode = member_names(&analyzed.asts[1], "wide");
+    assert!(
+        decode.contains(&"from_json_g0".to_owned()),
+        "the user's member survives: {decode:?}"
+    );
+    assert!(
+        decode.contains(&"from_json g0".to_owned()),
+        "the group helper mints past the identifier grammar: {decode:?}"
+    );
+    assert!(
+        decode.iter().any(|name| name.starts_with("from_json f")),
+        "the fallback field helper mints past the identifier grammar: {decode:?}"
+    );
+    let encode = member_names(&analyzed.asts[1], "tall");
+    assert!(
+        encode.contains(&"to_json_g0".to_owned()),
+        "the user's member survives: {encode:?}"
+    );
+    assert!(
+        encode.contains(&"to_json g0".to_owned()),
+        "the group helper mints past the identifier grammar: {encode:?}"
+    );
 }

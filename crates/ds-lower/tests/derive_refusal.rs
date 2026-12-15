@@ -1505,9 +1505,9 @@ fn decode_json_face() -> String {
 /// target (a nested-derive member, a string, an optional member, two
 /// lists, two nested lists, and an optional list) synthesizes a walk
 /// past the split threshold, so the entry hands each consecutive field
-/// group to its own helper (`from_json_g<n>`, the group answering its
+/// group to its own helper (`from_json g<n>`, the group answering its
 /// decoded values as one tuple the entry peels through a match), keeps
-/// the ungroupable field's per-field helper (`from_json_f<i>` — the
+/// the ungroupable field's per-field helper (`from_json f<i>` — the
 /// nested-derive member, whose type spells no zero for a group var),
 /// and every frame lands under the uop format's 256-slot cap — the
 /// same target's single body needed 259 slots and refused before the
@@ -1566,7 +1566,7 @@ fn a_decode_walk_past_the_frame_cap_splits_under_it_instead() {
     for group in 0..3 {
         assert!(
             rows.iter()
-                .any(|(name, _)| name.ends_with(&format!("#from_json_g{group}"))),
+                .any(|(name, _)| name.ends_with(&format!("#from_json g{group}"))),
             "the field groups lower, one per chunked run: {group}"
         );
     }
@@ -1576,7 +1576,7 @@ fn a_decode_walk_past_the_frame_cap_splits_under_it_instead() {
 /// split's landing: a wide target (forty int fields and one
 /// nested-derive field) synthesizes a walk past the split threshold,
 /// so the entry hands each consecutive field group to its own helper
-/// (`to_json_g<n>`) and keeps the returned map window, and every
+/// (`to_json g<n>`) and keeps the returned map window, and every
 /// frame lands under the uop format's 256-slot cap — the same
 /// target's single body needed 259 slots and refused before the
 /// split. The json face rides the episode-local vocabulary (signature
@@ -1667,7 +1667,7 @@ fn an_encode_walk_past_the_frame_cap_splits_under_it_instead() {
     }
     let entry = rows
         .iter()
-        .filter(|(name, _)| name.ends_with("#to_json") && !name.contains("#to_json_g"))
+        .filter(|(name, _)| name.ends_with("#to_json") && !name.contains("#to_json g"))
         .map(|(_, slots)| *slots)
         .max()
         .expect("the synthesized encode entry lowers");
@@ -1677,7 +1677,7 @@ fn an_encode_walk_past_the_frame_cap_splits_under_it_instead() {
     );
     let groups = rows
         .iter()
-        .filter(|(name, _)| name.contains("#to_json_g"))
+        .filter(|(name, _)| name.contains("#to_json g"))
         .count();
     assert!(
         groups >= 4,

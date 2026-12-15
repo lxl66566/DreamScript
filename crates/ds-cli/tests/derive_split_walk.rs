@@ -1,9 +1,9 @@
 //! End-to-end through the `ds` binary over the real ambient: the codec
 //! walks' split form — past the walk-split threshold a record's
 //! synthesized decode walks through one helper per field
-//! (`from_json_f<i>`, the entry binding one decoded value per field and
+//! (`from_json f<i>`, the entry binding one decoded value per field and
 //! checking them in one `&&` chain) and its synthesized encode walks
-//! through consecutive field groups (`to_json_g<n>`, the helpers
+//! through consecutive field groups (`to_json g<n>`, the helpers
 //! handing the map window back) — pinned to the same behavior through
 //! the cold path's served artifacts and once bypassing every cache
 //! (`--no-cache`), so the split splice and the fresh lowering agree.

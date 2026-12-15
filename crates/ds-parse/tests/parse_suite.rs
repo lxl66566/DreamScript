@@ -176,7 +176,7 @@ parses! {
     for_parenthesized => "fn f() {\nfor (u in us) println(\"u ${u.n}\")\n}\n",
     trailing_lambda_call => "fn f() { with_file(p, f) { body(f) }\n}\n",
     trailing_lambda_no_parens => "fn f() { g() { 42 }\n}\n",
-    fn_type_annotation => "fn with_file(p: string, body: fn(mut file) -> int) -> int { body }\n",
+    fn_type_annotation => "fn with_file(p: string, body: fn(file) -> int) -> int { body }\n",
 }
 
 #[test]
@@ -1385,6 +1385,67 @@ fn fn_type_slots_carry_their_reading() {
     assert!(params[0].ty.is_some(), "the annotation rides the slot");
 }
 
+/// The slot's binder faces refuse by name: a mode prefix or a literal
+/// default is a fn-item face no slot consumer reads (defaults never
+/// enable omission, a mode has nothing to modify), so the refusal
+/// lands on the vestige tokens, the message says what the slot admits,
+/// and the head keeps the secondary span naming the slot list. The fn
+/// item's own defaults stay legal — the binder surface lives there.
+#[test]
+fn fn_type_slot_binder_faces_refuse_by_name() {
+    for (src, at, message) in [
+        ("type h = fn(mut req) -> int\n", "mut", "no `mut` prefix"),
+        ("type h = fn(move req) -> int\n", "move", "no `move` prefix"),
+        (
+            "type h = fn(comptime req) -> int\n",
+            "comptime",
+            "no `comptime` prefix",
+        ),
+        (
+            "type h = fn(req: mut int) -> int\n",
+            "mut",
+            "no `mut` prefix",
+        ),
+        ("type h = fn(x: int = 0) -> int\n", "=", "takes no default"),
+        (
+            "type h = fn(x: int, y: string = \"s\") -> int\n",
+            "=",
+            "takes no default",
+        ),
+    ] {
+        let mut files = Files::new();
+        let f = files.add_source("t.ds", src);
+        let diags = parse(&files, f).expect_err("should fail");
+        assert_eq!(diags[0].code, ErrorCode::UnexpectedToken, "source: {src}");
+        assert!(
+            diags[0].message.contains(message),
+            "source: {src}: {}",
+            diags[0].message
+        );
+        assert!(
+            diags[0].message.contains("slot"),
+            "source: {src}: {}",
+            diags[0].message
+        );
+        assert_eq!(diags[0].labels.len(), 2, "source: {src}");
+        let span = diags[0].labels[0].span;
+        assert_eq!(
+            &src[span.start as usize..span.end as usize],
+            at,
+            "the refusal lands on the vestige, source: {src}"
+        );
+        let head = diags[0].labels[1].span;
+        assert_eq!(
+            &src[head.start as usize..head.end as usize],
+            "fn(",
+            "the secondary names the slot list, source: {src}"
+        );
+    }
+    // The boundary: an fn item's own parameter keeps the literal
+    // default and the mode prefix — the binder faces live there.
+    let _ = ok("fn f(x: int = 3) -> int { x }\nfn g(mut m: map[string, int]) -> int { 0 }\n");
+}
+
 #[test]
 fn malformed_fn_type_slots_refuse_at_the_offending_token() {
     // A slot that spells no type reports at the token that cannot open
@@ -1804,7 +1865,7 @@ parses! {
     fn_type_router_slots => "fn route(h: fn(req, map[string, string]) -> resp) -> resp { h }\n",
     fn_type_spelled_slot_positions => "struct router { h: fn(req, map[string, string]) -> resp }\ntype handler = fn(req, map[string, string]) -> resp\nfn factory() -> fn(req, map[string, string]) -> resp { route }\nenum ev { made(fn(req, map[string, string]) -> resp), none }\nfn f() {\nconst fallback: fn(req, map[string, string]) -> resp = route\nconst fs = list[fn(req, map[string, string]) -> resp]()\nconst m = map[string, fn(req, map[string, string]) -> resp]()\n}\n",
     fn_type_spelled_slot_shapes => "type h1 = fn(fn(req) -> resp) -> resp\ntype h2 = fn(f: fn(req) -> resp, table[req, list[resp]]) -> resp\ntype h3 = fn(pkg::req, (req, resp), *const req, req | none, req?) -> resp\n",
-    fn_type_slot_vestiges => "type h1 = fn(mut req) -> int\ntype h2 = fn(x: int = 0) -> int\ntype h3 = fn(req, resp,) -> int\n",
+    fn_type_slot_trailing_comma => "type h = fn(req, resp,) -> int\n",
     fn_type_ctor_args => "fn f() { const fns = list[fn(int) -> int]()\n const m = map[string, fn(int) -> int]()\n const n = list[list[fn() -> int]]()\n}\n",
     fn_type_annotation_positions => "struct handler { f: fn(int) -> int, pending: list[fn(int) -> int] }\nenum ev { made(fn(int) -> int), none }\nfn gen[t: fn(int) -> int](x: t) -> t { x }\nfn f(g: fn(int) -> int) -> fn(int) -> int {\nconst a: fn(int) -> int = g\nvar b: fn(int) -> int = g\nmatch g {\n  h: fn(int) -> int => ()\n}\nif g is fn(int) -> int { g }\n}\n",
     unit_type => "fn main() -> () | io_error { 0 }\n",
