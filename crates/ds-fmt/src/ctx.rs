@@ -69,6 +69,32 @@ impl<'s> Ctx<'s> {
         out.push_str(text);
     }
 
+    /// Appends one comment span's text, trimming the trailing carriage
+    /// returns a line-comment span can carry: the grammar's newline rule
+    /// reads `\r\n` as one pair and the comment rule swallows every `\r`
+    /// that pair does not claim, so a comment followed by `\r\r\n` (or
+    /// ending in lone `\r`s at EOF) stores trailing `\r`s. The formatter
+    /// writes its own newline after the comment, and on the next parse the
+    /// last stored `\r` pairs with that newline — every successive
+    /// format shrinks the span one `\r` and the output never reaches a
+    /// fixed point. Trimming
+    /// makes the stored comment name exactly what the output carries; the
+    /// trimmed bytes are formatter-authored, so no verbatim range records
+    /// them — a tracked range must name source text present in the output
+    /// (the demoted-doc spelling in [`crate::expr::push_tail_comment`] is
+    /// the same contract). A block comment's span ends at its `*/` and
+    /// never carries a trailing `\r`, so the trim is a no-op there and the
+    /// span records verbatim.
+    pub(crate) fn push_comment_text(&self, out: &mut String, span: Span) {
+        let text = self.text(span);
+        let kept = text.trim_end_matches('\r');
+        if kept.len() == text.len() {
+            self.push_verbatim(out, span);
+            return;
+        }
+        out.push_str(kept);
+    }
+
     /// Whether `span` lies inside source text already emitted verbatim. A
     /// comment the parse attached inside a literal's span (an interpolation
     /// hole's) answers true: the literal's bytes carry it, so printing the

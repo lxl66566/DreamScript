@@ -5,10 +5,12 @@
 
 mod common;
 
+use std::path::{Path, PathBuf};
+
 use common::{POSITIVE, check, probe};
 use ds_diag::Files;
 use ds_fmt::format_source;
-use ds_parse::parse_script;
+use ds_parse::{parse, parse_script};
 
 // The gates over one script-entry source: format, re-parse the output as
 // the entry, re-format, and compare.
@@ -115,6 +117,92 @@ fn conformance_corpus_round_trips() {
     assert!(
         checked >= 6,
         "expected the six conformance files, saw {checked}"
+    );
+}
+
+/// Every `.ds` file under `root`, recursively (the conformance tree keeps
+/// package members in subdirectories), in a deterministic path-sorted
+/// order.
+fn collect_ds_files(root: &Path, out: &mut Vec<PathBuf>) {
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(root)
+        .unwrap_or_else(|e| panic!("walk {}: {e}", root.display()))
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            collect_ds_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "ds") {
+            out.push(path);
+        }
+    }
+}
+
+/// The fixed point over the whole corpus, at the grain `ds fmt` reads
+/// each file: every source that parses formats to bytes a second
+/// format keeps. Walks the conformance tree recursively (package
+/// members included) and the ds-cli test fixtures, and parses each file
+/// the way the CLI does — a `ds.pkg` beside the file the library
+/// grammar, a bare file the script entry. A file the parse refuses
+/// skips the walk (the fixtures' `negative/` suite is parse-refusal
+/// material by design); every file that parses must reach the fixed
+/// point, and the second parse refusing is a formatter bug whatever the
+/// first side skipped.
+#[test]
+fn corpus_files_reach_a_fixed_point() {
+    let mut paths = Vec::new();
+    collect_ds_files(&ds_corpus_path::dir(), &mut paths);
+    let conformance = paths.len();
+    collect_ds_files(
+        &ds_corpus_path::resolve("../ds-cli/tests/fixtures"),
+        &mut paths,
+    );
+    assert_eq!(
+        conformance, 111,
+        "conformance .ds count drifted; move the pin with the corpus landing"
+    );
+    assert_eq!(
+        paths.len() - conformance,
+        140,
+        "ds-cli fixture .ds count drifted; move the pin with the fixture landing"
+    );
+    let mut parsed = 0usize;
+    for path in &paths {
+        let name = path.display().to_string();
+        let source = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {name}: {e}"));
+        let script = path.parent().is_none_or(|p| !p.join("ds.pkg").is_file());
+        let parse_entry = |files: &Files, file| {
+            if script { parse_script(files, file) } else { parse(files, file) }
+        };
+        let mut files = Files::new();
+        let file = files.add_source(&name, &source);
+        let Ok(ast) = parse_entry(&files, file) else {
+            continue;
+        };
+        parsed += 1;
+        let once = format_source(&files, file, &ast);
+        let mut re_files = Files::new();
+        let re = re_files.add_source(&name, &once);
+        let re_ast = parse_entry(&re_files, re).unwrap_or_else(|d| {
+            panic!(
+                "{name}: formatted output does not parse: {}\n--- output:\n{once}",
+                d[0].message
+            )
+        });
+        let twice = format_source(&re_files, re, &re_ast);
+        assert_eq!(
+            once, twice,
+            "{name} not a fixed point\n--- first:\n{once}\n--- second:\n{twice}"
+        );
+    }
+    // A parse regression across the corpus would flip whole families to
+    // skips; a floor keeps the walk non-vacuous without pinning the
+    // refusal fixtures' exact count.
+    assert!(
+        parsed >= 200,
+        "only {parsed} of {} corpus files parse; a grammar regression is skipping the walk",
+        paths.len()
     );
 }
 

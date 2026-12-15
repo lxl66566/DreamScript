@@ -206,3 +206,24 @@ fn doc_run_over_hybrid_payload_duplicated() {
         "enum shape {\npoint {\n/// [x\nx: int,y: int\n}\nnone\n}\n",
     );
 }
+
+/// The crash artifact's bytes, pinned: `//uoooon` with one stray
+/// continuation byte then `\r\r` parses as a lone line comment whose
+/// span ends in both carriage returns — the grammar's newline rule reads
+/// `\r\n` as one pair, so a `\r` it does not claim rides into the comment
+/// span. The formatter's own newline after the comment then pairs with
+/// the last stored `\r` on the next parse and every reformat drops one
+/// more byte, never reaching a fixed point. The line-comment emission
+/// trims the trailing `\r`s now: the first output is the trimmed shape
+/// and the second format is byte-equal. The stray byte itself is incidental —
+/// from_utf8_lossy turns it into U+FFFD — and stays in the pin as the
+/// artifact's exact input.
+#[test]
+fn line_comment_trailing_carriage_returns_trim() {
+    let artifact: &[u8] = b"//uoooon\x8f\r\r";
+    let source = String::from_utf8_lossy(artifact).into_owned();
+    assert_eq!(source, "//uoooon\u{FFFD}\r\r");
+    let once = common::fmt_once("cr_artifact", &source);
+    assert_eq!(once, "//uoooon\u{FFFD}\n");
+    common::check("cr_artifact", &source);
+}

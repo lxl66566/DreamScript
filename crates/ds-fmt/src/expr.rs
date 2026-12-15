@@ -116,7 +116,8 @@ pub(crate) fn member_blank_between(ctx: &Ctx, prev_end: u32, next_start: u32) ->
     ctx.blank_between(seg_start, next_start)
 }
 
-/// One comment line at `indent`: its separator plus the verbatim comment text.
+/// One comment line at `indent`: its separator plus the comment's own text,
+/// trailing carriage returns trimmed ([`Ctx::push_comment_text`]).
 pub(crate) fn push_comment(
     ctx: &Ctx,
     out: &mut String,
@@ -126,7 +127,7 @@ pub(crate) fn push_comment(
 ) {
     stream.begin(ctx, out, t.span.start);
     push_indent(out, indent);
-    ctx.push_verbatim(out, t.span);
+    ctx.push_comment_text(out, t.span);
     stream.end(t.span.end);
 }
 
@@ -152,6 +153,10 @@ pub(crate) fn stmt_span_start(stmt: &Stmt) -> u32 {
 /// demoted to the plain `//` form ([`push_tail_comment`]): the placement
 /// grain has no doc slot, and a printed `///` would re-parse as the
 /// declaration's doc run, an attachment the formatter must not fabricate.
+/// A line comment's trailing carriage returns trim at every emission site
+/// the same way: the next parse pairs them with the newline the layout
+/// writes, and a kept `\r` shrinks the span one byte per reformat,
+/// never a fixed point.
 pub(crate) struct TailRun<'a> {
     /// Own lines directly above the element; content order preserved.
     pub(crate) above: Vec<&'a Trivia>,
@@ -189,15 +194,17 @@ pub(crate) fn tail_run<'a>(ctx: &Ctx, trailing: impl Iterator<Item = &'a Trivia>
 /// prints demoted to the plain spelling instead, because no doc slot
 /// exists at the grain the tail run places comments at. A demoted line is
 /// formatter-authored bytes, so no verbatim range records it: a tracked
-/// range must name source text present in the output.
+/// range must name source text present in the output. The plain path
+/// carries the same trim as [`Ctx::push_comment_text`].
 pub(crate) fn push_tail_comment(ctx: &Ctx, out: &mut String, t: &Trivia, relocated: bool) {
     if relocated && ds_parse::doc::is_doc_line(ctx.src(), t) {
         let text = ctx.text(t.span);
-        out.push_str(&text[..2]);
-        out.push_str(&text[3..]);
+        let kept = text.trim_end_matches('\r');
+        out.push_str(&kept[..2]);
+        out.push_str(&kept[3..]);
         return;
     }
-    ctx.push_verbatim(out, t.span);
+    ctx.push_comment_text(out, t.span);
 }
 
 /// One relocated comment on its own line at `indent`, appended after the

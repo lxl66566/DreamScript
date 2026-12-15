@@ -907,14 +907,20 @@ fn is_doc_text(text: &str) -> bool {
     text.starts_with("///") && !text[3..].starts_with('/')
 }
 
-/// The text the comment budget compares. The tail-run placement
-/// respells exactly one delta: a relocated `///` line prints demoted as
-/// `//`, because no doc slot exists at the grain the run places comments
-/// at and a printed `///` would re-parse as a doc run the source never
-/// attached. Both sides normalize that spelling, so the gate still fails
-/// on a drop, an invention, a move across declarations, or any other text
-/// change; the promotion direction rides [`Probe::doc_lines`].
+/// The text the comment budget compares. Two spellings normalize away,
+/// one per formatter choice. The tail-run placement respells exactly
+/// one delta: a relocated `///` line prints demoted as `//`, because no
+/// doc slot exists at the grain the run places comments at and a
+/// printed `///` would re-parse as a doc run the source never attached.
+/// And a line comment's source span may end in carriage returns the
+/// grammar's newline rule does not claim, while the formatted output
+/// trims them (the stored comment names what the output carries), so
+/// both sides compare with the trailing `\r`s dropped. Both sides
+/// normalize each delta, so the gate still fails on a drop, an
+/// invention, a move across declarations, or any other text change;
+/// the promotion direction rides [`Probe::doc_lines`].
 fn budget_text(text: &str) -> String {
+    let text = text.trim_end_matches('\r');
     if is_doc_text(text) { format!("//{}", &text[3..]) } else { text.to_owned() }
 }
 
@@ -934,8 +940,8 @@ pub struct Probe {
     pub shape: String,
     /// Comments sorted by declaration, then normalized text: the comment
     /// budget's input. A `///` doc spelling compares as its plain `//`
-    /// form ([`budget_text`]) — the one delta the tail-run placement may
-    /// make.
+    /// form and a trailing `\r` run drops ([`budget_text`]) — the two
+    /// deltas the placement and the line-comment trim may make.
     pub comments: Vec<(CommentOwner, String)>,
     /// How many comments carry the `///` doc spelling. The placement may
     /// demote a relocated line to `//`, never the reverse, so the

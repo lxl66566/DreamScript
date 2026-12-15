@@ -363,7 +363,11 @@ fn write_struct(ctx: &Ctx, out: &mut String, base: usize, s: &StructDecl) {
 }
 
 /// One attached member/field doc run, printed where it stood: each line
-/// verbatim at the member's own indent, immediately above the member.
+/// at the member's own indent, immediately above the member, trailing
+/// carriage returns trimmed ([`Ctx::push_comment_text`]) — the run ends
+/// where the member's line starts, so a kept `\r` would pair with the
+/// layout newline on the next parse and shrink the run line every
+/// reformat.
 /// The run above a one-line member/field list attaches to every entry on
 /// the shared line, so a line another site already printed drops here —
 /// each doc line prints exactly once.
@@ -373,7 +377,7 @@ fn push_doc(ctx: &Ctx, out: &mut String, indent: usize, doc: &[Trivia]) {
             continue;
         }
         push_indent(out, indent);
-        ctx.push_verbatim(out, t.span);
+        ctx.push_comment_text(out, t.span);
         out.push('\n');
     }
 }

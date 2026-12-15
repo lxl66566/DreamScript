@@ -6,7 +6,7 @@ priority: 2
 type: task
 tags: [fuzz, health]
 created_at: 2026-12-12T22:04:45.385464555Z
-updated_at: 2026-12-12T22:30:39.705595753Z
+updated_at: 2026-12-13T03:23:29.25979408Z
 ---
 ## Current state
 
@@ -52,3 +52,9 @@ Fixed at base e75a164b, branch lane/r16-parse, commit 67f12e8c: both byte-walk r
 The fuzz_fmt 120s re-run is red on a NEW pre-existing crash, not the char-boundary class — the sweep never reached it because the old crash killed the target before mutation got there. Input `2f 2f 75 6f 6f 6f 6f 6e 8f 0d 0d` = `//uoooon<U+FFFD>\r\r` parses clean (a pure line comment; pest_error never runs) and trips the target's idempotency assert: the comment text emits verbatim through `ctx.push_verbatim` with its trailing `\r`s before the formatter's own `\n` (once: `//uoooon<U+FFFD>\r\r\n`), the re-parse's `nl` rule eats one `\r` as a CRLF pair, and every round strips one more `\r` (twice: `//uoooon<U+FFFD>\r\n`) — never a fixed point. Artifact moved to /tmp/r16fuzz/artifacts/fuzz_fmt_crash-c24368a979191deb425d8ae32f4b4f92744d715c. The fix belongs to ds-fmt and is not a two-liner: trim trailing `\r`s at line-comment emission AND untrack the verbatim range for the trimmed bytes (its own invariant says a tracked range must name source text present in the output — the demoted-doc path in push_tail_comment is the precedent). Lane r16-parse stopped at its scope boundary (crates/ds-parse + fuzz seeds + the parse suite) and hands this to the ds-fmt-owning round.
 
 Machine-made (lane r16-parse).
+
+## 2026-12-13 — lane r17-fmt: the line-comment carriage-return trim lands; fuzz_fmt green
+
+Landed on branch lane/r17-fmt as `fix(ds-fmt): line comments trim their trailing carriage returns before verbatim tracking`: the three line-comment emission sites (`push_comment`, the plain path of `push_tail_comment`, `push_doc`) converge on `Ctx::push_comment_text`, which trims trailing `\r`s before writing and records no verbatim range for the trimmed bytes (a tracked range must name source text present in the output — the demoted-doc path is the precedent), and the demoted-doc path trims before its `[..2]`/`[3..]` slice so no `\r` stays in the output. The witness input `//uoooon<U+FFFD>\r\r` (the c24368a9 crash artifact) pins in the ds-fmt suite: the first format prints the trimmed shape `//uoooon<U+FFFD>\n` and the second is byte-equal. A corpus fixed-point test walks the whole conformance tree (111 .ds files, package members included) plus the ds-cli test fixtures (140 .ds files) at `ds fmt`'s own reading (a `ds.pkg` beside the file the library grammar, a bare file the script entry; the fixtures' parse-refusal `negative/` suite skips), every parseable file reaching the fixed point. The comment-budget probe normalizes a trailing `\r` run in `budget_text` beside the doc-demotion respelling, so a `\r`-carrying source comment no longer false-fires the budget gate. The 120s fuzz_fmt rerun (asan release, private CARGO_HOME with a hardlink-copied registry, offline, under flock -s) is green: 401963 runs at ~3320 exec/s, the witness replayed clean as the first corpus seed, no crash artifacts. The ds-fmt suite is 84/84, ds-cli's fmt target 9/9, clippy `-D warnings` clean over ds-fmt. Left for a later round: a pin that the trivia reaching `write_block_inline`/`write_inline_stmt` is block-comment-only (a line comment would swallow the closing brace, so one-line blocks carry no trimmable spans).
+
+Machine-made (lane r17-fmt).
