@@ -4757,7 +4757,10 @@ fn tier_pair_a_truncated_arena_word_traps_identically_across_the_hop() {
     );
     let entry = fix(
         "entry",
-        &[SlotType::I64, SlotType::I64],
+        &[
+            SlotType::Bool, // 0: the eq the answer folds into
+            SlotType::Raw,  // 1: the overlay head the Ref answer lands on
+        ],
         0,
         1,
         vec![Pool::Callee("stale_read")],
@@ -4766,18 +4769,15 @@ fn tier_pair_a_truncated_arena_word_traps_identically_across_the_hop() {
             Uop::Call {
                 callee: ConstIdx(0),
                 nargs: 0,
-            }, // 1: the callee's empty overlay floors its
-            // answer kind to Raw
-            mov(0, 1), // 2
-            // the dead fold retypes the answer register: a return naming
-            // the raw word refuses at the writer (the answer-kind gate),
-            // and the trap fires inside the call, so tier 1 never runs it
-            Uop::AddI64 {
+            }, // 1: the callee's ret slot spells the Ref answer
+            // the eq reads the Ref answer register; the trap fires inside
+            // the call, so tier 1 never runs it
+            Uop::EqStr {
                 dst: 0,
-                lhs: 0,
-                rhs: 0,
-            }, // 3
-            ret(0), // 4
+                lhs: 1,
+                rhs: 1,
+            }, // 2: the self-eq folds the typed word
+            ret(0), // 3
         ],
     );
     let defs = vec![leaf, entry];
@@ -6524,7 +6524,7 @@ fn tier_pair_the_checked_reads_answer_their_spans() {
         "drive",
         &[],
         Some(&[NWord::I(205)]),
-        &["reads"],
+        &["reads", "drive"],
     );
 }
 
@@ -6631,7 +6631,7 @@ fn tier_pair_a_wider_hit_answers_its_solved_span() {
         "widedrive",
         &[],
         Some(&[NWord::I(20)]),
-        &["wides"],
+        &["wides", "widedrive"],
     );
 }
 
@@ -6733,7 +6733,7 @@ fn rejoin_defs(miss_index: i64) -> Vec<FnFix> {
 fn tier_pair_a_hit_payload_re_spans_across_a_branch() {
     let defs = rejoin_defs(0);
     assert_tier_pair(MODULE, &defs, "drive", &[], Some(&[NWord::I(14)]), &[
-        "rejoin",
+        "rejoin", "drive",
     ]);
 }
 
@@ -6741,7 +6741,7 @@ fn tier_pair_a_hit_payload_re_spans_across_a_branch() {
 fn tier_pair_a_miss_payload_re_spans_across_a_branch() {
     let defs = rejoin_defs(9);
     assert_tier_pair(MODULE, &defs, "drive", &[], Some(&[NWord::I(109)]), &[
-        "rejoin",
+        "rejoin", "drive",
     ]);
 }
 
@@ -6833,7 +6833,7 @@ fn tier_pair_a_ref_hit_moves_its_count_inside_the_page() {
         "strdrive",
         &[],
         Some(&[NWord::I(2)]),
-        &["strs"],
+        &["strs", "strdrive"],
     );
 }
 
@@ -8041,7 +8041,9 @@ fn tier_pair_the_combinator_pages_answer_identically() {
         "drive",
         &[],
         Some(&[NWord::I(8_003_000)]),
-        &["inc", "is_two", "yes_fn", "yes_kv", "no_fn", "comb"],
+        &[
+            "inc", "is_two", "yes_fn", "yes_kv", "no_fn", "comb", "drive",
+        ],
     );
 }
 
@@ -8483,11 +8485,400 @@ fn tier_pair_the_str_rows_answer_their_pages() {
         Some(&[NWord::I(499)]),
         false,
     );
-    // the page compiles whole; the drive's raw-answer register keeps its
-    // own dispatch interpreted (the same shape the checked reads' driver
-    // rides), the tier-1 call seam entering the compiled leaf
+    // the page compiles whole; the drive's answer register types by the
+    // page's ret slot, so the driver's own page flips too, the tier-1
+    // call seam entering the compiled leaf on the drive
     assert_tier_pair(MODULE, &defs, "str_drive", &[], Some(&[NWord::I(499)]), &[
         "str_rows",
+        "str_drive",
+    ]);
+}
+
+/// The span answer's edge carry: a checked read whose two answer words
+/// ride a tag-test join. The answer's words land on the overlay head, the
+/// join's block parameters anchor those same overlay positions, and the
+/// arms mint fresh registers before the join reads the carried payload —
+/// the shape that caught the scratch pool handing a fresh word over a
+/// slot position a carried block parameter still held. The parse row is
+/// the fallible register row; the extraction folds the payload in the
+/// join, the only read of the answer span past its own block.
+#[test]
+fn tier_pair_a_parse_answer_survives_the_tag_join() {
+    let leaf = fix(
+        "parse_leaf",
+        &[
+            SlotType::Ref,  // 0: s
+            SlotType::Bool, // 1: the ok test
+            SlotType::Tag,  // 2: the arm's tag word
+            SlotType::I64,  // 3: acc
+            SlotType::Raw,  // 4: overlay head (the tag word)
+            SlotType::Raw,  // 5: the payload word
+        ],
+        1,
+        2,
+        vec![Pool::Builtin(rows::PARSE_INT), Pool::Int(100), Pool::Int(7)],
+        vec![
+            Uop::Funcf { frame_slots: 6 }, // 0
+            kimm(3, 1),                    // 1: acc = 100
+            mov(4, 0),                     // 2: stage s
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 3: parse: [tag@4, val@5]
+            Uop::TagTest {
+                dst: 1,
+                src: 4,
+                tag: IO_OK,
+            }, // 4: is-ok
+            Uop::JmpifNot { cond: 1, target: 9 }, // 5: miss -> 9
+            Uop::TagNew { dst: 2, tag: 20 }, // 6: the ok arm's dead mint
+            Uop::TagTest {
+                dst: 1,
+                src: 4,
+                tag: IO_OK,
+            }, // 7: the ok arm's dead test, the second fresh register
+            Uop::Jmp { target: 12 },       // 8
+            kimm(3, 2),                    // 9: the miss arm's answer seed
+            Uop::TagNew { dst: 2, tag: 20 }, // 10: the miss arm's dead mint
+            Uop::TagTest {
+                dst: 1,
+                src: 4,
+                tag: IO_OK,
+            }, /* 11: the miss arm's dead test, the second fresh
+                                            * register */
+            Uop::AddI64 {
+                dst: 3,
+                lhs: 3,
+                rhs: 5,
+            }, // 12: the join reads the carried payload
+            ret(3), // 13
+        ],
+    );
+    let ok_entry = fix(
+        "parse_ok",
+        &[
+            SlotType::Ref, // 0: s
+            SlotType::I64, // 1: the answer
+            SlotType::I64, // 2: the zero
+            SlotType::Raw, // 3: overlay head (the staging word)
+        ],
+        0,
+        1,
+        vec![Pool::Str("123"), Pool::Callee("parse_leaf"), Pool::Int(0)],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }, // 1
+            kimm(2, 2),                    // 2: the zero
+            mov(3, 0),                     // 3: stage s at the arg head
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }, // 4: the answer word @3
+            Uop::AddI64 {
+                dst: 1,
+                lhs: 3,
+                rhs: 2,
+            }, // 5: the +0 fold re-types the raw answer register
+            ret(1),                        // 6
+        ],
+    );
+    let miss_entry = fix(
+        "parse_miss",
+        &[
+            SlotType::Ref, // 0: s
+            SlotType::I64, // 1: the answer
+            SlotType::I64, // 2: the zero
+            SlotType::Raw, // 3: overlay head (the staging word)
+        ],
+        0,
+        1,
+        vec![Pool::Str("x"), Pool::Callee("parse_leaf"), Pool::Int(0)],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }, // 1
+            kimm(2, 2),                    // 2: the zero
+            mov(3, 0),                     // 3: stage s at the arg head
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }, // 4: the answer word @3
+            Uop::AddI64 {
+                dst: 1,
+                lhs: 3,
+                rhs: 2,
+            }, // 5: the +0 fold re-types the raw answer register
+            ret(1),                        // 6
+        ],
+    );
+    let defs = vec![leaf, ok_entry, miss_entry];
+    // ok: 100 + 123; miss: 7 + the reader's stop 0
+    assert_tier_pair(MODULE, &defs, "parse_ok", &[], Some(&[NWord::I(223)]), &[
+        "parse_leaf",
+        "parse_ok",
+        "parse_miss",
+    ]);
+    assert_tier_pair(MODULE, &defs, "parse_miss", &[], Some(&[NWord::I(7)]), &[
+        "parse_leaf",
+        "parse_ok",
+        "parse_miss",
+    ]);
+}
+
+/// The parse loop: the join-read shape inside a back-edge loop, the
+/// checked parse's span answer carried into the iteration join while the
+/// arms mint fresh registers, the fold and the counter riding the loop's
+/// own edges — the kernel parse loop's page shape.
+#[test]
+fn tier_pair_a_parse_loop_folds_the_span_answer_across_its_edges() {
+    let leaf = fix(
+        "parse_loop",
+        &[
+            SlotType::Ref,  // 0: s
+            SlotType::I64,  // 1: i
+            SlotType::I64,  // 2: sum
+            SlotType::Bool, // 3: the loop test
+            SlotType::Bool, // 4: the ok test
+            SlotType::Tag,  // 5: the arm's tag word
+            SlotType::I64,  // 6: one
+            SlotType::I64,  // 7: bound
+            SlotType::Raw,  // 8: overlay head (the tag word)
+            SlotType::Raw,  // 9: the payload word
+        ],
+        0,
+        2,
+        vec![
+            Pool::Builtin(rows::PARSE_INT), // 0
+            Pool::Int(0),                   // 1
+            Pool::Int(10),                  // 2
+            Pool::Int(1),                   // 3
+            Pool::Int(100),                 // 4
+            Pool::Str("123"),               // 5
+            Pool::Int(7),                   // 6
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 10 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(5),
+            }, // 1: s = "123"
+            kimm(1, 1),                     // 2: i = 0
+            kimm(2, 4),                     // 3: sum = 100
+            kimm(6, 3),                     // 4: one = 1
+            kimm(7, 2),                     // 5: bound = 10
+            Uop::LtI64 {
+                dst: 3,
+                lhs: 1,
+                rhs: 7,
+            }, // 6: c = i < bound
+            Uop::JmpifNot {
+                cond: 3,
+                target: 21,
+            }, // 7: exit -> 21
+            mov(8, 0),                      // 8: stage s
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 9: parse: [tag@8, n@9]
+            Uop::TagTest {
+                dst: 4,
+                src: 8,
+                tag: IO_OK,
+            }, // 10: is-ok
+            Uop::JmpifNot {
+                cond: 4,
+                target: 15,
+            }, // 11: miss -> 15
+            Uop::TagNew { dst: 5, tag: 20 }, // 12: the ok arm's dead mint
+            Uop::TagTest {
+                dst: 4,
+                src: 8,
+                tag: IO_OK,
+            }, /* 13: the ok arm's dead test, the second fresh
+                                             * register */
+            Uop::Jmp { target: 18 },         // 14
+            kimm(6, 6),                      // 15: the miss arm's dead seed
+            Uop::TagNew { dst: 5, tag: 20 }, // 16: the miss arm's dead mint
+            Uop::Jmp { target: 18 },         // 17
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 9,
+            }, // 18: the join reads the carried payload
+            Uop::AddI64 {
+                dst: 1,
+                lhs: 1,
+                rhs: 6,
+            }, // 19: i += 1
+            Uop::Jmp { target: 6 },          // 20: the back edge
+            ret(2),                          // 21
+        ],
+    );
+    let entry = fix(
+        "parse_loop_drive",
+        &[
+            SlotType::I64, // 0: the answer
+            SlotType::I64, // 1: the zero
+            SlotType::Raw, // 2: overlay head
+        ],
+        0,
+        1,
+        vec![Pool::Callee("parse_loop"), Pool::Int(0)],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            kimm(1, 1),                    // 1: the zero
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 2: the answer word @2
+            Uop::AddI64 {
+                dst: 0,
+                lhs: 2,
+                rhs: 1,
+            }, // 3: the +0 fold re-types the raw answer register
+            ret(0),                        // 4
+        ],
+    );
+    let defs = vec![leaf, entry];
+    // 100 + 123 * 10 iterations
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "parse_loop_drive",
+        &[],
+        Some(&[NWord::I(1330)]),
+        &["parse_loop", "parse_loop_drive"],
+    );
+}
+
+/// The checked slice's edge carry: substring's `[Tag, Ref]` answer rides
+/// the same tag-test join, the hit arm staging the carried payload Ref
+/// into the byte-length row's call while the miss arm folds the rejected
+/// start — the window row beside the register row at the one shape.
+#[test]
+fn tier_pair_a_substring_answer_survives_the_tag_join() {
+    let leaf = fix(
+        "sub_leaf",
+        &[
+            SlotType::Ref,  // 0: s
+            SlotType::I64,  // 1: start
+            SlotType::I64,  // 2: end
+            SlotType::Bool, // 3: the hit test
+            SlotType::Tag,  // 4: the arm's dead tag word
+            SlotType::I64,  // 5: acc
+            SlotType::Raw,  // 6: overlay head (the tag word)
+            SlotType::Raw,  // 7: the payload word
+            SlotType::Raw,  // 8
+        ],
+        3,
+        3,
+        vec![
+            Pool::NativeCallBuiltin(rows::SUBSTRING, &[SlotType::Tag, SlotType::Ref]), // 0
+            Pool::Builtin(rows::STR_BYTE_LEN),                                         // 1
+            Pool::Int(100),                                                            // 2
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 9 }, // 0
+            kimm(5, 2),                    // 1: acc = 100
+            mov(6, 0),                     // 2
+            mov(7, 1),                     // 3
+            mov(8, 2),                     // 4: stage (s, start, end)
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 3,
+            }, // 5: substring: [tag@6, part@7]
+            Uop::TagTest {
+                dst: 3,
+                src: 6,
+                tag: IO_OK,
+            }, // 6: is-hit
+            Uop::JmpifNot {
+                cond: 3,
+                target: 13,
+            }, // 7: miss -> 13
+            Uop::TagNew { dst: 4, tag: 20 }, // 8: the hit arm's dead mint
+            mov(6, 7),                     // 9: stage the carried payload Ref at the head
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }, // 10: byte_len(part) @6
+            Uop::AddI64 {
+                dst: 5,
+                lhs: 5,
+                rhs: 6,
+            }, // 11: acc += len
+            ret(5),                        // 12
+            Uop::TagNew { dst: 4, tag: 20 }, // 13: the miss arm's dead mint
+            Uop::TagTest {
+                dst: 3,
+                src: 6,
+                tag: IO_OK,
+            }, /* 14: the miss arm's dead test, the second fresh
+                                            * register */
+            Uop::AddI64 {
+                dst: 5,
+                lhs: 5,
+                rhs: 7,
+            }, // 15: the miss arm folds the rejected start
+            ret(5), // 16
+        ],
+    );
+    let mk_entry = |name: &'static str, start: u16, end: u16| {
+        fix(
+            name,
+            &[
+                SlotType::Ref, // 0: s
+                SlotType::I64, // 1: the answer
+                SlotType::I64, // 2: the zero
+                SlotType::Raw, // 3: overlay head (the staging run)
+                SlotType::Raw, // 4
+                SlotType::Raw, // 5
+            ],
+            0,
+            3,
+            vec![
+                Pool::Str("aXbXcX"),         // 0
+                Pool::Callee("sub_leaf"),    // 1
+                Pool::Int(i64::from(start)), // 2
+                Pool::Int(i64::from(end)),   // 3
+                Pool::Int(0),                // 4
+            ],
+            vec![
+                Uop::Funcf { frame_slots: 6 }, // 0
+                Uop::KstrBorrow {
+                    dst: 0,
+                    kidx: ConstIdx(0),
+                }, // 1
+                kimm(2, 4),                    // 2: the zero
+                mov(3, 0),                     // 3: stage s at the arg head
+                kimm(4, 2),                    // 4: the start
+                kimm(5, 3),                    // 5: the end
+                Uop::Call {
+                    callee: ConstIdx(1),
+                    nargs: 3,
+                }, // 6: the answer word @3
+                Uop::AddI64 {
+                    dst: 1,
+                    lhs: 3,
+                    rhs: 2,
+                }, // 7: the +0 fold re-types the raw answer register
+                ret(1),                        // 8
+            ],
+        )
+    };
+    let defs = vec![leaf, mk_entry("sub_hit", 1, 4), mk_entry("sub_miss", 7, 2)];
+    // hit: 100 + byte_len("XbX") = 103; miss: the inverted request answers
+    // the none member with the rejected start, 100 + 7 = 107
+    assert_tier_pair(MODULE, &defs, "sub_hit", &[], Some(&[NWord::I(103)]), &[
+        "sub_leaf", "sub_hit", "sub_miss",
+    ]);
+    assert_tier_pair(MODULE, &defs, "sub_miss", &[], Some(&[NWord::I(107)]), &[
+        "sub_leaf", "sub_hit", "sub_miss",
     ]);
 }
 
@@ -10009,6 +10400,196 @@ fn tier_pair_a_span_answer_traps_identically_across_the_hop() {
         "span_leaf_trap",
         "span_user_trap",
         "span_main_trap",
+    ]);
+}
+
+// ---------------------------------------------------------------------------
+// The answer crossing (lane/r17-slots). The caller's answer registers
+// type by the callee's staged answer kinds — the ret words' slot kinds
+// the callee's own record carries — not by the callee's mixed overlay
+// slots the old proxy read. A Ref answer crossing into the caller's Ref
+// slots types Ref: the strict reads (the count moves, the counted
+// concatenation) compile, and a ret through the answer register spells
+// the boundary's kind. The datetime_str shape: per-field text calls
+// whose answers concat and die inside the caller.
+// ---------------------------------------------------------------------------
+
+/// The text leaf: the staged field index in, one claimed constant out. Its
+/// answer kinds are its ret slot's own Ref — the overlay proxy read the
+/// callee's own outgoing-arg words and found none at the answer position
+/// (the leaf stages no call of its own), so it answered Raw.
+fn ans_text_leaf() -> FnFix {
+    fix(
+        "ans_text",
+        &[
+            SlotType::I64, // 0: the staged field index, the parameter
+            SlotType::Ref, // 1: the claimed word, the answer
+        ],
+        1,
+        0,
+        vec![Pool::Str("v")],
+        vec![
+            Uop::Funcf { frame_slots: 2 }, // 0
+            Uop::Kstr {
+                dst: 1,
+                kidx: ConstIdx(0),
+            }, // 1: the claim shape
+            ret(1),                        // 2
+        ],
+    )
+}
+
+/// The datetime-shaped caller: two covered text calls, each answer
+/// landing on the one overlay word (the staged I64 argument and the Ref
+/// answer sharing it — the honest mixed slot), the answers moving into
+/// Ref body slots, the count moves and the counted concatenation
+/// reading them, the fresh row's neq folding the answer comparable. The
+/// strict reads compile because the answer registers type by the leaf's
+/// ret slot, not by the overlay's Raw. The calling entry keeps the
+/// interpreted dispatch, so the seam enters the leaf's page stamping
+/// the leaf's own pool.
+fn ans_fmt() -> FnFix {
+    fix_insts(
+        "ans_fmt",
+        &[
+            SlotType::I64,  // 0: a
+            SlotType::I64,  // 1: b
+            SlotType::Ref,  // 2: t0, the first answer
+            SlotType::Ref,  // 3: t1, the second answer
+            SlotType::Ref,  // 4: cat, the counted concatenation's fresh row
+            SlotType::Bool, // 5: the answer
+            SlotType::Raw,  // 6: the overlay word: stages the I64 argument, answers Ref
+        ],
+        2,
+        1,
+        vec![Pool::Callee("ans_text")],
+        vec![
+            Uop::Funcf { frame_slots: 7 }.into(), // 0
+            mov(6, 0).into(),                     // 1: stage a
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }
+            .into(), // 2: the answer overlays word 6
+            mov(2, 6).into(),                     // 3: t0 = the answer
+            mov(6, 1).into(),                     // 4: stage b
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }
+            .into(), // 5: the answer overlays again
+            mov(3, 6).into(),                     // 6: t1 = the answer
+            Uop::StrCat {
+                dst: 4,
+                lhs: 2,
+                rhs: 3,
+            }
+            .into(), // 7: the counted concat, the producer's claim
+            Uop::NeqStr {
+                dst: 5,
+                lhs: 4,
+                rhs: 2,
+            }
+            .into(), // 8: "vv" neq "v" folds true
+            Inst::Rc(RcOp::Dec { src: 2 }),       // 9: t0's claim dies
+            Inst::Rc(RcOp::Dec { src: 3 }),       // 10: t1's claim dies
+            Inst::Rc(RcOp::Dec { src: 4 }),       // 11: the fresh row's claim dies
+            ret(5).into(),                        // 12
+        ],
+    )
+}
+
+/// The strict reads over the typed answer registers compile and both
+/// tiers answer the same: the leaf's page, the caller's page riding its
+/// link, the claims dying through the caller's placed decs.
+#[test]
+fn tier_pair_the_answer_crossing_types_and_answers_identically() {
+    let defs = vec![ans_text_leaf(), ans_fmt()];
+    // fmt(2, 7) answers the neq of the two-call concat against its first
+    // leaf: "vv" neq "v", true
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "ans_fmt",
+        &[Value::I64(2), Value::I64(7)],
+        Some(&[NWord::B(true)]),
+        &["ans_text", "ans_fmt"],
+    );
+}
+
+/// The answer-ret chain: the middle function rets the call's answer
+/// register directly — the ret through the overlay word whose version
+/// is the typed answer register — so its boundary kind spells the
+/// leaf's ret slot (Ref), the spelling the seam's decode reads. Before
+/// the typing landed the ret register answered Raw and the function
+/// refused AnswerKindUnspelled. The staged argument rides the leaf's
+/// one-parameter shape; the baked constant is compile-time. The
+/// calling entry keeps the interpreted dispatch, so the seam enters
+/// this function's page stamping its own pool, and the leaf's page
+/// pasted under it reads from it — the leaf's string must spell at the
+/// index the leaf's page reads.
+fn ans_pass() -> FnFix {
+    fix(
+        "ans_pass",
+        &[
+            SlotType::Ref, // 0: t, the ret's word (the answer register)
+            SlotType::I64, // 1: c, the staged argument's source
+            SlotType::Raw, // 2: the overlay word: stages the I64 argument, answers Ref
+        ],
+        0,
+        1,
+        vec![Pool::Str("v"), Pool::Callee("ans_text"), Pool::Int(0)],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            kimm(1, 2),                    // 1: c = 0
+            mov(2, 1),                     // 2: stage c
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 1,
+            }, // 3: the Ref answer overlays word 2
+            mov(0, 2),                     // 4: t = the answer
+            ret(0),                        // 5
+        ],
+    )
+}
+
+/// The wrapper: the typed boundary answer crosses back and folds into a
+/// comparable word — the whole chain flipping, the seam decoding the
+/// middle function's Ref answer by its spelled kind.
+fn ans_len() -> FnFix {
+    fix(
+        "ans_len",
+        &[
+            SlotType::Bool, // 0: the answer
+            SlotType::Ref,  // 1: the overlay word the call answers onto
+        ],
+        0,
+        1,
+        vec![Pool::Callee("ans_pass")],
+        vec![
+            Uop::Funcf { frame_slots: 2 }, // 0
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 1: the Ref answer overlays word 1
+            Uop::EqStr {
+                dst: 0,
+                lhs: 1,
+                rhs: 1,
+            }, // 2: the self-eq folds the typed word
+            ret(0),                        // 3
+        ],
+    )
+}
+
+/// The chain answers identically with every descriptor flipped: the
+/// middle function's ret through the answer register compiles, its Ref
+/// answer crossing the plain call seam into the wrapper's overlay word.
+#[test]
+fn tier_pair_the_answer_ret_spells_its_boundary_kind() {
+    let defs = vec![ans_text_leaf(), ans_pass(), ans_len()];
+    assert_tier_pair(MODULE, &defs, "ans_len", &[], Some(&[NWord::B(true)]), &[
+        "ans_text", "ans_pass", "ans_len",
     ]);
 }
 

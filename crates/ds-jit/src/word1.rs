@@ -1483,7 +1483,6 @@ fn answer_kind(f: &SsaFunction) -> Result<(ds_abi::SlotType, u8), Refused> {
 /// contiguous run, so the answer-shape run checks hold. The windows lay
 /// out past the returned top.
 fn scratch_map(f: &SsaFunction) -> (Vec<usize>, usize) {
-    let body_len = f.body_len;
     let mut scratch_of = vec![usize::MAX; f.vregs.len()];
     for block in &f.blocks {
         for (slot, &vreg) in block.params.iter().enumerate() {
@@ -1520,7 +1519,12 @@ fn scratch_map(f: &SsaFunction) -> (Vec<usize>, usize) {
             }
         }
     }
-    let mut scratch = body_len;
+    // fresh words start past every slot position: each block's parameters
+    // anchor one word per slot (the overlay positions included — answer
+    // spans and staged arguments ride there), so a pooled word at a slot
+    // position would alias a carried frame word the landing moves and
+    // edge transfers keep reading
+    let mut scratch = f.slot_tys.len();
     let mut free: BTreeSet<usize> = BTreeSet::new();
     for block in &f.blocks {
         let n = block.insts.len();

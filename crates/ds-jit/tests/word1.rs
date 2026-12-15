@@ -353,7 +353,11 @@ fn the_scratch_budget_admits_its_boundary_and_refuses_one_word_past() {
     if !stencils() {
         return;
     }
-    let own = word1::SCRATCH_SLOTS - TRAP_WORDS;
+    // the leaf's slot span IS the page's own span now: every slot position
+    // anchors a block parameter (the answer word's overlay position
+    // included), so the boundary leaf carries PAGE_OWN_WORDS slots and one
+    // word past refuses
+    let own = word1::SCRATCH_SLOTS - TRAP_WORDS - 1;
     assert!(
         own >= 64,
         "the record rides the budget without narrowing the page's own below 64 words"
@@ -2952,6 +2956,187 @@ fn an_unspelled_answer_register_refuses_and_the_folded_shape_compiles() {
         compiled.expect("covered").1.answer,
         SlotType::I64,
         "the folded answer's kind is the fold's own"
+    );
+}
+
+/// The ret-path join's demotion: a callee whose two return paths spell
+/// different slot kinds answers the one position Raw, so the caller's
+/// answer register types Raw and its own ret of that register refuses by
+/// the answer-kind gate — the same name the unspelled answer carried
+/// before the join landed. The disagreeing callee keeps its own refusal:
+/// the paths' registers spell different kinds, a boundary no one static
+/// kind spells.
+#[test]
+fn disagreeing_ret_paths_join_raw_and_the_caller_refuses() {
+    if !stencils() {
+        return;
+    }
+    let record = |name: &str| {
+        let disagree = Function::new(
+            "disagree",
+            FrameLayout::new(
+                vec![
+                    SlotType::I64,  // 0: n, the parameter
+                    SlotType::Ref,  // 1: r, the pinned word
+                    SlotType::I64,  // 2: k, the zero word
+                    SlotType::Bool, // 3: t, the branch's test
+                ],
+                1,
+                0,
+            )
+            .expect("fixture layout"),
+            vec![Constant::I64(0), Constant::Str("v".to_owned())],
+            vec![
+                Uop::Funcf { frame_slots: 4 }, // 0
+                Uop::KstrBorrow {
+                    dst: 1,
+                    kidx: ConstIdx(1),
+                }, // 1: r = the pinned word
+                Uop::Kimm {
+                    dst: 2,
+                    kidx: ConstIdx(0),
+                }, // 2: k = 0
+                Uop::NeqI64 {
+                    dst: 3,
+                    lhs: 0,
+                    rhs: 2,
+                }, // 3: t = n != 0
+                Uop::Jmpif { cond: 3, target: 6 }, // 4
+                Uop::Jmp { target: 7 },        // 5
+                Uop::Ret { src: 1 },           // 6: the Ref path
+                Uop::Ret { src: 2 },           // 7: the I64 path
+            ],
+        )
+        .expect("fixture function");
+        let caller = Function::new(
+            "caller",
+            FrameLayout::new(vec![SlotType::Raw], 0, 1).expect("fixture layout"),
+            vec![Constant::I64(0), Constant::FuncRef {
+                key: FuncRefKey::Dep(0), // enclosing module: disagree, table index 0
+                func: 0,
+            }],
+            vec![
+                Uop::Funcf { frame_slots: 1 }, // 0
+                Uop::Kimm {
+                    dst: 0,
+                    kidx: ConstIdx(0),
+                }, // 1: stage n = 0
+                Uop::Call {
+                    callee: ConstIdx(1),
+                    nargs: 1,
+                }, // 2: the demoted answer overlays the word
+                Uop::Ret { src: 0 },           // 3: the answer register retted
+            ],
+        )
+        .expect("fixture function");
+        Module::new(name, TargetClass::Bytecode, Hash128::ZERO)
+            .with_function(disagree)
+            .with_function(caller)
+    };
+    let lowered = lower(&record("w1disagree")).expect("the disagreeing module lowers");
+    // the callee's own refusal: the paths spell different kinds
+    assert_eq!(
+        word1::compile(
+            lowered.function(0).expect("the callee lowered"),
+            0,
+            TEST_MODULE_ID
+        )
+        .err(),
+        Some(word1::Refused::AnswerKindConflict),
+        "the disagreeing callee refuses"
+    );
+    // the caller's answer register types Raw — the join's demotion — and
+    // the ret of it refuses by the unspelled-answer name
+    assert_eq!(
+        word1::compile(
+            lowered.function(1).expect("the caller lowered"),
+            1,
+            TEST_MODULE_ID
+        )
+        .err(),
+        Some(word1::Refused::AnswerKindUnspelled),
+        "the caller over the demoted answer refuses"
+    );
+    assert!(
+        word1::compile_module(&lowered, TEST_MODULE_ID)
+            .iter()
+            .all(Option::is_none),
+        "the refusals flip nothing"
+    );
+}
+
+/// The ret-path join's agreement: two return paths over Ref slots spell
+/// one boundary kind, the join keeps it, and the page compiles with the
+/// seam's answer spelled Ref — the kind the caller's strict reads and
+/// staged windows read.
+#[test]
+fn agreeing_ref_ret_paths_compile_with_the_ref_boundary_kind() {
+    if !stencils() {
+        return;
+    }
+    let record = Function::new(
+        "agree",
+        FrameLayout::new(
+            vec![
+                SlotType::I64,  // 0: n, the parameter
+                SlotType::Ref,  // 1: r, the first pinned word
+                SlotType::Ref,  // 2: s, the second pinned word
+                SlotType::I64,  // 3: k, the zero word
+                SlotType::Bool, // 4: t, the branch's test
+            ],
+            1,
+            0,
+        )
+        .expect("fixture layout"),
+        vec![Constant::I64(0), Constant::Str("v".to_owned())],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(1),
+            }, // 1: r = the pinned word
+            Uop::KstrBorrow {
+                dst: 2,
+                kidx: ConstIdx(1),
+            }, // 2: s = the same pinned word
+            Uop::Kimm {
+                dst: 3,
+                kidx: ConstIdx(0),
+            }, // 3: k = 0
+            Uop::NeqI64 {
+                dst: 4,
+                lhs: 0,
+                rhs: 3,
+            }, // 4: t = n != 0
+            Uop::Jmpif { cond: 4, target: 7 }, // 5
+            Uop::Jmp { target: 8 },        // 6
+            Uop::Ret { src: 1 },           // 7: the first Ref path
+            Uop::Ret { src: 2 },           // 8: the second Ref path
+        ],
+    )
+    .expect("fixture function");
+    let lowered =
+        lower(&Module::new("w1agree", TargetClass::Bytecode, Hash128::ZERO).with_function(record))
+            .expect("the agreeing module lowers");
+    let compiled = word1::compile(
+        lowered.function(0).expect("the function lowered"),
+        0,
+        TEST_MODULE_ID,
+    );
+    let (.., facts) = compiled.as_ref().expect("the agreeing rets compile");
+    assert_eq!(
+        facts.answer,
+        SlotType::Ref,
+        "the boundary kind is the joined Ref"
+    );
+    assert_eq!(facts.words, 1, "the one-word answer the paths agree on");
+    assert_eq!(
+        word1::compile_module(&lowered, TEST_MODULE_ID)
+            .iter()
+            .map(Option::is_some)
+            .collect::<Vec<_>>(),
+        vec![true],
+        "the agreeing page flips its descriptor"
     );
 }
 

@@ -28,10 +28,13 @@ fn layout(slots: &[SlotType], params: usize, args: usize) -> FrameLayout {
 /// The canonical parity fixture: every word kind it uses is inside the
 /// lowering's covered set (constants, typed arithmetic and comparisons,
 /// branches, plain and tail calls, returns), so the whole module lowers.
+/// The overlay words are the mixed spelling — each stages an i64
+/// argument and receives the callee's Bool answer — so they carry Raw,
+/// the kind the staged word and the answer share honestly.
 fn parity(depth: i64) -> Module {
     let even = Function::new(
         "even",
-        layout(&[I64, Bool, I64, I64], 1, 1),
+        layout(&[I64, Bool, I64, Raw], 1, 1),
         vec![
             Constant::I64(0),
             Constant::I64(1),
@@ -67,7 +70,7 @@ fn parity(depth: i64) -> Module {
     .expect("valid function");
     let odd = Function::new(
         "odd",
-        layout(&[I64, Bool, I64, I64], 1, 1),
+        layout(&[I64, Bool, I64, Raw], 1, 1),
         vec![
             Constant::I64(0),
             Constant::I64(1),
@@ -103,7 +106,7 @@ fn parity(depth: i64) -> Module {
     .expect("valid function");
     let main = Function::new(
         "main",
-        layout(&[I64], 0, 1),
+        layout(&[Raw], 0, 1),
         vec![Constant::I64(depth), Constant::FuncRef {
             key: FuncRefKey::Dep(0),
             func: 0,

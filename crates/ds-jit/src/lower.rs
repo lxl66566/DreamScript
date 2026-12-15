@@ -380,25 +380,25 @@ pub fn lower_partial(module: &Module) -> LoweredModule {
     // while lowering their own bodies). A refusal here is the function's
     // own: its slot stays empty and its callers refuse at the call site.
     let mut decoded: Vec<Option<Vec<Inst>>> = Vec::with_capacity(len);
-    let mut shapes: Vec<Option<AnswerShape>> = Vec::with_capacity(len);
+    let mut answers: Vec<Option<AnswerFacts>> = Vec::with_capacity(len);
     let mut layouts = Vec::with_capacity(len);
     let mut first_pass1: Option<LowerError> = None;
     for (index, record) in records.iter().enumerate() {
         layouts.push(record.layout());
-        // decode first, then the answer width: the precedence the direct
+        // decode first, then the answer facts: the precedence the direct
         // walk answers, per record
-        match decode_body(record)
-            .and_then(|body| answer_shape(record.name(), record, &body).map(|shape| (body, shape)))
-        {
-            Ok((body, shape)) => {
+        match decode_body(record).and_then(|body| {
+            answer_facts(record.name(), record, &body, layouts[index]).map(|facts| (body, facts))
+        }) {
+            Ok((body, facts)) => {
                 decoded.push(Some(body));
-                shapes.push(Some(shape));
+                answers.push(Some(facts));
             },
             Err(error) => {
                 refusals[index] = Some(error.clone());
                 first_pass1.get_or_insert(error);
                 decoded.push(None);
-                shapes.push(None);
+                answers.push(None);
             },
         }
     }
@@ -411,9 +411,12 @@ pub fn lower_partial(module: &Module) -> LoweredModule {
     let mut functions: Vec<Option<SsaFunction>> = Vec::with_capacity(len);
     let mut first_pass2: Option<LowerError> = None;
     for (index, record) in records.iter().enumerate() {
-        let lowered = decoded[index]
-            .as_ref()
-            .map(|body| lower_function(record, body, &shapes, &layouts, captures[index]));
+        let lowered = decoded[index].as_ref().map(|body| {
+            let own = answers[index]
+                .as_ref()
+                .expect("a decoded record staged its facts");
+            lower_function(record, body, own, &answers, &layouts, captures[index])
+        });
         match lowered {
             Some(Ok(func)) => functions.push(Some(func)),
             Some(Err(error)) => {
@@ -443,60 +446,103 @@ fn decode_body(record: &Function) -> Result<Vec<Inst>, LowerError> {
     Ok(body)
 }
 
-/// The answer width a function's return paths agree on. The opcode byte's
-/// major is free to read: RC words (0xE) carry no terminator, and the
-/// body is already decoded.
+/// The answer crossing's static facts: the shape every return path
+/// agrees on, and the answer words' kinds — the ret words' slot kinds
+/// from the record's own layout, joined per position across the paths
+/// (every path one kind, that kind; any disagreement, `Raw`). The call
+/// sites read the kinds for the answer registers' static typing: the
+/// word crossing the boundary is the callee's ret slot's own, so the
+/// caller's strict reads and the staged windows' kinds words spell the
+/// fact instead of the mixed overlay proxy. A genuinely-dynamic answer
+/// (`Raw`) stays refusing loud.
+#[derive(Clone, Debug)]
+pub(crate) struct AnswerFacts {
+    pub(crate) shape: AnswerShape,
+    pub(crate) kinds: Vec<SlotType>,
+}
+
+/// The answer facts a function's return paths agree on. The opcode
+/// byte's major is free to read: RC words (0xE) carry no terminator, and
+/// the body is already decoded.
 ///
 /// A body whose exit rides a trailing tail call — the last instruction
-/// word a CALLT/CALLTG — answers the width the callee's own record
+/// word a CALLT/CALLTG — answers the kinds the callee's own record
 /// declares: a native row's shape, or the span a `NativeCall` entry
-/// carries. A module callee's own width is the callee's own scan, so a
+/// carries. A module callee's own answer is the callee's own scan, so a
 /// trailing tail naming one derives nothing and keeps the no-answer
-/// refusal. The derived width folds into the same agreement every
+/// refusal. The derived kinds fold into the same agreement every
 /// explicit return path carries.
-fn answer_shape(name: &str, record: &Function, body: &[Inst]) -> Result<AnswerShape, LowerError> {
-    let mut shape: Option<AnswerShape> = None;
+fn answer_facts(
+    name: &str,
+    record: &Function,
+    body: &[Inst],
+    layout: &FrameLayout,
+) -> Result<AnswerFacts, LowerError> {
+    let mut kinds: Option<Vec<SlotType>> = None;
     for inst in body {
         let Inst::Uop(uop) = inst else {
             continue;
         };
         let found = match uop {
-            Uop::Ret { .. } | Uop::Halt { .. } => Some(AnswerShape::One),
-            Uop::RetSpan { n, .. } => Some(AnswerShape::Span(*n)),
-            _ => None,
+            Uop::Ret { src } => vec![ret_word_kind(layout, *src)],
+            Uop::Halt { slot } => vec![ret_word_kind(layout, *slot)],
+            Uop::RetSpan { src, n } => (0..*n)
+                .map(|offset| ret_word_kind(layout, src.saturating_add(offset)))
+                .collect(),
+            _ => continue,
         };
-        if let Some(found) = found {
-            match shape {
-                None => shape = Some(found),
-                Some(first) if first != found => {
-                    return Err(LowerError::AnswerShapeConflict {
-                        name: name.to_owned(),
-                        first,
-                        second: found,
-                    });
-                },
-                Some(_) => {},
-            }
-        }
+        join_answer_kinds(name, &mut kinds, found)?;
     }
     if let Some((pc, callee, generic)) = tail_call_exit(body)
-        && let Some(found) = tail_answer_width(record, pc, callee, generic)?
+        && let Some(found) = tail_answer_kinds(record, pc, callee, generic)?
     {
-        match shape {
-            None => shape = Some(found),
-            Some(first) if first != found => {
-                return Err(LowerError::AnswerShapeConflict {
-                    name: name.to_owned(),
-                    first,
-                    second: found,
-                });
-            },
-            Some(_) => {},
-        }
+        join_answer_kinds(name, &mut kinds, found)?;
     }
-    shape.ok_or_else(|| LowerError::NoAnswerPath {
+    let kinds = kinds.ok_or_else(|| LowerError::NoAnswerPath {
         name: name.to_owned(),
-    })
+    })?;
+    let shape = shape_of_width(&kinds);
+    Ok(AnswerFacts { shape, kinds })
+}
+
+/// One ret word's slot kind off the record's own layout: the word the
+/// boundary answers is the ret slot's own. A slot past the layout answers
+/// `Raw` — the staging wildcard keeps the caller's gates exact instead of
+/// guessing a fact the stream does not state.
+fn ret_word_kind(layout: &FrameLayout, slot: u8) -> SlotType {
+    layout
+        .slots()
+        .get(usize::from(slot))
+        .copied()
+        .unwrap_or(SlotType::Raw)
+}
+
+/// Folds one return path's kinds into the join: the paths' widths must
+/// agree (the shape conflict), and a position whose kinds disagree
+/// across paths answers `Raw` — the one kind no static gate can vouch.
+fn join_answer_kinds(
+    name: &str,
+    kinds: &mut Option<Vec<SlotType>>,
+    found: Vec<SlotType>,
+) -> Result<(), LowerError> {
+    match kinds {
+        None => *kinds = Some(found),
+        Some(have) if have.len() == found.len() => {
+            for (word, new) in have.iter_mut().zip(found) {
+                if *word != new {
+                    *word = SlotType::Raw;
+                }
+            }
+        },
+        Some(first) => {
+            return Err(LowerError::AnswerShapeConflict {
+                name: name.to_owned(),
+                first: shape_of_width(first),
+                second: shape_of_width(&found),
+            });
+        },
+    }
+    Ok(())
 }
 
 /// The body's trailing tail call: the last instruction word when it is a
@@ -520,17 +566,17 @@ fn tail_call_exit(body: &[Inst]) -> Option<(u32, ConstIdx, bool)> {
     }
 }
 
-/// The width a trailing tail call's callee declares by itself: the
-/// row's own shape through the same width fold a call site reads, or
-/// the span a `NativeCall` entry carries. A module callee's own width is
+/// The answer kinds a trailing tail call's callee declares by itself:
+/// the row's own shape through the same fold a call site reads, or the
+/// span a `NativeCall` entry carries. A module callee's own answer is
 /// the callee's own scan — nothing derivable here — so it answers
 /// `None`.
-fn tail_answer_width(
+fn tail_answer_kinds(
     record: &Function,
     pc: u32,
     callee: ConstIdx,
     generic: bool,
-) -> Result<Option<AnswerShape>, LowerError> {
+) -> Result<Option<Vec<SlotType>>, LowerError> {
     let Some(constant) = record.constants().get(usize::from(callee.0)) else {
         return Err(LowerError::PoolIndexOutOfRange { pc, kidx: callee.0 });
     };
@@ -552,7 +598,7 @@ fn tail_answer_width(
                     .map(|row| row.shape)
                     .ok_or(LowerError::UnknownBuiltinRow { pc, index: *func })?
             };
-            Ok(Some(shape_of_width(&answer_width(pc, *func, shape, None)?)))
+            Ok(Some(answer_width(pc, *func, shape, None)?))
         },
         Constant::FuncRef {
             key: FuncRefKey::Native(name),
@@ -562,9 +608,7 @@ fn tail_answer_width(
                 .iter()
                 .find(|row| row.module == NativeModule::Platform && row.index == *func)
                 .ok_or(LowerError::UnknownPlatformRow { pc, index: *func })?;
-            Ok(Some(shape_of_width(&answer_width(
-                pc, *func, row.shape, None,
-            )?)))
+            Ok(Some(answer_width(pc, *func, row.shape, None)?))
         },
         Constant::NativeCall {
             key: FuncRefKey::Native(name),
@@ -584,12 +628,7 @@ fn tail_answer_width(
                     .map(|row| row.shape)
                     .ok_or(LowerError::UnknownBuiltinRow { pc, index: *func })?
             };
-            Ok(Some(shape_of_width(&answer_width(
-                pc,
-                *func,
-                shape,
-                Some(answer),
-            )?)))
+            Ok(Some(answer_width(pc, *func, shape, Some(answer))?))
         },
         _ => Ok(None),
     }
@@ -670,7 +709,9 @@ fn write_admits(declared: SlotType, actual: SlotType) -> bool {
 
 struct Lowerer<'a> {
     facts: FuncFacts,
-    shapes: &'a [Option<AnswerShape>],
+    /// Every function's staged answer facts, the callees' answer kinds
+    /// the call sites read for their answer registers' static typing.
+    answers: &'a [Option<AnswerFacts>],
     layouts: &'a [&'a FrameLayout],
     pool: Vec<PoolConst>,
     vregs: Vec<SlotType>,
@@ -799,10 +840,10 @@ impl Lowerer<'_> {
             PoolConst::UopFunc(index) => {
                 let at = usize::try_from(*index)
                     .ok()
-                    .filter(|&i| i < self.shapes.len())
+                    .filter(|&i| i < self.answers.len())
                     .ok_or(LowerError::PoolIndexOutOfRange { pc, kidx: callee.0 })?;
-                let shape = self.callee_shape(pc, at, *index)?;
-                Ok((Callee::Uop(*index), self.answer_kinds(at, shape)))
+                let kinds = self.answer_facts(pc, at, *index)?.kinds.clone();
+                Ok((Callee::Uop(*index), kinds))
             },
             PoolConst::Builtin(index) => {
                 let row = NATIVES
@@ -877,8 +918,8 @@ impl Lowerer<'_> {
                         arg_area_len: self.facts.arg_area_len,
                     });
                 }
-                let shape = self.callee_shape(pc, at, *index)?;
-                Ok((Callee::Uop(*index), ev_count, self.answer_kinds(at, shape)))
+                let kinds = self.answer_facts(pc, at, *index)?.kinds.clone();
+                Ok((Callee::Uop(*index), ev_count, kinds))
             },
             PoolConst::Builtin(index) => {
                 let row = GENERIC_NATIVES
@@ -935,26 +976,13 @@ impl Lowerer<'_> {
     /// The callee's answer width, or the refusal a missing one answers:
     /// the callee's own record refused the lowering, so the caller's call
     /// site has no kinds to stage and refuses too.
-    fn callee_shape(&self, pc: u32, at: usize, index: u32) -> Result<AnswerShape, LowerError> {
-        self.shapes[at].ok_or(LowerError::CalleeUnlowered { pc, index })
-    }
-
-    fn answer_kinds(&self, index: usize, shape: AnswerShape) -> Vec<SlotType> {
-        let layout = self.layouts[index];
-        let base = layout.body_len();
-        let width = match shape {
-            AnswerShape::One => 1,
-            AnswerShape::Span(n) => usize::from(n),
-        };
-        (0..width)
-            .map(|offset| {
-                layout
-                    .slots()
-                    .get(base + offset)
-                    .copied()
-                    .unwrap_or(SlotType::Raw)
-            })
-            .collect()
+    /// The staged answer facts of the callee at `at`: its shape and the
+    /// ret words' slot kinds its own record carries — the fact the
+    /// boundary answers. A callee whose record refused refuses the site.
+    fn answer_facts(&self, pc: u32, at: usize, index: u32) -> Result<&AnswerFacts, LowerError> {
+        self.answers[at]
+            .as_ref()
+            .ok_or(LowerError::CalleeUnlowered { pc, index })
     }
 
     /// Emits a call: the staged arguments (and evidence words) off the
@@ -1111,7 +1139,7 @@ impl Lowerer<'_> {
                         // verbatim), and the pool bound the index already
                         usize::try_from(func)
                             .ok()
-                            .filter(|&i| i < self.shapes.len())
+                            .filter(|&i| i < self.answers.len())
                             .ok_or(LowerError::CalleeIndexOutOfRange { kidx: kidx.0, func })?;
                         let v = self.vreg_fn(func);
                         insts.push(Ins::LoadFunc { dst: v, func });
@@ -1607,7 +1635,7 @@ impl Lowerer<'_> {
     ) -> Result<Option<Term>, LowerError> {
         let at = usize::try_from(func)
             .ok()
-            .filter(|&i| i < self.shapes.len())
+            .filter(|&i| i < self.answers.len())
             .ok_or(LowerError::PoolIndexOutOfRange {
                 pc,
                 kidx: u16::try_from(func).unwrap_or(u16::MAX),
@@ -1621,8 +1649,7 @@ impl Lowerer<'_> {
                 given: nargs,
             });
         }
-        let shape = self.callee_shape(pc, at, func)?;
-        let kinds = self.answer_kinds(at, shape);
+        let kinds = self.answer_facts(pc, at, func)?.kinds.clone();
         self.emit_call(
             pc,
             Callee::Uop(func),
@@ -1815,14 +1842,15 @@ fn capture_facts(records: &[Function]) -> Vec<Captures> {
 fn lower_function(
     record: &Function,
     body: &[Inst],
-    shapes: &[Option<AnswerShape>],
+    own: &AnswerFacts,
+    answers: &[Option<AnswerFacts>],
     layouts: &[&FrameLayout],
     captures: Captures,
 ) -> Result<SsaFunction, LowerError> {
     let facts = facts_of(record);
     let slot_tys = facts.slot_tys.clone();
     let body_len = facts.body_len;
-    let pool = lower_pool(record, shapes.len())?;
+    let pool = lower_pool(record, answers.len())?;
     // an ambiguous incoming shape keeps the body interpreted: the
     // construction sites prove one block width, never two
     if matches!(captures, Captures::Contested) {
@@ -1880,7 +1908,7 @@ fn lower_function(
 
     let mut lowerer = Lowerer {
         facts,
-        shapes,
+        answers,
         layouts,
         pool,
         vregs: Vec::new(),
@@ -1894,7 +1922,7 @@ fn lower_function(
         lowerer.facts.slots,
         &leaders,
         &lowerer.pool,
-        shapes,
+        answers,
     );
     let mut blocks: Vec<Block> = Vec::with_capacity(leaders.len());
     let mut preds: Vec<Vec<BlockId>> = vec![Vec::new(); leaders.len()];
@@ -2006,7 +2034,7 @@ fn lower_function(
         }
     }
 
-    let answer = answer_shape(record.name(), record, body)?;
+    let answer = own.shape;
     Ok(SsaFunction {
         name: record.name().to_owned(),
         slot_tys,

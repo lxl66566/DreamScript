@@ -47,7 +47,7 @@ impl OverlayMustDefs {
         slots_len: usize,
         leaders: &[usize],
         pool: &[PoolConst],
-        shapes: &[Option<AnswerShape>],
+        answers: &[Option<crate::lower::AnswerFacts>],
     ) -> Self {
         let block_count = leaders.len();
         // the pc's owning block: the walk's `block_at` names leaders only,
@@ -67,7 +67,7 @@ impl OverlayMustDefs {
             .map(|(block, &start)| {
                 let end = leaders.get(block + 1).copied().unwrap_or(body.len());
                 (start..end)
-                    .flat_map(|pc| overlay_writes(pc, body[pc], pool, shapes, body_len))
+                    .flat_map(|pc| overlay_writes(pc, body[pc], pool, answers, body_len))
                     .collect()
             })
             .collect();
@@ -170,7 +170,7 @@ fn overlay_writes(
     pc: usize,
     inst: Inst,
     pool: &[PoolConst],
-    shapes: &[Option<AnswerShape>],
+    answers: &[Option<crate::lower::AnswerFacts>],
     body_len: usize,
 ) -> Vec<u8> {
     let one = |dst: u8| {
@@ -178,12 +178,12 @@ fn overlay_writes(
     };
     let pc = u32::try_from(pc).expect("pc fits u32");
     let call = |callee: ConstIdx, generic: bool| match pool.get(usize::from(callee.0)) {
-        Some(PoolConst::UopFunc(index)) => shapes
+        Some(PoolConst::UopFunc(index)) => answers
             .get(usize::try_from(*index).unwrap_or(usize::MAX))
-            .and_then(|shape| shape.as_ref())
-            .map_or(0, |shape| match shape {
+            .and_then(|facts| facts.as_ref())
+            .map_or(0, |facts| match facts.shape {
                 AnswerShape::One => 1,
-                AnswerShape::Span(n) => usize::from(*n),
+                AnswerShape::Span(n) => usize::from(n),
             }),
         Some(PoolConst::Builtin(index)) => {
             let site = |shape| {
