@@ -1,0 +1,46 @@
+---
+id: fuzz-target-health
+description: "Round r16 health sweep: all 15 fuzz targets build, per-target 120s classes, the ds-parse char-boundary double crash and the derive str drift fixed"
+status: open
+priority: 2
+type: task
+tags: [fuzz, health]
+created_at: 2026-12-12T22:04:45.385464555Z
+updated_at: 2026-12-12T22:04:45.385464555Z
+---
+## Current state
+
+Health sweep 2026-12-13 (lane r16-fuzz), base a8a29caf, worktree lane/r16-fuzz: all 15 cargo-fuzz targets build clean (asan release, nightly, offline resolve against the copied fuzz/Cargo.lock), each run 120s of `-max_total_time` under `flock -s /tmp/myflock.lock`, artifacts under /tmp/r16fuzz/. Per-target class:
+
+| target | class | note |
+|---|---|---|
+| fuzz_parse | green | corpus 34 seeds all load, cov 16820 |
+| fuzz_fmt | red-with-crash | same ds-parse panic as fuzz_check, second witness, see findings |
+| fuzz_run_diff | green after lane fix | drift: see findings; re-run green, mirror 4/4 |
+| fuzz_pkg | green | corpus 2 seeds, cov 1762 |
+| fuzz_check | red-with-crash | ds-parse char-boundary panic, needs ds-parse fix, see findings |
+| fuzz_read_dsmod | green | corpus 49 seeds |
+| fuzz_query_engine | green | 120s clean |
+| fuzz_vm | green | corpus 33 seeds, cov 58863 |
+| fuzz_check_gen | green | generator exercises the checked surface, cov 22744 |
+| fuzz_code_words | green | 160k exec/s over the word decoder |
+| fuzz_lower | green | corpus 8 seeds all load |
+| fuzz_lsp_frame | green | corpus 5 seeds, sessions fold at EOF |
+| fuzz_net_frame | green | red on the 2026-12-10 word1 note (net-API drift), healed at this tip; 42k exec/s clean |
+| fuzz_dsi_prefix | green | header gates and stamped-payload decode clean |
+| fuzz_parity | green | corpus 227/227 seeds through the whole pipeline (INITED cov 72600, no gap panic); the 120s mutation budget was consumed by the corpus load at this host's asan pace (~1 input/s), so the run stopped clean right after INITED |
+
+## Findings
+
+- fuzz_check and fuzz_fmt crash on the same ds-parse bug (not this lane's fix): fuzz_check input `23 23 ad 0a ad 0a`, fuzz_fmt input base64 `ciMiI9si3SIj2w==` (artifact paths below); `from_utf8_lossy` turns stray continuation bytes into 3-byte U+FFFDs and ds-parse's keyword scanner slices `line[i..]` at a byte-stepped `i`, panicking "start byte index N is not a char boundary" at crates/ds-parse/src/lib.rs:907 inside `match_without_arms`, reached from the checker pipeline through `pest_error` -> `head_without_body` (lib.rs:1065 -> 730) and from the fmt face identically. Artifacts /tmp/r16fuzz/artifacts/fuzz_check_crash-f4d658fa3a911e6d4ca373bdec93b8e908489047 and /tmp/r16fuzz/artifacts/fuzz_fmt_crash-ffdbf6ed8bf8319e36d0bfee5fb32806ef0a2d86, both reproduced deterministically with the standalone binaries. The fix is ds-parse's: walk char boundaries (or guard `is_char_boundary`) in the scanner.
+- fuzz_run_diff red-with-drift, fixed in this lane's commit 5b72c676: the codec derive synthesis renders list-route element paths through the ambient's generic cast (`path_call(mint, "str", ...)` in ds-meta's derive/mint.rs `index_path`), and the generator's hermetic `ep_json_derive` episode declared every ambient name the synthesis uses except `str`, so the generated program refused with DS2004 `unknown name str` at the derive attribute and the "checks clean" assert fired. Fix: the episode declares `extern fn str[t] (v: t) -> string` beside its other externs; the old crash artifact replays clean, the 120s re-run is green, and the leg's nextest mirror (`cargo nextest run -p ds-lower --test fuzz_exec_gen`) passes 4/4.
+- fuzz_net_frame and fuzz_parity, red at the 2026-12-10 word1 tip (net-API drift), are both green at a8a29caf — the drift healed on main without a fuzz-side change; no fuzz target carries a stale net API.
+- Build warnings at this tip are pre-existing and benign: the ds-jit generated stencils' global-register notes and `Outcome::drawn` dead_code in the fuzz_check_gen bin (the field exists for the mirror's coverage assertions).
+
+## Operational notes for the next sweep
+
+- The first `cargo fuzz build` against the shared CARGO_HOME wedged holding cargo's global package-cache lock while other lanes' cargo queued behind it; a private CARGO_HOME (hardlink-copied registry) plus `CARGO_NET_OFFLINE=true` with the copied fuzz/Cargo.lock sidesteps both the lock and this host's stalls on bulk crates.io transfers.
+- Corpus copies live under /tmp/r16fuzz/corpus/<target> so libfuzzer's new units never touch the repo's seeded corpora; the per-run logs under /tmp/r16fuzz/<target>.log keep each target's INITED coverage line as the seeds-still-exercise-the-face witness.
+- fuzz_parity's 227-seed corpus load alone costs ~200s wall on the asan build at ~1 input/s; a sweep that wants mutation time past INITED needs `-max_total_time` to exceed the load phase or a release-tier smoke instead.
+
+Machine-made (lane r16-fuzz agent sweep).

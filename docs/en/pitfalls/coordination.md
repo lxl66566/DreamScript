@@ -85,3 +85,7 @@ Working agreements for parallel lanes and the gates that judge a landing.
 ## 2026-12-13 — rg on the lane hosts needs an explicit path
 
 rg content search without an explicit path argument silently returns zero matches on the lane host (ripgrep 15.2.0), while `rg --files -g` works; always pass an explicit `.` (e.g. `rg pattern .`) when searching the repo remotely. Found by lane r16-log.
+
+## 2026-12-13 — cargo fuzz builds need a private CARGO_HOME
+
+A cargo-fuzz build wedged holding the host shared cargo package-cache lock and blocked every other lane's cargo until killed. Fuzz lanes export a private CARGO_HOME (hardlink-copied registry, offline build) before building; the recipe lives on the fuzz-target-health card. Found by lane r16-fuzz.

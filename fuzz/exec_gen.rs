@@ -1534,6 +1534,9 @@ impl Gen<'_> {
              json_object(fields: fields) }\n}",
         );
         self.decl("extern fn unwrap_or[t] (x: t?, y: t) -> t");
+        // the mint's list-route paths render the index through the
+        // ambient's generic cast, so the hermetic episode declares it
+        self.decl("extern fn str[t] (v: t) -> string");
         self.decl("extern fn list_len[t] (xs: list[t]) -> int");
         self.decl("extern fn list_contains[t] (xs: list[t], x: t) -> bool");
         self.decl("extern fn list_push[t] (xs: mut list[t], x: t) -> ()");
