@@ -655,9 +655,13 @@ void s_str_cat(void) {
 // The threshold rides the IMM hole: a few thousand edges per observation,
 // so the door's per-edge cost — one increment, one predicted-not-taken
 // compare — stays noise against the dispatch it guards, and the
-// observation's whole door family divides by the same count. The
-// calling class: one indirect call, the persistent registers preserved
-// by the wrapper the other shims share.
+// observation's whole door family divides by the same count. The call
+// carries the door's own position in the shim's argument pair (the
+// sampling pair's holes: the clean observation's profiler sample names
+// the back edge the window closed on, the words the record arm would
+// write), so a page-resident loop's samples land where the interpreted
+// tick's would. The calling class: one indirect call, the persistent
+// registers preserved by the wrapper the other shims share.
 //
 // The counter's own accesses are volatile: the compiler canonicalizes
 // `x += 1; x == C` into a compare against `C - 1`, an immediate no hole
@@ -672,7 +676,7 @@ void s_stop_door(void) {
         const void *ctx = (const void *)slots[TRAP_CTX_SLOT];
         shim_t shim = SHIM_OF(ctx, stop_door);
         uint64_t code;
-        SHIM_CALL(code, shim, ctx, ans, 0, 0);
+        SHIM_CALL(code, shim, ctx, ans, M(stop_door, SAMPLE_PC), M(stop_door, SAMPLE_FN));
         if (code != 0) {
             slots[TRAP_KIND_SLOT] = code;
             slots[TRAP_PC_SLOT] = M(stop_door, PC);

@@ -438,7 +438,9 @@ fn str_loop_bounded() -> Function {
 
 /// A spawned child's first dispatch consults its entry page: the loop's
 /// back edges leave the interpreted dispatch (the sampling histogram
-/// empties) and the answer stays tier 1's.
+/// empties) and the answer stays tier 1's. The loop's 200 taken back
+/// edges sit under one stop-door window, so the door never samples and
+/// the emptiness stays the dispatch-residency proof.
 #[test]
 fn a_spawned_child_entry_answers_tier1_and_the_loop_leaves_the_dispatch() {
     let program = |vm: &mut Vm| -> FrameAnswer {
@@ -477,6 +479,52 @@ fn a_spawned_child_entry_answers_tier1_and_the_loop_leaves_the_dispatch() {
     );
     assert_eq!(on_answer, off_answer);
     assert_eq!(on_answer, FrameAnswer::one(Value::I64(2200)));
+}
+
+/// A page-resident loop spanning whole door windows samples from the
+/// door: the histogram rows name the back edge's own position (the
+/// shim argument pair's pc/fn, the context's version) and carry the
+/// window's edge volume, so the weights agree with the interpreted
+/// run — a loop whose taken back edges are a whole window multiple
+/// (spin(8192): 8192 back edges, exactly two stop-door windows)
+/// accrues the identical histogram both tiers, byte for byte.
+#[test]
+fn a_page_resident_loop_samples_the_door_rows_at_the_interpreted_weight() {
+    let program = |vm: &mut Vm| -> FrameAnswer {
+        let n = vm.open_root_nursery();
+        vm.spawn_fiber_in(n, "ef", "spin", &[Value::I64(8192)])
+            .expect("spawn");
+        match vm.join_nursery(n).expect("the join joins") {
+            JoinOutcome::Joined(spans) => spans.into_iter().next().expect("the child answers"),
+            outcome @ JoinOutcome::Failed(_) => panic!("the child completes: {outcome:?}"),
+        }
+    };
+
+    let mut off = Vm::new(ModuleRegistry::new());
+    off.install_dsmod(spawn_module()).expect("module installs");
+    off.arm_sampling(1);
+    let off_answer = program(&mut off);
+    let off_report = off.sampling_report();
+    assert!(
+        !off_report.is_empty(),
+        "the interpreted loop takes sampled back edges"
+    );
+
+    let mut on = Vm::new(ModuleRegistry::new());
+    on.enable_tier2();
+    let row = on.install_dsmod(spawn_module()).expect("module installs");
+    let version = on.registry().version(row).expect("the row is live");
+    let flipped = version.functions()[0].entry.tier();
+    assert_eq!(flipped, Tier::Compiled, "the child entry's page flips");
+    on.arm_sampling(1);
+    let on_answer = program(&mut on);
+    assert_eq!(on_answer, off_answer, "the loop answers tier 1");
+    assert_eq!(
+        on.sampling_report(),
+        off_report,
+        "the door's sampling rows name the same positions at the same weight"
+    );
+    assert_eq!(on_answer, FrameAnswer::one(Value::I64(90112)));
 }
 
 /// `hop()`: borrows the module pool's two strings and answers their
@@ -568,7 +616,8 @@ fn hop_module() -> Module {
 /// version-wide pool through the forwarded context, the shape that red
 /// `PoolKind` while the context carried the entered function's pool — and
 /// the loop's back edges leave the interpreted dispatch. The answer stays
-/// tier 1's.
+/// tier 1's. The 200 taken back edges sit under one stop-door window, so
+/// the emptiness stays the dispatch-residency proof.
 #[test]
 fn a_string_hopping_entry_answers_tier1_and_the_hop_leaves_the_dispatch() {
     let program = |vm: &mut Vm| -> FrameAnswer {

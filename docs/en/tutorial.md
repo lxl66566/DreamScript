@@ -2,7 +2,7 @@
 
 DreamScript is a general-purpose interpreted language with static set-theoretic types, affine-by-default values, guaranteed tail calls, reference-counted memory with a bounded cycle collector, and optional JIT tiers.
 
-Run examples with `ds run file.ds`; top-level statements are legal only in a script's entry file.
+Run examples with `ds run file.ds`; top-level statements are legal only in a script's entry file. A fence marked `refuses` fails to run as written — a declaration-only showcase no entry lowers, or a refusal the surrounding prose walks through; every other fence runs.
 
 ## Values and bindings
 
@@ -19,7 +19,7 @@ fn count_up() -> int {
 
 `int` is 64-bit signed, `float` 64-bit IEEE, both raw in slots; literals take separators and radix prefixes (`1_000_000`, `0xff`, `0b1010`, `0o777`), and a width suffix (`42u32`) names a declared type (separators are input sugar: `ds fmt` prints the bare digits): an undeclared width refuses, and a declared width's suffix refuses at the check. Overflow and division by zero trap (`1 / 0` panics); floats never trap (`1.0 / 0.0` is `+inf`). Wrapping is explicit (`+%`, `-%`, `*%`; the `-%` prefix is the wrapping negation); `byte` and `u32` cross through the checked bridges `byte_of`/`u32_of` (`int_of_byte`/`int_of_u32` reading back), and `u32.of(x)` is the trapping conversion (bare `u32(x)` refuses under the F9 namespace priority). `<<`, `>>` shift arithmetically, `&`, `^`, `|` are total, and a shift amount at or past 64 or below zero traps.
 
-The seeded PRNG is an @std member set over the wrapping ops, its stream state one int the caller threads: `rand(seed)` the draw, `rand_next(seed)` the pure state step, `rand_seed()` a fresh state from the wall clock.
+The seeded PRNG is an @std member set over the wrapping ops (the standard library, detailed under modules), its stream state one int the caller threads: `rand(seed)` the draw, `rand_next(seed)` the pure state step, `rand_seed()` a fresh state from the wall clock.
 
 ```ts
 var s = rand_seed()               // a fresh stream state from the wall clock
@@ -167,7 +167,7 @@ const b = 9
 const m = if a >= b { a } else { b }
 ```
 
-`match` is Rust-shaped: arms `pat => expr` separated by commas or newlines, guards `pat if cond`, or-patterns `a | b`, destructuring bindings, `_`. A struct pattern tests its literal fields in place and binds the rest (`point { x: 1, y }`), an enum case arm tests and binds its payload the same way, and a failed test or guard slides to the next arm, so a can-fail arm needs a settling arm or a catchall. Exhaustiveness is checked by tag identity over the set algebra ("missing: `timeout | refused`"); a tuple carrying a union element refuses at the check.
+`match` is Rust-shaped: arms `pat => expr` separated by commas or newlines, guards `pat if cond`, or-patterns `a | b`, destructuring bindings, `_`; a member arm spells bare where the expected union disambiguates it, or qualified as `type::label` (`net_err::timeout`) where precision or a shared label asks for the declaring type. A struct pattern tests its literal fields in place and binds the rest (`point { x: 1, y }`), an enum case arm tests and binds its payload the same way, and a failed test or guard slides to the next arm, so a can-fail arm needs a settling arm or a catchall. Exhaustiveness is checked by tag identity over the set algebra ("missing: `timeout | refused`"); a tuple carrying a union element refuses at the check.
 
 ```ts refuses
 enum parse_error { bad_number(string), missing_field(string) }
@@ -210,7 +210,7 @@ drill()
 
 The early-exit spelling is `if x is none { return missing }`, with refinement applying after it. `return` is a statement, never an arm's answer: a value-consumed position (an `if`/`match` arm used as an expression, a bare block initializer, an argument slot) refuses it (DS2039).
 
-Precedence is one frozen C-family table, never extended, with no user-defined operators: postfix calls and subscripts, unary `!` `-`, `*` `/` `%`, `+` `-`, shifts, `&` `^` `|`, comparisons and `in`, `&&`, `||`, tightest first, so `x in a..b && flag` reads `(x in a..b) && flag`. The word-form operators are exactly `in` and `is`.
+Precedence is one frozen C-family table, never extended, with no user-defined operators: postfix calls and subscripts, unary `!` `-`, `*` `/` `%`, `+` `-`, shifts, comparisons and `in`, `&` `^` `|`, `is`, `&&`, `||`, tightest first, so `x in a..b && flag` reads `(x in a..b) && flag`. The word-form operators are exactly `in` and `is`.
 
 ## Errors and extraction
 
@@ -381,7 +381,7 @@ for u in roster { println("user ${u.name}") }
 
 The mutation and membership members share the same exclusive window: `xs.insert(i, x)`, `xs.remove(i)`, `m.remove(k)` (a missing map key a no-op), `xs.clear()`, `xs.contains(x)`, `m.contains(k)`, and `m.entries()` (the entry-order `list[(k, v)]`).
 
-Iteration is combinators plus `for`, over one hidden linear cursor that linearity lets the compiler strip bounds checks from; chains fuse into loops. Subscripts are single-element (`xs[0]`) with no slicing sugar. The string's member tier carries the slices: checked `s.substring(0, 2)` (`string | none`, on char boundaries), `s.char_at(i)` (`char | none`) with `for c in s` the blessed walk, `s.split(sep)` (one `char` or string separator) with the list's `xs.join(sep)`, `s.starts_with(prefix)`/`s.ends_with(suffix)` (byte-prefix facts), `s.byte_len()` (O(1) stored bytes beside `s.len()`'s scalar count), and `c.utf8_len()` (the scalar's 1..4 UTF-8 bytes); grapheme segmentation and display width stay @std territory. The format face sits beside them: `n.hex()` (a negative word keeps its sign), `s.pad_left(width, pad)`/`s.pad_right(width, pad)` (a longer string answering itself), and `xs.len()`/`m.len()` through the collection members' own type tiers.
+Iteration is combinators plus `for`, over one hidden linear cursor that linearity lets the compiler strip bounds checks from; chains fuse into loops. Subscripts are single-element (`xs[0]`) with no slicing sugar. The string's member tier carries the slices: checked `s.substring(0, 2)` (`string | none`, on char boundaries), `s.char_at(i)` (`char | none`) with `for c in s` the blessed walk, `s.split(sep)` (one `char` or string separator) with the list's `xs.join(sep)`, `s.starts_with(prefix)`/`s.ends_with(suffix)` (byte-prefix facts), `s.byte_len()` (O(1) stored bytes beside `s.len()`'s scalar count), `c.utf8_len()` (the scalar's 1..4 UTF-8 bytes), and `s.view(start, end)` the zero-copy slice answering `string_view | none` (the face's own members under zero-copy reads below); grapheme segmentation and display width stay @std territory. The format face sits beside them: `n.hex()` (a negative word keeps its sign), `s.pad_left(width, pad)`/`s.pad_right(width, pad)` (a longer string answering itself), and `xs.len()`/`m.len()` through the collection members' own type tiers.
 
 ```ts
 println(255.hex())                     // ff: the int's lowercase hex digits

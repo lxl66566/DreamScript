@@ -124,6 +124,15 @@ const OPS: &[(&str, RoleKind)] = &[
     // skipped entry pastes), the u64::MAX sentinel where it does not.
     // Appended past the guarded pair, so every baked offset stays stable.
     ("BOUNDARY", RoleKind::Imm),
+    // The back-edge stop door's sampling pair: the door's own position
+    // through the observation shim's argument pair, the clean
+    // observation's sampling record reading the words the record arm
+    // carries. The record arm's PC/FN magics cannot repeat (the
+    // extraction matches each role's magic exactly once), so the
+    // argument pair holds its own roles. Appended past the boundary
+    // word, so every baked offset stays stable.
+    ("SAMPLE_PC", RoleKind::Imm),
+    ("SAMPLE_FN", RoleKind::Imm),
 ];
 
 /// The Rust spelling of one operand role: the manifest's spelling with
@@ -793,15 +802,27 @@ const STENCILS: &[StencilSpec] = &[
     },
     // The back edge's stop door: ticks the record's edge counter and, at
     // the threshold, calls the observation shim through the context's
-    // table. A zero answer means the run continues (the counter is
-    // already reset); a stop kind code writes the record — the door's own
-    // pc and fn name the position — and takes the page's trap exit, the
-    // same propagation a shim trap rides. The calling class: one
-    // indirect call, the persistent registers preserved by the wrapper.
+    // table, the door's own position riding the shim's argument pair so
+    // the clean observation's sampling record names it (the pair's own
+    // roles: the record arm's PC/FN magics cannot repeat). A zero answer
+    // means the run continues (the counter is already reset); a stop kind
+    // code writes the record — the door's own pc and fn name the position
+    // — and takes the page's trap exit, the same propagation a shim trap
+    // rides. The calling class: one indirect call, the persistent
+    // registers preserved by the wrapper.
     StencilSpec {
         name: "stop_door",
         end: End::Goto,
-        ops: &["IMM", "SHIM", "PC", "FN", "EXIT", "ALT"],
+        ops: &[
+            "IMM",
+            "SHIM",
+            "PC",
+            "FN",
+            "EXIT",
+            "ALT",
+            "SAMPLE_PC",
+            "SAMPLE_FN",
+        ],
         checked: true,
         calls: true,
     },

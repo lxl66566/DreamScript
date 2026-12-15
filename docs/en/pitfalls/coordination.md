@@ -100,3 +100,15 @@ A card note recording a divergence names the tree state it was measured at, not 
 ## 2026-12-14 — a reused sp session inherits the last lane exports
 
 sp session shell state persists across lanes: a new lane on a reused session inherits the predecessor CARGO_TARGET_DIR and CARGO_HOME (two r18 lanes each found a stranger target dir or a dead offline CARGO_HOME at first build). Every lane re-exports both to its own private paths as its first setup step, before any cargo call.
+
+## 2026-12-15 — the kache store wedges quietly and multiplies disk use
+
+The kache compile-cache daemon's auto-GC failed with "database is locked" from 2026-11-30 while the store grew to 286.9 GiB of blobs against an 80 GiB budget; a multi-lane round then filled the disk to ENOSPC mid-build (a mold link failure surfaced in three lanes before anyone diagnosed it). At each round start run `kache status` and `df -h`; on growth symptoms restart the daemon (this revived GC immediately) before hand-deleting anything. Two reading corrections: kache clones blobs into target/ without copying, so `du` on a target dir overstates exclusive disk use; and `cargo`'s default target path still exists in the primary worktree even when every lane exports CARGO_TARGET_DIR — one full-workspace clippy there cost 64 GiB.
+
+## 2026-12-15 — the sp exec client enforces a hard 30-second timeout
+
+The shell-proxy MCP client kills each exec at about 30 seconds regardless of the `timeout_ms` parameter, while the remote command keeps running after the client pipe drops. Every long build, test, bench, or bulk `rm` therefore goes `nohup bash -c '...' > /tmp/<lane>-x.log 2>&1 & echo $!` with log polling, and a same-session follow-up command queues behind the still-running remote one — poll from a differently named session when the first session looks hung.
+
+## 2026-12-15 — re-run every load-sensitive suite leg before diagnosing it
+
+The full-workspace nextest run under four concurrent lanes' builds flaked the multithread executor's sibling-overlap leg (`two_compute_siblings_overlap_in_one_batch`); the same test passed standalone in 3.4 seconds on the identical tree. Re-run a failed leg once, unloaded, before treating it as a regression — and record which failures were load-flakes in the assembly report so the next bisection does not chase them.

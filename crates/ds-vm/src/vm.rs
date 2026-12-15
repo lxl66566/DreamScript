@@ -559,7 +559,10 @@ pub struct Vm {
     debug_stops: bool,
     /// The sampling profiler's interval in backward branches (0 off):
     /// armed, every Nth taken back edge records the running frame's
-    /// position into the histogram.
+    /// position into the histogram. The compiled page's stop door feeds
+    /// the same cadence and histogram: its observation advances the
+    /// tick by its window's edge volume and records at the door's own
+    /// position, so interpreted and page edges weight alike.
     sample_every: u32,
     sample_tick: u32,
     /// The deadline poll's countdown in taken backward branches: at zero
@@ -568,7 +571,9 @@ pub struct Vm {
     /// block's child the racer spawned — answering the wheel at its
     /// edge.
     fuel_tick: u32,
-    /// The sampler's histogram: (version, function, pc) hits.
+    /// The sampler's histogram: (version, function, pc) hits — the
+    /// dispatch tick's rows and the page stop door's window rows share
+    /// the key spelling.
     samples: BTreeMap<(u32, u32, u32), u64>,
     /// The budgeted drive's remaining steps ([`Vm::run_with_budget`]):
     /// charged one per decoded instruction by the fueled instantiation

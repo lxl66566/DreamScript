@@ -2171,10 +2171,13 @@ impl Emitter<'_> {
 
     /// The back edge's stop door: ticks the frame's edge counter and, at
     /// the threshold, calls the observation shim the context's table
-    /// names. A continue falls through into the pasted transfer that
-    /// follows (both the door's arms jump there); a stop code writes the
-    /// record with the edge's own stream pc and takes the page's trap
-    /// exit, the propagation a shim trap rides.
+    /// names, the edge's own stream pc and the function riding the
+    /// shim's argument pair (the clean observation's sampling record
+    /// names the position the record arm would). A continue falls
+    /// through into the pasted transfer that follows (both the door's
+    /// arms jump there); a stop code writes the record with the edge's
+    /// own stream pc and takes the page's trap exit, the propagation a
+    /// shim trap rides.
     fn paste_stop_door(&mut self, pc: u32) {
         self.paste_trap(stencil::STOP_DOOR, &[], &[
             (Role::Imm, ds_abi::word1::STOP_DOOR_QUANTA),
@@ -2184,6 +2187,8 @@ impl Emitter<'_> {
             ),
             (Role::Pc, u64::from(pc)),
             (Role::Fn, u64::from(self.func)),
+            (Role::SamplePc, u64::from(pc)),
+            (Role::SampleFn, u64::from(self.func)),
         ]);
     }
 

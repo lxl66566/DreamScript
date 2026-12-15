@@ -2270,23 +2270,32 @@ pub(super) fn word1_ctx(
 
 /// The observation shim's body: the back-edge stop door's one call — the
 /// full interpreted door family over the driving VM, the same fns the
-/// dispatch's cadence runs. Zero answers a clean observation (the page
-/// continues, its counter already reset); a stop record kind code sends
-/// the calling stencil through the page's trap exit, the stop surfacing
-/// at the seam like a trap.
+/// dispatch's cadence runs. The calling stencil carries the door's own
+/// position in the argument pair (the back edge's stream pc, then the
+/// function's table index) and the context names the version: the
+/// sampling cadence the window advances records that key, the same
+/// spelling the interpreted tick writes. Zero answers a clean
+/// observation (the page continues, its counter already reset); a stop
+/// record kind code sends the calling stencil through the page's trap
+/// exit, the stop surfacing at the seam like a trap.
 ///
 /// # Safety
 ///
 /// [`intern_borrow_body`]'s contract.
 #[inline(never)]
-unsafe extern "C" fn stop_door_body(ctx: *const Ctx, _out: *mut u64, _a: u64, _b: u64) -> u64 {
+unsafe extern "C" fn stop_door_body(ctx: *const Ctx, _out: *mut u64, a: u64, b: u64) -> u64 {
     // the VM face is the driving machine: the reconstruction is the
     // confinement's spelling, the same face the store and the routing
     // table ride — the drive holds no other mutator while the shim runs,
     // and the seam's field borrows that stay live across this call (the
     // registry, the stack) name fields the door family never writes
-    let vm = unsafe { &mut *(Faces::of(ctx).word(word1::ctx::VM) as *mut Vm) };
-    vm.word1_stop_door().unwrap_or_default()
+    let faces = unsafe { Faces::of(ctx) };
+    let vm = unsafe { &mut *(faces.word(word1::ctx::VM) as *mut Vm) };
+    let version = u32::try_from(faces.word(word1::ctx::VERSION))
+        .expect("the context's version index fits u32");
+    let at = u32::try_from(a).expect("the door's own stream pc fits u32");
+    let func = u32::try_from(b).expect("the writer's own table index fits u32");
+    vm.word1_stop_door(version, func, at).unwrap_or_default()
 }
 
 /// The stop door's shim pointer: the wrapper preserving the paste's

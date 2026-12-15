@@ -33,8 +33,23 @@ impl Vm {
     /// unwinds itself through its trap exit, the seam reads the record's
     /// kind, and the calling arm performs the switch — the adjudication
     /// sees the value-stack picture the interpreted edge would have, the
-    /// page chain having pushed nothing.
-    pub(in crate::vm) fn word1_stop_door(&mut self) -> Option<u64> {
+    /// page chain having pushed nothing. The calling stencil carries the
+    /// door's own position in the argument pair (the version from the
+    /// context): the sampling cadence the window advances records the
+    /// back edge the window closed on, the row the interpreted tick
+    /// would have written for the same edge.
+    pub(in crate::vm) fn word1_stop_door(
+        &mut self,
+        version: u32,
+        func: u32,
+        at: u32,
+    ) -> Option<u64> {
+        // the sampling tick: the window's edge volume advances the
+        // dispatch's own cadence — the charge the fuel arm below makes
+        // for the same elision — and every full period the window
+        // carries records at the door's position, before the door
+        // family runs (the interpreted tick's own rank)
+        self.word1_sample_window(version, func, at);
         if self.fuel_armed {
             // the window's charge: the elided edges were one decoded
             // instruction each in the interpreted instantiation, and the
@@ -90,6 +105,30 @@ impl Vm {
             return Some(TrapKind::StopSuspendPark as u64);
         }
         None
+    }
+
+    /// The page door's sampling record: the window's edge volume
+    /// advances the shared cadence the interpreted back edge advances
+    /// per edge, and every full period the window carries records the
+    /// door's own position into the histogram. The weights agree across
+    /// tiers — one tick per taken edge either way (the page's windows
+    /// pay the same volume the fuel arm charges), page rows quantized to
+    /// whole windows, the tail below one window unrecorded (the
+    /// interpreted run's own exit-residue class) — so a loop whose taken
+    /// back edges are a whole window multiple accrues the identical
+    /// histogram both tiers, and a mixed run weights interpreted and
+    /// page edges at one rate.
+    fn word1_sample_window(&mut self, version: u32, func: u32, at: u32) {
+        if self.sample_every == 0 {
+            return;
+        }
+        let window =
+            u32::try_from(ds_abi::word1::STOP_DOOR_QUANTA).expect("the door window fits u32");
+        self.sample_tick = self.sample_tick.saturating_add(window);
+        while self.sample_tick >= self.sample_every {
+            self.sample_tick -= self.sample_every;
+            *self.samples.entry((version, func, at)).or_insert(0) += 1;
+        }
     }
 
     /// The compiled page's fires door: the boundary drain a covered call

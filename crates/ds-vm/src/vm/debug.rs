@@ -304,9 +304,13 @@ impl Vm {
 
     /// Arms the sampling profiler: every `every`-th taken backward
     /// branch records the running frame's position into the histogram
-    /// (0 disarms and clears). The samples' source resolves only at
-    /// report time, through the span tables — the shared substrate the
-    /// trap renderer and the debugger read.
+    /// (0 disarms and clears). A compiled page's stop door feeds the
+    /// same histogram — one observation per door window records at the
+    /// door's own position, the window advancing the tick by its edge
+    /// volume — so a page-resident loop samples at the interpreted
+    /// per-edge weight. The samples' source resolves only at report
+    /// time, through the span tables — the shared substrate the trap
+    /// renderer and the debugger read.
     pub fn arm_sampling(&mut self, every: u32) {
         self.sample_every = every;
         self.sample_tick = 0;
