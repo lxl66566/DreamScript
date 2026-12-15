@@ -1,12 +1,13 @@
 ---
 id: corpus-fs-path-tree-walk
 description: "Migrate real_dir_sync.ds's hand-rolled path helpers onto the @std fs face: the face's composition facts never run inside a corpus workload"
-status: open
+status: in_progress
 priority: 2
 type: task
 tags: [conformance, corpus, std]
+assignee: r16corp
 created_at: 2026-12-12T21:11:47.933774381Z
-updated_at: 2026-12-12T21:11:47.933774381Z
+updated_at: 2026-12-12T21:12:42.054079476Z
 ---
 # corpus-fs-path-tree-walk
 

@@ -825,10 +825,12 @@ impl DevSession {
 
     /// Reconciles the watch gate over the current watched set: one fresh
     /// read whose difference from the loaded bytes rides the pending slot
-    /// into the next window's ordinary reload. Two call sites: a changed
-    /// watch (its read raced the writer) and the watch's creation (an
-    /// edit landing inside the signal-creation gap spends its event before
-    /// any watch exists). A blindly re-set baseline could swallow an edit
+    /// into the next window's ordinary reload. Three call sites: a changed
+    /// watch (its read raced the writer) and each watch's creation (the
+    /// session's birth and the dir-epoch rebuild — an edit landing inside
+    /// a signal-creation gap spends its event on the retiring watch,
+    /// dropped unread at the swap, before any replacement watch exists).
+    /// A blindly re-set baseline could swallow an edit
     /// that arrived after the gate's last load, and a reload run directly
     /// here would drive a parked frame a tick the merge window owes the
     /// edit — the pending slot spends neither, while a genuinely broken
@@ -1010,9 +1012,14 @@ pub fn dev(args: &DevArgs) -> Result<ExitCode> {
         session.round(watched.as_deref(), budget)?;
         // a round that moved the path dep set (a manifest edit declaring
         // or undeclaring a path dep) rebuilds the signal over the new
-        // roots; the reload reconciled the gate over them already
+        // roots, and one reconcile read lands after it: the fresh watch
+        // queues nothing for bytes that moved before it existed, so
+        // without this read the rebuild would rely on some other round's
+        // read having already seen them — keeping the rebuild
+        // self-sufficient, the session's birth rule
         if session.dir_epoch != epoch {
             signal = session.signal();
+            session.reconcile();
         }
     }
 }

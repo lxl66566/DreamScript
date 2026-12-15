@@ -1655,3 +1655,115 @@ fn a_parked_accept_wakes_at_the_watch_windows_pump() {
     }
     panic!("no free loopback port answered the bind");
 }
+
+/// An edit racing the round that declares a path dep still loads: the
+/// declaring round re-resolves the graph, the watch set grows over the
+/// dep directory (whose bytes join the composed read, so the gate
+/// moves and the round's reconcile rides the growth into a pending
+/// round), and the dep edit landing anywhere inside that round's
+/// window — its own read through the rebuild and the pending round's
+/// read alike — lands in the fresh compose the next reconcile reads.
+/// The discriminator is the dep member the parked entry calls: the
+/// edit lands while the entry parks on its accept, and the peer dials
+/// only after the reload settled, so the wake's continuation calls
+/// through the swapped slot and answers the edited body.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_dep_edit_inside_the_signal_rebuild_gap_still_loads() {
+    use std::net::TcpStream;
+
+    /// A port with nothing bound on it: bind, note, drop.
+    fn free_port() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("loopback bind");
+        listener.local_addr().expect("bound address").port()
+    }
+
+    for _ in 0..8 {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let cache = dir.path().join("store");
+        let lib = dir.path().join("lib");
+        std::fs::create_dir_all(&lib).expect("the lib dir creates");
+        swap_source(lib.join("ds.pkg"), "name = \"@lib\"\nversion = \"1.2.0\"\n")
+            .expect("the manifest writes");
+        swap_source(lib.join("helper.ds"), lib_member("n * 2")).expect("the member writes");
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(&root).expect("the root dir creates");
+        swap_source(root.join("ds.pkg"), "name = \"app\"\nversion = \"0.1.0\"\n")
+            .expect("the manifest writes");
+        let entry = root.join("app.ds");
+        // the entry imports the dep from the start, so the first round
+        // refuses (no dep row yet) and the declaring round is the one
+        // that grows the watch set; the accept parks the entry while
+        // the edit lands, holding the gate-to-rebuild window open
+        let port = free_port();
+        let program = format!(
+            "import @lib/helper (twice)\n\nfn main() -> int {{\n  println(\"linked\")\n  const l \
+             = net_listen(\"127.0.0.1\", {port})\n  match l {{\n    timeout => \
+             println(\"bind failed\")\n    refused => println(\"bind failed\")\n    addr_in_use => \
+             println(\"bind failed\")\n    reset => println(\"bind failed\")\n    net_other {{ msg }} \
+             => println(\"bind failed\")\n    l => {{\n      const c = accept(l)\n      match c \
+             {{\n        timeout => println(\"accept failed\")\n        refused => \
+             println(\"accept failed\")\n        addr_in_use => println(\"accept failed\")\n        \
+             reset => println(\"accept failed\")\n        net_other {{ msg }} => \
+             println(\"accept failed\")\n        _ => println(\"${{twice(21)}}\")\n      }}\n    }}\n  }}\n  \
+             return 0\n}}\n"
+        );
+        swap_source(&entry, &program).expect("the source writes");
+
+        let mut command = ds();
+        command
+            .env("DS_CACHE", &cache)
+            .env_remove("DS_REGISTRY")
+            .arg("dev")
+            .arg(&entry);
+        let mut dev = Dev::launch(command, 500, &[]);
+        // the first round refuses the undeclared dep: the loop watches
+        // and the declaring edit is the next change
+        let diagnostic = dev.err();
+        assert!(
+            diagnostic.contains("@lib"),
+            "the first round refuses the undeclared dep: {diagnostic}"
+        );
+        swap_source(
+            root.join("ds.pkg"),
+            "name = \"app\"\nversion = \"0.1.0\"\n\n[deps.@lib]\npath = \"../lib\"\n",
+        )
+        .expect("the declaring edit writes");
+        assert_eq!(
+            dev.line(),
+            "linked",
+            "the declaring round links the dep and spawns the entry"
+        );
+        // the edit lands inside the rebuild window: the drive holds it
+        // on the accept park (one poll's reactor wait), the test
+        // writes within that bound
+        swap_source(lib.join("helper.ds"), lib_member("n * 10")).expect("the dep edit writes");
+        // a stolen port answers the bind's failure arm at once, while a
+        // bound listener stays quiet (the park owns stdout until the
+        // dial): the two-second window tells the shapes apart without
+        // touching the park
+        match dev.stdout.recv_timeout(Duration::from_secs(2)) {
+            Ok(line) if line == "bind failed" => {
+                dev.kill();
+                continue;
+            },
+            Ok(line) => panic!("unexpected stdout line beside the park: {line}"),
+            Err(mpsc::RecvTimeoutError::Timeout) => {},
+            Err(error) => panic!("the dev child died beside the park: {error:?}"),
+        }
+        // the peer dials past the window: the rebuild and its reconcile
+        // read have run, so the wake's continuation calls through
+        // whatever slot the loop holds by then
+        thread::sleep(Duration::from_millis(800));
+        let peer = TcpStream::connect(("127.0.0.1", port)).expect("the peer dials");
+        assert_eq!(
+            dev.line(),
+            "210",
+            "the edit inside the rebuild gap loads: the moved dep swaps before the call"
+        );
+        drop(peer);
+        dev.kill();
+        return;
+    }
+    panic!("no free loopback port answered the bind");
+}

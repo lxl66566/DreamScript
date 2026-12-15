@@ -1,12 +1,13 @@
 ---
 id: corpus-http-server-lifecycle
 description: "A corpus slice for the @std http server face and chan close: the router's pure surface and the close drain never answer under the corpus gate"
-status: open
+status: in_progress
 priority: 2
 type: task
 tags: [conformance, corpus, std, net]
+assignee: r16corp
 created_at: 2026-12-12T21:11:47.971624214Z
-updated_at: 2026-12-12T21:11:47.971624214Z
+updated_at: 2026-12-12T21:12:42.054304024Z
 ---
 # corpus-http-server-lifecycle
 

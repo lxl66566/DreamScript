@@ -1,12 +1,13 @@
 ---
 id: corpus-args-parse-cli
 description: "Move the corpus's args-driven CLI onto @std args_parse: the spec-driven split never runs under the corpus gate, real_cli_tool.ds still hand-rolls it"
-status: open
+status: in_progress
 priority: 2
 type: task
 tags: [conformance, corpus, std]
+assignee: r16corp
 created_at: 2026-12-12T21:11:47.895508065Z
-updated_at: 2026-12-12T21:11:47.895508065Z
+updated_at: 2026-12-12T21:12:42.053711705Z
 ---
 # corpus-args-parse-cli
 
