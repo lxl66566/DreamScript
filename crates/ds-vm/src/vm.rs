@@ -463,6 +463,11 @@ pub struct Vm {
     /// The seam reads and clears it at the record's `HostedTrap` kind;
     /// it never survives a drive.
     pub(crate) page_hosted: Option<word1::PageHostedTrap>,
+    /// The fires door's stashed trap: the boundary drain's refusal rides
+    /// the VM whole (the record's one payload word cannot spell it), the
+    /// kind code naming the stash, and the seam reads and clears it —
+    /// the hosted-trap face's own spelling.
+    pub(crate) page_fires_trap: Option<Trap>,
     /// The KSTR pool-const intern cache: per-(pool, fiber) object-id
     /// rows, keyed by the pool's address (stable for its version's
     /// lifetime) and the loading fiber. No claim is held — a hit
@@ -898,6 +903,7 @@ impl Vm {
             reentry: None,
             reentry_depth: 0,
             page_hosted: None,
+            page_fires_trap: None,
             kstr_cache: KstrRows::default(),
             hook_dirs: HookDirIndex::default(),
             hook_dirs_stamp: u64::MAX,

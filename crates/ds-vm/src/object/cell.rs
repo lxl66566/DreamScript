@@ -139,6 +139,7 @@ impl Objects {
                     .filter(|word| matches!(word, Value::Ref(_)))
                     .copied()
                     .collect();
+                self.note_fire();
                 self.fires.push(ChanFire {
                     hook: fired,
                     words: old,

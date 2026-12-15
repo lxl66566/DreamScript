@@ -17,6 +17,8 @@ use std::{
 
 mod support;
 
+use ds_corpus_path as corpus_path;
+
 fn ds() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ds"));
     command.current_dir(env!("CARGO_MANIFEST_DIR"));
@@ -157,4 +159,99 @@ fn dev_accepts_the_ask() {
     let (ok, stdout, stderr) = out(ds().arg("dev").arg(&path).arg("--tier2"));
     assert!(ok, "the armed one-shot drive completes: {stderr}");
     assert_eq!(stdout, "seven: 42\n()\n");
+}
+
+/// The span-answer seam's differential rows: a compiled callee whose
+/// answer is a whole union span crosses the plain-call seam, the words
+/// decoding by the facts row's packed kinds. The shapes once panicked at
+/// the seam's decode (the facts lying about the callee's overlay), so
+/// both rows pin the tier-1 answer byte-identically under the flag.
+///
+/// The first row's union answer rides a callee whose own outgoing
+/// staging is narrower than the span (the leaf stages no wide call), and
+/// the second's callee stages callable words into the same overlay
+/// positions the answer decodes at — the two faces of the old lie.
+fn span_seam_row(tag: &str, source: &str) {
+    let dir = support::guarded_dir(&format!("ds-cli-tier2-span-{tag}-"));
+    let path = dir.join("span.ds");
+    fs::write(&path, source).expect("the span script writes");
+    let off = out(ds().arg("run").arg(&path).arg("--no-cache"));
+    let on = out(ds().arg("run").arg(&path).arg("--tier2").arg("--no-cache"));
+    assert_eq!(off, on, "the span seam changes no observable byte");
+}
+
+#[test]
+fn the_wide_union_answer_crosses_the_span_seam() {
+    span_seam_row(
+        "wide",
+        concat!(
+            "fn wrapped(n: int) -> int | box_err {\n",
+            "  if n >= 0 {\n",
+            "    n\n",
+            "  } else {\n",
+            "    box_err.of(utf8_err, \"negative input\")\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const b = box[int](3)\n",
+            "  const boxed = wrapped(-1)\n",
+            "  if boxed is box_err {\n",
+            "    println(\"boxed ${boxed.msg}\")\n",
+            "  }\n",
+            "  0\n",
+            "}\n",
+        ),
+    );
+}
+
+#[test]
+fn the_union_answer_over_callable_staging_crosses_the_span_seam() {
+    span_seam_row(
+        "callable",
+        concat!(
+            "fn inc(x: int) -> int {\n",
+            "  x + 1\n",
+            "}\n",
+            "\n",
+            "fn apply6(f: fn(int) -> int, a: int, b: int, c: int, d: int, e: int) -> int {\n",
+            "  f(a + b + c + d + e)\n",
+            "}\n",
+            "\n",
+            "fn pick(n: int) -> int | box_err {\n",
+            "  const t = apply6(inc, n, 1, 2, 3, 4)\n",
+            "  if t >= 0 {\n",
+            "    t\n",
+            "  } else {\n",
+            "    box_err.of(utf8_err, \"negative input\")\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const b = box[int](3)\n",
+            "  const got = pick(40)\n",
+            "  if got is box_err {\n",
+            "    println(\"err\")\n",
+            "  }\n",
+            "  println(\"done ${got} ${b.unbox()}\")\n",
+            "  0\n",
+            "}\n",
+        ),
+    );
+}
+
+/// The real-corpus legs: the corpus items the span seam's facts once
+/// killed — the box surface (the error-union answer over a narrow
+/// callee overlay) and the string view surface (the answer over raw
+/// staging windows) — answer their tier-1 bytes under the flag. The
+/// corpus gate owns the full pinning; these legs keep the seam honest
+/// beside the tier suite.
+#[test]
+fn the_corpus_span_seam_items_answer_identically() {
+    for name in ["box_surface.ds", "string_view_surface.ds"] {
+        let path = corpus_path::file(name);
+        let off = out(ds().arg("run").arg(&path).arg("--no-cache"));
+        let on = out(ds().arg("run").arg(&path).arg("--tier2").arg("--no-cache"));
+        assert_eq!(off, on, "{name}: the span seam changes no observable byte");
+    }
 }

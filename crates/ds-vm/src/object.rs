@@ -119,6 +119,7 @@ impl Objects {
     /// back from the plain release), the dispatch boundary's drain fires
     /// the hook under a hosted drive and releases them after it returns.
     fn queue_element_fire(&mut self, hook: ChanHook, words: &[Value]) {
+        self.note_fire();
         stage_fire(&mut self.fires, hook, words.to_vec(), None);
     }
 
@@ -226,6 +227,14 @@ pub struct Objects {
     /// under a hosted drive (the cascade has none), each fire releasing
     /// its held edge counts after the hook returns.
     fires: Vec<ChanFire>,
+    /// The queued-fire stamp the pages' fires doors test: bumped at every
+    /// queued fire (the cascade's stages, the VM's own queues), cleared
+    /// at every drain. A nonzero word names a boundary drain worth
+    /// running; a stale nonzero word costs one no-op drain — a missed
+    /// bump would defer a hook's fire past its boundary, the divergence
+    /// the stamp exists to close. The field's address is the context's
+    /// stamp face, the doors' one tested word, so it reads `pub(crate)`.
+    pub(crate) fires_stamp: u64,
     /// The buffered cycle candidates: eligible-kind ids a nonzero dec
     /// flagged, at most one entry per live object (the header's bit 0
     /// dedups). Drained whole by every collection pass.

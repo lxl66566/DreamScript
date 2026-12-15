@@ -92,6 +92,36 @@ impl Vm {
         None
     }
 
+    /// The compiled page's fires door: the boundary drain a covered call
+    /// site serves through the context's shim. The stamp gates it (a
+    /// stale nonzero word costs one no-op call), the drain runs the
+    /// interpreted boundary's own body — every queued hook fires under
+    /// its hosted drive before the call the door precedes enters — and a
+    /// refusal stashes whole on the VM behind the [`TrapKind::FiresTrap`]
+    /// kind, the seam reading the stash into the record the calling
+    /// stencil wrote (the record's one payload word cannot spell it).
+    /// The dispatch's boundary discipline carries whole: the drain
+    /// skips under the teardown drive flag (a hook's own deaths drain
+    /// at the drive's caller's next boundary, never mid-walk), the
+    /// stamp staying armed for that boundary.
+    pub(in crate::vm) fn word1_fires_door(&mut self) -> u64 {
+        if self.teardown_drive {
+            return 0;
+        }
+        if !self.chan_fires_pending() {
+            self.objects.clear_fire_stamp();
+            return 0;
+        }
+        self.objects.clear_fire_stamp();
+        match self.drain_chan_fires() {
+            Ok(()) => 0,
+            Err(trap) => {
+                self.page_fires_trap = Some(trap);
+                TrapKind::FiresTrap as u64
+            },
+        }
+    }
+
     /// Whether the running fiber observes a cancel discipline:
     /// its own nursery's raised flag at a taken backward branch, or the
     /// host's shutdown standing — the

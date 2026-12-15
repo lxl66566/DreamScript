@@ -683,6 +683,42 @@ void s_stop_door(void) {
     goto *(void *)M(stop_door, ALT);
 }
 
+// The fires door: the call boundary's hook-fire drain, pasted before
+// every covered call site. The interpreter's OP_CALL boundary drains the
+// queued hook fires before the call enters, and a page's call sites run
+// no dispatch, so this door carries the same contract: the context's
+// stamp word names the queued-fire count the fire funnels bump, a zero
+// falls through, and a nonzero one hands the boundary to the drain shim
+// — the interpreted boundary drain's own body over the driving VM —
+// whose refusal writes the record with the site's pc and fn and takes
+// the page's trap exit (the trap stashed whole on the VM behind the
+// FiresTrap kind), the propagation a shim trap rides. The clean arm
+// falls through into the paste that follows. The calling class: one
+// indirect call, the persistent registers preserved by the wrapper the
+// other shims share.
+void s_fires_door(void) {
+    const void *ctx = (const void *)slots[TRAP_CTX_SLOT];
+    // a page the seam never entered names no context, and a harness
+    // context may name no stamp face: either way the door falls through,
+    // the boundary drain being nobody's to run
+    if (ctx != (const void *)0) {
+        const volatile uint64_t *stamp = (const volatile uint64_t *)*(
+            volatile uint64_t *)((const char *)ctx + M(fires_door, IMM));
+        if (stamp != (const volatile uint64_t *)0 && *stamp != 0) {
+            shim_t shim = SHIM_OF(ctx, fires_door);
+            uint64_t code;
+            SHIM_CALL(code, shim, ctx, ans, 0, 0);
+            if (code != 0) {
+                slots[TRAP_KIND_SLOT] = code;
+                slots[TRAP_PC_SLOT] = M(fires_door, PC);
+                slots[TRAP_FN_SLOT] = M(fires_door, FN);
+                goto *(void *)M(fires_door, EXIT);
+            }
+        }
+    }
+    goto *(void *)M(fires_door, ALT);
+}
+
 // The native call-out: one checked calling stencil over the covered
 // builtin rows. The row's shim pointer rides the context's per-row slot
 // (the byte offset is the SHIM hole the writer bakes from the row's

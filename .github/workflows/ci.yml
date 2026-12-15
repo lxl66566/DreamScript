@@ -160,12 +160,16 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-      # Pinned: a stable bump re-breaks the committed Ir table with
+      # Pinned: a toolchain bump re-breaks the committed Ir table with
       # unchanged source, so moving this pin is a deliberate change that
-      # lands with the re-baseline it causes.
+      # lands with the re-baseline it causes. The committed table is
+      # dev-host-relative: its oracle recorded on the NixOS dev host under
+      # this same nix-pinned nightly (1.102.0-nightly, 3839a756d, built
+      # 2026-12-08), valgrind 3.27.1 there; the runner's apt valgrind
+      # floats and its release shift rides the bands as a note.
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.100.1
+          toolchain: nightly-2026-12-08
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest

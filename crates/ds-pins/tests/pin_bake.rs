@@ -1,5 +1,5 @@
 //! The pin-bake harness: a nextest-runnable bake of the gungraun pins.
-//! The thirteen pinned kernels live in five `benches/` files and run
+//! The twenty pinned kernels live in nine `benches/` files and run
 //! under `cargo bench` (the runner's model has no test target); this
 //! companion compiles their fixtures into the test binary via
 //! `#[path]` and measures the same `drive()` kernels under a raw
@@ -33,7 +33,7 @@
 //! 0.1% band sits an order below the smallest real signal and orders
 //! above the noise floor. The children run one
 //! per core at most ([`JOBS_ENV`] overrides), so a two-core runner
-//! pays the kernels in waves instead of thirteen simulated processes
+//! pays the kernels in waves instead of twenty simulated processes
 //! contending for its cores.
 //!
 //! The kernel list carries the tier seam's row: the child's env names
@@ -70,11 +70,31 @@
 // exact; clippy's blanket precision-loss lint would deny them
 #![allow(clippy::cast_precision_loss)]
 
+#[path = "../benches/arena_bypass.rs"]
+// the gungraun registration mains are dead in this binary; the drive
+// fns below are the harness's entry
+#[allow(dead_code)]
+mod arena_bypass_bench;
 #[path = "../benches/loop_claims.rs"]
 // the gungraun registration mains are dead in this binary; the drive
 // fns below are the harness's entry
 #[allow(dead_code)]
 mod loop_claims_bench;
+#[path = "../benches/mutation_kernel.rs"]
+// the gungraun registration mains are dead in this binary; the drive
+// fns below are the harness's entry
+#[allow(dead_code)]
+mod mutation_kernel_bench;
+#[path = "../benches/reentry_kernel.rs"]
+// the gungraun registration mains are dead in this binary; the drive
+// fns below are the harness's entry
+#[allow(dead_code)]
+mod reentry_kernel_bench;
+#[path = "../benches/ref_deref.rs"]
+// the gungraun registration mains are dead in this binary; the drive
+// fns below are the harness's entry
+#[allow(dead_code)]
+mod ref_deref_bench;
 #[path = "../benches/scalar_loop.rs"]
 // the gungraun registration mains are dead in this binary; the drive
 // fns below are the harness's entry
@@ -128,8 +148,8 @@ const RECORD_ENV: &str = "PIN_BAKE_RECORD";
 const REQUIRE_ENV: &str = "PIN_BAKE_REQUIRE";
 
 /// The concurrency knob: at most this many Callgrind children are in
-/// flight, so a runner packs the nine simulations into waves instead of
-/// nine processes contending for its cores. Unset means one per core.
+/// flight, so a runner packs the twenty simulations into waves instead
+/// of twenty processes contending for its cores. Unset means one per core.
 const JOBS_ENV: &str = "PIN_BAKE_JOBS";
 
 /// The valgrind major-minor the committed table recorded under: the
@@ -137,7 +157,7 @@ const JOBS_ENV: &str = "PIN_BAKE_JOBS";
 /// foreign release answers percents away from the pins over a tree
 /// whose codegen never changed. The gate and the re-baseline both
 /// refuse a release the table never rode.
-const PIN_VALGRIND: &str = "3.26";
+const PIN_VALGRIND: &str = "3.27";
 
 /// The pin tolerance as a fraction of the recorded count: the
 /// runner-class noise floor a kernel without a wide row rides. The
@@ -264,6 +284,41 @@ const KERNELS: &[Kernel] = &[
         tier: ForcedTier::One,
         drive: || wallclock_kernels_bench::drive("records"),
     },
+    Kernel {
+        name: "arena_bypass::arena_bypass::arena",
+        tier: ForcedTier::One,
+        drive: || arena_bypass_bench::drive(arena_bypass_bench::arena_module()),
+    },
+    Kernel {
+        name: "arena_bypass::arena_bypass::reference",
+        tier: ForcedTier::One,
+        drive: || arena_bypass_bench::drive(arena_bypass_bench::reference_module()),
+    },
+    Kernel {
+        name: "arena_bypass::arena_bypass::bypass",
+        tier: ForcedTier::One,
+        drive: || arena_bypass_bench::drive(arena_bypass_bench::slab_module()),
+    },
+    Kernel {
+        name: "ref_deref::ref_deref::deref",
+        tier: ForcedTier::One,
+        drive: || ref_deref_bench::drive(ref_deref_bench::ref_module()),
+    },
+    Kernel {
+        name: "ref_deref::ref_deref::guard",
+        tier: ForcedTier::One,
+        drive: || ref_deref_bench::drive(ref_deref_bench::slab_module()),
+    },
+    Kernel {
+        name: "mutation_kernel::mutation_kernel::mutation",
+        tier: ForcedTier::One,
+        drive: || mutation_kernel_bench::drive(mutation_kernel_bench::kernel_module()),
+    },
+    Kernel {
+        name: "reentry_kernel::reentry_kernel::reentry",
+        tier: ForcedTier::One,
+        drive: || reentry_kernel_bench::drive(reentry_kernel_bench::kernel_module()),
+    },
 ];
 
 /// The committed pin table: the whole-process Callgrind Ir of each
@@ -272,40 +327,47 @@ const KERNELS: &[Kernel] = &[
 /// [`KERNELS`] entry must appear here exactly once — a kernel without
 /// a pin or a pin without a kernel fails the gate.
 const PINS: &[(&str, u64)] = &[
-    ("scalar_loop::scalar_loop::scalar_dispatch", 4_778_960_311),
-    ("strcat_temp::strcat_temp::serving_cats", 7_376_478_090),
-    ("strcat_temp::strcat_temp::claiming_cats", 14_701_441_080),
-    ("string_temp::string_temp::borrowing_loads", 3_801_521_476),
-    ("string_temp::string_temp::claiming_loads", 17_861_519_911),
+    ("scalar_loop::scalar_loop::scalar_dispatch", 4_839_045_416),
+    ("kernel_vm::seam::seam_dispatch_tier2", 736_665_840),
+    ("strcat_temp::strcat_temp::serving_cats", 7_566_581_044),
+    ("strcat_temp::strcat_temp::claiming_cats", 14_466_552_911),
+    ("string_temp::string_temp::borrowing_loads", 3_816_575_254),
+    ("string_temp::string_temp::claiming_loads", 17_501_576_564),
     (
         "loop_claims::loop_claims::reset_held_to_overwrite",
-        4_181_484_025,
+        4_156_539_971,
     ),
     (
         "loop_claims::loop_claims::reset_released_at_use",
-        9_281_521_803,
+        9_101_564_029,
     ),
     (
         "loop_claims::loop_claims::rebuild_held_to_overwrite",
-        10_581_521_777,
+        10_406_573_306,
     ),
     (
         "loop_claims::loop_claims::rebuild_released_at_use",
-        10_581_489_927,
+        10_406_569_094,
     ),
     (
         "wallclock_kernels::wallclock_kernels::fib::fib",
-        16_152_472_466,
+        16_825_948_556,
     ),
     (
         "wallclock_kernels::wallclock_kernels::combinators::combinators",
-        6_504_824_218,
+        6_803_640_226,
     ),
     (
         "wallclock_kernels::wallclock_kernels::records::records",
-        4_881_735_883,
+        5_012_779_320,
     ),
-    ("kernel_vm::seam::seam_dispatch_tier2", 736_525_263),
+    ("arena_bypass::arena_bypass::arena", 5_340_535_956),
+    ("arena_bypass::arena_bypass::reference", 6_182_974_203),
+    ("arena_bypass::arena_bypass::bypass", 11_288_251_812),
+    ("ref_deref::ref_deref::deref", 1_001_035_969),
+    ("ref_deref::ref_deref::guard", 2_033_713_253),
+    ("mutation_kernel::mutation_kernel::mutation", 751_446_927),
+    ("reentry_kernel::reentry_kernel::reentry", 559_683_775),
 ];
 
 /// The child half: run the named kernel once on a full-size stack (the
@@ -676,9 +738,9 @@ fn bakes_the_gungraun_pins_against_the_committed_table() {
     );
     let jobs = jobs();
     // one child per job, each taking the next unclaimed kernel: the runner's
-    // cores bound the simulations in flight instead of nine contending for
-    // them, and the answers are read back in kernel order whatever order
-    // the children finish in
+    // cores bound the simulations in flight instead of twenty contending
+    // for them, and the answers are read back in kernel order whatever
+    // order the children finish in
     let next = Arc::new(AtomicUsize::new(0));
     let (tx, rx) = mpsc::channel();
     let mut workers = Vec::with_capacity(jobs);

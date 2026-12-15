@@ -54,6 +54,7 @@ impl Objects {
             pending: VecDeque::new(),
             scratch: DeathScratch::default(),
             fires: Vec::new(),
+            fires_stamp: 0,
             candidates: Vec::new(),
             cycle_gate: 0,
             collect_cycles: true,
@@ -105,6 +106,19 @@ impl Objects {
     #[must_use]
     pub(crate) fn fires_pending(&self) -> bool {
         !self.fires.is_empty()
+    }
+
+    /// Bumps the stamp: the one act every fire queue site shares, the
+    /// door's nonzero answer naming a boundary drain worth running.
+    pub(crate) fn note_fire(&mut self) {
+        self.fires_stamp = self.fires_stamp.wrapping_add(1);
+    }
+
+    /// Clears the stamp: every drain's first act, so the fires the drain
+    /// itself queues (a hook's own deaths) re-arm it for the next door
+    /// instead of stranding a stale nonzero word every boundary pays for.
+    pub(crate) fn clear_fire_stamp(&mut self) {
+        self.fires_stamp = 0;
     }
 
     /// Takes every queued channel fire: the drive doors' input. The
@@ -491,6 +505,10 @@ impl Objects {
         spill: &mut Vec<Value>,
         collected: Option<&CollectedSet>,
     ) {
+        // the fires the arms queue: one stamp bump per dying object, the
+        // payload borrow inside the match holding `self`, so the bump
+        // lands after it
+        let mut queued = false;
         while let Some((id, header)) = dying.pop() {
             #[cfg(feature = "diag")]
             self.diag_assert_unborrowed(id);
@@ -539,6 +557,7 @@ impl Objects {
                         for (index, chunk) in elems.chunks(stride).enumerate() {
                             match hooks.get(index).cloned().flatten() {
                                 Some(hook) => {
+                                    queued = true;
                                     stage_fire(&mut self.fires, hook, chunk.to_vec(), collected);
                                 },
                                 None => released.extend_from_slice(chunk),
@@ -573,6 +592,7 @@ impl Objects {
                             };
                             let release =
                                 if index == last { std::mem::take(&mut held) } else { Vec::new() };
+                            queued = true;
                             self.fires.push(ChanFire {
                                 hook,
                                 words: span,
@@ -616,13 +636,17 @@ impl Objects {
                     for (row, key) in data.keys.drain(..).enumerate() {
                         match key_hooks.get(row).cloned().flatten() {
                             Some(hook) => {
+                                queued = true;
                                 stage_fire(&mut self.fires, hook, vec![key], collected);
                             },
                             None => spill.push(key),
                         }
                         let value: Vec<Value> = data.values.drain(..vstride).collect();
                         match hooks.get(row).cloned().flatten() {
-                            Some(hook) => stage_fire(&mut self.fires, hook, value, collected),
+                            Some(hook) => {
+                                queued = true;
+                                stage_fire(&mut self.fires, hook, value, collected);
+                            },
                             None => spill.extend(value),
                         }
                     }
@@ -646,6 +670,7 @@ impl Objects {
                     // senders'.
                     for sender in data.senders.drain(..) {
                         if let Some(hook) = sender.hook {
+                            queued = true;
                             self.fires.push(ChanFire::count_free(
                                 hook,
                                 sender.payload,
@@ -660,6 +685,7 @@ impl Objects {
                         for (index, words) in elems.chunks(stride).enumerate() {
                             match hooks.get(index).cloned().flatten() {
                                 Some(hook) => {
+                                    queued = true;
                                     stage_fire(&mut self.fires, hook, words.to_vec(), collected);
                                 },
                                 None => released.extend_from_slice(words),
@@ -681,7 +707,10 @@ impl Objects {
                             continue;
                         };
                         match slot.hook.take() {
-                            Some(hook) => stage_fire(&mut self.fires, hook, words, collected),
+                            Some(hook) => {
+                                queued = true;
+                                stage_fire(&mut self.fires, hook, words, collected);
+                            },
                             None => spill.extend(words),
                         }
                     }
@@ -689,6 +718,9 @@ impl Objects {
                 },
                 Object::Str(_) | Object::Bytes(_) => Vec::new(),
             };
+            if queued {
+                self.note_fire();
+            }
             let words: &[Value] = if owned.is_empty() { spill } else { &owned };
             // the block's death hook (the payload's own drop glue) runs,
             // then the memory pools for the next compatible allocation

@@ -236,17 +236,17 @@ fn compiled(name: &str, source: &str) -> Module {
 }
 
 /// The uncounted setup halves: one compile per bench id.
-fn ref_module() -> Module {
+pub(crate) fn ref_module() -> Module {
     compiled("ref_face", REF_SOURCE)
 }
 
-fn slab_module() -> Module {
+pub(crate) fn slab_module() -> Module {
     compiled("slab_face", SLAB_SOURCE)
 }
 
 /// The measured half: install, run to the pinned checksum, and require a
 /// clean store — the same discipline the scalar pin's drive applies.
-fn drive(module: Module) -> Value {
+pub(crate) fn drive(module: Module) -> Value {
     let name = module.name().to_owned();
     let mut registry = ModuleRegistry::new();
     // the run path's own order: the platform installs ahead of the module

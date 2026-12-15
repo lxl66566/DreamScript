@@ -198,9 +198,9 @@ pub(super) fn report_frames(
 pub(super) enum SeamAnswer {
     /// The one word answer, decoded by the facts row's spelling.
     Word(Value),
-    /// The span answer: `len` words decoded by the callee's own overlay
-    /// slot kinds — the same facts tier 1's aliased slots carry — the
-    /// convention bounding the width.
+    /// The span answer: `len` words decoded by the facts row's packed
+    /// kinds — the ret words' own kinds the writer joined per position —
+    /// the convention bounding the width.
     Span {
         words: [Value; word1::ret_span::MAX_WORDS],
         len: usize,
@@ -316,18 +316,22 @@ pub(super) fn call(
             std::ptr::from_mut(&mut answer),
         )?;
     }
+    // the clean exit's boundary drain: the page's epilogue deaths queue
+    // their fires past the page's last call door
+    // SAFETY: the context is the stamping this call built
+    unsafe { drain_boundary_fires(&ctx)? };
     Ok(Some(if span_boundary {
-        // the words decode by the callee's own overlay slot kinds, the
-        // same facts tier 1's aliased slots carry; the width the writer
-        // refused past the convention, so the run fits the buffer
-        let kinds = target.layout.slots();
-        let base = target.layout.body_len();
+        // the words decode by the facts row's packed kinds — the ret
+        // words' own kinds, joined per position across the return paths
+        // and gated to the decodable set at the writer; the overlay
+        // windows name the callee's own call sites' staging shapes, no
+        // fact about the answer. The width the writer refused past the
+        // convention, so the run fits the buffer
         let mut words = [Value::I64(0); word1::ret_span::MAX_WORDS];
         for (at, word) in span.iter().enumerate().take(usize::from(facts.words)) {
-            let want = kinds
-                .get(base + at)
-                .copied()
-                .expect("the facts width rides the callee's own overlay");
+            let want = facts
+                .span_kind(at)
+                .expect("the facts row spells the span width's kinds");
             words[at] = value_of(*word, want);
         }
         SeamAnswer::Span {
@@ -445,6 +449,39 @@ fn run_page(
                     }),
                 ));
             },
+            // the fires door's refused boundary drain: the drain's own
+            // trap stashed whole, the report naming the door's position.
+            // An empty stash behind the kind is the corrupted-record
+            // class, answered loud — the bogus-object arm names no live
+            // object.
+            TrapKind::FiresTrap => {
+                // SAFETY: the context is the stamping this call built; the
+                // VM pointer is its last face
+                let vm = unsafe { &mut *(ctx.word(word1::ctx::VM) as *mut Vm) };
+                let Some(trap) = vm.page_fires_trap.take() else {
+                    return Err(seam(
+                        Trap::UnknownObject { obj: 0 },
+                        Some(PageTrap {
+                            func,
+                            at,
+                            elided: 0,
+                            rows,
+                            hosted: Vec::new(),
+                        }),
+                    ));
+                };
+                let elided = u32::try_from(elided).unwrap_or(u32::MAX);
+                return Err(seam(
+                    trap,
+                    Some(PageTrap {
+                        func,
+                        at,
+                        elided,
+                        rows,
+                        hosted: Vec::new(),
+                    }),
+                ));
+            },
             // the stop door's trap class rides the ordinary trap path, the
             // report naming the door's own position
             TrapKind::StopInterrupt => Trap::Interrupt,
@@ -523,12 +560,13 @@ fn run_page(
 /// context.
 pub(super) fn entry(
     registry: &ModuleRegistry,
-    stack: &Segment,
+    stack: &mut Segment,
     ctx: &Ctx,
     version: VersionIdx,
     func: u32,
     fp: usize,
     captures: usize,
+    sites: &[HookSite],
 ) -> Result<Option<Value>, SeamRefusal> {
     let Some(facts) = registry.pinned(version).word1(func) else {
         return Ok(None);
@@ -576,15 +614,71 @@ pub(super) fn entry(
     let code: unsafe extern "C" fn(*mut u64, *mut u64, u64, u64, *mut u64) =
         unsafe { std::mem::transmute(target.entry.tier2_code()) };
     let mut answer: u64 = 0;
-    run_page(
+    let outcome = run_page(
         registry,
         version,
         &mut scratch,
         &ctx,
         code,
         std::ptr::from_mut(&mut answer),
-    )?;
-    Ok(Some(value_of(answer, facts.answer)))
+    );
+    match outcome {
+        Ok(()) => {
+            // the clean exit's boundary drain: the page's epilogue deaths
+            // queue their fires past the page's last call door
+            // SAFETY: the context is the stamping this entry built
+            unsafe { drain_boundary_fires(&ctx)? };
+            Ok(Some(value_of(answer, facts.answer)))
+        },
+        // the ride ends before the body does: the kept entry frame's
+        // claim witness mirrors out of the dying scratch, the teardown
+        // walk's own slots either tier reads
+        Err(refusal) => {
+            mirror_entry_claims(stack, fp, sites, kinds, &scratch);
+            Err(refusal)
+        },
+    }
+}
+
+/// The kept entry frame's claim witness: the page's claim spans and
+/// establishment bands live in the seam's scratch array, which dies with
+/// this frame, so a ride that ends before the body does mirrors them
+/// into the kept frame's own slots — the words and bands tier 1's frame
+/// carries at the same program point, either tier's teardown walk
+/// reading the same witness and firing the same hooks in the same
+/// order. Every site mirrors wholesale (the claim slots are the sites'
+/// own, stable for the body), so a body that resumes after a park
+/// overwrites the parked run's witness and a teardown between parks
+/// reads the run that parked. The decoded kinds are the five the writer
+/// covers (a `Fn` or `Raw` slot refuses the function), the answer
+/// decode's own set.
+fn mirror_entry_claims(
+    stack: &mut Segment,
+    fp: usize,
+    sites: &[HookSite],
+    kinds: &[SlotType],
+    scratch: &[u64; ds_jit::word1::SCRATCH_SLOTS],
+) {
+    for site in sites.iter().copied() {
+        let width = usize::from(site.width);
+        for at in usize::from(site.base)..usize::from(site.base) + width {
+            let Some(kind) = kinds.get(at) else { break };
+            let word = Word::Slot(value_of(scratch[TRAP_WORDS + at], *kind));
+            let slot = fp + 1 + at;
+            if slot < stack.len() {
+                stack[slot] = word;
+            }
+        }
+        if let Some(band) = site.band {
+            let raw = scratch[TRAP_WORDS + usize::from(band)];
+            let slot = fp + 1 + usize::from(band);
+            if slot < stack.len() {
+                // the band word is the reserved tag's own spelling, the
+                // tag decode's face
+                stack[slot] = Word::Slot(value_of(raw, SlotType::Tag));
+            }
+        }
+    }
 }
 
 /// The chain rows a trapping page's record links together, outermost
@@ -626,6 +720,33 @@ fn chain_rows(registry: &ModuleRegistry, version: VersionIdx, scratch: &[u64]) -
 /// One seam refusal in flight.
 fn seam(trap: Trap, page: Option<PageTrap>) -> SeamRefusal {
     SeamRefusal::Trap { trap, page }
+}
+
+/// The answer boundary's fires drain: the interpreted return boundary
+/// drains the queued hook fires before the answer lands, and a page's
+/// last call door can sit behind its own epilogue's deaths, so both
+/// seams run the same drain on their clean exit — the fires the page's
+/// final decs queued firing before the caller continues. A refusing
+/// hook answers the refusal instead of the answer, the trap crossing
+/// with no page report (the calling arm names its own position, the
+/// staging refusal's own spelling).
+///
+/// # Safety
+///
+/// the context is the stamping the calling seam built; the VM face is
+/// its last word, and the seam's live field borrows name fields the
+/// drain's drive never writes.
+unsafe fn drain_boundary_fires(ctx: &Ctx) -> Result<(), SeamRefusal> {
+    // SAFETY: the caller's contract
+    let vm = unsafe { &mut *(ctx.word(word1::ctx::VM) as *mut Vm) };
+    // the return boundary's own discipline: the dispatch's drain skips
+    // under the teardown drive flag, the hook's deaths waiting for the
+    // drive's caller
+    if vm.teardown_drive || !vm.chan_fires_pending() {
+        return Ok(());
+    }
+    vm.objects.clear_fire_stamp();
+    vm.drain_chan_fires().map_err(|trap| seam(trap, None))
 }
 
 /// One argument word's scratch spelling, checked against the callee's
@@ -2018,7 +2139,17 @@ pub(super) fn word1_ctx(
                     .unwrap_or(u32::MAX),
             ),
         )
-        .with_word(word1::ctx::ARENA, arena as u64);
+        .with_word(word1::ctx::ARENA, arena as u64)
+        // the fires face: the store's stamp word the doors test, the
+        // drain shim the door call runs — the boundary drain's own body
+        .with_word(
+            word1::ctx::FIRES_STAMP,
+            // SAFETY: the store face's own spelling — the pointer the
+            // stamping's caller passes, the field's address stable while
+            // the store lives
+            unsafe { std::ptr::from_ref(&(*objects).fires_stamp) } as u64,
+        )
+        .with_shim(word1::ctx::FIRES_DRAIN, shim_fires_drain);
     // the installed platform's table, the covered rows' serving face: the
     // routing shims read their row's entry through it. Zero names a host
     // that installed no platform — the loader then refused a std callee
@@ -2141,6 +2272,57 @@ unsafe extern "C" fn shim_stop_door(ctx: *const Ctx, out: *mut u64, a: u64, b: u
     #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
     unsafe {
         stop_door_body(ctx, out, a, b)
+    }
+}
+
+/// The fires door's shim body: the boundary drain the compiled call
+/// sites serve through the context's table — the same body the
+/// interpreted OP_CALL boundary runs, the stamp cleared before the
+/// drain so the fires the drain itself queues re-arm it.
+///
+/// # Safety
+///
+/// [`stop_door_body`]'s contract.
+#[inline(never)]
+unsafe extern "C" fn fires_drain_body(ctx: *const Ctx, _out: *mut u64, _a: u64, _b: u64) -> u64 {
+    // SAFETY: the observation shim's own reconstruction contract
+    let vm = unsafe { &mut *(Faces::of(ctx).word(word1::ctx::VM) as *mut Vm) };
+    vm.word1_fires_door()
+}
+
+/// The fires door's shim pointer: the wrapper preserving the paste's
+/// persistent registers around [`fires_drain_body`], the stop door's
+/// own spelling.
+///
+/// # Safety
+///
+/// [`fires_drain_body`]'s contract.
+unsafe extern "C" fn shim_fires_drain(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    {
+        let code;
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym fires_drain_body,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                out("rax") code,
+            );
+        }
+        code
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    unsafe {
+        fires_drain_body(ctx, out, a, b)
     }
 }
 

@@ -166,14 +166,27 @@ pub mod ctx {
     /// stays stable; the borrow load's stencil shares the row, the SHIM
     /// hole naming the op.
     pub const INTERN: usize = super::platform_call::WORDS;
+    /// The queued-fire stamp's address: the word the fire funnels bump at
+    /// every queued hook fire, the pages' fires doors test at their call
+    /// boundaries, and the drains clear — the interpreter's OP_CALL
+    /// boundary check, carried to the compiled call sites through one
+    /// tested word. The address outruns the page: the store lives while
+    /// the fiber does, the seam frame holding only the pointer.
+    pub const FIRES_STAMP: usize = INTERN + 1;
+    /// The fires-drain shim: the pages' call-boundary door call. It runs
+    /// the same body the interpreted boundary drain runs over the driving
+    /// VM and answers zero, or the kind code of a trap it stashed whole
+    /// on the VM — the record's one payload word cannot spell a refusal's
+    /// door.
+    pub const FIRES_DRAIN: usize = INTERN + 2;
     /// The context's word count: the faces, the two call-out faces, the
     /// covered rows' shim slots, the mint faces, the generic rows'
     /// slots, the arena face with its bracket pair and the domain
     /// concat shims, the guarded self-call's trip shim, the closure
     /// construction, the callable-word call trip, the platform face,
-    /// the covered platform rows' slots, and the claiming-intern shim
-    /// appended past them.
-    pub const WORDS: usize = INTERN + 1;
+    /// the covered platform rows' slots, the claiming-intern shim, and
+    /// the fires face pair appended past them.
+    pub const WORDS: usize = FIRES_DRAIN + 1;
 }
 
 /// The builtin rows a compiled page calls out to, and the context slots
@@ -855,9 +868,14 @@ mod tests {
             "the claiming-intern shim appends past the platform slots"
         );
         assert_eq!(
-            ctx::WORDS,
+            ctx::FIRES_STAMP,
             ctx::INTERN + 1,
-            "the context closes over the claiming-intern shim"
+            "the fires stamp appends past the claiming-intern shim"
+        );
+        assert_eq!(
+            ctx::WORDS,
+            ctx::FIRES_DRAIN + 1,
+            "the context closes over the fires face pair"
         );
     }
 

@@ -292,15 +292,15 @@ fn compiled(name: &str, source: &str) -> Module {
 }
 
 /// The uncounted setup halves: one compile per bench id.
-fn arena_module() -> Module {
+pub(crate) fn arena_module() -> Module {
     compiled("arena_face", ARENA_SOURCE)
 }
 
-fn reference_module() -> Module {
+pub(crate) fn reference_module() -> Module {
     compiled("reference_face", REFERENCE_SOURCE)
 }
 
-fn slab_module() -> Module {
+pub(crate) fn slab_module() -> Module {
     compiled("slab_face", SLAB_SOURCE)
 }
 

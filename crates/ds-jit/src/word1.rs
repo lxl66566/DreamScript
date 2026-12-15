@@ -352,6 +352,30 @@ pub struct Facts {
     /// would have pasted — so the callee's exit restores read its own
     /// entry cursor, never a stale word.
     pub boundary: Option<u16>,
+    /// The span answer's per-position word kinds, packed one nibble per
+    /// word in [`ds_abi::word1::span`]'s spelling: the ret words' own
+    /// kinds, joined per position across the return paths and gated to
+    /// the kinds the seam decodes. The span boundary's decode spells
+    /// this row — the callee layout's overlay windows carry its own call
+    /// sites' staging shapes, no fact about the answer. Positions past
+    /// the width sit at zero; the word boundary decodes by [`Facts::answer`]
+    /// alone.
+    pub span_kinds: u64,
+}
+
+impl Facts {
+    /// One span answer word's kind at `at`: the facts row's own nibble,
+    /// `None` past the width. The writer gated every packed position to
+    /// the decodable set, so a position inside the width always names a
+    /// kind; the zero nibble outside one is the unset word, never a
+    /// spelling the decode reads (the width bounds the read).
+    #[must_use]
+    pub fn span_kind(&self, at: usize) -> Option<ds_abi::SlotType> {
+        if at >= usize::from(self.words) {
+            return None;
+        }
+        ds_abi::word1::span::kind_of((self.span_kinds >> ds_abi::word1::span::nibble(at)) & 0xf)
+    }
 }
 
 /// One compiled function: the executable page plus its entry pointer.
@@ -1412,13 +1436,17 @@ impl Windows {
 /// row's) lives only inside a page, in the `Raw` wildcard register.
 /// The span answer joins the word answer: every return path one
 /// `RetSpan` of one width — a word beside a span, widths apart, a width
-/// past the convention, or a `Halt` refuses. The span's words gate no
-/// kinds: the boundary moves them raw (the overlay slot kinds stay the
-/// callee layout's own, the same facts tier 1's slots carry), so the
-/// head word's kind rides the facts row unused.
-fn answer_kind(f: &SsaFunction) -> Result<(ds_abi::SlotType, u8), Refused> {
+/// past the convention, or a `Halt` refuses. The span's words gate the
+/// same way the word answer does: the ret words' own kinds join per
+/// position across the paths (a disagreement refuses), every position
+/// must spell a kind the seam decodes, and the packed kinds ride the
+/// facts row — the boundary moves the words raw, and the decode spells
+/// the row, never the callee layout's overlay windows (those carry the
+/// callee's own call sites' staging shapes, no fact about the answer).
+fn answer_kind(f: &SsaFunction) -> Result<(ds_abi::SlotType, u8, u64), Refused> {
     let mut answer: Option<ds_abi::SlotType> = None;
     let mut span: Option<u8> = None;
+    let mut span_kinds: Option<Vec<ds_abi::SlotType>> = None;
     for block in &f.blocks {
         match &block.term {
             Term::Ret { word } => {
@@ -1449,6 +1477,20 @@ fn answer_kind(f: &SsaFunction) -> Result<(ds_abi::SlotType, u8), Refused> {
                     Some(same) if same == width => {},
                     Some(_) => return Err(Refused::AnswerShape),
                 }
+                // the path's own kinds joined into the per-position facts:
+                // a position whose paths disagree names no kind the seam
+                // can decode, the same face the word answer's conflict runs
+                let found: Vec<ds_abi::SlotType> = words.iter().map(|v| f.ty(*v)).collect();
+                match span_kinds.as_mut() {
+                    None => span_kinds = Some(found),
+                    Some(joined) => {
+                        for (word, new) in joined.iter_mut().zip(found) {
+                            if *word != new {
+                                return Err(Refused::AnswerKindConflict);
+                            }
+                        }
+                    },
+                }
             },
             // a halting body keeps the interpreter's exit shape: the
             // page's exits answer, they never halt mid-frame
@@ -1456,21 +1498,31 @@ fn answer_kind(f: &SsaFunction) -> Result<(ds_abi::SlotType, u8), Refused> {
             _ => {},
         }
     }
-    match (answer, span) {
-        (Some(kind), None) => Ok((kind, 1)),
-        (None, Some(width)) => {
-            // the head word's kind rides the facts row unused (the span
-            // boundary decodes nothing); the register itself may be any
-            // spelling, the raw move carrying it
-            let head = &f.blocks.iter().find_map(|block| match &block.term {
-                Term::RetSpan { words, .. } => Some(words),
-                _ => None,
-            });
-            let kind = f.ty(head.expect("the span width came from a site")[0]);
-            Ok((kind, width))
+    match (answer, span_kinds) {
+        (Some(kind), None) => Ok((kind, 1, pack_span_kinds(&[kind]))),
+        (None, Some(kinds)) => {
+            for kind in &kinds {
+                if !kind.is_word1_answer() {
+                    return Err(Refused::AnswerKindUnspelled);
+                }
+            }
+            let width = u8::try_from(kinds.len()).expect("the width answered the convention's cap");
+            let head = kinds[0];
+            Ok((head, width, pack_span_kinds(&kinds)))
         },
         _ => Err(Refused::AnswerShape),
     }
+}
+
+/// The span answer's kinds packed one nibble per word, the crossing's
+/// own spelling (`word1::span`): every kind answered the gate above, so
+/// the code stands.
+fn pack_span_kinds(kinds: &[ds_abi::SlotType]) -> u64 {
+    kinds.iter().enumerate().fold(0u64, |packed, (at, kind)| {
+        packed
+            | (ds_abi::word1::span::kind_code(*kind).expect("the kinds answered the decode gate")
+                << ds_abi::word1::span::nibble(at))
+    })
 }
 
 #[cfg(ds_jit_stencil_target)]
@@ -1651,7 +1703,7 @@ fn compile_x64(
     let arena = arena_vregs(f);
     arena_closure_gate(f, &arena)?;
     strict_word_gate(f)?;
-    let (answer, answer_words) = answer_kind(f)?;
+    let (answer, answer_words, span_kinds) = answer_kind(f)?;
 
     // the call sites: the plain window sizes to the widest callee the
     // sites share, one call completing before the next; a tail call
@@ -1919,6 +1971,7 @@ fn compile_x64(
         answer,
         words: answer_words,
         boundary: boundary_word.map(|word| u16::try_from(word).expect("a scratch index fits u16")),
+        span_kinds,
     }))
 }
 
@@ -2063,6 +2116,27 @@ impl Emitter<'_> {
         ]);
     }
 
+    /// The call boundary's fires door: the interpreter's OP_CALL boundary
+    /// drains the queued hook fires before the call enters, and a page's
+    /// covered call sites paste this door for the same contract — the
+    /// context's stamp word gates it, the drain shim's refusal rides the
+    /// record with the site's own pc, and the clean arm falls through
+    /// into the paste that follows.
+    fn paste_fires_door(&mut self, pc: u32) {
+        self.paste_trap(stencil::FIRES_DOOR, &[], &[
+            (
+                Role::Imm,
+                u64::try_from(ds_abi::word1::ctx::FIRES_STAMP * 8).expect("a byte offset fits u64"),
+            ),
+            (
+                Role::Shim,
+                u64::try_from(ds_abi::word1::ctx::FIRES_DRAIN * 8).expect("a byte offset fits u64"),
+            ),
+            (Role::Pc, u64::from(pc)),
+            (Role::Fn, u64::from(self.func)),
+        ]);
+    }
+
     /// The laid page's hole resolution: the pasted bytes take their slot
     /// and immediate values now, while every recorded jump, exit, and
     /// next takes the landing or page address the layout names. Consumes
@@ -2181,6 +2255,10 @@ impl Emitter<'_> {
         let Some(&link) = self.links.get(at as usize).and_then(|l| l.as_ref()) else {
             return Err(Refused::Callee);
         };
+        // the boundary's fires door runs first, the staging and the entry
+        // following it clean: the same order the interpreted OP_CALL arm
+        // drains in
+        self.paste_fires_door(pc);
         // stage: each argument lands in the callee's parameter slot, past
         // the trap record's words at the callee array's base
         for (index, &arg) in args.iter().enumerate() {
@@ -2257,6 +2335,9 @@ impl Emitter<'_> {
     /// performed into the child's record and whose counter clear would
     /// erase the depth the gate reads.
     fn paste_rec_call(&mut self, dst: Vreg, args: &[Vreg], pc: u32) {
+        // the boundary's fires door runs before the site's staging, the
+        // interpreted edge's own drain order
+        self.paste_fires_door(pc);
         let dst_slot = self.scratch_of[dst.0 as usize];
         // the site's arguments park into the window: both arms read them
         // (the hop copies them into the child's parameter slots, the trip
@@ -2678,6 +2759,9 @@ impl Emitter<'_> {
             return Err(Refused::Instruction);
         };
         let dst = self.scratch_of[dst.0 as usize];
+        // the builtin call rides the interpreter's OP_CALL boundary, so
+        // the boundary's fires door runs before the call-out pastes
+        self.paste_fires_door(pc);
         if ds_abi::word1::native_call::window_row(index) {
             self.paste_span_callout(index, args, dst, pc);
         } else {
@@ -2707,6 +2791,9 @@ impl Emitter<'_> {
             return Err(Refused::Instruction);
         };
         let dst = self.scratch_of[dst.0 as usize];
+        // the platform op rides the interpreter's OP_CALL boundary, so
+        // the boundary's fires door runs before the call-out pastes
+        self.paste_fires_door(pc);
         self.paste_callout(
             slot,
             dst,
@@ -3367,6 +3454,7 @@ mod pins {
             stencil::RC_INC,
             stencil::RC_DEC,
             stencil::STOP_DOOR,
+            stencil::FIRES_DOOR,
             stencil::NATIVE_CALL,
             stencil::NATIVE_CALL_SPAN,
             stencil::GENERIC_CALL,

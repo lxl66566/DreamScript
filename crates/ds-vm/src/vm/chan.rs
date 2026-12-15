@@ -625,6 +625,7 @@ impl Vm {
     /// they staged: the stale-entry skip's loss shape and the refusal
     /// door's, neither of which the channel ever takes the span over for.
     pub(super) fn queue_span_fire(&mut self, hook: ChanHook, payload: Vec<Value>) {
+        self.objects.note_fire();
         self.chan_fires
             .push(ChanFire::count_free(hook, payload, false));
     }
@@ -704,6 +705,7 @@ impl Vm {
     pub(crate) fn drain_chan_fires(&mut self) -> Result<(), Trap> {
         let mut fires = std::mem::take(&mut self.chan_fires);
         fires.extend(self.objects.take_fires());
+        self.objects.clear_fire_stamp();
         let mut refusal = None;
         for fire in fires {
             // a gated fact (a stale queue entry, a corrupted width, a

@@ -66,13 +66,13 @@ fn main() -> int {
 ";
 
 /// The uncounted setup half: one compile.
-fn kernel_module() -> Module {
+pub(crate) fn kernel_module() -> Module {
     kernel_chain::compiled("mutation_kernel", SOURCE)
 }
 
 /// The measured half: install, run to the pinned checksum, and require
 /// a clean store — the same discipline the other kernels' drives apply.
-fn drive(module: Module) -> Value {
+pub(crate) fn drive(module: Module) -> Value {
     let name = module.name().to_owned();
     let mut registry = ModuleRegistry::new();
     // the run path's own order: the platform installs ahead of the

@@ -350,6 +350,12 @@ const TRAP_KINDS: &[(&str, u64)] = &[
     // calling arm answers. Zero payload — the park names the door's own
     // pc and fn.
     ("StopSuspendPark", 21),
+    // The fires door's refused drain: a queued hook fired at the call
+    // boundary refused (parked, died, trapped) or a held count released
+    // corrupt. Zero payload — the full trap rides the VM slot the door
+    // shim stashed, which the seam reads and clears, the hosted-trap
+    // face's own spelling.
+    ("FiresTrap", 22),
 ];
 
 /// The hole immediate a magic occupies: distinct high bits per stencil so
@@ -1051,6 +1057,24 @@ const STENCILS: &[StencilSpec] = &[
         ops: &["IDX", "SRC"],
         checked: false,
         calls: false,
+    },
+    // The fires door: one checked calling stencil pasted before every
+    // covered call site (the plain call, the guarded self-call, and the
+    // native and platform call-outs the interpreter's OP_CALL boundary
+    // serves). The IMM hole carries the queued-fire stamp's context byte
+    // offset; a zero stamp jumps the door, a nonzero one hands the
+    // boundary to the drain shim the context names — the interpreter's
+    // own boundary drain body — whose refusal writes the record with the
+    // site's pc and fn and takes the trap exit, the trap stashed whole on
+    // the VM behind the FiresTrap kind. The clean arm falls through into
+    // the paste that follows. The calling class: one indirect call, the
+    // persistent registers preserved by the wrapper.
+    StencilSpec {
+        name: "fires_door",
+        end: End::Goto,
+        ops: &["IMM", "SHIM", "PC", "FN", "EXIT", "ALT"],
+        checked: true,
+        calls: true,
     },
 ];
 

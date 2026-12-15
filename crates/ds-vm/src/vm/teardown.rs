@@ -123,6 +123,7 @@ impl Vm {
         // after its hook returns
         let mut pending = std::mem::take(&mut self.chan_fires);
         pending.extend(self.take_store_fires(fiber));
+        self.objects.clear_fire_stamp();
         for fire in pending {
             if self.fire_gated_out(&fire) {
                 // a stale queue fire, a corrupted fact, or a collector-staged

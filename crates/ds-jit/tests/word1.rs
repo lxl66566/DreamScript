@@ -1369,6 +1369,7 @@ mod ctx_probe {
         cat_b: Cell<u64>,
         cat_fail: Cell<bool>,
         door_ticks: Cell<u64>,
+        fires_drains: Cell<u64>,
     }
 
     impl Probe {
@@ -1387,6 +1388,7 @@ mod ctx_probe {
                 cat_b: Cell::new(0),
                 cat_fail: Cell::new(false),
                 door_ticks: Cell::new(0),
+                fires_drains: Cell::new(0),
             }
         }
     }
@@ -1407,6 +1409,7 @@ mod ctx_probe {
             self.cat_b.set(0);
             self.cat_fail.set(false);
             self.door_ticks.set(0);
+            self.fires_drains.set(0);
         }
     }
 
@@ -1739,6 +1742,39 @@ mod ctx_probe {
         PROBE.with(|p| p.door_ticks.get())
     }
 
+    /// The toy fires stamp: the door's tested word, quiet for a harness
+    /// whose pages queue no cascade fires.
+    static TOY_FIRES_STAMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    /// The fires drain's toy body: one tally, the clean answer.
+    unsafe extern "C" fn toy_fires_body(_ctx: *const Ctx, _out: *mut u64, _a: u64, _b: u64) -> u64 {
+        PROBE.with(|p| p.fires_drains.set(p.fires_drains.get() + 1));
+        TOY_FIRES_STAMP.store(0, std::sync::atomic::Ordering::Relaxed);
+        0
+    }
+
+    unsafe extern "C" fn toy_fires_drain(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+        let code;
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym toy_fires_body,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                out("rax") code,
+            );
+        }
+        code
+    }
+
     /// The toy context, the same word spellings the seam stamps.
     pub(super) fn toy_ctx() -> Ctx {
         Ctx::zeroed()
@@ -1750,6 +1786,11 @@ mod ctx_probe {
             .with_shim(ds_abi::word1::ctx::RC_DEC, toy_rc_dec)
             .with_shim(ds_abi::word1::ctx::STR_CAT, toy_str_cat)
             .with_shim(ds_abi::word1::ctx::STOP_DOOR, toy_stop_door)
+            .with_word(
+                ds_abi::word1::ctx::FIRES_STAMP,
+                std::ptr::from_ref(&TOY_FIRES_STAMP) as usize as u64,
+            )
+            .with_shim(ds_abi::word1::ctx::FIRES_DRAIN, toy_fires_drain)
     }
 
     fn reset_probe() {
@@ -3469,4 +3510,252 @@ fn the_disagreeing_answer_shapes_refuse() {
         Some(word1::Refused::AnswerShape),
         "the halt exit refuses the function"
     );
+}
+
+/// The span answer's facts row spells the words' kinds: the ret words'
+/// own kinds packed one nibble per word, so the seam's decode names the
+/// facts row and never a layout window. The mixed-kind span packs both
+/// positions, and the word boundary's row names the one word.
+#[test]
+fn the_span_facts_row_spells_the_answer_words_kinds() {
+    if !stencils() {
+        return;
+    }
+    let slots = vec![
+        SlotType::I64,  // 0: n
+        SlotType::Bool, // 1: flag
+        SlotType::I64,  // 2: sum
+    ];
+    let lowered = lower(
+        &Module::new("w1spankinds", TargetClass::Bytecode, Hash128::ZERO).with_function(
+            Function::new(
+                "mixed",
+                FrameLayout::new(slots, 1, 1).expect("fixture layout"),
+                vec![Constant::I64(0)],
+                vec![
+                    Uop::Funcf { frame_slots: 3 }, // 0
+                    Uop::Kimm {
+                        dst: 2,
+                        kidx: ConstIdx(0),
+                    }, // 1
+                    Uop::RetSpan { src: 1, n: 2 }, // 2: (flag, sum)
+                ],
+            )
+            .expect("fixture function"),
+        ),
+    )
+    .expect("the mixed-kind span lowers");
+    let facts = word1::compile(
+        lowered.function(0).expect("the function lowered"),
+        0,
+        TEST_MODULE_ID,
+    )
+    .expect("the mixed-kind span compiles")
+    .1;
+    assert_eq!(facts.words, 2, "the facts name the span boundary");
+    assert_eq!(
+        facts.span_kind(0),
+        Some(SlotType::Bool),
+        "the head word's kind rides the row"
+    );
+    assert_eq!(
+        facts.span_kind(1),
+        Some(SlotType::I64),
+        "the second word's kind rides the row"
+    );
+    assert_eq!(
+        facts.span_kind(2),
+        None,
+        "positions past the width name no kind"
+    );
+    // a word answer's row names its one kind beside the width
+    let lowered = lower(
+        &Module::new("w1wordkind", TargetClass::Bytecode, Hash128::ZERO).with_function(
+            Function::new(
+                "word",
+                FrameLayout::new(vec![SlotType::I64, SlotType::I64], 1, 1).expect("fixture layout"),
+                vec![],
+                vec![
+                    Uop::Funcf { frame_slots: 2 }, // 0
+                    Uop::Mov { dst: 1, src: 0 },   // 1
+                    Uop::Ret { src: 1 },           // 2
+                ],
+            )
+            .expect("fixture function"),
+        ),
+    )
+    .expect("the word body lowers");
+    let facts = word1::compile(
+        lowered.function(0).expect("the function lowered"),
+        0,
+        TEST_MODULE_ID,
+    )
+    .expect("the word shape compiles")
+    .1;
+    assert_eq!(
+        facts.span_kind(0),
+        Some(SlotType::I64),
+        "the word answer spells its kind"
+    );
+}
+
+/// The span positions' kinds join across the return paths: two
+/// same-width `RetSpan` sites whose kinds disagree at a position name no
+/// kind the seam can decode — the function refuses, the shape stays
+/// interpreted. The agreeing pair compiles.
+#[test]
+fn the_span_positions_kinds_join_across_paths() {
+    let slots = vec![
+        SlotType::I64,  // 0: n
+        SlotType::I64,  // 1: a
+        SlotType::I64,  // 2: b
+        SlotType::Bool, // 3: t
+        SlotType::Bool, // 4: flag
+        SlotType::I64,  // 5: sum
+    ];
+    // the agreeing paths: both arms ret the same (i64, i64) slots
+    let agree = vec![
+        Uop::Funcf { frame_slots: 6 }, // 0
+        Uop::Kimm {
+            dst: 1,
+            kidx: ConstIdx(0),
+        }, // 1
+        Uop::Kimm {
+            dst: 2,
+            kidx: ConstIdx(0),
+        }, // 2
+        Uop::LeI64 {
+            dst: 3,
+            lhs: 0,
+            rhs: 0,
+        }, // 3: t = n <= 0
+        Uop::JmpifNot { cond: 3, target: 6 }, // 4
+        Uop::RetSpan { src: 1, n: 2 }, // 5: the then arm
+        Uop::RetSpan { src: 1, n: 2 }, // 6: the else arm
+    ];
+    let lowered = lower(
+        &Module::new("w1spanjoin", TargetClass::Bytecode, Hash128::ZERO).with_function(
+            Function::new(
+                "agree",
+                FrameLayout::new(slots.clone(), 1, 1).expect("fixture layout"),
+                vec![Constant::I64(0)],
+                agree,
+            )
+            .expect("fixture function"),
+        ),
+    )
+    .expect("the agreeing paths lower");
+    if stencils() {
+        assert!(
+            word1::compile(
+                lowered.function(0).expect("the function lowered"),
+                0,
+                TEST_MODULE_ID
+            )
+            .is_ok(),
+            "the agreeing span paths compile"
+        );
+    }
+    // the disagreeing paths: the else arm rets the (flag, sum) pair,
+    // the head position's kind disagreeing with the then arm's — no
+    // decoded kind exists for it
+    let drift = vec![
+        Uop::Funcf { frame_slots: 6 }, // 0
+        Uop::Kimm {
+            dst: 1,
+            kidx: ConstIdx(0),
+        }, // 1
+        Uop::Kimm {
+            dst: 2,
+            kidx: ConstIdx(0),
+        }, // 2
+        Uop::LeI64 {
+            dst: 3,
+            lhs: 0,
+            rhs: 0,
+        }, // 3: t = n <= 0
+        Uop::JmpifNot { cond: 3, target: 6 }, // 4
+        Uop::RetSpan { src: 1, n: 2 }, // 5: the then arm (i64, i64)
+        Uop::LeI64 {
+            dst: 4,
+            lhs: 0,
+            rhs: 0,
+        }, // 6: the else arm's flag word
+        Uop::Kimm {
+            dst: 5,
+            kidx: ConstIdx(0),
+        }, // 7: the else arm's sum word
+        Uop::RetSpan { src: 4, n: 2 }, // 8: the else arm (bool, i64)
+    ];
+    let lowered = lower(
+        &Module::new("w1spanjoin2", TargetClass::Bytecode, Hash128::ZERO).with_function(
+            Function::new(
+                "drift",
+                FrameLayout::new(slots, 1, 1).expect("fixture layout"),
+                vec![Constant::I64(0)],
+                drift,
+            )
+            .expect("fixture function"),
+        ),
+    )
+    .expect("the disagreeing paths lower");
+    if stencils() {
+        assert_eq!(
+            word1::compile(
+                lowered.function(0).expect("the function lowered"),
+                0,
+                TEST_MODULE_ID
+            )
+            .err(),
+            Some(word1::Refused::AnswerKindConflict),
+            "the disagreeing span positions refuse the function"
+        );
+    }
+}
+
+/// A span word whose kind the seam cannot decode refuses the function —
+/// the same face the word answer's gate runs. The fixture rets a span
+/// whose second word is a minted callable: the boundary moves the words
+/// raw, and one static kind must spell each of them.
+#[test]
+fn a_span_word_outside_the_decodable_kinds_refuses() {
+    let slots = vec![
+        SlotType::I64, // 0: n
+        SlotType::Fn,  // 1: callable
+        SlotType::I64, // 2: spare
+    ];
+    let lowered = lower(
+        &Module::new("w1spanfn", TargetClass::Bytecode, Hash128::ZERO).with_function(
+            Function::new(
+                "callret",
+                FrameLayout::new(slots, 1, 1).expect("fixture layout"),
+                vec![Constant::FuncRef {
+                    key: FuncRefKey::Dep(0),
+                    func: 0,
+                }],
+                vec![
+                    Uop::Funcf { frame_slots: 3 }, // 0
+                    Uop::Kconst {
+                        dst: 1,
+                        kidx: ConstIdx(0),
+                    }, // 1: mint the callable
+                    Uop::RetSpan { src: 0, n: 2 }, // 2: (n, callable)
+                ],
+            )
+            .expect("fixture function"),
+        ),
+    )
+    .expect("the callable-span body lowers");
+    if stencils() {
+        assert_eq!(
+            word1::compile(
+                lowered.function(0).expect("the function lowered"),
+                0,
+                TEST_MODULE_ID
+            )
+            .err(),
+            Some(word1::Refused::AnswerKindUnspelled),
+            "the callable span word refuses the function"
+        );
+    }
 }

@@ -116,14 +116,18 @@ impl Vm {
                     vm,
                     &mut self.out,
                 );
+                // the entry frame's claim directory: the ride-end mirror's
+                // source, derived once here (the walk caches per function)
+                let sites = self.hook_sites_for(active.version, active.func);
                 match word1::entry(
                     &self.registry,
-                    &self.stack,
+                    &mut self.stack,
                     &ctx,
                     active.version,
                     active.func,
                     fp,
                     captures,
+                    &sites,
                 ) {
                     // the page answered the whole body: the entry frame's
                     // return is the fiber's Root completion, exactly the

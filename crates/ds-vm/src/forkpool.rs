@@ -749,6 +749,7 @@ mod tests {
     #[test]
     fn the_worker_return_carries_the_queued_fires() {
         let mut vm = Vm::new(crate::module::ModuleRegistry::new());
+        vm.objects.note_fire();
         vm.chan_fires.push(ChanFire::count_free(
             crate::object::ChanHook {
                 version: crate::module::VersionIdx(0),
