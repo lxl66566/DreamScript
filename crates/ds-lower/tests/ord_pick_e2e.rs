@@ -4,9 +4,9 @@
 //! the solved compare callable for one generic dispatch.
 
 use ds_abi::Inst;
-use ds_check::analyze;
 use ds_diag::{Files, human};
 use ds_lower::{Lowered, lower};
+use ds_meta::analyze_owned;
 use ds_mod::{FuncRefKey, Hash128, read, write};
 use ds_parse::parse;
 use ds_stdlib::AMBIENT_SOURCE;
@@ -18,11 +18,11 @@ fn build_vm() -> (Vm, Lowered) {
     let mut files = Files::new();
     let ambient = files.add_source("ambient.ds", AMBIENT_SOURCE);
     let id = files.add_source("ord_pick_probe.ds", SOURCE);
-    let asts = [
-        parse(&files, ambient).expect("the ambient parses"),
-        parse(&files, id).expect("the fixture parses"),
+    let asts = vec![
+        std::sync::Arc::new(parse(&files, ambient).expect("the ambient parses")),
+        std::sync::Arc::new(parse(&files, id).expect("the fixture parses")),
     ];
-    let analyzed = analyze(&files, &asts);
+    let analyzed = analyze_owned(&files, asts, &[]);
     assert!(
         analyzed.checked.diags.is_empty(),
         "the fixture checks clean: {}",
@@ -36,7 +36,7 @@ fn build_vm() -> (Vm, Lowered) {
     let lowered = lower(
         "ord_pick_probe",
         Hash128::compute(SOURCE.as_bytes()),
-        &asts,
+        &analyzed.asts[..],
         &analyzed,
     )
     .expect("the fixture lowers");
@@ -140,11 +140,11 @@ fn two_maximal_operand_spans_refuse_before_overlay_addressing() {
     let mut files = Files::new();
     let ambient = files.add_source("ambient.ds", AMBIENT_SOURCE);
     let id = files.add_source("wide_pick.ds", &source);
-    let asts = [
-        parse(&files, ambient).expect("the ambient parses"),
-        parse(&files, id).expect("the probe parses"),
+    let asts = vec![
+        std::sync::Arc::new(parse(&files, ambient).expect("the ambient parses")),
+        std::sync::Arc::new(parse(&files, id).expect("the probe parses")),
     ];
-    let analyzed = analyze(&files, &asts);
+    let analyzed = analyze_owned(&files, asts, &[]);
     assert!(
         analyzed.checked.diags.is_empty(),
         "the wide probe checks: {}",
@@ -158,7 +158,7 @@ fn two_maximal_operand_spans_refuse_before_overlay_addressing() {
     let Err(error) = lower(
         "wide_pick",
         Hash128::compute(source.as_bytes()),
-        &asts,
+        &analyzed.asts[..],
         &analyzed,
     ) else {
         panic!("257 staged words exceed the one-byte overlay vocabulary")

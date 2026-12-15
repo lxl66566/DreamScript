@@ -7,6 +7,7 @@ use std::path::Path;
 
 use ds_diag::Files;
 use ds_lower::lower_with_comptime;
+use ds_meta::analyze_owned;
 use ds_mod::{Hash128, Module};
 use ds_parse::{parse, parse_script};
 use ds_stdlib::{AMBIENT_FILE, AMBIENT_SOURCE, world_caps};
@@ -42,9 +43,11 @@ pub fn golden_line(name: &str) -> String {
 }
 
 /// Compiles one kernel source through the `ds run` chain over the real
-/// ambient: the fresh analyze, the platform check, the affine walk, the
-/// comptime fence, and the comptime lowering — the fresh cold-compile
-/// shape, no serve tier, so the artifact cache plays no part.
+/// ambient: the run path's analyze entry (the derive expansion over the
+/// raw trees, then every downstream pass consuming the expanded ones),
+/// the platform check, the affine walk, the comptime fence, and the
+/// comptime lowering — the fresh cold-compile shape, no serve tier, so
+/// the artifact cache plays no part.
 ///
 /// # Panics
 ///
@@ -53,25 +56,28 @@ pub fn golden_line(name: &str) -> String {
 pub fn compiled(name: &str, source: &str) -> Module {
     let mut files = Files::new();
     let ambient = files.add_source(AMBIENT_FILE, AMBIENT_SOURCE);
-    let mut asts = vec![parse(&files, ambient).expect("the ambient parses")];
+    let mut asts = vec![std::sync::Arc::new(
+        parse(&files, ambient).expect("the ambient parses"),
+    )];
     let id = files.add_source(format!("{name}.ds"), source);
-    asts.push(
+    asts.push(std::sync::Arc::new(
         parse_script(&files, id)
             .unwrap_or_else(|diags| panic!("{name} has syntax errors: {diags:?}")),
-    );
-    let analyzed = ds_check::analyze(&files, &asts);
+    ));
+    let analyzed = analyze_owned(&files, asts, &[]);
     assert!(
         analyzed.checked.diags.is_empty(),
         "{name} does not check clean: {:?}",
         analyzed.checked.diags
     );
-    let effects = ds_check::effects_of(&asts, ds_stdlib::declared_rows(), world_caps());
+    let effects =
+        ds_check::effects_of(&analyzed.asts[..], ds_stdlib::declared_rows(), world_caps());
     assert!(
-        ds_check::check_platform(&asts, &effects).is_empty(),
+        ds_check::check_platform(&analyzed.asts[..], &effects).is_empty(),
         "{name} fails the platform check"
     );
     let linear = ds_check::linearity_check(
-        &asts,
+        &analyzed.asts[..],
         &analyzed.package,
         &analyzed.resolutions,
         &analyzed.decls,
@@ -83,9 +89,16 @@ pub fn compiled(name: &str, source: &str) -> Module {
         linear.diags
     );
     let hash = Hash128::compute(source.as_bytes());
-    let values = ds_comptime::evaluate(name, hash, &asts, &analyzed, &effects)
+    let values = ds_comptime::evaluate(name, hash, &analyzed.asts[..], &analyzed, &effects)
         .unwrap_or_else(|diags| panic!("{name} fails the comptime fence: {diags:?}"));
-    lower_with_comptime(name, hash, &asts, &analyzed, Some(&linear), &values)
-        .unwrap_or_else(|error| panic!("{name} does not lower: {error}"))
-        .into_module()
+    lower_with_comptime(
+        name,
+        hash,
+        &analyzed.asts[..],
+        &analyzed,
+        Some(&linear),
+        &values,
+    )
+    .unwrap_or_else(|error| panic!("{name} does not lower: {error}"))
+    .into_module()
 }

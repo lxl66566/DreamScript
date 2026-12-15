@@ -15,7 +15,8 @@
 // decode answers the utf8_err class over. The body frames by the
 // request's own declared count (the drain) or its chunked coding (the
 // upload's decode, the response encoder's inverse: each piece's size
-// line ahead of it, the zero chunk closing, trailer lines dropped).
+// line ahead of it, the zero chunk closing, trailer lines dropped —
+// the trailer section itself capped at the head's 64 KiB).
 // An `expect: 100-continue` head answers the interim before the body
 // reads. A head past 64 KiB, a decoded body past the 4 MiB cap (the
 // same cap the declared count refuses with 413), a framing failure,
@@ -416,7 +417,10 @@ fn http_chunk_size (line: bytes) -> int | none {
 // the byte cursor: each piece's size line ahead of the piece's bytes,
 // the CRLF pair behind each piece, the zero chunk closing; the
 // trailer lines ride past the zero chunk to the blank line and drop
-// (the client face's own decode conventions). The decoded body caps
+// (the client face's own decode conventions), the section's own bytes
+// capped at the head's 64 KiB — a trailer flood past the cap a framing
+// failure the connection ends on, the worker never pinned reading it.
+// The decoded body caps
 // at 4 MiB — the breach answers the same 413 the declared count
 // refuses (keep-alive off) — and the peer's end of file, the
 // deadline, and every framing failure answer none unwritten, the
@@ -468,12 +472,18 @@ fn http_read_chunked (h: net_handle, buf: bytes) -> bytes | none {
   }
   if live {
     var trailers = true
+    var seen = 0
     while trailers && live {
       const line = http_read_line(h, pending)
       if line is http_span {
         pending = line.rest
         if line.taken.len() == 0 {
           trailers = false
+        } else {
+          seen = seen + line.taken.len()
+          if seen > 65536 {
+            live = false
+          }
         }
       } else {
         live = false

@@ -11,9 +11,9 @@
 //! rows compose these seams; this suite pins them hand-written, the
 //! derive e2e living beside the @std json driver's ds-cli fixture.
 
-use ds_check::analyze;
 use ds_diag::{Files, human};
 use ds_lower::lower;
+use ds_meta::analyze_owned;
 use ds_mod::{Hash128, read, write};
 use ds_parse::parse;
 use ds_stdlib::AMBIENT_SOURCE;
@@ -27,11 +27,11 @@ fn runs(name: &str, probe: &str) -> String {
     let mut files = Files::new();
     let amb = files.add_source("ambient.ds", AMBIENT_SOURCE);
     let id = files.add_source("probe.ds", probe);
-    let asts = [
-        parse(&files, amb).expect("the ambient parses"),
-        parse(&files, id).expect("the probe parses"),
+    let asts = vec![
+        std::sync::Arc::new(parse(&files, amb).expect("the ambient parses")),
+        std::sync::Arc::new(parse(&files, id).expect("the probe parses")),
     ];
-    let analyzed = analyze(&files, &asts);
+    let analyzed = analyze_owned(&files, asts, &[]);
     assert!(
         analyzed.checked.diags.is_empty(),
         "{}",
@@ -42,8 +42,13 @@ fn runs(name: &str, probe: &str) -> String {
             .map(|diag| human(diag, &files))
             .collect::<String>()
     );
-    let lowered = lower(name, Hash128::compute(probe.as_bytes()), &asts, &analyzed)
-        .unwrap_or_else(|err| panic!("the probe lowers: {err}"));
+    let lowered = lower(
+        name,
+        Hash128::compute(probe.as_bytes()),
+        &analyzed.asts[..],
+        &analyzed,
+    )
+    .unwrap_or_else(|err| panic!("the probe lowers: {err}"));
     let bytes = write(lowered.module());
     let module = read(&bytes).expect("the module round-trips");
     let mut registry = ModuleRegistry::new();

@@ -1,6 +1,7 @@
 //! Pins cross-run id determinism of the ambient analyze: two independent
-//! passes through the run path's entry (fresh `Files` registry, fresh
-//! trees, fresh `Universe` and `Package`) must assign identical ids —
+//! passes through the run path's entry (fresh `Files` registry, the
+//! ambient served from the embedded artifact and the user tree freshly
+//! parsed, fresh `Universe` and `Package`) must assign identical ids —
 //! every minted atom and trait in order, every package def and method,
 //! every declared instance, and the solved span-keyed tables rendered
 //! through the pass's own universe (solved handles are meaningful only
@@ -63,21 +64,20 @@ struct MintFacts {
 }
 
 /// One independent pass, mirroring how the run path builds its bundle:
-/// fresh registry, ambient registered first (its tree marked
-/// pre-expanded, the blob discipline), the user file parsed in script
-/// mode after it.
+/// fresh registry, ambient registered first and served pre-expanded
+/// from the embedded artifact (the blob discipline, so the mark is
+/// honest and the debug assert holds even with a derive in the
+/// ambient), the user file parsed in script mode after it.
 fn one_pass() -> MintFacts {
     let mut files = ds_diag::Files::new();
     let ambient = files.add_source(AMBIENT_FILE, AMBIENT_SOURCE);
     let user = files.add_source("user.ds", USER);
-    let ambient_ast = ds_parse::parse(&files, ambient).expect("the ambient parses");
+    let ambient_tree = ds_stdlib::ambient_ast(ambient, ds_stdlib::AmbientShape::Merged)
+        .expect("the embedded ambient artifact serves the first-registered file");
     let user_ast = ds_parse::parse_script(&files, user).expect("the user source parses");
     let analyzed = ds_meta::analyze_owned(
         &files,
-        vec![
-            std::sync::Arc::new(ambient_ast),
-            std::sync::Arc::new(user_ast),
-        ],
+        vec![ambient_tree, std::sync::Arc::new(user_ast)],
         &[true, false],
     );
     assert!(

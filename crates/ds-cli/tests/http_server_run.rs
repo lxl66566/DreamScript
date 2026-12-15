@@ -582,6 +582,36 @@ fn http_a_chunked_upload_skips_trailers_and_keeps_the_connection() {
     assert!(server.alive());
 }
 
+/// A trailer section past the head's own 64 KiB cap is a framing
+/// failure the connection ends on: the worker never pins reading an
+/// endless trailer flood, and the server process stays healthy.
+#[test]
+fn http_a_trailer_section_past_the_cap_ends_the_connection() {
+    let mut server = spawn_server();
+    let mut stream = dial(server.port);
+    stream
+        .write_all(b"POST /len HTTP/1.1\r\nHost: ds\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n")
+        .expect("the zero chunk writes");
+    // the flood: 400 pad lines of 202 counted bytes each, well past the
+    // cap, no blank line ever riding
+    let line = format!("X-Pad: {}\r\n", "a".repeat(200));
+    let wire = line.repeat(400);
+    for chunk in wire.as_bytes().chunks(8192) {
+        // the server closes once the cap lands, so the tail's write may
+        // lose its peer: the flood's answer is the close itself
+        if stream.write_all(chunk).is_err() {
+            break;
+        }
+    }
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("the read timeout sets");
+    let mut tail = [0; 8];
+    let read = stream.read(&mut tail).unwrap_or_default();
+    assert_eq!(read, 0, "the flood past the cap ends the stream");
+    assert!(server.alive());
+}
+
 /// A chunk size past the 4 MiB cap answers the same 413 the declared
 /// count refuses, written before the piece reads — the refusal ends
 /// the stream.

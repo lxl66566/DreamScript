@@ -6,9 +6,9 @@
 //! user's own call site, which this pin holds, so a substituted-type
 //! refusal cannot quietly report against the ambient again.
 
-use ds_check::analyze;
 use ds_diag::{Files, human};
 use ds_lower::{LowerError, lower};
+use ds_meta::analyze_owned;
 use ds_mod::Hash128;
 use ds_parse::parse;
 use ds_stdlib::{AMBIENT_FILE, AMBIENT_SOURCE};
@@ -36,11 +36,11 @@ fn refusal(name: &str, probe: &str) -> (LowerError, String) {
     let mut files = Files::new();
     let ambient = files.add_source(AMBIENT_FILE, AMBIENT_SOURCE);
     let id = files.add_source(name, probe);
-    let asts = [
-        parse(&files, ambient).expect("the ambient parses"),
-        parse(&files, id).expect("the probe parses"),
+    let asts = vec![
+        std::sync::Arc::new(parse(&files, ambient).expect("the ambient parses")),
+        std::sync::Arc::new(parse(&files, id).expect("the probe parses")),
     ];
-    let analyzed = analyze(&files, &asts);
+    let analyzed = analyze_owned(&files, asts, &[]);
     assert!(
         analyzed.checked.diags.is_empty(),
         "{}",
@@ -51,9 +51,14 @@ fn refusal(name: &str, probe: &str) -> (LowerError, String) {
             .map(|diag| human(diag, &files))
             .collect::<String>()
     );
-    let err = lower(name, Hash128::compute(probe.as_bytes()), &asts, &analyzed)
-        .err()
-        .expect("the union element refuses at the lowering");
+    let err = lower(
+        name,
+        Hash128::compute(probe.as_bytes()),
+        &analyzed.asts,
+        &analyzed,
+    )
+    .err()
+    .expect("the union element refuses at the lowering");
     let span = err.span().expect("the refusal names a site");
     assert_eq!(
         span.file, id,

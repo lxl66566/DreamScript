@@ -10,9 +10,9 @@
 //! host-delivered `Ref` count lives until the stores die), so the
 //! drain assert reads the child's own store.
 
-use ds_check::analyze;
 use ds_diag::{Files, human};
 use ds_lower::lower;
+use ds_meta::analyze_owned;
 use ds_mod::{Hash128, read, write};
 use ds_parse::parse;
 use ds_stdlib::{AMBIENT_FILE, AMBIENT_SOURCE};
@@ -45,11 +45,11 @@ fn run(name: &str, src: &str, multithread: bool) -> (Vm, Result<FrameAnswer, ds_
     let mut files = Files::new();
     let ambient = files.add_source(AMBIENT_FILE, AMBIENT_SOURCE);
     let id = files.add_source("probe.ds", src);
-    let asts = [
-        parse(&files, ambient).expect("the ambient parses"),
-        parse(&files, id).expect("the probe parses"),
+    let asts = vec![
+        std::sync::Arc::new(parse(&files, ambient).expect("the ambient parses")),
+        std::sync::Arc::new(parse(&files, id).expect("the probe parses")),
     ];
-    let analyzed = analyze(&files, &asts);
+    let analyzed = analyze_owned(&files, asts, &[]);
     assert!(
         analyzed.checked.diags.is_empty(),
         "the probe checks clean: {}",
@@ -60,8 +60,13 @@ fn run(name: &str, src: &str, multithread: bool) -> (Vm, Result<FrameAnswer, ds_
             .map(|diag| human(diag, &files))
             .collect::<String>()
     );
-    let lowered = lower(name, Hash128::compute(src.as_bytes()), &asts, &analyzed)
-        .unwrap_or_else(|err| panic!("the probe lowers: {err}"));
+    let lowered = lower(
+        name,
+        Hash128::compute(src.as_bytes()),
+        &analyzed.asts[..],
+        &analyzed,
+    )
+    .unwrap_or_else(|err| panic!("the probe lowers: {err}"));
     let bytes = write(lowered.module());
     let module = read(&bytes).expect("the module round-trips");
     let mut registry = ModuleRegistry::new();

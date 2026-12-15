@@ -5,9 +5,9 @@
 //! profiler all name source only through it. The stripped module runs
 //! identically and answers no positions.
 
-use ds_check::analyze;
 use ds_diag::{Files, human};
 use ds_lower::lower;
+use ds_meta::analyze_owned;
 use ds_mod::{Hash128, read, write};
 use ds_parse::parse;
 use ds_stdlib::AMBIENT_SOURCE;
@@ -30,11 +30,11 @@ fn module_bytes() -> (Vec<u8>, usize) {
     let mut files = Files::new();
     let amb = files.add_source("ambient.ds", AMBIENT_SOURCE);
     let id = files.add_source("span_probe.ds", SOURCE);
-    let asts = [
-        parse(&files, amb).expect("the ambient parses"),
-        parse(&files, id).expect("the fixture parses"),
+    let asts = vec![
+        std::sync::Arc::new(parse(&files, amb).expect("the ambient parses")),
+        std::sync::Arc::new(parse(&files, id).expect("the fixture parses")),
     ];
-    let analyzed = analyze(&files, &asts);
+    let analyzed = analyze_owned(&files, asts, &[]);
     assert!(
         analyzed.checked.diags.is_empty(),
         "the fixture checks clean: {}",
@@ -48,7 +48,7 @@ fn module_bytes() -> (Vec<u8>, usize) {
     let lowered = lower(
         "span_probe",
         Hash128::compute(SOURCE.as_bytes()),
-        &asts,
+        &analyzed.asts[..],
         &analyzed,
     )
     .expect("the fixture lowers");

@@ -61,6 +61,9 @@ ds-check            = { path = "../ds-check" }
 ds-comptime.workspace = true
 ds-diag             = { path = "../ds-diag" }
 ds-lower            = { path = "../ds-lower" }
+# the kernel chain's analyze entry: the derive expansion over the raw
+# trees, so the chain's downstream passes see only expanded ones
+ds-meta             = { path = "../ds-meta" }
 ds-parse            = { path = "../ds-parse" }
 ds-stdlib.workspace = true
 

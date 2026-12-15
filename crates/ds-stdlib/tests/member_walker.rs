@@ -7,9 +7,9 @@
 //! shapes with different field sets and per-field impls answer their own
 //! copies: the check, the lowering, the module round trip, and the run.
 
-use ds_check::analyze;
 use ds_diag::{Files, human};
 use ds_lower::lower;
+use ds_meta::analyze_owned;
 use ds_mod::{Hash128, read, write};
 use ds_parse::parse;
 use ds_stdlib::{AMBIENT_FILE, AMBIENT_SOURCE};
@@ -72,16 +72,18 @@ fn main() -> int {
 }
 "#;
 
-/// Parse the merged ambient beside the walker probe and check the pair.
-fn checked() -> (Files, Vec<ds_parse::Ast>, ds_check::Analyzed) {
+/// Parse the merged ambient beside the walker probe and run the run path's
+/// analyze entry (the derive expansion over the raw trees) so an ambient
+/// carrying a derive lowers expanded, then check the pair.
+fn checked() -> (Files, ds_check::Analyzed) {
     let mut files = Files::new();
     let ambient = files.add_source(AMBIENT_FILE, AMBIENT_SOURCE);
     let id = files.add_source("member_walker.ds", WALKER);
     let asts = vec![
-        parse(&files, ambient).expect("the ambient parses"),
-        parse(&files, id).expect("the probe parses"),
+        std::sync::Arc::new(parse(&files, ambient).expect("the ambient parses")),
+        std::sync::Arc::new(parse(&files, id).expect("the probe parses")),
     ];
-    let analyzed = analyze(&files, &asts);
+    let analyzed = analyze_owned(&files, asts, &[]);
     assert!(
         analyzed.checked.diags.is_empty(),
         "{}",
@@ -92,16 +94,16 @@ fn checked() -> (Files, Vec<ds_parse::Ast>, ds_check::Analyzed) {
             .map(|diag| human(diag, &files))
             .collect::<String>()
     );
-    (files, asts, analyzed)
+    (files, analyzed)
 }
 
 #[test]
 fn the_member_bodys_walker_serves_each_shapes_fields() {
-    let (_files, asts, analyzed) = checked();
+    let (_files, analyzed) = checked();
     let lowered = lower(
         "member_walker",
         Hash128::compute(WALKER.as_bytes()),
-        &asts,
+        &analyzed.asts,
         &analyzed,
     )
     .unwrap_or_else(|err| panic!("the probe lowers: {err}"));

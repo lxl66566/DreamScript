@@ -6,9 +6,9 @@
 //! the tree decodes back to the declared lambda at its own span, never a
 //! summary the replay would have to trust.
 
-use ds_check::Analyzed;
 use ds_diag::{Files, human};
 use ds_lower::{Lowered, lower};
+use ds_meta::analyze_owned;
 use ds_mod::{Hash128, read, write};
 use ds_parse::{Expr, ItemKind, Pattern, parse};
 
@@ -33,8 +33,10 @@ const SOURCE: &str = concat!(
 fn lower_probe(source: &str) -> Lowered {
     let mut files = Files::new();
     let id = files.add_source("template_probe.ds", source);
-    let asts = [parse(&files, id).expect("the probe parses")];
-    let analyzed: Analyzed = ds_check::analyze(&files, &asts);
+    let asts = vec![std::sync::Arc::new(
+        parse(&files, id).expect("the probe parses"),
+    )];
+    let analyzed = analyze_owned(&files, asts, &[]);
     assert!(
         analyzed.checked.diags.is_empty(),
         "the probe checks clean: {}",
@@ -48,7 +50,7 @@ fn lower_probe(source: &str) -> Lowered {
     lower(
         "template_probe",
         Hash128::compute(source.as_bytes()),
-        &asts,
+        &analyzed.asts[..],
         &analyzed,
     )
     .expect("the probe lowers")
@@ -153,11 +155,11 @@ fn the_ambient_generic_bodies_records_are_a_fixpoint() {
     // The ambient declares the primitive tags itself, so the probe beside
     // it spells no tag of its own.
     let id = files.add_source("template_probe.ds", AMBIENT_PROBE);
-    let asts = [
-        parse(&files, ambient).expect("the ambient parses"),
-        parse(&files, id).expect("the probe parses"),
+    let asts = vec![
+        std::sync::Arc::new(parse(&files, ambient).expect("the ambient parses")),
+        std::sync::Arc::new(parse(&files, id).expect("the probe parses")),
     ];
-    let analyzed: Analyzed = ds_check::analyze(&files, &asts);
+    let analyzed = analyze_owned(&files, asts, &[]);
     assert!(
         analyzed.checked.diags.is_empty(),
         "the ambient and the probe check clean: {}",
@@ -171,7 +173,7 @@ fn the_ambient_generic_bodies_records_are_a_fixpoint() {
     let lowered = lower(
         "template_probe",
         Hash128::compute(AMBIENT_PROBE.as_bytes()),
-        &asts,
+        &analyzed.asts[..],
         &analyzed,
     )
     .expect("the probe lowers");

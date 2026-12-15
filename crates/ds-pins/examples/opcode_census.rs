@@ -1,8 +1,9 @@
 //! Opcode census over the benchmark kernels: the superinstruction evidence tool.
 //!
 //! Every `benchmarks/kernels/*.ds` goes through the chain `ds run` uses — the
-//! `ds-stdlib` ambient, script-mode parse, `ds_check::analyze`, the platform
-//! check, `ds_lower::lower` — and the report prints, per kernel: the static
+//! `ds-stdlib` ambient, script-mode parse, `ds_meta::analyze_owned` (the
+//! derive expansion over the raw trees), the platform check, `ds_lower::lower`
+//! — and the report prints, per kernel: the static
 //! opcode histogram, the per-function opcode mix, the branch/loop structure,
 //! and the ranked adjacent opcode pairs (the fusion candidates) with their
 //! weighted coverage of that kernel's stream. Coverage is a pair's weighted
@@ -43,6 +44,7 @@ use std::{
 use ds_abi::{Major, Uop};
 use ds_diag::Files;
 use ds_lower::{Lowered, PlacedOp, lower};
+use ds_meta::analyze_owned;
 use ds_mod::{Constant, Hash128};
 use ds_parse::{parse, parse_script};
 
@@ -221,29 +223,35 @@ fn compiled(path: &Path) -> Lowered {
         .unwrap_or_else(|error| panic!("reading {}: {error}", path.display()));
     let mut files = Files::new();
     let ambient = files.add_source(ds_stdlib::AMBIENT_FILE, ds_stdlib::AMBIENT_SOURCE);
-    let mut asts = vec![parse(&files, ambient).expect("the ambient parses")];
+    let mut asts = vec![std::sync::Arc::new(
+        parse(&files, ambient).expect("the ambient parses"),
+    )];
     let id = files.add_source(path.to_string_lossy().into_owned(), &source);
-    asts.push(match parse_script(&files, id) {
+    asts.push(std::sync::Arc::new(match parse_script(&files, id) {
         Ok(ast) => ast,
         Err(diags) => panic!("{} has syntax errors: {diags:?}", path.display()),
-    });
-    let analyzed = ds_check::analyze(&files, &asts);
+    }));
+    let analyzed = analyze_owned(&files, asts, &[]);
     assert!(
         analyzed.checked.diags.is_empty(),
         "{} does not check clean: {:?}",
         path.display(),
         analyzed.checked.diags
     );
-    let effects = ds_check::effects_of(&asts, ds_stdlib::declared_rows(), ds_stdlib::world_caps());
+    let effects = ds_check::effects_of(
+        &analyzed.asts[..],
+        ds_stdlib::declared_rows(),
+        ds_stdlib::world_caps(),
+    );
     assert!(
-        ds_check::check_platform(&asts, &effects).is_empty(),
+        ds_check::check_platform(&analyzed.asts[..], &effects).is_empty(),
         "{} fails the platform check",
         path.display()
     );
     lower(
         &stem(path),
         Hash128::compute(source.as_bytes()),
-        &asts,
+        &analyzed.asts[..],
         &analyzed,
     )
     .unwrap_or_else(|error| panic!("{} does not lower: {error}", path.display()))
