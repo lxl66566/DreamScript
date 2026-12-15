@@ -116,6 +116,11 @@ const OPS: &[(&str, RoleKind)] = &[
     ("BOUND", RoleKind::Imm),
     ("COUNT", RoleKind::Imm),
     ("ANSWER_AT", RoleKind::Imm),
+    // The hop's child boundary mark word: the slot index when the body
+    // carries the frame boundary bracket (the hop serves the mark the
+    // skipped entry pastes), the u64::MAX sentinel where it does not.
+    // Appended past the guarded pair, so every baked offset stays stable.
+    ("BOUNDARY", RoleKind::Imm),
 ];
 
 /// The Rust spelling of one operand role: the manifest's spelling with
@@ -1015,6 +1020,18 @@ const STENCILS: &[StencilSpec] = &[
             "DST",
             "PC",
             "FN",
+            // the boundary mark's shim: the hop serves the child's
+            // boundary mark through the same ctx-slot read every shim
+            // call rides (the writer fills the ARENA_MARK row's offset;
+            // the guard below skips the call when BOUNDARY is the
+            // sentinel)
+            "SHIM",
+            // the child's boundary mark word: the slot index when the
+            // body carries the frame boundary bracket, the u64::MAX
+            // sentinel where it does not (the guard skips the mark call).
+            // Appended past the body call's operands, so every baked
+            // offset stays stable.
+            "BOUNDARY",
             "EXIT",
             "ALT",
         ],
@@ -1420,9 +1437,10 @@ fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<Extracted
     let mut starts: Vec<usize> = Vec::new();
     let mut branches: Vec<u64> = Vec::new();
     let is_call = spec.calls;
-    // the call stencil's own stack discipline: one call, and every stack
-    // pointer move or callee-saved save it makes stays balanced inside the
-    // stencil so the paste stays stack-neutral
+    // the call stencil's own stack discipline: every call it makes is
+    // stack-neutral (the shims' wrappers carry their own saves), and every
+    // stack pointer move or callee-saved save the paste itself makes stays
+    // balanced inside the stencil so the paste stays stack-neutral
     let mut calls = 0usize;
     let mut stack_delta: i64 = 0;
     let mut saved = 0usize;
@@ -1438,7 +1456,7 @@ fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<Extracted
         // the base and answer pair, the answer return its one reader, and
         // the elision counter has its own guard below). A calling
         // stencil's exception covers the transient frame it builds below
-        // the host stack pointer around its one call — spill slots and
+        // the host stack pointer around its calls — spill slots and
         // saves the balance accounting below tracks — never the frame
         // pointer, which would turn the paste into a frame.
         if ins.memory_base() == Register::RBP || (ins.memory_base() == Register::RSP && !is_call) {
@@ -1464,7 +1482,7 @@ fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<Extracted
         // the elision count is the third persistent register: only the
         // entry (clearing it), the tail site (counting one hop), the
         // call boundary (stamping the frame's count into the row), and a
-        // calling stencil's restore around its one call may address it
+        // calling stencil's restores around its calls may address it
         if !matches!(spec.name, "entry" | "tail_count")
             && !is_call
             && (ins.memory_base() == Register::R8
@@ -1668,9 +1686,12 @@ fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<Extracted
             spec.name
         ));
     }
-    // a calling stencil's balance: one call, a stack-neutral pair of
-    // pointer moves, and every callee-saved save undone inside the bytes
-    if calls != usize::from(is_call) || stack_delta != 0 || saved != 0 {
+    // a calling stencil's balance: the class calls at least once (a
+    // non-calling row none), every call stack-neutral, and every
+    // callee-saved save undone inside the bytes — a stencil serving a
+    // second shim call rides the same wrappers, so the count itself is
+    // the class's floor, not a ceiling
+    if calls < usize::from(is_call) || stack_delta != 0 || saved != 0 {
         return Err(format!(
             "{}: the call stencil leaves the host stack unbalanced",
             spec.name

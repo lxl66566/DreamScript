@@ -207,6 +207,80 @@ fn an_arena_word_read_past_its_edge_refuses() {
     );
 }
 
+/// The frame-close face: a body whose designated concat no mark/restore
+/// pair encloses compiles behind the page-side boundary bracket — the
+/// facts name the reserved mark word (the budget's one extra word) so a
+/// hop that skips the callee's entry can serve it, and the same body
+/// without the unbracketed site carries no bracket at all.
+#[test]
+fn an_unbracketed_concat_compiles_with_the_boundary_bracket() {
+    if !stencils() {
+        return;
+    }
+    let lowered = lower(&frame_close_record()).expect("the fixture lowers");
+    let ssa = lowered.function(0).expect("the function lowered");
+    let (_body, facts) =
+        word1::compile(ssa, 0, TEST_MODULE_ID).expect("the boundary page compiles");
+    let boundary = facts.boundary.expect("the facts name the boundary word");
+    assert!(
+        (TRAP_WORDS + boundary as usize) < facts.scratch,
+        "the boundary word rides past the frame's own words"
+    );
+    // the bracketless twin: the loop-bracket record carries no boundary
+    let bracketed = lower(&arena_edge_record(false)).expect("the fixture lowers");
+    let ssa = bracketed.function(0).expect("the function lowered");
+    let (_body, facts) =
+        word1::compile(ssa, 0, TEST_MODULE_ID).expect("the bracketed page compiles");
+    assert_eq!(
+        facts.boundary, None,
+        "a loop-bracketed body names no boundary"
+    );
+}
+
+/// The frame-close record: two borrowed operands joined by a designated
+/// concat no mark/restore pair encloses — the frame-level shape the
+/// kernel mains' trailing interpolation spells.
+fn frame_close_record() -> Module {
+    let leaf = Function::new(
+        "frame_close",
+        FrameLayout::new(
+            vec![
+                SlotType::Ref, // 0: lit a
+                SlotType::Ref, // 1: lit b
+                SlotType::Ref, // 2: the unbracketed arena temporary
+                SlotType::I64, // 3: the cursor past it
+            ],
+            0,
+            0,
+        )
+        .expect("fixture layout"),
+        vec![
+            Constant::Str("ab".to_owned()),
+            Constant::Str("cd".to_owned()),
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }, // 1
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(1),
+            }, // 2
+            Uop::StrCatArena {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 3: the unbracketed designated concat
+            Uop::ArenaMark { dst: 3 },     // 4: the cursor past it
+            Uop::Ret { src: 3 },           // 5
+        ],
+    )
+    .expect("fixture function");
+    Module::new("w1pins", TargetClass::Bytecode, Hash128::ZERO).with_function(leaf)
+}
+
 /// The entry contract: stage the argument word, call the code pointer,
 /// read the answer word back. The frame's elision counter rides the fifth
 /// SysV argument register, so the two words between stay zero.

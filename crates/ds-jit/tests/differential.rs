@@ -10126,3 +10126,358 @@ fn tier_pair_the_scratch_pool_answers_the_dense_loop_identically() {
         );
     }
 }
+
+// ---- the frame-close arena concat's boundary bracket ----
+
+/// The frame-close face: a main whose trailing println interpolation is
+/// one unbracketed designated concat — the shape the census named on the
+/// maps and containers mains — lowers whole behind the page-side
+/// boundary bracket, and both tiers print the same line, answer the same
+/// unit word, and ride main's page through the entry seam.
+#[test]
+fn tier_pair_a_frame_close_concat_answers_identically() {
+    let tail_main = fix(
+        "main",
+        &[
+            SlotType::Ref, // 0: lit a
+            SlotType::Ref, // 1: lit b
+            SlotType::Ref, // 2: the unbracketed arena temporary
+            SlotType::Ref, // 3: lit c
+            SlotType::Ref, // 4: the store join the sink reads
+            SlotType::Raw, // 5: the staged argument
+        ],
+        0,
+        1,
+        vec![
+            Pool::Str("ab"),
+            Pool::Str("cd"),
+            Pool::Str("ef"),
+            Pool::Platform(ds_abi::native::OP_PRINTLN),
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 6 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }, // 1
+            Uop::KstrBorrow {
+                dst: 1,
+                kidx: ConstIdx(1),
+            }, // 2
+            Uop::StrCatArena {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 3: the unbracketed designated concat
+            Uop::KstrBorrow {
+                dst: 3,
+                kidx: ConstIdx(2),
+            }, // 4
+            Uop::StrCat {
+                dst: 4,
+                lhs: 2,
+                rhs: 3,
+            }, /* 5: the store join (the sink reads claimed rows,
+                                            * not temps) */
+            Uop::Mov { dst: 5, src: 4 }, // 6: the reload the tail stages
+            Uop::Callt {
+                callee: ConstIdx(3),
+                nargs: 1,
+            }, // 7: the trailing println transfer
+        ],
+    );
+    let def = &tail_main;
+    let mut off_reg = ModuleRegistry::new();
+    off_reg.install_platform(Platform::std());
+    let mut off = Vm::new(off_reg);
+    off.install_dsmod(record_module(MODULE, std::slice::from_ref(def)))
+        .expect("the fixture installs");
+    off.capture_output();
+    let off_answer = off.run(MODULE, "main", &[]).expect("the off drive answers");
+
+    let mut on_reg = ModuleRegistry::new();
+    on_reg.install_platform(Platform::std());
+    let mut on = Vm::new(on_reg);
+    on.enable_tier2();
+    let row = on
+        .install_dsmod(record_module(MODULE, std::slice::from_ref(def)))
+        .expect("the fixture installs behind the switch");
+    on.capture_output();
+    let version = on.registry().version(row).expect("the row is live");
+    let flipped = version
+        .functions()
+        .iter()
+        .find(|f| f.name == "main")
+        .expect("main is in the table")
+        .entry
+        .tier();
+    assert_eq!(
+        flipped,
+        Tier::Compiled,
+        "the frame-close concat's main flips behind the boundary bracket"
+    );
+    let on_answer = on.run(MODULE, "main", &[]).expect("the on drive answers");
+    assert_eq!(
+        vm_words(&off_answer),
+        vm_words(&on_answer),
+        "the tier states disagree on the answer"
+    );
+    assert_eq!(
+        vm_words(&off_answer),
+        vec![NWord::I(0)],
+        "the golden drifted"
+    );
+    assert_eq!(off.captured_output(), b"abcdef\n", "the off print");
+    assert_eq!(on.captured_output(), b"abcdef\n", "the on print");
+}
+
+/// The tail-hop pairing rule: a boundary-bracketed self tail loop's
+/// every hop restores the boundary mark ahead of the transfer (tier 1
+/// closes the frame at the tail door), so the base case's cursor mark
+/// answers the same packed bits however deep the loop ran — two calls at
+/// different depths answer equal, and without the pairing restore the
+/// leaked cursor compounds and the cursors drift apart.
+#[test]
+fn tier_pair_the_boundary_bracket_restores_before_the_tail_hop() {
+    let hoploop = fix(
+        "hoploop",
+        &[
+            SlotType::I64,  // 0: n
+            SlotType::Bool, // 1: t
+            SlotType::Ref,  // 2: lit
+            SlotType::I64,  // 3: the mark
+            SlotType::I64,  // 4: zero (the dead ret's word)
+            SlotType::I64,  // 5: one
+            SlotType::I64,  // 6: the staged argument
+        ],
+        1,
+        1,
+        vec![
+            Pool::Callee("hoploop"),
+            Pool::Int(0),
+            Pool::Int(1),
+            Pool::Str("#"),
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 7 }, // 0
+            Uop::Kimm {
+                dst: 4,
+                kidx: ConstIdx(1),
+            }, // 1: zero
+            Uop::Kimm {
+                dst: 5,
+                kidx: ConstIdx(2),
+            }, // 2: one
+            Uop::KstrBorrow {
+                dst: 2,
+                kidx: ConstIdx(3),
+            }, // 3
+            Uop::EqI64 {
+                dst: 1,
+                lhs: 0,
+                rhs: 4,
+            }, // 4: t = (n == 0)
+            Uop::Jmpif {
+                cond: 1,
+                target: 10,
+            }, // 5: the base case
+            Uop::StrCatArena {
+                dst: 2,
+                lhs: 2,
+                rhs: 2,
+            }, // 6: the frame-level concat every level carries
+            Uop::WrapSubI64 {
+                dst: 6,
+                lhs: 0,
+                rhs: 5,
+            }, // 7: the staged argument
+            Uop::Callt {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 8: the self tail hop
+            ret(4),                        // 9 (dead: the hop ends the frame)
+            Uop::ArenaMark { dst: 3 },     // 10: the cursor at the base
+            ret(3),                        // 11
+        ],
+    );
+    let entry = fix(
+        "entry",
+        &[
+            SlotType::I64,  // 0: the first cursor
+            SlotType::I64,  // 1: the second cursor
+            SlotType::Bool, // 2: eq
+            SlotType::I64,  // 3: the staged argument
+        ],
+        0,
+        1,
+        vec![Pool::Callee("hoploop"), Pool::Int(5), Pool::Int(6)],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            Uop::Kimm {
+                dst: 3,
+                kidx: ConstIdx(1),
+            }, // 1: 5
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 2: hoploop(5) at 0
+            Uop::Kimm {
+                dst: 3,
+                kidx: ConstIdx(2),
+            }, // 3: 6
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 4: hoploop(6) at 1
+            Uop::EqI64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 5: the bracket closed byte-identical both depths
+            ret(2),                        // 6
+        ],
+    );
+    let defs = vec![hoploop, entry];
+    assert_tier_pair(MODULE, &defs, "entry", &[], Some(&[NWord::B(true)]), &[
+        "hoploop", "entry",
+    ]);
+}
+
+/// A boundary-bracketed recursion rides the guarded hop: every level
+/// carries a frame-level concat, and the hop serves each child's
+/// boundary mark the skipped entry would have pasted — the levels fold
+/// their depth on both tiers, which a stale child mark (a misuse trap at
+/// the child's exits) could not answer.
+#[test]
+fn tier_pair_a_boundary_recursion_rides_the_guarded_hop_identically() {
+    let brec = fix(
+        "brec",
+        &[
+            SlotType::I64,  // 0: n
+            SlotType::Bool, // 1: t
+            SlotType::Ref,  // 2: lit
+            SlotType::Ref,  // 3: the frame-level concat
+            SlotType::I64,  // 4: one
+            SlotType::I64,  // 5: the child's fold
+            SlotType::I64,  // 6: zero
+            SlotType::I64,  // 7: the staged argument
+        ],
+        1,
+        1,
+        vec![
+            Pool::Callee("brec"),
+            Pool::Int(0),
+            Pool::Int(1),
+            Pool::Str("#"),
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 8 }, // 0
+            Uop::Kimm {
+                dst: 6,
+                kidx: ConstIdx(1),
+            }, // 1: zero
+            Uop::Kimm {
+                dst: 4,
+                kidx: ConstIdx(2),
+            }, // 2: one
+            Uop::KstrBorrow {
+                dst: 2,
+                kidx: ConstIdx(3),
+            }, // 3
+            Uop::EqI64 {
+                dst: 1,
+                lhs: 0,
+                rhs: 6,
+            }, // 4: t = (n == 0)
+            Uop::Jmpif {
+                cond: 1,
+                target: 11,
+            }, // 5: the base case
+            Uop::StrCatArena {
+                dst: 3,
+                lhs: 2,
+                rhs: 2,
+            }, // 6: the frame-level concat
+            Uop::WrapSubI64 {
+                dst: 7,
+                lhs: 0,
+                rhs: 4,
+            }, // 7: the staged argument
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 8: the guarded hop
+            Uop::AddI64 {
+                dst: 5,
+                lhs: 7,
+                rhs: 4,
+            }, // 9: the overlay head's answer + 1
+            ret(5),                        // 10
+            ret(6),                        // 11: the base case answers zero
+        ],
+    );
+    for (n, want) in [(0i64, 0i64), (1, 1), (5, 5), (40, 40)] {
+        assert_same(
+            MODULE,
+            std::slice::from_ref(&brec),
+            "brec",
+            &[Value::I64(n)],
+            Some(&[NWord::I(want)]),
+            false,
+        );
+    }
+    for (n, want) in [(0i64, 0i64), (1, 1), (5, 5), (40, 40)] {
+        assert_tier_pair(
+            MODULE,
+            std::slice::from_ref(&brec),
+            "brec",
+            &[Value::I64(n)],
+            Some(&[NWord::I(want)]),
+            &["brec"],
+        );
+    }
+}
+
+/// The trap crossing: a boundary-bracketed page traps past its
+/// frame-level concat, and the whole backtraces ride row for row — the
+/// trap exit stays bare (the boundary mark plays no part in the report),
+/// the record naming the divide's own pc for both tiers.
+#[test]
+fn tier_pair_a_boundary_page_traps_identically() {
+    let main = fix(
+        "main",
+        &[
+            SlotType::Ref, // 0: lit
+            SlotType::Ref, // 1: the concat
+            SlotType::I64, // 2: zero
+            SlotType::I64, // 3: the divide
+        ],
+        0,
+        0,
+        vec![Pool::Str("ab"), Pool::Int(0)],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }, // 1
+            Uop::Kimm {
+                dst: 2,
+                kidx: ConstIdx(1),
+            }, // 2: zero
+            Uop::StrCatArena {
+                dst: 1,
+                lhs: 0,
+                rhs: 0,
+            }, // 3: the frame-level concat
+            Uop::DivI64 {
+                dst: 3,
+                lhs: 2,
+                rhs: 2,
+            }, // 4: the trap edge (zero / zero)
+            ret(2),                        // 5 (dead: the trap ends the frame)
+        ],
+    );
+    let defs = vec![main];
+    assert_tier_trap_pair(MODULE, &defs, "main", &[], &["main"]);
+}

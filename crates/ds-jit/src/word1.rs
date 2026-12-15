@@ -345,6 +345,13 @@ pub struct Facts {
     /// page-to-page call through the window). The entry, tail, hosted,
     /// and debugger seams refuse past 1 and fall to the interpreted run.
     pub words: u8,
+    /// The boundary mark word's scratch index when the page carries the
+    /// frame boundary bracket (a frame-level designated concat), `None`
+    /// otherwise. A hop that skips the callee's entry pastes ARENA_MARK
+    /// into this word before the transfer — the mark the skipped entry
+    /// would have pasted — so the callee's exit restores read its own
+    /// entry cursor, never a stale word.
+    pub boundary: Option<u16>,
 }
 
 /// One compiled function: the executable page plus its entry pointer.
@@ -468,6 +475,10 @@ struct Link {
     /// The link's answer word count: the span sites read it, the window
     /// sizing to a span past the answer word.
     words: u8,
+    /// The callee's boundary mark word when its page carries the frame
+    /// boundary bracket: a tail hop pastes ARENA_MARK into it before the
+    /// transfer, the mark the skipped entry would have pasted.
+    boundary: Option<u16>,
 }
 
 #[cfg(ds_jit_stencil_target)]
@@ -600,6 +611,7 @@ fn compile_module_x64(m: &LoweredModule, module_id: u32) -> Vec<Option<(Compiled
                 code: body.code_ptr(),
                 scratch: facts.scratch,
                 words: facts.words,
+                boundary: facts.boundary,
             });
             out[f] = Some((body, facts));
         }
@@ -1658,6 +1670,30 @@ fn compile_x64(
     });
 
     let (scratch_of, mut scratch) = scratch_map(f);
+    // the frame boundary bracket: a frame-level designated concat (one no
+    // mark/restore pair encloses) allocates on the arena past its loop
+    // brackets, and the page serves the frame close tier 1's lazy mark
+    // rides — the entry mark answers the frame-entry cursor into one
+    // reserved word, every clean exit restores it, and every page-to-page
+    // tail hop restores before the transfer. Without it the shim's
+    // allocation would leak the cursor past the frame entry and the
+    // interpreted caller's later restores would read a stale floor.
+    let boundary_pc = f
+        .blocks
+        .iter()
+        .flat_map(|b| b.insts.iter())
+        .find_map(|ins| match ins {
+            Ins::ArenaConcat {
+                pc,
+                bracketed: false,
+                ..
+            } => Some(*pc),
+            _ => None,
+        });
+    let boundary_word = boundary_pc.is_some().then(|| {
+        scratch += 1;
+        scratch - 1
+    });
     let windows = Windows::layout(&sites, &mut scratch);
     if TRAP_WORDS + scratch > SCRATCH_SLOTS {
         return Err(Refused::ScratchOverflow);
@@ -1688,6 +1724,9 @@ fn compile_x64(
         calls: windows.calls,
         calls_kinds: sites.calls_kinds,
         calls_kinds_at: 0,
+        boundary: boundary_word
+            .zip(boundary_pc)
+            .map(|(word, pc)| (word, u64::from(pc))),
         arena: &arena,
         win: windows.win,
         out: Vec::new(),
@@ -1730,6 +1769,14 @@ fn compile_x64(
             // the page's first byte is the entry: the descriptor's
             // code pointer names the paste start
             e.paste_simple(stencil::ENTRY);
+            // the boundary mark: the cursor here is the frame's entry
+            // cursor (no allocation runs between the frame push and the
+            // page entry), the position tier 1's lazy mark names by
+            // construction — every clean exit restores it, the frame
+            // close the shim's allocation has no other door for
+            if e.boundary.is_some() {
+                e.paste_boundary_mark();
+            }
         } else {
             // the incoming edges' move stubs, in predecessor order; an
             // identity transfer lands on the body itself
@@ -1825,6 +1872,10 @@ fn compile_x64(
                 }
             },
             Term::Ret { word } => {
+                // the frame close: the boundary restore sits at the ret
+                // door where tier 1 pops the lazy mark, after the answer
+                // left (the restore moves only the arena cursor)
+                e.paste_boundary_restore();
                 let word = scratch_of[word.0 as usize];
                 e.paste_slots(stencil::RET_ONE, &[(Role::Lhs, word)]);
             },
@@ -1843,6 +1894,10 @@ fn compile_x64(
                         &[(Role::Idx, (at as u64) * 8)],
                     );
                 }
+                // the same ret-door close: the stores move raw scratch
+                // bits, so the restore ahead of the kept return reads
+                // the same page state tier 1's close runs on
+                e.paste_boundary_restore();
                 let head = scratch_of[words[0].0 as usize];
                 e.paste_slots(stencil::RET_ONE, &[(Role::Lhs, head)]);
             },
@@ -1859,6 +1914,7 @@ fn compile_x64(
         scratch: TRAP_WORDS + scratch,
         answer,
         words: answer_words,
+        boundary: boundary_word.map(|word| u16::try_from(word).expect("a scratch index fits u16")),
     }))
 }
 
@@ -1897,6 +1953,11 @@ struct Emitter<'a> {
     /// cursor the pastes consume them by.
     generic_kinds: Vec<u64>,
     generic_kinds_at: usize,
+    /// The frame boundary bracket when the body carries a frame-level
+    /// designated concat: the mark word's scratch index and the concat's
+    /// stream pc (the position a bracket paste's trap edge reports — the
+    /// allocation whose face the bracket serves).
+    boundary: Option<(usize, u64)>,
     /// Whether the cycle walk admitted this function's plain self loop:
     /// the plain self sites ride the depth gate and hop, every other
     /// plain call still names a compiled callee's link.
@@ -2274,12 +2335,22 @@ impl Emitter<'_> {
                     self.tail_jumps.push((at, self.func));
                 },
                 HoleKind::Imm => {
+                    // the child's boundary word: the slot index when this
+                    // body carries the frame boundary bracket (the hop
+                    // serves the mark the skipped entry pastes), the
+                    // sentinel where it does not (the hop's guard skips
+                    // the mark call)
+                    let boundary = self.boundary.map_or(u64::MAX, |(word, _)| {
+                        u64::try_from(word).expect("a scratch index fits u64")
+                    });
                     let value = operand(
                         &[
                             (Role::Count, count),
                             (Role::AnswerAt, answer_at),
                             (Role::Pc, u64::from(pc)),
                             (Role::Fn, u64::from(self.func)),
+                            (Role::Shim, shim_offset(ds_abi::word1::ctx::ARENA_MARK)),
+                            (Role::Boundary, boundary),
                         ],
                         hole.role,
                         stencil::REC_HOP,
@@ -2303,6 +2374,37 @@ impl Emitter<'_> {
     /// anchor at one of those words itself — the block parameters do — so
     /// the copy parks every argument in the staging window past every
     /// vreg first and only then moves them down.
+    /// The boundary bracket's entry mark: the shim answers the packed
+    /// frame-entry cursor into the reserved word, the bits every clean
+    /// exit's restore reads and every hop into this body re-serves.
+    fn paste_boundary_mark(&mut self) {
+        let Some((word, pc)) = self.boundary else {
+            return;
+        };
+        self.paste_trap(stencil::ARENA_MARK, &[(Role::Dst, word)], &[
+            (Role::Shim, shim_offset(ds_abi::word1::ctx::ARENA_MARK)),
+            (Role::Pc, pc),
+            (Role::Fn, u64::from(self.func)),
+        ]);
+    }
+
+    /// The boundary bracket's restore: the shim rewinds the arena to the
+    /// entry cursor the mark holds — the frame close tier 1's lazy mark
+    /// pops, moved to the ret door and the uop tail transfer. The trap
+    /// arm is the corrupted-word class only: an honest page's cursor
+    /// never sits below its own entry mark, and the enclosing marks the
+    /// floor reads never rise above it.
+    fn paste_boundary_restore(&mut self) {
+        let Some((word, pc)) = self.boundary else {
+            return;
+        };
+        self.paste_trap(stencil::ARENA_RESTORE, &[(Role::Lhs, word)], &[
+            (Role::Shim, shim_offset(ds_abi::word1::ctx::ARENA_RESTORE)),
+            (Role::Pc, pc),
+            (Role::Fn, u64::from(self.func)),
+        ]);
+    }
+
     fn stage_tail_arguments(&mut self, args: &[Vreg]) {
         for (index, &arg) in args.iter().enumerate() {
             let src = self.scratch_of[arg.0 as usize];
@@ -2732,6 +2834,29 @@ impl Emitter<'_> {
                 if at == self.func {
                     self.paste_stop_door(pc);
                 }
+                // the pairing rule: tier 1 closes the frame at the uop
+                // transfer door, before the callee enters, so the boundary
+                // restore rides ahead of the staging and the callee's own
+                // boundary word (when its page carries the bracket) takes
+                // the mark the skipped entry would have pasted — the
+                // cursor here is its entry cursor, no allocation between
+                let callee_boundary = if at == self.func {
+                    self.boundary.map(|(word, _)| word)
+                } else {
+                    self.links[at as usize]
+                        .and_then(|link| link.boundary)
+                        .map(usize::from)
+                };
+                if self.boundary.is_some() {
+                    self.paste_boundary_restore();
+                }
+                if let Some(slot) = callee_boundary {
+                    self.paste_trap(ARENA_MARK, &[(Role::Dst, slot)], &[
+                        (Role::Shim, shim_offset(ds_abi::word1::ctx::ARENA_MARK)),
+                        (Role::Pc, u64::from(pc)),
+                        (Role::Fn, u64::from(self.func)),
+                    ]);
+                }
                 // the hop counts into the frame it reuses
                 self.paste_simple(TAIL_COUNT);
                 self.stage_tail_arguments(args);
@@ -2991,18 +3116,18 @@ impl Emitter<'_> {
             // the designated temporary: the shim joins the operands'
             // bytes into the running fiber's arena and answers the packed
             // handle. The domain bits name each operand's home, riding
-            // the parked window's trailing word; an unbracketed site
-            // keeps the frame-close face interpreter-only
+            // the parked window's trailing word. A loop-bracketed site's
+            // word dies at the back-edge restore; an unbracketed site
+            // allocates frame-level, and the page's boundary bracket
+            // (the entry mark and the exit restores) serves the frame
+            // close tier 1's lazy mark rides
             Ins::ArenaConcat {
                 dst,
                 lhs,
                 rhs,
                 pc,
-                bracketed,
+                bracketed: _,
             } => {
-                if !bracketed {
-                    return Err(Refused::Instruction);
-                }
                 let dst = self.scratch_of[dst.0 as usize];
                 self.domain_window(lhs, rhs, dst, pc, ds_abi::word1::ctx::STRCAT_ARENA);
             },

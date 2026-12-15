@@ -1025,15 +1025,47 @@ void s_rec_hop(void) {
     // persistent pair, the entry contract the callee's own pastes read;
     // the callee preserves them past its return by the same contract, so
     // the answer word reads through the answer pointer after the return.
+    // The child's boundary mark rides the same block: a boundary-
+    // bracketed body's clean exits restore the child's own entry cursor,
+    // so the hop serves the mark the skipped entry would have pasted —
+    // the cursor here is the child's entry cursor, no allocation runs
+    // between the transfer and the body. The sentinel names no boundary
+    // (the writer fills the slot index only when the body carries the
+    // bracket), and the guard jumps over the mark call's bytes, keeping
+    // the second shim call off the non-boundary recursion that rides
+    // this same stencil. The mark shim's wrapper preserves the
+    // persistent pair and the elision register, the one calling class
+    // every shim call rides; the mark runs before the body call's
+    // r10/r11 re-entry stamping, over the pair the block keeps standing.
+    // The shim's code rides ignored: the mark's pack fails only past the
+    // limit the child's own first concat fails at (the mark packs the
+    // widest len field), and that ArenaExhausted trap — the concat's own
+    // word, the position tier 1 names — preempts every reader of the
+    // word, so the failure surfaces nowhere else.
     __asm__ volatile(
         "movq %[child], %%r11\n\t"
+        "movabs %[boundary], %%rax\n\t"
+        "cmpq $-1, %%rax\n\t"
+        "je 2f\n\t"
+        "leaq %c[tw](%%r11,%%rax,8), %%rsi\n\t"
+        "movq %c[tc](%%r11), %%rdi\n\t"
+        "movabs %[shim], %%rcx\n\t"
+        "movq (%%rdi,%%rcx,1), %%rax\n\t"
+        "xorl %%edx, %%edx\n\t"
+        "xorl %%ecx, %%ecx\n\t"
+        "call *%%rax\n\t"
+        "2:\n\t"
         "movabs %[answer_at], %%rax\n\t"
         "lea (%%rsp,%%rax,8), %%r10\n\t"
         "movabs %[entry], %%rax\n\t"
         "call *%%rax"
         : [child] "+d"(child)
         : [answer_at] "i"(M(rec_hop, ANSWER_AT)),
-          [entry] "i"(M(rec_hop, ENTRY))
+          [entry] "i"(M(rec_hop, ENTRY)),
+          [shim] "i"(M(rec_hop, SHIM)),
+          [boundary] "i"(M(rec_hop, BOUNDARY)),
+          [tw] "n"(TRAP_WORDS * 8),
+          [tc] "n"(TRAP_CTX_SLOT * 8)
         : "rax", "rcx", "rsi", "rdi", "r9", "cc", "memory");
     *elisions -= 1;
     uint64_t *me;
@@ -1050,10 +1082,6 @@ void s_rec_hop(void) {
     uint64_t cfn = me[TRAP_FN_SLOT];
     uint64_t link = (uint64_t)(me - slots);
     __asm__ volatile("add %0, %%rsp" : : "i"(DS_WORD1_SCRATCH * 8 + 8) : "memory");
-    // no further adjustment: the frame restore lands the stack pointer
-    // on the saved pair (the compiler's own frame slot sits below the
-    // bracket, outside it), and the pops return every exit to the entry
-    // stack pointer
     __asm__ volatile("pop %%r11; pop %%r10" : : : "memory");
     if (kind != 0) {
         // the child's trap: this frame joins the chain through the link
@@ -1068,11 +1096,6 @@ void s_rec_hop(void) {
     goto *(void *)M(rec_hop, ALT);
 }
 
-// The span answer's store: one word of the function's span answer through
-// the answer address the entry pair leaves standing, at its own word
-// offset. Straight-line by contract: the stores fall into the exit's kept
-// return (RET_ONE carries the head word and ends the page), so the paste
-// order is the execution order.
 void s_ans_store(void) {
     ans[M(ans_store, IDX)] = slots[M(ans_store, SRC)];
 }
