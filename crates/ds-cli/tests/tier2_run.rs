@@ -240,6 +240,39 @@ fn the_union_answer_over_callable_staging_crosses_the_span_seam() {
     );
 }
 
+/// The root boundary's span-answer face: a main whose answer is a span
+/// (the tuple) whose page flips under the flag rode the page and then
+/// fell through to the interpreted dispatch — the body executed twice.
+/// The root door now reads the facts row's answer width before anything
+/// stages or runs and answers the interpreted dispatch, so the side
+/// effect fires once and both tiers answer tier 1's bytes.
+#[test]
+fn the_span_answer_main_runs_once_on_both_tiers() {
+    let dir = support::guarded_dir("ds-cli-tier2-span-root-");
+    let path = dir.join("span_main.ds");
+    fs::write(
+        &path,
+        concat!(
+            "fn main() -> (int, int) {\n",
+            "  println(\"once\")\n",
+            "  (7, 8)\n",
+            "}\n",
+        ),
+    )
+    .expect("the span main writes");
+    let off = out(ds().arg("run").arg(&path).arg("--no-cache"));
+    let on = out(ds().arg("run").arg(&path).arg("--tier2").arg("--no-cache"));
+    assert_eq!(
+        on, off,
+        "the span-answer main answers tier 1's bytes on both tiers"
+    );
+    assert_eq!(
+        off.1.matches("once").count(),
+        1,
+        "one execution: the side effect fired exactly once"
+    );
+}
+
 /// The real-corpus legs: the corpus items the span seam's facts once
 /// killed — the box surface (the error-union answer over a narrow
 /// callee overlay) and the string view surface (the answer over raw

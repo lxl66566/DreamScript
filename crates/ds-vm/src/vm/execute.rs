@@ -481,6 +481,51 @@ impl Vm {
                         }
                     }};
                 }
+                // the compiled-callee tail answer's span twin: the span
+                // words land on this frame's slot words 0..len — the
+                // overlay positions a pushed callee's RETSPAN writes, and
+                // the words a caller page's window or the plain-call seam
+                // place — then the frame pops with the staged answer, the
+                // drive outcome mirroring RETSPAN's exit. The width gate
+                // ahead of the seam kept every wider span interpreted, so
+                // the writes stay inside both frames' spans
+                macro_rules! word1_tail_span_return {
+                    ($words:expr, $len:expr) => {{
+                        let words = $words;
+                        let len = $len;
+                        for (at, &word) in words[..len].iter().enumerate() {
+                            self.stack[fp + 1 + at] = Word::Slot(word);
+                        }
+                        let value = words[0];
+                        let mut st = stack_state!();
+                        match st.ret(value, fp, boundary).map_err(|e| (e, pc))? {
+                            RetOutcome::Root(_) => {
+                                let answer = FrameAnswer::many(words[..len].to_vec());
+                                match self.complete_current_span(&answer) {
+                                    Some((a, at)) => {
+                                        active = a;
+                                        pc = at;
+                                        continue 'transfer;
+                                    },
+                                    None => return Ok(DriveOutcome::Died(answer)),
+                                }
+                            },
+                            RetOutcome::Boundary(_) => {
+                                let answer = FrameAnswer::many(words[..len].to_vec());
+                                return Ok(DriveOutcome::Frame(answer));
+                            },
+                            RetOutcome::Resume {
+                                version,
+                                func,
+                                pc: at,
+                            } => {
+                                active = Active { version, func };
+                                pc = at;
+                                continue 'transfer;
+                            },
+                        }
+                    }};
+                }
                 // a compiled page's trap report: the page named its own
                 // trapping position and the chain that led to it, so the
                 // drive pushes one report frame per compiled hop exactly
@@ -2244,7 +2289,8 @@ impl Vm {
                             // a compiled callee answers the frame's own value
                             // without reusing it: the tail contract's
                             // caller-side effect is the return path alone
-                            if self.tier2 {
+                            if self.tier2 && self.word1_tail_span_fits(version, func, fp, boundary)
+                            {
                                 // the VM face: the door family's receiver, stamped beside the
                                 // seam's own field reads like every face the
                                 // context carries
@@ -2273,11 +2319,20 @@ impl Vm {
                                     Ok(Some(word1::SeamAnswer::Word(value))) => {
                                         word1_tail_return!(value);
                                     },
-                                    // the span answer rides no tail
-                                    // boundary (the tail contract returns
-                                    // one word): the span arm joins the
-                                    // interpreted tail below
-                                    Ok(Some(word1::SeamAnswer::Span { .. }) | None) => {},
+                                    // the span answer rides the tail
+                                    // boundary the frame's own return
+                                    // serves: the words land on this
+                                    // frame's slot words 0..len — the
+                                    // overlay a pushed callee's RETSPAN
+                                    // writes — and the frame pops with the
+                                    // staged answer. The gate kept every
+                                    // wider span interpreted, and a page
+                                    // effect never stands behind a refused
+                                    // answer, so nothing re-runs
+                                    Ok(Some(word1::SeamAnswer::Span { words, len })) => {
+                                        word1_tail_span_return!(words, len);
+                                    },
+                                    Ok(None) => {},
                                     Err(e) => word1_tail_trap!(e, version),
                                 }
                             }
@@ -2328,7 +2383,9 @@ impl Vm {
                             } => {
                                 tail_transfer_observation!();
                                 self.arena_frame_close(fp);
-                                if self.tier2 {
+                                if self.tier2
+                                    && self.word1_tail_span_fits(version, func, fp, boundary)
+                                {
                                     // the VM face: the door family's receiver, stamped beside the
                                     // seam's own field reads like every face the
                                     // context carries
@@ -2357,11 +2414,20 @@ impl Vm {
                                         Ok(Some(word1::SeamAnswer::Word(value))) => {
                                             word1_tail_return!(value);
                                         },
-                                        // the span answer rides no tail
-                                        // boundary (the tail contract
-                                        // returns one word): the span arm
-                                        // joins the interpreted tail below
-                                        Ok(Some(word1::SeamAnswer::Span { .. }) | None) => {},
+                                        // the span answer rides the tail
+                                        // boundary the frame's own return
+                                        // serves: the words land on this
+                                        // frame's slot words 0..len — the
+                                        // overlay a pushed callee's RETSPAN
+                                        // writes — and the frame pops with
+                                        // the staged answer. The gate kept
+                                        // every wider span interpreted, and a
+                                        // page effect never stands behind a
+                                        // refused answer, so nothing re-runs
+                                        Ok(Some(word1::SeamAnswer::Span { words, len })) => {
+                                            word1_tail_span_return!(words, len);
+                                        },
+                                        Ok(None) => {},
                                         Err(e) => word1_tail_trap!(e, version),
                                     }
                                 }
@@ -2782,8 +2848,17 @@ impl Vm {
                         // the flip stands; the plain-seam check reads the same
                         // facts row, so the copy-in never doubles behind a
                         // fall-through
+                        // the span gate reads ahead of the entry: a
+                        // callee whose span answer outruns this frame's
+                        // overlay keeps the site interpreted — the pushed
+                        // frame's own RETSPAN raises the same
+                        // RetSpanTooWide there, and no page effect ever
+                        // stands behind a refused answer
                         let compiled =
-                            self.tier2 && self.registry.pinned(version).word1(func_id).is_some();
+                            self.tier2
+                                && self.registry.pinned(version).word1(func_id).is_some_and(
+                                    |facts| usize::from(facts.words) <= f.layout.arg_area_len(),
+                                );
                         if compiled {
                             // the copy-in runs before the block stages: one
                             // routed count per Ref capture, the claim on the
@@ -2848,10 +2923,19 @@ impl Vm {
                                     pc.0 += 1;
                                     continue;
                                 },
-                                // a span answer rides no staged-entry
-                                // boundary here: the span arm joins the
-                                // interpreted push below
-                                Ok(Some(word1::SeamAnswer::Span { .. }) | None) => {},
+                                // the span answer rides this frame's
+                                // overlay words whole — the slots the
+                                // pushed frame's RETSPAN would write — and
+                                // the caller resumes; the gate above kept
+                                // wider spans interpreted
+                                Ok(Some(word1::SeamAnswer::Span { words, len })) => {
+                                    for (at, &word) in words[..len].iter().enumerate() {
+                                        self.stack[fp + 2 + body_len + at] = Word::Slot(word);
+                                    }
+                                    pc.0 += 1;
+                                    continue;
+                                },
+                                Ok(None) => {},
                                 // the page trapped: the routed release burns
                                 // the ledger rows the copy-in took, the same
                                 // words the pushed frame's drain frees

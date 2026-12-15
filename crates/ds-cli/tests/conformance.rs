@@ -974,7 +974,7 @@ rejections:
 fn the_rest_fetcher_program_races_deadlines_and_retries() {
     run_golden(
         "real_rest_fetcher.ds",
-        r"GET https://api.ds.dev/orders (budget 4, deadline 50000000)
+        r#"GET https://api.ds.dev/orders (budget 4, deadline 50000000)
   attempt 1 connection refused (transient)
   attempt 2 connection refused (transient)
   attempt 3 delivered 24 bytes
@@ -997,8 +997,9 @@ GET https://api.ds.dev/health (budget 2, deadline 0)
   -> gave up (request deadline cut)
 GET https://api.ds.dev/legacy (budget 3, deadline 50000000)
   attempt 1 net failure: no route to host (fatal)
+  class net_other { msg: "no route to host" }
   -> gave up (net failure: no route to host)
-summary: fetched 3 gave_up 3 attempts 12 bytes 58
+summary: fetched 3 gave_up 3 attempts 13 bytes 58
 concurrent probe (spawn order):
   https://api.ds.dev/orders: 200 OK 24 bytes json object [orders]
   https://api.ds.dev/users: 200 OK 23 bytes json object [users]
@@ -1006,7 +1007,7 @@ concurrent probe (spawn order):
   https://api.ds.dev/metrics: gave up (connection reset)
   https://api.ds.dev/health: gave up (request deadline cut)
   https://api.ds.dev/legacy: gave up (net failure: no route to host)
-",
+"#,
     );
 }
 

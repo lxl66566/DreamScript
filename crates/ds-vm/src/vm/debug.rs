@@ -570,14 +570,28 @@ impl Vm {
                 fiber.resume = None;
                 RootEntry::Done(self.finish_root(FrameAnswer::one(value)))
             },
-            // the span answer rides a caller's overlay; the root
-            // boundary answers the completion word alone, so the span
-            // arm joins the interpreted fall-through below
-            // unreachable past the facts read above; and a staging
-            // refusal names no entered page, so nothing ran — the
-            // interpreted dispatch answers either way
-            Ok(Some(word1::SeamAnswer::Span { .. }) | None)
-            | Err(word1::SeamRefusal::Trap { page: None, .. }) => RootEntry::Interpreted,
+            // the root entry's whole-span answer crosses the same death
+            // boundary the word answer crosses: every Ref word's claim
+            // releases with its delivered word, then the pins, the kstr
+            // rows, and the arena, the span riding the completion whole —
+            // the interpreted drive's span death, word for word. A
+            // staging refusal names no entered page, so nothing ran and
+            // the interpreted dispatch answers either way
+            Ok(Some(word1::SeamAnswer::Span { words, len })) => {
+                for &word in &words[..len] {
+                    if let Value::Ref(word) = word {
+                        self.claims[self.current.index()].release(word);
+                    }
+                }
+                self.objects.release_pins();
+                self.reclaim_fiber_kstr_rows(self.current);
+                self.pool[self.current.index()].arena.release_all();
+                let fiber = &mut self.pool[self.current.index()];
+                fiber.state = FiberState::Dead;
+                fiber.resume = None;
+                RootEntry::Done(self.finish_root(FrameAnswer::many(words[..len].to_vec())))
+            },
+            Ok(None) | Err(word1::SeamRefusal::Trap { page: None, .. }) => RootEntry::Interpreted,
             // the cut fiber is the root with no resume point: the
             // sentinel death the dispatch arms answer when no frame
             // resumes
@@ -765,6 +779,32 @@ impl Vm {
             self.stack[self.callinfo[boundary - 1].fp],
             Word::Meta(m) if m.return_pc.0 == u32::MAX
         )
+    }
+
+    /// Whether a tail site's compiled span answer may enter the callee's
+    /// page: the original caller's overlay must hold the width — the same
+    /// face RETSPAN's own check raises RetSpanTooWide through — while the
+    /// reentry frame and the root answer through the drive outcome, no
+    /// caller overlay reads them, and a callee with no compiled entry
+    /// gates nothing. The gate reads before the page runs, so no page
+    /// effect ever stands behind a refused answer.
+    pub(super) fn word1_tail_span_fits(
+        &self,
+        version: VersionIdx,
+        func: u32,
+        fp: usize,
+        boundary: usize,
+    ) -> bool {
+        let at_reentry = boundary != usize::MAX
+            && self.callinfo.len() == boundary
+            && matches!(self.stack[fp], Word::Meta(m) if m.return_pc.0 == u32::MAX);
+        if self.callinfo.len() <= 1 || at_reentry {
+            return true;
+        }
+        match self.registry.pinned(version).word1(func) {
+            None => true,
+            Some(facts) => usize::from(facts.words) <= self.caller_arg_area().unwrap_or(usize::MAX),
+        }
     }
 
     /// The outgoing-argument area of the frame below the executing one,

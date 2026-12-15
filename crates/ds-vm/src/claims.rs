@@ -318,6 +318,36 @@ impl ClaimTable {
         self.counts.iter().all(|&count| count == 0) && self.foreign.is_empty()
     }
 
+    /// The ledger's remaining claims as `(fiber, object, count)` rows in
+    /// id order, the locals first then the foreign rows: the VM's
+    /// leftover face answers it to the differential pins outside the
+    /// crate, the rows a parked run legitimately keeps (the delivered
+    /// answer words' claims) reading equal across tiers.
+    #[must_use]
+    pub(crate) fn remaining(&self) -> Vec<(u32, u32, u32)> {
+        let mut rows: Vec<(u32, u32, u32)> = self
+            .counts
+            .iter()
+            .enumerate()
+            .filter(|&(_, &count)| count > 0)
+            .map(|(at, &count)| {
+                (
+                    self.owner.0,
+                    u32::try_from(at).expect("a ledger row names an object id"),
+                    count,
+                )
+            })
+            .collect();
+        let mut foreign: Vec<(u32, u32, u32)> = self
+            .foreign
+            .iter()
+            .map(|(word, count)| (word.fiber().0, word.id(), *count))
+            .collect();
+        foreign.sort_unstable();
+        rows.extend(foreign);
+        rows
+    }
+
     /// One reading of the whole ledger (the REPL rollback seam): the
     /// counts a later [`Self::release_since`] diffs against.
     pub(crate) fn reading(&self) -> ClaimReading {

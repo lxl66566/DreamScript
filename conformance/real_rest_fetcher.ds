@@ -98,7 +98,9 @@ fn fetch_once(url: string, attempt: int, deadline: int) -> string | net_err | io
 // the retry loop: transient members and deadline cuts back off (the
 // step growing with the attempt), fatal members give up at once, the
 // budget exhausted gives up with the last reason; the trace keeps one
-// line per attempt so the report shows the policy working
+// line per attempt so the report shows the policy working (the fatal
+// leg adds the failure's own class rendering — the show face's
+// interpolation beside describe_net's wording)
 fn fetch_with_retry(url: string, budget: int, deadline: int, backoff: int) -> fetch_outcome {
   var trace = list[string]()
   var attempt = 0
@@ -127,6 +129,7 @@ fn fetch_with_retry(url: string, budget: int, deadline: int, backoff: int) -> fe
           } else {}
         } else {
           trace.push("attempt ${attempt} ${why} (fatal)")
+          trace.push("class ${got}")
           answer = gave_up(why)
           break
         }

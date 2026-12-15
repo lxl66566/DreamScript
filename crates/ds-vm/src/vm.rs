@@ -1228,6 +1228,16 @@ impl Vm {
         self.objects_of_fiber(self.current)
     }
 
+    /// The current fiber's ledger's remaining claims, `(fiber, object,
+    /// count)` rows in id order: hosts and differential pins read it as
+    /// the ledger's leftover face beside [`Vm::objects`]' liveness — a
+    /// parked run keeps exactly the claims the words it left behind
+    /// carry, and the tiers must leave the same rows.
+    #[must_use]
+    pub fn claims_remaining(&self) -> Vec<(u32, u32, u32)> {
+        self.claims[self.current.index()].remaining()
+    }
+
     /// The store owning `fiber`'s heap: the running fiber's context store
     /// when it is `fiber`, its pool slot's otherwise.
     #[must_use]
