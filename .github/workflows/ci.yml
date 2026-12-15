@@ -32,7 +32,7 @@ jobs:
       # is a deliberate change that lands with the reformat it causes.
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: nightly-2026-11-13
+          toolchain: nightly-2026-12-10
           components: rustfmt
       - run: cargo fmt --all --check
 
@@ -169,7 +169,7 @@ jobs:
       # floats and its release shift rides the bands as a note.
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: nightly-2026-12-08
+          toolchain: nightly-2026-12-10
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
@@ -286,7 +286,7 @@ jobs:
       - uses: pnpm/action-setup@v4
         if: steps.changes.outputs.vscode == 'true'
         with:
-          version: 12.23.0
+          version: 12.29.0
       - uses: actions/setup-node@v4
         if: steps.changes.outputs.vscode == 'true'
         with:

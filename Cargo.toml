@@ -48,7 +48,7 @@ thiserror      = "2"
 tourbillon     = "0.4"
 unicode-width  = "0.2"
 webpki-roots   = "1"
-youpipe        = { version = "0.10", default-features = false }
+youpipe        = { version = "0.11", default-features = false }
 
 [workspace.lints.clippy]
 all                     = { level = "warn", priority = -1 }
