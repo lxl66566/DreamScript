@@ -39,7 +39,26 @@ impl Bodies<'_> {
             },
             ItemKind::Trait(t) => {
                 self.push_generics(&t.generics.iter().map(generic_of).collect::<Vec<_>>());
-                let self_ty = self.fresh_var("Self");
+                let self_var = self.mint_var("Self");
+                let self_ty = self
+                    .decls
+                    .universe
+                    .atom_ty(self_var)
+                    .unwrap_or_else(|_| self.empty());
+                // The trait's `Self` copies nothing by default: the trait
+                // names no concrete type, so any impl may hand the default
+                // body a deinit-carrying receiver whatever supers or
+                // generic markers spell. Registering the minted variable as
+                // non-copyable records that unknown affinity on every
+                // Self-typed binder fact — the affine walk's move and
+                // borrow-escape machinery then sees the honest fact, a
+                // borrowed receiver's consuming dispatch refuses at the
+                // check the same way an inherent member's borrowed
+                // non-copyable receiver does, and a `move self` receiver
+                // moves instead of silently copying. A default body that
+                // needs a consuming receiver re-declares the member in the
+                // impl, where the concrete facts track the moves.
+                self.linear_vars.insert(self_var, false);
                 // A trait's members see `Self` as satisfying their own
                 // trait: a default body calls sibling members on `self`
                 // without an instance — every eventual impl proves the

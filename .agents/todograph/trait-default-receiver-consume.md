@@ -1,13 +1,14 @@
 ---
 id: trait-default-receiver-consume
 description: A trait default body's receiver reads copyable in the affine walk, so a consuming dispatch off it passes check while the lowerer refuses or mis-runs the consume
-status: in_progress
+status: done
 priority: 1
 type: task
 tags: [check, linearity, diag]
 assignee: r16trait
 created_at: 2026-12-12T20:49:39.74359095Z
-updated_at: 2026-12-12T20:52:01.86535149Z
+updated_at: 2026-12-12T21:08:21.45821148Z
+done_at: 2026-12-12T21:08:21.45821148Z
 ---
 A trait default member body's receiver reads its once-check fact (the fresh `Self` variable, copyable), so a consuming use of the receiver (a dot-call whose member's receiver row is `move self`) neither moves nor refuses: the affine walk's move test needs a non-copyable fact and the borrow-escape test needs one too. The lowerer's staging then disagrees: for a claim-carrying receiver it refuses the whole dispatch with DS4009 ("a consuming parameter staged from a borrowed claim-carrying value ... the checker accepted it"), and for a claim-free `~Copyable` receiver it lowers and runs, so a default body that consumes its receiver twice passes `ds check` and executes the affine violation silently (repro /tmp/r16chk-probe12.ds shape below; probes 11-13 from lane r16-chk, base 4a4a253c).
 

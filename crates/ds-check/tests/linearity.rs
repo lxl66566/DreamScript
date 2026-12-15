@@ -2395,3 +2395,141 @@ fn flow_a_spawned_narrowed_capture_still_moves() {
     assert_eq!(diag.labels[0].label, "moved here");
     assert_eq!(diag.labels[1].label, "used again here after move");
 }
+
+// ---- trait default bodies: the receiver's unknown affinity -----------------
+
+/// The shared surface of the default-body cases: the trait's consuming
+/// sibling spelling the whole trait head.
+const DEFAULT_BODY_HEAD: &str =
+    concat!("pub trait releasable {\n", "  fn burn(move self) -> int\n",);
+
+#[test]
+fn a_default_body_consuming_dispatch_refuses_like_an_inherent_receiver() {
+    // The default body's receiver names no concrete type, so its affinity
+    // is unknown: any impl may hand the body a deinit-carrying receiver.
+    // The recorded fact is non-copyable, and the consuming sibling call
+    // takes the same borrowed-window escape the inherent member's
+    // borrowed non-copyable receiver takes.
+    let source = format!(
+        "{PRELUDE}impl handle {{\n  fn peek(self) -> int {{ self.fd }}\n}}\n{DEFAULT_BODY_HEAD}  \
+         fn release(self) -> int {{\n    self.burn()\n  }}\n}}\nimpl releasable for handle {{\n  \
+         fn burn(move self) -> int {{ self.fd }}\n}}\n"
+    );
+    let (checked, lin) = check(&source);
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3005");
+    assert_eq!(
+        diag.message,
+        "value `self` is borrowed for this call; a `~Copyable` value cannot escape its window"
+    );
+    assert_eq!(diag.labels[0].label, "escape of a borrowed value");
+    assert_eq!(diag.labels[1].label, "borrowed here");
+}
+
+#[test]
+fn a_claim_free_consuming_default_body_refuses_for_unknown_affinity() {
+    // The impl's receiver copies freely, but the trait names no concrete
+    // type: the default body must hold for a deinit-carrying impl too,
+    // so the consuming dispatch refuses here as well. A default body
+    // that needs a consuming receiver re-declares the member in the
+    // impl, where the concrete facts track the moves.
+    let source = format!(
+        "{PRELUDE}pub struct token: ~Copyable {{\n  id: int\n}}\n{DEFAULT_BODY_HEAD}  fn \
+         release(self) -> int {{\n    self.burn()\n  }}\n}}\nimpl releasable for token {{\n  fn \
+         burn(move self) -> int {{ self.id }}\n}}\n"
+    );
+    let (checked, lin) = check(&source);
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3005");
+    assert_eq!(diag.labels[0].label, "escape of a borrowed value");
+}
+
+#[test]
+fn the_bounded_spellings_change_no_default_body_affinity() {
+    // The `~Copyable` super and the generic marker both permit a
+    // deinit-carrying impl, so neither makes the receiver's affinity
+    // known: the consuming default body refuses under both spellings.
+    let super_spelling = format!(
+        "{PRELUDE}pub struct token: ~Copyable {{\n  id: int\n}}\npub trait releasable: ~Copyable \
+         {{\n  fn burn(move self) -> int\n  fn release(self) -> int {{\n    self.burn()\n  \
+         }}\n}}\nimpl releasable for token {{\n  fn burn(move self) -> int {{ self.id }}\n}}\n"
+    );
+    let (checked, lin) = check(&super_spelling);
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3005");
+    let marker_spelling = format!(
+        "{PRELUDE}pub struct token: ~Copyable {{\n  id: int\n}}\npub trait releasable[t: \
+         ~Copyable] {{\n  fn burn(move self) -> int\n  fn release(self) -> int {{\n    \
+         self.burn()\n  }}\n}}\nimpl releasable[token] for token {{\n  fn burn(move self) -> int \
+         {{ self.id }}\n}}\n"
+    );
+    let (checked, lin) = check(&marker_spelling);
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3005");
+}
+
+#[test]
+fn default_body_borrow_dispatches_and_impl_receivers_stay_accepted() {
+    // The honest fact changes only consuming uses: a default body
+    // dispatching a borrowing sibling stays clean, and the impl's own
+    // member keeps its concrete receiver facts (the borrowed inherent
+    // receiver's consuming dispatch still refuses, the direct shape the
+    // default body now matches).
+    let source = format!(
+        "{PRELUDE}pub trait peekable {{\n  fn peek(self) -> int\n  fn release(self) -> int {{\n   \
+         self.peek()\n  }}\n}}\nimpl peekable for handle {{\n  fn peek(self) -> int {{ self.fd \
+         }}\n}}\n"
+    );
+    let (checked, lin) = check(&source);
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    assert!(lin.diags.is_empty(), "{:#?}", lin.diags);
+    let inherent = format!(
+        "{PRELUDE}impl handle {{\n  fn burn(move self) -> int {{ self.fd }}\n  fn release(self) \
+         -> int {{\n    self.burn()\n  }}\n}}\n"
+    );
+    let (checked, lin) = check(&inherent);
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3005");
+}
+
+#[test]
+fn a_move_self_default_body_tracks_its_receiver_moves() {
+    // A consuming receiver row hands the default body a real owner: the
+    // first sibling call moves it, the second refuses as a use after
+    // move, and an unused receiver owes the body-end deinit drop.
+    let source = format!(
+        "{PRELUDE}impl handle {{\n  fn peek(self) -> int {{ self.fd }}\n}}\npub trait releasable \
+         {{\n  fn burn(move self) -> int\n  fn keep(move self) -> int {{\n    0\n  }}\n  fn \
+         release(move self) -> int {{\n    self.burn()\n    self.burn()\n  }}\n}}\nimpl \
+         releasable for handle {{\n  fn burn(move self) -> int {{ self.fd }}\n}}\n"
+    );
+    let (checked, lin) = check(&source);
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3001");
+    assert_eq!(diag.message, "value `self` is no longer usable");
+    assert_eq!(diag.labels[0].label, "moved here");
+    assert_eq!(diag.labels[1].label, "used again here after move");
+    assert_eq!(lin.moves.len(), 1, "the first sibling call owns the move");
+    let unused = format!(
+        "{PRELUDE}pub trait releasable {{\n  fn burn(move self) -> int\n  fn keep(move self) -> \
+         int {{\n    0\n  }}\n}}\nimpl releasable for handle {{\n  fn burn(move self) -> int {{ \
+         self.fd }}\n}}\n"
+    );
+    let (checked, lin) = check(&unused);
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    assert!(lin.diags.is_empty(), "{:#?}", lin.diags);
+    // Both consuming receivers die at their body ends: the default
+    // body's `keep` and the impl member's `burn`, the same drop fact.
+    assert_eq!(
+        lin.drops.len(),
+        2,
+        "each owned receiver owes its body-end deinit: {:#?}",
+        lin.drops
+    );
+}

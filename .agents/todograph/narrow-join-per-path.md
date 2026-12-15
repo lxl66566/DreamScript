@@ -1,12 +1,19 @@
 ---
 id: narrow-join-per-path
 description: The overlay widens to the declared face after any conditional reassignment; a per-path member-wise join would keep the narrow on untouched paths
-status: open
+status: in_progress
 priority: 2
 type: task
 tags: [check, diag]
-assignee: r16chk
+assignee: r16join
 created_at: 2026-12-12T20:50:14.737203274Z
-updated_at: 2026-12-12T20:50:14.737203274Z
+updated_at: 2026-12-12T20:54:55.846943928Z
 ---
 The assignment-reset fix (bdd43151, lane r16-chk) makes every read after a bracket re-drop the assigned binder's overlay, so the sound answer after a conditional reassignment is the declared union — but the honest join is per-path: on the path that never executed the store the narrow still holds, and the linearity pass already merges per-path deltas over entry states (merge_branch in linearity/state.rs) while the refinement overlay has no join step. `if flag { x = b() }` under `if x is A { ... }` refuses the A-read today where a path-merged overlay would keep the refusal honest only when both paths fail it. The natural design: snapshot the overlay at each branch's entry, merge the arms' exit overlays member-wise (union per binder) into the continuation, the same shape the affine pass's Delta join runs — assignment removals then merge as "the assigned face ∪ the untouched narrow" instead of the blanket declared-face widening, and the sticky re-drop survives only for binders every path reassigned. Scope: crates/ds-check/src/type_of (if_expr, match_expr, while_expr, the sticky set the fix added). Repro shape and the P0 it closed live in bdd43151's message and the refinement_reset_survives_enclosing_brackets pin.
+
+## Ruling (machine-made, 2026-12-13, lane r16join)
+
+1. Where the merge hooks: every branch merge point of the refinement walk — `if` (the else join), `match` (the arm joins), `while`/`for` (the loop exit) — snapshots the frame's sticky face map at the branch entry and at each arm's/body's exit, then merges member-wise per binder. The overlay itself gains no lattice type; the sticky map (binder -> face, `None` = declared/top) is the carrier, exactly the shape of the affine pass's Delta join over entry states.
+2. The store face: a whole-binding plain store no longer removes the overlay — it writes the stored value's solved type as the binder's overlay face, folded to absence when that face equals the declared face; a compound store writes the compound result's face. Both writes stay logged (a child lambda/spawn frame's exit restore must replay them back to the parent's face). Because a store of the declared union folds to absence, every P0 shape keeps today's answer byte-identically.
+3. Disjoint tags vs overlapping shapes: the join is set union over the non-diverging arms' exit faces. Disjoint tags keep the multi-member union face (a read needing one member refuses; a later `is` re-test re-narrows); overlapping shapes fold only when the union equals the declared face. A diverging arm contributes nothing; a fall-through-capable shape (implicit else, guarded/value-tested/non-exhaustive match arms, zero loop iterations) contributes the entry face. A loop body containing any `break`/`continue` widens its stored binders to the declared face at the exit — the jump path's mid-body face is not tracked.
+4. Sticky invariant: the sticky map is authoritative over the undo log. Every restore replays first, then re-establishes the sticky face untracked for binders still in locals; the join writes the merged face into the sticky map, so the re-drop carries the path-merged face past every enclosing bracket, and a straight-line re-test after a store narrows the sticky face like any overlay entry. This generalizes the card's "re-drop survives only for binders every path reassigned": the re-drop survives for every store-touched binder, carrying its path-merged face instead of absence, which is strictly sound (the union covers every path) and strictly more precise.
