@@ -282,15 +282,25 @@ impl Bodies<'_> {
         let cond_val = self.expr(cond, None);
         self.cond_depth -= 1;
         self.expect_bool(cond_val, cond.span());
+        let entry_sticky = self.sticky_faces();
+        let entry = self.entry_faces();
         let saved = self.snapshot();
         self.rewiden_loop_head(&[cond], &[body]);
         self.loop_depth += 1;
         self.loop_breaks.push(0);
         self.value_pos = false;
         let body_val = self.block(body);
+        let body_exit = self.sticky_faces();
+        self.stale_narrows = entry_sticky;
         let breaks = self.loop_breaks.pop().unwrap_or(0);
         self.loop_depth -= 1;
         self.restore(saved);
+        // The loop exit join: the zero-iteration path reads the entry
+        // faces, so the body's exit faces union them; a body that can
+        // jump carries untracked mid-body faces on its jump paths, so
+        // its stored binders widen back to the declared face.
+        let jumped = self.block_can_jump(body);
+        self.join_loop_exit(&entry, &body_exit, jumped);
         // A literal-`true` condition with no break in the body
         // never completes the loop normally, so the while keeps
         // the body's own diverge flag (`while true { return 1 }`

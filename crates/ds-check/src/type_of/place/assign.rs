@@ -364,12 +364,14 @@ impl Bodies<'_> {
             self.expect_contains(result, declared, span, "compound assignment");
         }
         // Refinement resets at assignment: the store is a runtime fact,
-        // so the reset also lands in the frame's sticky set — every
+        // and the reset lands in the frame's sticky map, so every
         // enclosing bracket's restore re-drops the overlay the replay
-        // would revive.
+        // would revive. The reset face is the declared face — the
+        // binding's annotation is the store's contract, so reads after a
+        // store see the annotation, never the stored expression's own
+        // narrower face.
         if let Some(bind_span) = bind_span {
-            self.refined.remove(bind_span);
-            self.stale_narrows.insert(bind_span);
+            self.store_face(bind_span);
         }
         Val {
             ty: unit,

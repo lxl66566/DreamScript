@@ -34,6 +34,13 @@ impl Bodies<'_> {
             &narrows
         };
         let unit = self.unit();
+        // Each arm walks from the branch's entry faces: the sticky map
+        // resets to its entry snapshot before the restore, so an arm's
+        // narrowed or stored faces never leak into the sibling arm's
+        // own snapshot, and the join unions the arms' exit maps
+        // member-wise into the continuation.
+        let entry_sticky = self.sticky_faces();
+        let entry = self.entry_faces();
         let saved = self.snapshot();
         for narrow in &narrows {
             self.apply_narrow(narrow);
@@ -49,31 +56,53 @@ impl Bodies<'_> {
             self.record_val(then.span, val);
             val
         };
+        let then_exit = self.sticky_faces();
+        entry_sticky.clone_into(&mut self.stale_narrows);
         self.restore(saved);
-        let else_val = if let Some(else_expr) = else_ {
+        let (else_val, else_exit) = if let Some(else_expr) = else_ {
             let saved = self.snapshot();
             for narrow in else_narrows {
                 self.apply_inverse(narrow);
             }
             self.value_pos = pos;
             let val = self.expr(else_expr, expected);
+            let exit = self.sticky_faces();
+            entry_sticky.clone_into(&mut self.stale_narrows);
             self.restore(saved);
-            val
+            (val, exit)
         } else {
-            if then_val.diverges {
-                // The then arm never falls through, so the continuation
-                // is exactly the implicit else path: its inverse
-                // narrowing stays live after the if.
-                for narrow in else_narrows {
-                    self.apply_inverse(narrow);
-                }
-            }
-            Val {
-                ty: unit,
-                diverges: false,
-                poisoned: false,
-            }
+            (
+                Val {
+                    ty: unit,
+                    diverges: false,
+                    poisoned: false,
+                },
+                entry_sticky.clone(),
+            )
         };
+        // The arms' exit faces merge member-wise into the continuation;
+        // an else-less if's implicit else path contributes the entry
+        // faces. Runs before the diverging-then inverse narrows so they
+        // narrow the merged faces, not an arm's own store face.
+        let exits = [
+            BranchExit {
+                faces: then_exit,
+                diverges: then_val.diverges,
+            },
+            BranchExit {
+                faces: else_exit,
+                diverges: else_.is_some() && else_val.diverges,
+            },
+        ];
+        self.join_branch(&entry, &exits, false);
+        if else_.is_none() && then_val.diverges {
+            // The then arm never falls through, so the continuation
+            // is exactly the implicit else path: its inverse
+            // narrowing stays live after the if.
+            for narrow in else_narrows {
+                self.apply_inverse(narrow);
+            }
+        }
         if then_val.diverges {
             return else_val;
         }
@@ -98,8 +127,15 @@ impl Bodies<'_> {
         let scrut_val = self.expr(scrutinee, None);
         let scrut_ty = scrut_val.ty;
         let scrut_bind = self.path_local(scrutinee);
+        // Each arm walks from the branch's entry faces, as in `if`; the
+        // join merges the arms' exit maps after the exhaustiveness
+        // answer, whose fall-through paths contribute the entry faces.
+        let entry_sticky = self.sticky_faces();
+        let entry = self.entry_faces();
         let mut covered: Vec<TypeId> = Vec::new();
         let mut arm_vals = Vec::with_capacity(arms.len());
+        let mut arm_exits: Vec<StickyFaces> = Vec::with_capacity(arms.len());
+        let mut any_fallthrough = false;
         // The bool literals some unguarded arm tests: the one literal
         // vocabulary the atom-set walk cannot close by itself, since
         // both `true` and `false` name the same atom.
@@ -148,8 +184,11 @@ impl Bodies<'_> {
             }
             self.value_pos = pos;
             let body_val = self.expr(&arm.body, expected);
+            let arm_exit = self.sticky_faces();
+            entry_sticky.clone_into(&mut self.stale_narrows);
             self.restore(saved);
             arm_vals.push(body_val);
+            arm_exits.push(arm_exit);
             if arm.guard.is_none() {
                 Self::tested_bool_literals(&arm.pat, &mut bool_tested);
                 // A value-tested arm (a literal anywhere in the
@@ -169,7 +208,11 @@ impl Bodies<'_> {
                     covered.extend(arm_cover.iter().copied());
                     let cover_ty = self.cover_ty(&arm_cover);
                     remaining = self.decls.universe.diff(remaining, cover_ty);
+                } else {
+                    any_fallthrough = true;
                 }
+            } else {
+                any_fallthrough = true;
             }
         }
         // Exhaustiveness by set difference; guards prove nothing,
@@ -211,6 +254,17 @@ impl Bodies<'_> {
                 .with_primary(span, "missing members"),
             );
         }
+        // The overlay join: guarded, value-tested, failing, and
+        // non-exhaustive matches keep a fall-through path that reads the
+        // entry faces, so the union takes the entry face as one more
+        // side there.
+        let fallback = any_fallthrough || !self.decls.universe.members(missing).is_empty();
+        let exits: Vec<BranchExit> = arm_exits
+            .into_iter()
+            .zip(arm_vals.iter().map(|val| val.diverges))
+            .map(|(faces, diverges)| BranchExit { faces, diverges })
+            .collect();
+        self.join_branch(&entry, &exits, fallback);
         let producing: Vec<&Val> = arm_vals.iter().filter(|v| !v.diverges).collect();
         if producing.is_empty() {
             return Val {
@@ -247,6 +301,8 @@ impl Bodies<'_> {
         // position refuses instead.
         if let Expr::Range { start, end, .. } = peel_paren(iter) {
             if let Some(element_ty) = self.range_element(start, end, span) {
+                let entry_sticky = self.sticky_faces();
+                let entry = self.entry_faces();
                 let saved = self.snapshot();
                 self.rewiden_loop_head(&[start, end, body], &[]);
                 self.loop_depth += 1;
@@ -254,9 +310,14 @@ impl Bodies<'_> {
                 self.bind_pattern(pat, element_ty, false);
                 self.value_pos = false;
                 self.expr(body, None);
+                let body_exit = self.sticky_faces();
+                self.stale_narrows = entry_sticky;
                 self.loop_breaks.pop();
                 self.loop_depth -= 1;
                 self.restore(saved);
+                // The loop exit join, as in `while`.
+                let jumped = self.expr_can_jump(body);
+                self.join_loop_exit(&entry, &body_exit, jumped);
             }
             return Val {
                 ty: unit,
@@ -312,6 +373,8 @@ impl Bodies<'_> {
         if let Some(window) = iter_window {
             self.for_iters.push(window);
         }
+        let entry_sticky = self.sticky_faces();
+        let entry = self.entry_faces();
         let saved = self.snapshot();
         self.rewiden_loop_head(&[iter, body], &[]);
         self.loop_depth += 1;
@@ -319,9 +382,14 @@ impl Bodies<'_> {
         self.bind_pattern(pat, element_ty, false);
         self.value_pos = false;
         self.expr(body, None);
+        let body_exit = self.sticky_faces();
+        self.stale_narrows = entry_sticky;
         self.loop_breaks.pop();
         self.loop_depth -= 1;
         self.restore(saved);
+        // The loop exit join, as in `while`.
+        let jumped = self.expr_can_jump(body);
+        self.join_loop_exit(&entry, &body_exit, jumped);
         if iter_window.is_some() {
             self.for_iters.pop();
         }
@@ -1272,6 +1340,15 @@ impl Bodies<'_> {
             self.decls.universe.diff(current, narrow.ty)
         };
         self.refined.insert(narrow.bind, next);
+        // A sticky binder's re-test narrows the sticky face too: the
+        // restore re-drop then carries the re-tested reading past the
+        // enclosing brackets.
+        if self.stale_narrows.contains_key(&narrow.bind) {
+            let face = self.fold_face(narrow.bind, next);
+            if let Some(slot) = self.stale_narrows.get_mut(&narrow.bind) {
+                *slot = face;
+            }
+        }
     }
 
     pub(super) fn apply_inverse(&mut self, narrow: &Narrow) {

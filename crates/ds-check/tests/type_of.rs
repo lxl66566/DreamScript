@@ -174,7 +174,9 @@ fn none_tests_narrow_both_branches() {
 #[test]
 fn refinement_resets_at_assignment() {
     // `var` is the only rebindable binding; assignment resets refinement
-    // to the declared type.
+    // to the declared type, and the arms' exit faces merge over the
+    // entry state — the reset face is the declared union on every path
+    // that stored, so the arithmetic reads the union.
     clean(concat!(
         "fn f(n: int | none) -> int {\n",
         "  var m: int | none = n\n",
@@ -182,7 +184,6 @@ fn refinement_resets_at_assignment() {
         "  3\n",
         "}\n",
     ));
-    // After the reset the union is back: arithmetic on it is an error.
     assert_eq!(
         check(concat!(
             "fn f(n: int | none) -> int {\n",
@@ -277,6 +278,181 @@ fn refinement_reset_survives_enclosing_brackets() {
         "  x.port\n",
         "}\n",
     ));
+}
+
+/// The branch join: each arm walks from the branch's entry faces and
+/// the arms' exit faces merge member-wise over the entry state. A store
+/// resets to the declared face, so a path that never executed the store
+/// keeps the narrow wherever the store's paths never reach the join: a
+/// diverging then contributes nothing, and a straight-line re-test
+/// after a store re-narrows the sticky face and survives brackets.
+#[test]
+fn branch_join_keeps_the_untouched_path_narrow() {
+    // A diverging then never falls through: the continuation reads the
+    // entry narrow, not the store's reset.
+    clean(concat!(
+        "extern fn make() -> config | io_err\n",
+        "extern fn ok() -> config\n",
+        "fn main() -> int {\n",
+        "  var x = make()\n",
+        "  var go = 1\n",
+        "  if x is io_err { return 0 }\n",
+        "  if go != 0 {\n",
+        "    x = ok()\n",
+        "    return 1\n",
+        "  }\n",
+        "  x.port\n",
+        "  0\n",
+        "}\n",
+    ));
+    // A store under one path leaves the sibling binder's narrow alone:
+    // x's reset face refuses, y's untouched narrow reads through.
+    let diags = check(concat!(
+        "extern fn make() -> config | io_err\n",
+        "fn main() -> int {\n",
+        "  var x = make()\n",
+        "  var y = make()\n",
+        "  var go = 1\n",
+        "  if x is io_err { return 0 }\n",
+        "  if y is io_err { return 0 }\n",
+        "  if go != 0 { x = make() }\n",
+        "  x.port\n",
+        "  y.port\n",
+        "  0\n",
+        "}\n",
+    ));
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert!(
+        diags[0].starts_with("DS2001 field access needs one struct"),
+        "{diags:?}"
+    );
+    // A re-test after the store re-narrows the sticky face: the
+    // re-tested reading survives the enclosing brackets.
+    clean(concat!(
+        "extern fn make() -> config | io_err\n",
+        "fn main() -> int {\n",
+        "  var x = make()\n",
+        "  var go = 1\n",
+        "  if x is io_err { return 0 }\n",
+        "  if go != 0 { x = make() }\n",
+        "  if x is io_err { return 0 }\n",
+        "  {\n",
+        "    const w = 1\n",
+        "    w\n",
+        "  }\n",
+        "  x.port\n",
+        "  0\n",
+        "}\n",
+    ));
+}
+
+/// The join's soundness faces: a genuinely mixed shape answers the
+/// union, never either arm's face alone — the P0's conditional
+/// reassignment still refuses, and disjoint store faces keep the union.
+#[test]
+fn branch_join_mixed_shapes_answer_the_union() {
+    let refused = |diags: Vec<String>| {
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert!(
+            diags[0].starts_with("DS2001 field access needs one struct"),
+            "{diags:?}"
+        );
+    };
+    // The P0's conditional-reassignment repro: the store of the declared
+    // union widens the continuation to it.
+    refused(check(concat!(
+        "extern fn make() -> config | io_err\n",
+        "fn main() -> int {\n",
+        "  var x = make()\n",
+        "  var go = 1\n",
+        "  if x is io_err { return 0 }\n",
+        "  if go != 0 { x = make() }\n",
+        "  x.port\n",
+        "  0\n",
+        "}\n",
+    )));
+    // A genuinely mixed shape: the arms' store faces are disjoint, so
+    // the continuation answers the union and no single member read
+    // passes.
+    refused(check(concat!(
+        "extern fn make() -> config | io_err\n",
+        "extern fn ok() -> config\n",
+        "extern fn fail() -> io_err\n",
+        "fn main() -> int {\n",
+        "  var x = make()\n",
+        "  var go = 1\n",
+        "  if go != 0 { x = fail() } else { x = ok() }\n",
+        "  x.port\n",
+        "  0\n",
+        "}\n",
+    )));
+    // The disjoint faces of an exhaustive match's arms keep the union.
+    refused(check(concat!(
+        "extern fn make() -> config | io_err\n",
+        "extern fn ok() -> config\n",
+        "extern fn fail() -> io_err\n",
+        "fn main() -> int {\n",
+        "  var x = make()\n",
+        "  match x {\n",
+        "    io_err => { x = fail() }\n",
+        "    config => { x = ok() }\n",
+        "  }\n",
+        "  x.port\n",
+        "}\n",
+    )));
+    // A `break` carries an untracked mid-body face out of the loop, so
+    // the body's stored binders widen to the declared face.
+    refused(check(concat!(
+        "extern fn make() -> config | io_err\n",
+        "extern fn ok() -> config\n",
+        "fn main() -> int {\n",
+        "  var x = make()\n",
+        "  var n = 0\n",
+        "  var go = 1\n",
+        "  if x is io_err { return 0 }\n",
+        "  while n < 2 {\n",
+        "    n += 1\n",
+        "    x = ok()\n",
+        "    if go != 0 { break }\n",
+        "  }\n",
+        "  x.port\n",
+        "  0\n",
+        "}\n",
+    )));
+    // The store's reset face is the declared face even when the stored
+    // expression is narrower: a conditional store of a `config` value
+    // unions with the untouched path's narrow only through a re-test,
+    // never through the store itself.
+    refused(check(concat!(
+        "extern fn make() -> config | io_err\n",
+        "extern fn ok() -> config\n",
+        "fn main() -> int {\n",
+        "  var x = make()\n",
+        "  var go = 1\n",
+        "  if x is io_err { return 0 }\n",
+        "  if go != 0 { x = ok() }\n",
+        "  x.port\n",
+        "  0\n",
+        "}\n",
+    )));
+    // A jump-free loop body's stores answer the union with the
+    // zero-iteration path's entry narrow: the store resets to the
+    // declared face, so the union stays the declared face.
+    refused(check(concat!(
+        "extern fn make() -> config | io_err\n",
+        "extern fn ok() -> config\n",
+        "fn main() -> int {\n",
+        "  var x = make()\n",
+        "  var n = 0\n",
+        "  if x is io_err { return 0 }\n",
+        "  while n < 1 {\n",
+        "    n += 1\n",
+        "    x = ok()\n",
+        "  }\n",
+        "  x.port\n",
+        "  0\n",
+        "}\n",
+    )));
 }
 
 #[test]

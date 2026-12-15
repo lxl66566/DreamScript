@@ -69,6 +69,14 @@ impl<V> ScopedMap<V> {
         self.entries.remove(&key);
     }
 
+    /// Writes a key without logging: the restore re-drop's correction,
+    /// re-establishing a sticky binder's face after the replay. No log
+    /// entry carries it, so no enclosing restore's replay can replay it;
+    /// the sticky map re-establishes the same face at every restore.
+    pub(crate) fn insert_untracked(&mut self, key: Span, value: V) {
+        self.entries.insert(key, (value, self.epoch));
+    }
+
     /// Logically empties the map without touching the entries.
     pub(crate) fn clear(&mut self) {
         self.epoch += 1;

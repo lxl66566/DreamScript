@@ -1019,7 +1019,7 @@ where
             comptime_path: Vec::new(),
             comptime_stack: Vec::new(),
             refined: ScopedMap::default(),
-            stale_narrows: FxHashSet::default(),
+            stale_narrows: FxHashMap::default(),
             type_vars: Vec::new(),
             assumptions: Vec::new(),
             assumption_marks: Vec::new(),
@@ -1100,7 +1100,7 @@ where
             comptime_path: Vec::new(),
             comptime_stack: Vec::new(),
             refined: ScopedMap::default(),
-            stale_narrows: FxHashSet::default(),
+            stale_narrows: FxHashMap::default(),
             type_vars: Vec::new(),
             assumptions: Vec::new(),
             assumption_marks: Vec::new(),
@@ -1701,7 +1701,7 @@ fn expand_comptime_instances(
             comptime_path: Vec::new(),
             comptime_stack: Vec::new(),
             refined: ScopedMap::default(),
-            stale_narrows: FxHashSet::default(),
+            stale_narrows: FxHashMap::default(),
             type_vars: Vec::new(),
             assumptions: Vec::new(),
             assumption_marks: Vec::new(),
@@ -1955,6 +1955,20 @@ enum DirectedLabel {
     Refused,
 }
 
+/// One binder's overlay face at a walk point: `None` is the declared
+/// face (the overlay's top), `Some` a narrowed reading the walk proved.
+pub(crate) type StickyFaces = FxHashMap<Span, Option<Ty>>;
+
+/// One branch arm's or loop body's exit for the overlay join: the
+/// sticky face map at the exit, and whether the arm diverged (its path
+/// never reaches the join).
+pub(crate) struct BranchExit {
+    /// The sticky face map at the arm's exit.
+    pub(crate) faces: StickyFaces,
+    /// Whether the arm's walk diverges.
+    pub(crate) diverges: bool,
+}
+
 /// The body checker over one file.
 #[allow(clippy::struct_excessive_bools)]
 struct Bodies<'a> {
@@ -2079,12 +2093,16 @@ struct Bodies<'a> {
     comptime_stack: Vec<Span>,
     /// The refinement overlay, keyed by binder span.
     refined: ScopedMap<Ty>,
-    /// The binders an assignment re-stored in this frame: the store is a
-    /// runtime fact, so its refinement reset outruns every enclosing
-    /// bracket's restore — each restore re-drops their overlays, and the
-    /// frame entry takes the set so a child body's stores never drop the
-    /// enclosing frame's own readings.
-    stale_narrows: FxHashSet<Span>,
+    /// The binders an assignment re-stored in this frame, with the face
+    /// the store established (`None` = the declared face): the store is
+    /// a runtime fact, so its face outruns every enclosing bracket's
+    /// restore — each restore re-establishes these faces after its
+    /// replay, and the frame entry takes the map so a child body's
+    /// stores never disturb the enclosing frame's own readings. The
+    /// branch joins merge the map per binder (union over the arms' exit
+    /// faces over the entry state), so a store under one arm carries the
+    /// stored value's face unioned with the untouched path's narrow.
+    stale_narrows: StickyFaces,
     /// Type-variable scopes, innermost last (generic parameters, `Self`).
     type_vars: Vec<FxHashMap<String, Ty>>,
     /// In-scope trait assumptions from generic bounds (`[t: json]`), with

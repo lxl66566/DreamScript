@@ -158,7 +158,7 @@ impl Bodies<'_> {
     /// stays with the enclosing frame because loop exits never cross a
     /// function or lambda frame boundary. Returns the saved depth for the
     /// paired [`Self::exit_frame`].
-    pub(super) fn enter_frame(&mut self) -> (usize, Vec<usize>, FxHashSet<Span>) {
+    pub(super) fn enter_frame(&mut self) -> (usize, Vec<usize>, StickyFaces) {
         self.frame_depth += 1;
         (
             std::mem::replace(&mut self.loop_depth, 0),
@@ -168,7 +168,7 @@ impl Bodies<'_> {
     }
 
     /// The paired exit of [`Self::enter_frame`].
-    pub(super) fn exit_frame(&mut self, saved: (usize, Vec<usize>, FxHashSet<Span>)) {
+    pub(super) fn exit_frame(&mut self, saved: (usize, Vec<usize>, StickyFaces)) {
         self.frame_depth -= 1;
         self.loop_depth = saved.0;
         self.loop_breaks = saved.1;
@@ -191,15 +191,23 @@ impl Bodies<'_> {
         self.assumptions.truncate(saved.assumptions);
         self.ret = saved.ret;
         self.ret_unresolved = saved.ret_unresolved;
-        // An assignment's reset outruns the bracket: the store is a
-        // runtime fact, and the replayed log would revive the stale
-        // reading past it. The re-drop runs untracked, so no enclosing
-        // restore can bring the reading back; binders the bracket itself
-        // declared are gone with `locals` and skip the walk.
+        // A store's face outruns the bracket: the store is a runtime
+        // fact, and the replayed log would revive the pre-store reading
+        // past it. The re-drop re-establishes each sticky binder's
+        // face untracked, so no enclosing restore can replay over it;
+        // binders the bracket itself declared are gone with `locals`
+        // and skip the walk.
         let stale = std::mem::take(&mut self.stale_narrows);
-        for bind in &stale {
+        for (bind, face) in &stale {
             if self.locals.get(*bind).is_some() {
-                self.refined.remove_untracked(*bind);
+                match face {
+                    Some(face) => {
+                        self.refined.insert_untracked(*bind, *face);
+                    },
+                    None => {
+                        self.refined.remove_untracked(*bind);
+                    },
+                }
             }
         }
         self.stale_narrows = stale;

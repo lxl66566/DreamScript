@@ -6,6 +6,7 @@ mod assign;
 mod field;
 mod gate;
 mod index;
+mod join;
 mod propagate;
 
 pub(super) use field::FieldLookup;
