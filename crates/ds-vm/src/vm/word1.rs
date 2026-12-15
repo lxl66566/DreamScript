@@ -891,8 +891,8 @@ impl Faces {
         self.word(word1::ctx::CTX_LIVE) != 0
     }
 
-    /// The pool's length, the claim ledgers' too (they run parallel).
-    fn pool_len(&self) -> usize {
+    /// The fibers table's length; the claims ledger runs parallel to it.
+    fn fibers_len(&self) -> usize {
         usize::try_from(self.word(word1::ctx::FIBERS_LEN)).unwrap_or(0)
     }
 
@@ -1067,7 +1067,7 @@ unsafe extern "C" fn intern_body(ctx: *const Ctx, out: *mut u64, a: u64, _b: u64
     let claims = unsafe {
         std::slice::from_raw_parts_mut(
             faces.word(word1::ctx::CLAIMS) as *mut ClaimTable,
-            faces.pool_len(),
+            faces.fibers_len(),
         )
     };
     claims[faces.current().index()].acquire(RefId::new(faces.current(), id));
@@ -1325,18 +1325,18 @@ unsafe extern "C" fn rc_move_body(
     // the faces are the seam's stamping, read back through raw casts: the
     // fiber confinement makes this router the only mutator of the stores
     // it names for the shim's duration, and the ledgers run parallel to
-    // the pool (the pool's length sizes them)
+    // the fibers and claims tables (the fibers length sizes them)
     let current = unsafe { &mut *(faces.word(word1::ctx::OBJECTS) as *mut Objects) };
     let fibers = unsafe {
         std::slice::from_raw_parts_mut(
             faces.word(word1::ctx::FIBERS) as *mut Fiber,
-            faces.pool_len(),
+            faces.fibers_len(),
         )
     };
     let claims = unsafe {
         std::slice::from_raw_parts_mut(
             faces.word(word1::ctx::CLAIMS) as *mut ClaimTable,
-            faces.pool_len(),
+            faces.fibers_len(),
         )
     };
     let mut heaps = Heaps::new(faces.current(), current, fibers, claims, faces.ctx_live());
@@ -1476,18 +1476,18 @@ unsafe extern "C" fn str_cat_body(ctx: *const Ctx, out: *mut u64, a: u64, b: u64
     // the faces are the seam's stamping, read back through raw casts: the
     // fiber confinement makes this router the only mutator of the stores
     // it names for the shim's duration, and the ledgers run parallel to
-    // the pool (the pool's length sizes them)
+    // the fibers and claims tables (the fibers length sizes them)
     let current = unsafe { &mut *(faces.word(word1::ctx::OBJECTS) as *mut Objects) };
     let fibers = unsafe {
         std::slice::from_raw_parts_mut(
             faces.word(word1::ctx::FIBERS) as *mut Fiber,
-            faces.pool_len(),
+            faces.fibers_len(),
         )
     };
     let claims = unsafe {
         std::slice::from_raw_parts_mut(
             faces.word(word1::ctx::CLAIMS) as *mut ClaimTable,
-            faces.pool_len(),
+            faces.fibers_len(),
         )
     };
     let mut heaps = Heaps::new(faces.current(), current, fibers, claims, faces.ctx_live());
@@ -1690,7 +1690,7 @@ unsafe extern "C" fn strcat_domain_body(
     let claims = unsafe {
         std::slice::from_raw_parts_mut(
             faces.word(word1::ctx::CLAIMS) as *mut ClaimTable,
-            faces.pool_len(),
+            faces.fibers_len(),
         )
     };
     let id = current.alloc_str(text);
@@ -1808,13 +1808,13 @@ unsafe extern "C" fn closure_new_body(
         let fibers = unsafe {
             std::slice::from_raw_parts_mut(
                 faces.word(word1::ctx::FIBERS) as *mut Fiber,
-                faces.pool_len(),
+                faces.fibers_len(),
             )
         };
         let claims = unsafe {
             std::slice::from_raw_parts_mut(
                 faces.word(word1::ctx::CLAIMS) as *mut ClaimTable,
-                faces.pool_len(),
+                faces.fibers_len(),
             )
         };
         let mut heaps = Heaps::new(faces.current(), current, fibers, claims, faces.ctx_live());
@@ -1846,7 +1846,7 @@ unsafe extern "C" fn closure_new_body(
     let claims = unsafe {
         std::slice::from_raw_parts_mut(
             faces.word(word1::ctx::CLAIMS) as *mut ClaimTable,
-            faces.pool_len(),
+            faces.fibers_len(),
         )
     };
     let id = current.alloc_closure_hooked(funcref, captures, hooks);
@@ -2751,13 +2751,13 @@ unsafe extern "C" fn native_call_body<const ROW: u32>(
     let fibers = unsafe {
         std::slice::from_raw_parts_mut(
             faces.word(word1::ctx::FIBERS) as *mut Fiber,
-            faces.pool_len(),
+            faces.fibers_len(),
         )
     };
     let claims = unsafe {
         std::slice::from_raw_parts_mut(
             faces.word(word1::ctx::CLAIMS) as *mut ClaimTable,
-            faces.pool_len(),
+            faces.fibers_len(),
         )
     };
     let sink = unsafe { &mut *(faces.word(word1::ctx::OUT) as *mut OutputSink) };
@@ -2892,13 +2892,13 @@ unsafe extern "C" fn platform_call_body<const ROW: u32>(
     let fibers = unsafe {
         std::slice::from_raw_parts_mut(
             faces.word(word1::ctx::FIBERS) as *mut Fiber,
-            faces.pool_len(),
+            faces.fibers_len(),
         )
     };
     let claims = unsafe {
         std::slice::from_raw_parts_mut(
             faces.word(word1::ctx::CLAIMS) as *mut ClaimTable,
-            faces.pool_len(),
+            faces.fibers_len(),
         )
     };
     let sink = unsafe { &mut *(faces.word(word1::ctx::OUT) as *mut OutputSink) };
@@ -3101,13 +3101,13 @@ unsafe extern "C" fn native_call_span_body<const ROW: u32>(
             let fibers = unsafe {
                 std::slice::from_raw_parts_mut(
                     faces.word(word1::ctx::FIBERS) as *mut Fiber,
-                    faces.pool_len(),
+                    faces.fibers_len(),
                 )
             };
             let claims = unsafe {
                 std::slice::from_raw_parts_mut(
                     faces.word(word1::ctx::CLAIMS) as *mut ClaimTable,
-                    faces.pool_len(),
+                    faces.fibers_len(),
                 )
             };
             let sink = unsafe { &mut *(faces.word(word1::ctx::OUT) as *mut OutputSink) };

@@ -3,11 +3,10 @@
 //! stages the covering group's representative branch instance word and
 //! the one synthesized body renders each live member; a derived show
 //! over a recursive enum (the head's set is the union of its case
-//! atoms) checks clean — the container part's bound proves through the
-//! covering group the same aggregation the dispatch path serves — and
-//! refuses at the lowering tier's one-word element belt, the honest
-//! element-demand wording where the false missing-instance diagnostic used
-//! to fire; a derived `to_json` over a self-list runs whole (the codec
+//! atoms) checks clean and renders whole — the container part's bound proves
+//! through the covering group the same aggregation the dispatch path serves,
+//! and the copy's element dispatch re-seats statically into the derived
+//! body's per-shape serving; a derived `to_json` over a self-list runs whole (the codec
 //! walkers stage the element dispatches themselves); a member genuinely
 //! lacking the bound still refuses DS2013 at its own payload span; and
 //! a `t | none` part whose members' impls come from distinct written
@@ -505,5 +504,55 @@ fn a_member_keyed_cover_refuses_disagreeing_staged_words() {
             && err.contains("a member-keyed dispatch's argument")
             && err.contains("the rows disagree"),
         "the refusal names the disagreement: {err}"
+    );
+}
+
+/// The container show face renders substituted elements spanning more
+/// than one word: the list and map show bodies dispatch their element
+/// over the copy's own bound variable (an assumption seat the checker's
+/// records name no dispatch for), the discovery anticipates it, plans
+/// the serving tuple show member's per-shape body, and the copy's
+/// re-seated dispatch enters it at the whole staged span. The
+/// a2-demanded-one-body-union card's measured container face.
+#[test]
+fn the_container_show_face_renders_wide_element_values() {
+    let probe = concat!(
+        "fn main() -> int {\n",
+        "  var part = map[string,(int,int)]()\n",
+        "  const _ = part.set(\"a\", (1,2))\n",
+        "  println(part.show())\n",
+        "  const xs: list[(int,string)] = [(1,\"a\")]\n",
+        "  println(xs.show())\n",
+        "  0\n",
+        "}\n",
+    );
+    assert_eq!(
+        runs("container_wide_elements", probe),
+        "{\"a\": (1, 2)}\n[(1, \"a\")]\n",
+        "the container show face answers elements spanning two words"
+    );
+}
+
+/// The derived record's map part renders over wide values: the derive's
+/// own body enters the map show body at a concrete site (its part
+/// dispatch records at the part's written extent), and the copy's
+/// element seat anticipates the tuple show body the same way.
+#[test]
+fn a_derived_records_map_part_renders_over_wide_values() {
+    let probe = concat!(
+        "#[derive(show)]\n",
+        "struct rec { part: map[string,(int,int)] }\n",
+        "fn main() -> int {\n",
+        "  var part = map[string,(int,int)]()\n",
+        "  const _ = part.set(\"a\", (1,2))\n",
+        "  const r = rec { part: part }\n",
+        "  println(r.show())\n",
+        "  0\n",
+        "}\n",
+    );
+    assert_eq!(
+        runs("derived_map_part_wide", probe),
+        "rec { part: {\"a\": (1, 2)} }\n",
+        "the derived record's map part answers the wide values"
     );
 }

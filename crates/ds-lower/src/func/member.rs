@@ -219,14 +219,16 @@ enum Site {
 /// shared instance could disagree with — a variable-written receiver
 /// keeps the ONE body and its slot pass-through whatever the enclosing
 /// instantiation solved. A body pushed here walks at once, so its own
-/// sites and mints plan inside the entry holding this site.
+/// sites and mints plan inside the entry holding this site. Answers
+/// whether a body planned: where it did not, the caller runs
+/// [`enter_assumption_site`] for the seats the checker's records miss.
 pub(super) fn enter_member_site(
     plan: &mut Plan,
     found: &mut Discovery<'_, '_>,
     ctx: &MintCtx<'_>,
     call_span: Span,
     recv_span: Option<Span>,
-) -> Result<(), LowerError> {
+) -> Result<bool, LowerError> {
     let analyzed = found.analyzed;
     // The dispatch records, the copy-routed read: inside a `for
     // comptime` copy the checker's facts live in the per-copy tables,
@@ -268,7 +270,7 @@ pub(super) fn enter_member_site(
                 instance::walk_seeded_body(plan, found, index, call_span)?;
             }
         }
-        return Ok(());
+        return Ok(true);
     }
     let (generic, recv, site) = if let Some(tc) = trait_call
         && let Some(impl_site) = tc.impl_site
@@ -292,7 +294,7 @@ pub(super) fn enter_member_site(
                 impl_site,
             })
         } else {
-            return Ok(());
+            return Ok(false);
         }
     } else if let Some(method) = copy_record
         .and_then(|rec| rec.inherent_call)
@@ -306,10 +308,10 @@ pub(super) fn enter_member_site(
     {
         let member = analyzed.package.method(method).name.clone();
         let Some(generic) = plan.generic_member(impl_site, &member) else {
-            return Ok(());
+            return Ok(false);
         };
         let Some(record) = analyzed.decls.inherent_impl_bounds.get(&impl_site) else {
-            return Ok(());
+            return Ok(false);
         };
         let Some(recv) = recv_span
             .and_then(|span| {
@@ -333,11 +335,11 @@ pub(super) fn enter_member_site(
             if planned {
                 instance::walk_seeded_body(plan, found, index, call_span)?;
             }
-            return Ok(());
+            return Ok(true);
         };
         (generic, recv, Site::Impl(record.head))
     } else {
-        return Ok(());
+        return Ok(false);
     };
     // The walking entry's own instantiation resolves the receiver's
     // variables first: a per-shape body's member sites lower over the
@@ -401,6 +403,183 @@ pub(super) fn enter_member_site(
     } else {
         plan.member_one_body(analyzed, &generic)
     };
+    plan.note_one_body_seed(index, call_span);
+    if planned {
+        instance::walk_seeded_body(plan, found, index, call_span)?;
+    }
+    Ok(true)
+}
+
+/// The assumption seats the checker's records miss: a dot-call whose
+/// receiver is the walking body's own bound variable satisfied through
+/// that bound records no solved dispatch, so the recorded arm never
+/// fires for it. Under a per-instance copy the lens concretizes the
+/// written receiver, the serving impl answers live (the same resolve
+/// the copy's re-seated dispatch makes at lowering), and the serving
+/// generic member's per-shape body plans here under the key the
+/// re-seat reads — the substituted element then stages its whole
+/// width on that body. The width floor gates the plan: a substitution
+/// whose span is one Raw word keeps the ONE body's own route (the
+/// evidence chains serve it soundly today), and only the seat the
+/// one-word boundary refuses plans the wider serving body. A
+/// monomorphic serving member plans nothing (its declared body
+/// serves); a covered-union answer plans nothing (the keyed tier and
+/// its one-Tag-word floor answer the seat); and the ONE body's walk
+/// carries no substitution, so it plans nothing and the one-Raw-word
+/// belt stays honest for genuinely variable seats.
+pub(super) fn enter_assumption_site(
+    plan: &mut Plan,
+    found: &mut Discovery<'_, '_>,
+    ctx: &MintCtx<'_>,
+    callee: &Expr,
+    call_span: Span,
+) -> Result<(), LowerError> {
+    let Expr::Field { recv, name, .. } = callee else {
+        return Ok(());
+    };
+    // the ONE body's walk carries no substitution: its written variable
+    // keeps the runtime seat
+    let Some(subst) = &ctx.subst else {
+        return Ok(());
+    };
+    let Some(Res::Dot(DotRes::Methods { candidates })) = ctx.res.get(name.span) else {
+        return Ok(());
+    };
+    // the written receiver, the copy-routed read: the seat the
+    // lowering's Runtime decision and its re-seat read stand on this
+    // type
+    let written = copy_record_at(
+        &found.analyzed.checked,
+        found.comptime_instance.as_deref(),
+        &found.comptime_path,
+        recv.span(),
+    )
+    .and_then(|rec| rec.val)
+    .or_else(|| {
+        ctx.replay
+            .and_then(|replay| replay.records.expr_types.get(&recv.span()))
+            .copied()
+    })
+    .or_else(|| found.analyzed.checked.expr_types.get(&recv.span()).copied())
+    .map(|val| val.ty);
+    let Some(written) = written else {
+        return Ok(());
+    };
+    // the seat the Runtime decision reads is the bare variable: a
+    // constructor over it is a transitive demand, never a dispatch
+    let param = {
+        let universe = found.types.universe();
+        let [only] = universe.members(written) else {
+            return Ok(());
+        };
+        crate::shape::var_param_name(universe, *only)
+    };
+    let Some(param) = param else {
+        return Ok(());
+    };
+    // the member the name resolves to, owned by a trait the walking
+    // body's own bound names: none or ambiguous keeps the seat to the
+    // lowering's own voice
+    let serving: Vec<(MethodId, TraitId)> = candidates
+        .iter()
+        .filter_map(|&method| {
+            let MethodOwner::Trait(def) = found.analyzed.package.method(method).owner else {
+                return None;
+            };
+            let trait_id = *found.analyzed.decls.traits.get(&def)?;
+            ctx.bounds
+                .get(&param)
+                .is_some_and(|traits| traits.contains(&trait_id))
+                .then_some((method, trait_id))
+        })
+        .collect();
+    let [(method, trait_id)] = serving.as_slice() else {
+        return Ok(());
+    };
+    let lensed = found.types.substitute(subst, written, call_span)?;
+    if crate::types::has_variables(found.types.universe(), lensed) {
+        return Ok(());
+    }
+    let member = found.analyzed.package.method(*method).name.clone();
+    let ds_check::instance_solve::BoundAnswer::One(instance) = ds_check::instance_solve::resolve(
+        found.types.universe(),
+        &found.analyzed.decls.instances,
+        &[],
+        *trait_id,
+        lensed,
+        None,
+    )
+    .answer() else {
+        return Ok(());
+    };
+    let Some(&impl_site) = found.analyzed.decls.instance_impls.get(&instance) else {
+        return Ok(());
+    };
+    let Some(generic) = plan.generic_member(impl_site, &member) else {
+        return Ok(());
+    };
+    let head = found
+        .analyzed
+        .decls
+        .instances
+        .head(instance)
+        .map_err(|_| mismatch("an assumption seat's instance head"))?;
+    let Some(mut args) = member_args(found, head, lensed, &generic.generics) else {
+        return Ok(());
+    };
+    // the width floor gates the anticipation: a substitution the ONE
+    // body's own route serves (its span one Raw word, the evidence
+    // chains carrying the entering shape's own answer) keeps that
+    // route — the seat the one-word boundary refuses (the staged span
+    // exceeding it, the exact guard the re-seat fires) is the seat
+    // this lift owns
+    let wide = {
+        let mut shapes = Shapes::new(found.analyzed, &*found.types, HashSet::new());
+        shapes
+            .member_words(found.types.universe().members(lensed))
+            .is_ok_and(|words| words.len() > 1)
+    };
+    if !wide {
+        return Ok(());
+    }
+    // the solved clause, the same record the re-seat's key reads (a
+    // segment still naming a variable keeps the seat to the ONE body)
+    let clause = copy_record_at(
+        &found.analyzed.checked,
+        found.comptime_instance.as_deref(),
+        &found.comptime_path,
+        call_span,
+    )
+    .and_then(|rec| rec.member_clause.clone())
+    .or_else(|| {
+        found
+            .analyzed
+            .checked
+            .member_call_clauses
+            .get(&call_span)
+            .cloned()
+    });
+    let clause = match (&ctx.subst, clause) {
+        (Some(subst), Some(solved)) => Some(
+            solved
+                .iter()
+                .map(|&ty| found.types.substitute(subst, ty, call_span))
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        (None, Some(solved)) => Some(solved),
+        (_, None) => None,
+    };
+    if let Some(solved) = &clause {
+        let universe = found.types.universe();
+        if solved
+            .iter()
+            .any(|&ty| crate::types::has_variables(universe, ty))
+        {
+            return Ok(());
+        }
+        args.extend(solved.iter().copied());
+    }
+    let (index, planned) = plan.member_instance(found, &generic, &args, lensed, call_span)?;
     plan.note_one_body_seed(index, call_span);
     if planned {
         instance::walk_seeded_body(plan, found, index, call_span)?;

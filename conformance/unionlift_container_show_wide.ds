@@ -1,0 +1,16 @@
+// purpose: the a2 demanded-ONE-body lift end to end — the container
+// show face renders substituted elements spanning more than one word:
+// the list and map show bodies' element seats are assumption seats the
+// checker's records name no dispatch for, the discovery anticipates
+// them, plans the serving tuple show member's per-shape body, and the
+// copy's re-seated dispatch enters it at the whole staged span.
+// items:
+// main: stage: run
+
+fn main() -> () {
+  var part = map[string, (int, int)]()
+  const _ = part.set("a", (1, 2))
+  println(part.show())
+  const xs: list[(int, string)] = [(1, "a")]
+  println(xs.show())
+}

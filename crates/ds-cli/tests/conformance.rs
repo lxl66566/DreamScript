@@ -1853,15 +1853,18 @@ fn the_handler_over_a_plain_receiver_refuses_at_the_check_not_the_run() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "3\n");
 }
 
-/// The container show face's check/run parity: the wide-element renders
-/// (a list carrier over a two-word element, the anonymous union hole)
-/// checked clean and refused at the lower with DS4009's "the checker
-/// accepted it" voice; the one-word gate refuses at the check now, both
-/// verbs report the one diagnostic at the render's own span, and the
-/// DS4009 door is unreachable. The served renders keep running: the
-/// direct tuple hole and the tuple carrier over one-word parts.
+/// The container show face's check/run parity: the wide-element render
+/// (a list carrier over a two-word element) checks clean and renders —
+/// the copy's element seat is an assumption seat the checker's records
+/// name no dispatch for, the discovery anticipates it, and the
+/// re-seated dispatch enters the tuple face's planned per-shape body at
+/// the whole staged span. The keyed-union hole keeps its check-gate
+/// refusal (the keyed tier's floor, both verbs reporting the one
+/// diagnostic at the render's own span, the DS4009 door unreachable),
+/// and the served renders keep running beside them: the direct tuple
+/// hole and the tuple carrier over one-word parts.
 #[test]
-fn the_wide_element_container_seat_refuses_at_the_re_seat() {
+fn the_wide_element_container_seat_renders_re_seated() {
     let dir = support::guarded_dir("ds-cli-showwide-parity-");
     let re_seated = dir.join("list_tuple_show.ds");
     fs::write(
@@ -1878,24 +1881,25 @@ fn the_wide_element_container_seat_refuses_at_the_re_seat() {
     // the concrete substitution checks clean (the gate stood down for
     // the per-instance copy route); the container's element dispatch
     // re-seats into the tuple face's generic member, whose per-shape
-    // body the ambient's assumption seat never anticipated — the copy's
-    // dead pair word makes the seat refuse at its own span rather than
-    // read it at run
+    // body the discovery anticipates at the assumption seat — the copy
+    // enters it at the whole staged span and the render answers
     let out = ds()
         .arg("run")
         .arg(&re_seated)
         .output()
         .expect("the binary runs");
-    assert_eq!(out.status.code(), Some(1), "the seat refuses honestly");
-    assert_eq!(out.stdout, [] as [u8; 0], "stdout stays empty");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("error[DS4009]")
-            && stderr.contains("a re-seated bound dispatch")
-            && stderr.contains("spans more than one word")
-            && !stderr.contains("DS2001"),
-        "the moved voice names the re-seated seat: {stderr}"
+    assert_eq!(out.status.code(), Some(0), "the seat renders");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "[(1, \"a\"), (2, \"b\")]\n",
+        "the wide element answers its render"
     );
+    let checked = ds()
+        .arg("check")
+        .arg(&re_seated)
+        .output()
+        .expect("the binary runs");
+    assert_eq!(checked.status.code(), Some(0), "the checker stands down");
 
     // the keyed-union face: the anonymous union hole's receiver spans a
     // tag word beside its payload, the keyed chain stages it as one word

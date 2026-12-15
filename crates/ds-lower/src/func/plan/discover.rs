@@ -552,7 +552,14 @@ pub(in crate::func) fn discover_expr(
                 Expr::Field { recv, .. } => Some(recv.span()),
                 _ => None,
             };
-            member::enter_member_site(plan, found, ctx, *span, recv_span)?;
+            if !member::enter_member_site(plan, found, ctx, *span, recv_span)? {
+                // The seats the checker's records miss: a bound-variable
+                // receiver satisfied through the walking body's own bound.
+                // Under a per-instance copy the serving member's per-shape
+                // body plans here, and the copy's re-seated dispatch
+                // enters it; the ONE body's walk plans nothing.
+                member::enter_assumption_site(plan, found, ctx, callee, *span)?;
+            }
             // The callee first, in the receiver-first order the walk
             // stages its arguments: a dot-call's receiver holds whole
             // call shapes (the fluent spelling `xs.map(f).len()`), and
