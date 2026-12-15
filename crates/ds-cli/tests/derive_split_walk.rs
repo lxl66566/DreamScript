@@ -10,8 +10,12 @@
 //! The rows cover the seven-field mixed record that crossed the
 //! 256-slot frame cap as a single body (decode happy, the optional
 //! members absent, and each refusal shape answering parse_err), a
-//! twenty-field record's split decode happy and refusing, and a
-//! forty-field record's grouped encode re-encoding every member.
+//! twenty-field record's split decode happy and refusing, a
+//! forty-field record's grouped encode re-encoding every member, and
+//! a width-scalar record's split decode/encode roundtrip (the byte,
+//! u32, char, and bytes fields riding their per-field fallback
+//! helpers — the width atoms spell no grouped-form zero, the
+//! unsuffixed literal being an `int`, never contained).
 
 use std::{
     env, fs,
@@ -45,7 +49,9 @@ fn run(command: &mut Command, dir: &PathBuf) -> Output {
 /// object shape, and the wrong optional member shape answering
 /// parse_err; the twenty-field record's happy walk and its missing
 /// member refusal; the forty-field record's grouped encode answering
-/// every member re-encoded.
+/// every member re-encoded; the width-scalar record's roundtrip (the
+/// byte, u32, char, and bytes members kept whole) and its missing
+/// member refusal.
 const GOLDEN: &str = concat!(
     "outer 3 t 8 2 2 1 2\n",
     "outer 3 t 0 2 2 1 0\n",
@@ -60,6 +66,9 @@ const GOLDEN: &str = concat!(
      g29\":2,",
     "\"g30\":2,\"g31\":2,\"g32\":2,\"g33\":2,\"g34\":2,\"g35\":2,\"g36\":2,\"g37\":2,\"g38\":2,\"\
      g39\":2}\n",
+    "{\"w0\":0,\"w1\":7,\"w2\":\"q\",\"w3\":[1],\"w4\":1,\"w5\":2,\"w6\":3,\"w7\":4}\n",
+    "{\"w0\":0,\"w1\":7,\"w2\":\"q\",\"w3\":[1],\"w4\":1,\"w5\":2,\"w6\":3,\"w7\":4}\n",
+    "parse_err\n",
     "",
 );
 

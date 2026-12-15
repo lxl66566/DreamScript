@@ -53,7 +53,10 @@ fn run(command: &mut Command, dir: &PathBuf) -> Output {
 /// answering `parse_err`), and the beat enum's tuple payload encoding
 /// its optional items with its roundtrip rows (a missing position
 /// decoding absence, the unit case, and a present json null refusing
-/// like any value no reader takes).
+/// like any value no reader takes), and the parenthesized optional
+/// field `(int?)` decoding its absent member as `none` like the bare
+/// spelling (the parens staying transparent to the walk's optional
+/// rows).
 const GOLDEN: &str = concat!(
     "{\"xs\":[1,3],\"ys\":[[2],[3,4]]}\n",
     "{\"xs\":[],\"ys\":[]}\n",
@@ -64,6 +67,10 @@ const GOLDEN: &str = concat!(
     "parse_err\n",
     "parse_err\n",
     "parse_err\n",
+    "{\"b\":3}\n",
+    "{\"a\":5,\"b\":6}\n",
+    "{\"b\":3}\n",
+    "{\"a\":5,\"b\":6}\n",
     "\"quiet\"\n",
     "{\"at\":7}\n",
     "{}\n",

@@ -33,6 +33,9 @@ struct outer {
 #[derive(from_json)]
 struct twenties { g0: int, g1: int, g2: int, g3: int, g4: int, g5: int, g6: int, g7: int, g8: int, g9: int, g10: int, g11: int, g12: int, g13: int, g14: int, g15: int, g16: int, g17: int, g18: int, g19: int }
 
+#[derive(from_json, to_json)]
+struct widths { w0: byte, w1: u32, w2: char, w3: bytes, w4: int, w5: int, w6: int, w7: int }
+
 #[derive(to_json)]
 struct forties { g0: int, g1: int, g2: int, g3: int, g4: int, g5: int, g6: int, g7: int, g8: int, g9: int, g10: int, g11: int, g12: int, g13: int, g14: int, g15: int, g16: int, g17: int, g18: int, g19: int, g20: int, g21: int, g22: int, g23: int, g24: int, g25: int, g26: int, g27: int, g28: int, g29: int, g30: int, g31: int, g32: int, g33: int, g34: int, g35: int, g36: int, g37: int, g38: int, g39: int }
 
@@ -56,6 +59,20 @@ fn twenties_round (text: string) -> () {
   }
 }
 
+fn widths_round (text: string) -> () {
+  const w = widths.from_json(doc(text))
+  if w is parse_err {
+    println("parse_err")
+  } else {
+    println(widths.to_json(w).to_json())
+  }
+}
+
+fn widths_encode () -> () {
+  const w = widths { w0: b'\u{00}', w1: u32.of(7), w2: 'q', w3: bytes_of([b'\u{01}']), w4: 1, w5: 2, w6: 3, w7: 4 }
+  println(widths.to_json(w).to_json())
+}
+
 fn forties_encode () -> () {
   const o = forties { g0: 2, g1: 2, g2: 2, g3: 2, g4: 2, g5: 2, g6: 2, g7: 2, g8: 2, g9: 2, g10: 2, g11: 2, g12: 2, g13: 2, g14: 2, g15: 2, g16: 2, g17: 2, g18: 2, g19: 2, g20: 2, g21: 2, g22: 2, g23: 2, g24: 2, g25: 2, g26: 2, g27: 2, g28: 2, g29: 2, g30: 2, g31: 2, g32: 2, g33: 2, g34: 2, g35: 2, g36: 2, g37: 2, g38: 2, g39: 2 }
   println(forties.to_json(o).to_json())
@@ -69,5 +86,8 @@ fn main() -> int {
   twenties_round("{\"g0\":1,\"g1\":2,\"g2\":3,\"g3\":4,\"g4\":5,\"g5\":6,\"g6\":7,\"g7\":8,\"g8\":9,\"g9\":10,\"g10\":11,\"g11\":12,\"g12\":13,\"g13\":14,\"g14\":15,\"g15\":16,\"g16\":17,\"g17\":18,\"g18\":19,\"g19\":20}")
   twenties_round("{\"g0\":1}")
   forties_encode()
+  widths_encode()
+  widths_round("{\"w0\": 0, \"w1\": 7, \"w2\": \"q\", \"w3\": [1], \"w4\": 1, \"w5\": 2, \"w6\": 3, \"w7\": 4}")
+  widths_round("{\"w1\": 7}")
   0
 }

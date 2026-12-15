@@ -2879,6 +2879,42 @@ fn a_zero_case_enum_s_name_solves_to_its_type() {
     );
 }
 
+/// The never-typed scrutinee and receiver answer their covers: a
+/// `match` over a never call covers silently (the arm's binding keeps
+/// the shape's own field types) and a field read off one answers
+/// poisoned-empty, both keeping the one diagnostic world instead of
+/// cascading over the bottom type.
+#[test]
+fn never_typed_scrutinees_and_receivers_answer_their_covers() {
+    // the empty enum spells the bottom set the prelude carries no name
+    // for; a never-returning call puts its empty answer in value
+    // positions
+    clean(concat!(
+        "enum never { }\n",
+        "extern fn boom (m: string) -> never\n",
+        "fn f() -> int {\n",
+        "  match boom(\"x\") {\n",
+        "    c => { str(c.host)\n      0 }\n",
+        "    _ => 1\n",
+        "  }\n",
+        "}\n",
+    ));
+    clean(concat!(
+        "enum never { }\n",
+        "extern fn boom (m: string) -> never\n",
+        "fn f() -> int { boom(\"y\").port }\n",
+    ));
+    clean(concat!(
+        "enum never { }\n",
+        "extern fn boom (m: string) -> never\n",
+        "fn f() -> int {\n",
+        "  const q = boom(\"z\")\n",
+        "  str(q.host)\n",
+        "  0\n",
+        "}\n",
+    ));
+}
+
 /// Checks a member source beside a first file that already declares the
 /// prelude's atoms, answering the diagnostics whole (message, notes,
 /// labels) — the two-file shape the shadowing tags mint under.

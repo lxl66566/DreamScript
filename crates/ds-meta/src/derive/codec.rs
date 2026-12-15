@@ -1127,10 +1127,12 @@ fn is_optional_field(field: &FieldDecl) -> bool {
 
 /// Whether the plain value's type spells the zero construction the
 /// grouped form stages as its var's initial value and its optional's
-/// `unwrap_or` argument: the scalars the int literal names, the empty
-/// string, and the empty list. Every other shape — a float, a bool, a
-/// char, bytes, a member-typed value — keeps its per-field helper, the
-/// landed small-union form.
+/// `unwrap_or` argument: the unsuffixed int literal's `int`, the empty
+/// string, and the empty list. Every other shape — the width atoms
+/// (`byte`, `u32`: the literal contract refuses their suffix, and the
+/// unsuffixed literal is an `int`, never contained), a float, a bool,
+/// a char, bytes, a member-typed value — keeps its per-field helper,
+/// the landed small-union form.
 fn decode_group_dummy_kind(ty: &Type) -> bool {
     let Type::Path { path, args, .. } = paren_free(ty) else {
         return false;
@@ -1139,7 +1141,7 @@ fn decode_group_dummy_kind(ty: &Type) -> bool {
         return false;
     };
     match args.as_slice() {
-        [] => matches!(only.name.as_str(), "int" | "u32" | "byte" | "string"),
+        [] => matches!(only.name.as_str(), "int" | "string"),
         [one] if only.name == "list" => true,
         _ => false,
     }
@@ -1154,7 +1156,7 @@ fn decode_group_dummy(ty: &Type, mint: &mut Mint<'_>) -> Option<Expr> {
         return None;
     };
     match args.as_slice() {
-        [] if matches!(only.name.as_str(), "int" | "u32" | "byte") => Some(int_answer(mint, "0")),
+        [] if only.name == "int" => Some(int_answer(mint, "0")),
         [] if only.name == "string" => Some(key_literal(mint, "")),
         [one] if only.name == "list" => {
             let element = bracket_arg(one, mint).ok()?;
@@ -2076,7 +2078,7 @@ fn field_row(
     // statement order is unchanged (the narrow sits between the member
     // binding and the route rows).
     let mut stmts = vec![local(mint, &member, read, false)];
-    if matches!(field.ty, Type::Optional { .. }) {
+    if is_optional_field(field) {
         stmts.extend(value.0);
     } else {
         let narrow = keyed_none_test(mint, &member, &key_path);

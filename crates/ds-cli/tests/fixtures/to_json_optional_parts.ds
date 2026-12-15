@@ -11,10 +11,15 @@
 // narrow over the payload binder (absence leaving the member out) and
 // decodes absence as `none` — so every declaration roundtrips both
 // ways, the tuple payload's optional item decoding absence as a
-// missing position.
+// missing position, and a parenthesized optional field `(int?)`
+// riding the same optional rows both ways (the parens transparent to
+// the walk's optional detection).
 
 #[derive(from_json, to_json)]
 struct holes { xs: list[int?], ys: list[list[int]?] }
+
+#[derive(from_json, to_json)]
+struct paren { a: (int?), b: int }
 
 #[derive(from_json, to_json)]
 enum pulse { quiet, tick { at: int? } }
@@ -31,6 +36,13 @@ fn holes_round (text: string) -> () {
   const h = holes.from_json(doc(text))
   if h is parse_err { println("parse_err") } else {
     println(holes.to_json(h).to_json())
+  }
+}
+
+fn paren_round (text: string) -> () {
+  const p = paren.from_json(doc(text))
+  if p is parse_err { println("parse_err") } else {
+    println(paren.to_json(p).to_json())
   }
 }
 
@@ -60,6 +72,12 @@ fn main() -> () {
   holes_round("{\"xs\": 5, \"ys\": []}")
   holes_round("{\"ys\": []}")
   holes_round("3")
+  const p1 = paren { a: none, b: 3 }
+  println(paren.to_json(p1).to_json())
+  const p2 = paren { a: 5, b: 6 }
+  println(paren.to_json(p2).to_json())
+  paren_round("{\"b\": 3}")
+  paren_round("{\"a\": 5, \"b\": 6}")
   println(pulse.to_json(quiet).to_json())
   println(pulse.to_json(tick(at: 7)).to_json())
   println(pulse.to_json(tick(at: none)).to_json())
