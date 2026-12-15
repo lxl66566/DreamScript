@@ -1153,6 +1153,17 @@ impl Vm {
                             .map_err(|e| (e, pc))?;
                         pc.0 += 1;
                     },
+                    // IEEE negation: the sign bit flips, so `-(0.0)` answers
+                    // `-0.0` — the subtraction fold cannot produce that word
+                    OP_NEG_F64 => {
+                        let dst = fa;
+                        let src = fb;
+                        let x =
+                            read_f64(&self.stack, fp, src, slots, body_len).map_err(|e| (e, pc))?;
+                        write_slot(&mut self.stack, fp, dst, slots, body_len, Value::F64(-x))
+                            .map_err(|e| (e, pc))?;
+                        pc.0 += 1;
+                    },
                     OP_EQ_I64 => {
                         let dst = fa;
                         let lhs = fb;

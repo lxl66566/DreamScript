@@ -1294,6 +1294,22 @@ impl FnLower<'_, '_, '_> {
                     shape: PlaceShape::Word(SlotType::I64),
                 }
             },
+            UnaryOp::Neg if only.slot_ty == SlotType::F64 => {
+                // the honest negate: the uop flips the IEEE sign bit, so
+                // `-(0.0)` answers `-0.0` — the `0.0 - x` fold cannot
+                // produce that word
+                let dst = self.temp_word(SlotType::F64)?;
+                self.emit(Op::Data {
+                    op: DataOp::NegF64,
+                    dst: Slot::body(dst),
+                    lhs: Slot::body(only.slot),
+                    rhs: Slot::body(only.slot),
+                });
+                Place {
+                    base: dst,
+                    shape: PlaceShape::Word(SlotType::F64),
+                }
+            },
             UnaryOp::Not if only.slot_ty == SlotType::Bool => {
                 let lie = self.temp_word(SlotType::Bool)?;
                 let kidx = self.pool(Constant::Bool(false));
@@ -1317,7 +1333,7 @@ impl FnLower<'_, '_, '_> {
                 return Err(LowerError::unsupported(
                     span,
                     "a unary operation",
-                    "only int negation and boolean not are in the M3 contract",
+                    "only int and float negation and boolean not are in the M3 contract",
                 ))
             },
             UnaryOp::WrapNeg if only.slot_ty == SlotType::I64 => {

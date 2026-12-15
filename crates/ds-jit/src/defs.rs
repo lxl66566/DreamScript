@@ -267,6 +267,7 @@ fn overlay_writes(
             | Uop::SubF64 { dst, .. }
             | Uop::MulF64 { dst, .. }
             | Uop::DivF64 { dst, .. }
+            | Uop::NegF64 { dst, .. }
             | Uop::EqI64 { dst, .. }
             | Uop::NeqI64 { dst, .. }
             | Uop::LtI64 { dst, .. }

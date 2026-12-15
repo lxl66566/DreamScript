@@ -19,8 +19,8 @@ use super::{
         CvtI2F, DivF64, DivI64, EqBool, EqF64, EqI64, EqStr, ErrMark as UErrMark, Funcf, GeF64,
         GeI64, GtF64, GtI64, Halt as UHalt, Jmp, Jmpif, JmpifNot, Kconst as UKconst, Kimm as UKimm,
         Kstr as UKstr, KstrBorrow as UKstrBorrow, LeF64, LeI64, LtF64, LtI64, ModI64, Mov as UMov,
-        MulF64, MulI64, NeqBool, NeqF64, NeqI64, NeqStr, Ret, RetSpan, ShlI64, ShrI64, StrCat,
-        StrCatArena, SubF64, SubI64, TagNew, TagTest, TagTestNot, WrapAddI64, WrapMulI64,
+        MulF64, MulI64, NegF64, NeqBool, NeqF64, NeqI64, NeqStr, Ret, RetSpan, ShlI64, ShrI64,
+        StrCat, StrCatArena, SubF64, SubI64, TagNew, TagTest, TagTestNot, WrapAddI64, WrapMulI64,
         WrapSubI64,
     },
 };
@@ -136,6 +136,11 @@ impl Uop {
                 1 => r3!(SubF64),
                 2 => r3!(MulF64),
                 3 => r3!(DivF64),
+                // a = dst, b = the source slot, c reserved zero
+                4 => {
+                    cx(c == 0)?;
+                    Ok(NegF64 { dst: a, src: b })
+                },
                 _ => Err(DecodeError::UnknownOpcode { major, minor }),
             },
             IntCmp => match minor {
@@ -364,6 +369,7 @@ impl Uop {
             ModI64 { .. }
             | LeI64 { .. }
             | LeF64 { .. }
+            | NegF64 { .. }
             | UCallg { .. }
             | ArenaRestore { .. }
             | StrCatArena { .. } => 4,
@@ -431,6 +437,7 @@ impl Uop {
             | TagNew { dst, .. }
             | CvtI2F { dst, .. }
             | CvtF2I { dst, .. }
+            | NegF64 { dst, .. }
             | UClosureNew { dst, .. }
             | UMov { dst, .. } => dst,
             Jmpif { cond, .. } | JmpifNot { cond, .. } => cond,
@@ -483,7 +490,9 @@ impl Uop {
             UClosureNew { func, n, .. } => Bc::Reg { b: func, c: n },
             UCaptureStore { obj, idx, .. } => Bc::Reg { b: obj, c: idx },
             TagTest { src, tag, .. } | TagTestNot { src, tag, .. } => Bc::Reg { b: src, c: tag },
-            CvtI2F { src, .. } | CvtF2I { src, .. } | UMov { src, .. } => Bc::Reg { b: src, c: 0 },
+            CvtI2F { src, .. } | CvtF2I { src, .. } | NegF64 { src, .. } | UMov { src, .. } => {
+                Bc::Reg { b: src, c: 0 }
+            },
             AddI64 { lhs, rhs, .. }
             | SubI64 { lhs, rhs, .. }
             | MulI64 { lhs, rhs, .. }

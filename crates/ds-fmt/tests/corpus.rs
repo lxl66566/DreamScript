@@ -159,7 +159,7 @@ fn corpus_files_reach_a_fixed_point() {
         &mut paths,
     );
     assert_eq!(
-        conformance, 115,
+        conformance, 116,
         "conformance .ds count drifted; move the pin with the corpus landing"
     );
     assert_eq!(

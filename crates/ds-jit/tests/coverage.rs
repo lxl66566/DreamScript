@@ -736,6 +736,21 @@ fn cases(uop: Uop) -> Vec<Case> {
         | Uop::DivF64 { dst, .. } => {
             binary(&[uop, Uop::Ret { src: dst }], SlotType::F64, SlotType::F64)
         },
+        // no stencil: the body refuses at its own word and stays
+        // interpreted, tier 1 answering the op
+        Uop::NegF64 { .. } => Case::refuses(
+            vec![FnFix::new(
+                "entry",
+                &[SlotType::F64, SlotType::F64],
+                2,
+                0,
+                vec![],
+                &[uop, Uop::Ret { src: 1 }],
+            )],
+            "Unsupported",
+            Some(1),
+            Some("NEG_F64"),
+        ),
         Uop::EqF64 { dst, .. }
         | Uop::NeqF64 { dst, .. }
         | Uop::LtF64 { dst, .. }

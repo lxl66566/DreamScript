@@ -1,0 +1,44 @@
+// source: the float negation truth card tut-float-negation-lower-gap (route a: the uop set gains NEGF64, ruled machine-made pending author review)
+// purpose: the unary `-` over floats lowers honestly — the runtime op flips the IEEE sign bit, so the signed zero carries its own sign away (`-(0.0)` answers `-0.0`, the word the `0.0 - x` fold cannot produce), a NaN answers the sign-flipped word under the bit-structural equality, a nested `--x` answers its operand, and the block-local const spelling answers the same words the runtime computes
+// items:
+// neg: stage: run
+// negation-values: stage: run
+// signed-zero: stage: run
+// double-negation: stage: run
+// const-parity: stage: run
+// nan-face: stage: run
+// main: stage: run
+
+fn neg(x: float) -> float {
+  -x
+}
+
+fn negation_values() -> bool {
+  neg(1.5) == -1.5 && neg(-2.25) == 2.25 && neg(2.5) + 3.0 == 0.5
+}
+
+fn signed_zero() -> bool {
+  neg(0.0) == -0.0 && !(neg(0.0) == 0.0) && str(neg(0.0)) == "-0.0" && 1.0 / neg(0.0) == 0.0 - 1.0 / 0.0
+}
+
+fn double_negation() -> bool {
+  - -2.5 == 2.5 && - -(0.0) == 0.0 && neg(neg(0.75)) == 0.75 && -(-3.25) == 3.25
+}
+
+fn const_parity() -> bool {
+  const z = -1.5
+  str(z) == "-1.5" && z == neg(1.5)
+}
+
+fn nan_face() -> bool {
+  const nan = 0.0 / 0.0
+  str(-nan) == "nan" && !(-nan == nan) && nan == nan
+}
+
+fn main() -> () {
+  println("values ${negation_values()}")
+  println("zero ${signed_zero()}")
+  println("double ${double_negation()}")
+  println("const ${const_parity()}")
+  println("nan ${nan_face()}")
+}

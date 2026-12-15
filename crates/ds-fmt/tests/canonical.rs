@@ -165,9 +165,12 @@ fn string_literals_verbatim() {
 }
 
 #[test]
-fn numeric_separators_are_canonicalized_away() {
-    // The AST stores separator-free digit text; the canonical form is the
-    // compact spelling (separators are input laxity).
+fn numeric_literals_print_the_canonical_bare_digits() {
+    // The number-printer contract: the canonical form is the AST's bare
+    // digit text, so separators are accepted input sugar the printer
+    // never reproduces (radix prefixes and width suffixes keep their
+    // spellings, the value is untouched), and the output is a fixed
+    // point.
     assert_eq!(
         fmt_once("t.ds", "const a = 1_000_000i64\n"),
         "const a = 1000000i64\n"
@@ -175,6 +178,20 @@ fn numeric_separators_are_canonicalized_away() {
     assert_eq!(
         fmt_once("t.ds", "const d = 0b1010_1010u8\n"),
         "const d = 0b10101010u8\n"
+    );
+    assert_eq!(
+        fmt_once("t.ds", "const h = 0xFF_FFu32\nconst o = 0o777_000\n"),
+        "const h = 0xFFFFu32\nconst o = 0o777000\n"
+    );
+    assert_eq!(
+        fmt_once("t.ds", "const f = 1_000.5f32\n"),
+        "const f = 1000.5f32\n"
+    );
+    let once = fmt_once("t.ds", "const n = 1_234_567\n");
+    assert_eq!(
+        fmt_once("t.ds", &once),
+        once,
+        "the bare form is a fixed point"
     );
 }
 

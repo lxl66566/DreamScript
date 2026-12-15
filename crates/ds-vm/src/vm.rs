@@ -733,6 +733,7 @@ const OP_ADD_F64: u8 = 0x20;
 const OP_SUB_F64: u8 = 0x21;
 const OP_MUL_F64: u8 = 0x22;
 const OP_DIV_F64: u8 = 0x23;
+const OP_NEG_F64: u8 = 0x24;
 const OP_EQ_I64: u8 = 0x30;
 const OP_NEQ_I64: u8 = 0x31;
 const OP_LT_I64: u8 = 0x32;
@@ -816,6 +817,7 @@ const DISPATCH_ARMS: &[ServedArm] = &[
     ServedArm::One(OP_SUB_F64),
     ServedArm::One(OP_MUL_F64),
     ServedArm::One(OP_DIV_F64),
+    ServedArm::One(OP_NEG_F64),
     ServedArm::One(OP_EQ_I64),
     ServedArm::One(OP_NEQ_I64),
     ServedArm::One(OP_LT_I64),
@@ -1848,7 +1850,7 @@ mod tests {
             .collect();
         assert!(missing.is_empty(), "no arm serves {missing:#04x?}");
         assert!(stale.is_empty(), "no variant owns {stale:#04x?}");
-        assert_eq!(sorted.len(), canonical.len(), "63 uops plus the RC pair");
+        assert_eq!(sorted.len(), canonical.len(), "64 uops plus the RC pair");
         for byte in EMISSION_LESS {
             assert!(sorted.contains(&byte), "byte {byte:#04x} unserved");
         }

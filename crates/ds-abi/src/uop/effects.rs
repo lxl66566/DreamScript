@@ -9,8 +9,9 @@ use super::{
         Calls, CallsSpan, Callt, Calltg, CaptureStore, ClosureNew, CvtF2I, CvtI2F, DivF64, DivI64,
         EqBool, EqF64, EqI64, EqStr, ErrMark, Funcf, GeF64, GeI64, GtF64, GtI64, Halt, Jmp, Jmpif,
         JmpifNot, Kconst, Kimm, Kstr, KstrBorrow, LeF64, LeI64, LtF64, LtI64, ModI64, Mov, MulF64,
-        MulI64, NeqBool, NeqF64, NeqI64, NeqStr, Ret, RetSpan, ShlI64, ShrI64, StrCat, StrCatArena,
-        SubF64, SubI64, TagNew, TagTest, TagTestNot, WrapAddI64, WrapMulI64, WrapSubI64,
+        MulI64, NegF64, NeqBool, NeqF64, NeqI64, NeqStr, Ret, RetSpan, ShlI64, ShrI64, StrCat,
+        StrCatArena, SubF64, SubI64, TagNew, TagTest, TagTestNot, WrapAddI64, WrapMulI64,
+        WrapSubI64,
     },
 };
 
@@ -29,7 +30,7 @@ pub enum Major {
     /// WRAPMULI64 wrapping, SHLI64/SHRI64 trapping past
     /// the bit width, BITAND/BITXOR/BITOR total.
     IntArith = 0x1,
-    /// 0x2 — f64 arithmetic: ADDF64, SUBF64, MULF64, DIVF64.
+    /// 0x2 — f64 arithmetic: ADDF64, SUBF64, MULF64, DIVF64, NEGF64.
     FloatArith = 0x2,
     /// 0x3 — i64 comparisons: EQI64 .. GTI64 (XOR-negated minor pairs).
     IntCmp = 0x3,
@@ -159,7 +160,9 @@ impl Uop {
             | BitAndI64 { .. }
             | BitXorI64 { .. }
             | BitOrI64 { .. } => Major::IntArith,
-            AddF64 { .. } | SubF64 { .. } | MulF64 { .. } | DivF64 { .. } => Major::FloatArith,
+            AddF64 { .. } | SubF64 { .. } | MulF64 { .. } | DivF64 { .. } | NegF64 { .. } => {
+                Major::FloatArith
+            },
             EqI64 { .. }
             | NeqI64 { .. }
             | LtI64 { .. }
@@ -230,6 +233,7 @@ impl Uop {
             Halt { slot } => SlotList::new(*slot, &[]),
             CvtI2F { src, .. }
             | CvtF2I { src, .. }
+            | NegF64 { src, .. }
             | ArenaRestore { src }
             | Mov { src, .. }
             | TagTest { src, .. }
@@ -324,6 +328,7 @@ impl Uop {
             | TagNew { dst, .. }
             | CvtI2F { dst, .. }
             | CvtF2I { dst, .. }
+            | NegF64 { dst, .. }
             | ClosureNew { dst, .. }
             | Mov { dst, .. } => SlotList::new(*dst, &[]),
             Jmp { .. }

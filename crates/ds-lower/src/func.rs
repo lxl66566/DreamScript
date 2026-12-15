@@ -129,6 +129,7 @@ pub(crate) enum DataOp {
     SubF64,
     MulF64,
     DivF64,
+    NegF64,
     EqI64,
     LtI64,
     GeI64,
@@ -167,6 +168,8 @@ impl DataOp {
             Self::SubF64 => Uop::SubF64 { dst, lhs, rhs },
             Self::MulF64 => Uop::MulF64 { dst, lhs, rhs },
             Self::DivF64 => Uop::DivF64 { dst, lhs, rhs },
+            // the float negation's rhs operand is unused: the uop is unary
+            Self::NegF64 => Uop::NegF64 { dst, src: lhs },
             Self::EqI64 => Uop::EqI64 { dst, lhs, rhs },
             Self::LtI64 => Uop::LtI64 { dst, lhs, rhs },
             Self::GeI64 => Uop::GeI64 { dst, lhs, rhs },
@@ -205,7 +208,8 @@ impl DataOp {
             | Self::AddF64
             | Self::SubF64
             | Self::MulF64
-            | Self::DivF64 => lhs,
+            | Self::DivF64
+            | Self::NegF64 => lhs,
             _ => SlotType::Bool,
         }
     }

@@ -41,6 +41,8 @@ fn samples() -> Vec<Uop> {
             dst: 255,
             kidx: KMAX,
         },
+        NegF64 { dst: 3, src: 7 },
+        NegF64 { dst: 255, src: 255 },
     ];
     s.extend(r3_samples![
         AddI64,
@@ -385,6 +387,7 @@ fn documented_opcodes() -> Vec<(Uop, u8)> {
             },
             0x23,
         ),
+        (NegF64 { dst: 0, src: 0 }, 0x24),
         (
             EqI64 {
                 dst: 0,
@@ -799,6 +802,13 @@ fn field_map_matches_the_module_doc_table() {
             },
             0xa711_abcd,
         ),
+        (
+            NegF64 {
+                dst: 0x11,
+                src: 0x22,
+            },
+            0x2411_2200,
+        ),
         (Ret { src: 0x11 }, 0xa211_0000),
         (RetSpan { src: 0x11, n: 0x33 }, 0xa311_0033),
         (
@@ -817,7 +827,7 @@ fn field_map_matches_the_module_doc_table() {
         0x15 WrapAddI64, 0x16 WrapSubI64, 0x17 WrapMulI64, 0x18 ShlI64, 0x19 ShrI64,
         0x1A BitAndI64, 0x1B BitXorI64, 0x1C BitOrI64,
     ]);
-    assert_eq!(cases.len(), 62, "one sentinel per variant");
+    assert_eq!(cases.len(), 63, "one sentinel per variant");
     for (uop, word) in cases {
         assert_eq!(uop.encode(0), Ok(word), "field map drift: {uop:?}");
     }
@@ -1164,6 +1174,7 @@ fn effects_are_consistent_with_slot_operands() {
             | ArenaMark { dst } => vec![dst],
             CvtI2F { dst, src }
             | CvtF2I { dst, src }
+            | NegF64 { dst, src }
             | Mov { dst, src }
             | TagTest { dst, src, .. }
             | TagTestNot { dst, src, .. } => vec![dst, src],

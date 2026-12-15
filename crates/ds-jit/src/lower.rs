@@ -1409,6 +1409,12 @@ impl Lowerer<'_> {
             Uop::DivF64 { dst, lhs, rhs } => {
                 self.binary(pc, Bin::DivF64, dst, lhs, rhs, env, insts)
             },
+            // no stencil yet: the body refuses and stays interpreted (the
+            // honest degradation), tier 1 answers the op
+            Uop::NegF64 { .. } | Uop::CaptureStore { .. } => Err(LowerError::Unsupported {
+                pc,
+                op: uop_name(uop),
+            }),
             Uop::EqI64 { dst, lhs, rhs } => self.binary(pc, Bin::EqI64, dst, lhs, rhs, env, insts),
             Uop::NeqI64 { dst, lhs, rhs } => {
                 self.binary(pc, Bin::NeqI64, dst, lhs, rhs, env, insts)
@@ -1642,10 +1648,6 @@ impl Lowerer<'_> {
                 self.write(env, pc, dst, v)?;
                 Ok(None)
             },
-            Uop::CaptureStore { .. } => Err(LowerError::Unsupported {
-                pc,
-                op: uop_name(uop),
-            }),
         }
     }
 
@@ -1908,6 +1910,7 @@ impl Lowerer<'_> {
 
 fn uop_name(uop: Uop) -> &'static str {
     match uop {
+        Uop::NegF64 { .. } => "NEG_F64",
         Uop::ErrMark => "ERR_MARK",
         Uop::ArenaMark { .. } => "ARENA_MARK",
         Uop::ArenaRestore { .. } => "ARENA_RESTORE",

@@ -40,7 +40,8 @@
 //! | Const (0x0)          | KIMM, KCONST, KSTR,   | dst slot | —          | —          | const idx
 //! |                      | KSTR_BORROW           |          |            |            |           |
 //! | IntArith (0x1)       | ADDI64 .. BITORI64      | dst slot | lhs slot   | rhs slot   | —
-//! | FloatArith (0x2)     | ADDF64 .. DIVF64        | dst slot | lhs slot   | rhs slot   | —
+//! | FloatArith (0x2)     | ADDF64 .. DIVF64,       | dst slot | lhs slot   | rhs slot   | —
+//! |                      | NEGF64                  |          | (src)      | (zero)     |   |
 //! | IntCmp (0x3)         | EQI64 .. GTI64          | dst slot | lhs slot   | rhs slot   | —
 //! | FloatCmp (0x4)       | EQF64 .. GTF64          | dst slot | lhs slot   | rhs slot   | —
 //! | BoolCmp (0x5)        | EQBOOL, NEQBOOL         | dst slot | lhs slot   | rhs slot   | —
@@ -253,6 +254,12 @@ pub enum Uop {
     MulF64 { dst: u8, lhs: u8, rhs: u8 },
     /// `0x2.3` — `slots[dst] = slots[lhs] / slots[rhs]`, f64.
     DivF64 { dst: u8, lhs: u8, rhs: u8 },
+    /// `0x2.4` — `slots[dst] = -slots[src]`, f64 negation: the IEEE sign
+    /// bit flips, so a zero carries its own sign away (`-(0.0)` answers
+    /// `-0.0`, the bits `0.0 - x` cannot produce) and a NaN keeps its
+    /// payload quiet. An extension: the checker types `-` over floats and
+    /// no existing uop negates one; `c` is reserved zero.
+    NegF64 { dst: u8, src: u8 },
     /// `0x3.0` — `slots[dst] = slots[lhs] == slots[rhs]`, unboxed bool;
     /// `0x3.0 ^ 1 == 0x3.1` (NEQI64).
     EqI64 { dst: u8, lhs: u8, rhs: u8 },

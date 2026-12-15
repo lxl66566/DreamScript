@@ -967,6 +967,22 @@ fn the_float_surface_answers_the_family_and_the_ordering_pair() {
     );
 }
 
+#[test]
+fn the_float_negation_answers_the_signed_zero_and_the_double_flip() {
+    // the unary `-` over floats answers the IEEE negate end to end: the
+    // signed zero carries its own sign away (`-(0.0)` reads `-0.0`, the
+    // word the `0.0 - x` fold cannot produce under the bit-structural
+    // equality), a NaN answers the sign-flipped word, the nested `--x`
+    // answers its operand, and the block-local const spelling answers
+    // the runtime words (the tier twin rides the golden: the writer
+    // refuses the op and the interpreted fallback answers the same
+    // bytes)
+    run_golden(
+        "float_negation.ds",
+        "values true\nzero true\ndouble true\nconst true\nnan true\n",
+    );
+}
+
 /// The positional member read's own corpus: the entries/zip/enumerate
 /// consumption through `.0`/`.1`, the method chain over a projected
 /// element, the nested tuple arm matching through its literal leaves,
