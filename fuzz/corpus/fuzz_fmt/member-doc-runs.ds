@@ -1,0 +1,20 @@
+//// helpers
+/// the trait
+trait animal {
+/// speaks
+fn speak(self) -> string
+}
+enum shape {
+point {
+/// radius
+r: int
+}
+}
+struct spot {
+/// x
+x: int
+}
+impl animal for spot {
+/// the impl
+fn speak(self) -> string { "" }
+}

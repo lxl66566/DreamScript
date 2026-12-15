@@ -1,0 +1,11 @@
+enum kind {
+/// A string.
+string
+/// A table.
+table
+}
+enum shape {
+/// Center and radius.
+point { x: int, y: int }
+none
+}

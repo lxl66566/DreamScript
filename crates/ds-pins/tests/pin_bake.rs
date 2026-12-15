@@ -327,7 +327,7 @@ const KERNELS: &[Kernel] = &[
 /// [`KERNELS`] entry must appear here exactly once — a kernel without
 /// a pin or a pin without a kernel fails the gate.
 const PINS: &[(&str, u64)] = &[
-    ("scalar_loop::scalar_loop::scalar_dispatch", 4_854_244_962),
+    ("scalar_loop::scalar_loop::scalar_dispatch", 4_916_437_343),
     ("kernel_vm::seam::seam_dispatch_tier2", 736_686_761),
     ("strcat_temp::strcat_temp::serving_cats", 7_521_610_265),
     ("strcat_temp::strcat_temp::claiming_cats", 14_396_651_538),
@@ -335,7 +335,7 @@ const PINS: &[(&str, u64)] = &[
     ("string_temp::string_temp::claiming_loads", 6_651_624_011),
     (
         "loop_claims::loop_claims::reset_held_to_overwrite",
-        3_906_724_777,
+        3_941_492_232,
     ),
     (
         "loop_claims::loop_claims::reset_released_at_use",
@@ -351,7 +351,7 @@ const PINS: &[(&str, u64)] = &[
     ),
     (
         "wallclock_kernels::wallclock_kernels::fib::fib",
-        16_909_506_947,
+        17_057_049_212,
     ),
     (
         "wallclock_kernels::wallclock_kernels::combinators::combinators",

@@ -38,6 +38,24 @@ name  = "gen_lower_seeds"
 path  = "tools/gen_lower_seeds.rs"
 test  = false
 
+# Not a fuzz target: writes the five-byte word frames of the fuzz_code_words
+# corpus (see the file's header comment).
+[[bin]]
+bench = false
+doc   = false
+name  = "gen_word_seeds"
+path  = "tools/gen_word_seeds.rs"
+test  = false
+
+# Not a fuzz target: writes the dsi prefix seeds of the fuzz_dsi_prefix
+# corpus (see the file's header comment).
+[[bin]]
+bench = false
+doc   = false
+name  = "gen_dsi_seeds"
+path  = "tools/gen_dsi_seeds.rs"
+test  = false
+
 [[bin]]
 bench = false
 doc   = false
@@ -152,10 +170,10 @@ ds-meta       = { path = "../crates/ds-meta" }
 ds-mod        = { path = "../crates/ds-mod" }
 ds-parse      = { path = "../crates/ds-parse" }
 ds-pkg        = { path = "../crates/ds-pkg" }
+ds-query      = { path = "../crates/ds-query" }
 # the ambient the parity leg registers: the merged composition the entry
 # session serves, its declared rows and world caps beside it
 ds-stdlib     = { path = "../crates/ds-stdlib" }
-ds-query      = { path = "../crates/ds-query" }
 ds-vm         = { path = "../crates/ds-vm" }
 libfuzzer-sys = "0.4"
 # The frame leg's output decoding and its session's in-process streams.

@@ -227,3 +227,34 @@ fn line_comment_trailing_carriage_returns_trim() {
     assert_eq!(once, "//uoooon\u{FFFD}\n");
     common::check("cr_artifact", &source);
 }
+
+/// Every committed seed of the cargo-fuzz corpus holds the gate set: the
+/// corpus carries the formatter's budget faces (doc runs, comment
+/// placement, separator sections, layout runs), so a budget regression
+/// surfaces on the corpus sweep the same commit the seed lands. Only
+/// `*.ds` files are seeds; extension-less files are local campaign
+/// outputs and are skipped so the run stays deterministic. A committed
+/// seed must parse (the corpus is the campaign's carrier, not noise).
+#[test]
+fn corpus_seeds_hold_the_gates() {
+    const DIR: &str = "../../fuzz/corpus/fuzz_fmt";
+    let mut seeds: Vec<_> = std::fs::read_dir(DIR)
+        .unwrap_or_else(|err| panic!("{DIR}: {err}"))
+        .map(|entry| entry.expect("readable dir entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "ds"))
+        .collect();
+    seeds.sort();
+    assert!(
+        seeds.len() >= 4,
+        "the committed seed corpus must be present (found {})",
+        seeds.len()
+    );
+    for path in seeds {
+        let name = path.display().to_string();
+        let seed = std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{name}: {err}"));
+        assert!(
+            hold_gates(&name, &seed),
+            "{name}: a committed seed must parse, so the gates must hold"
+        );
+    }
+}

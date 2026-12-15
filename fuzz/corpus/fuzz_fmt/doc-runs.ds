@@ -1,0 +1,5 @@
+/// parses one row
+fn parse_row(s: string) -> int { 0 }
+/// loose
+
+fn other() -> int { 1 }

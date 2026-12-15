@@ -1,0 +1,8 @@
+const one = 1
+
+
+var n: int = 0
+
+fn f() {
+if a { 1 } else if b { 2 } else { 3 }
+}

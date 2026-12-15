@@ -68,3 +68,38 @@ fn drawn_words_decode_canonically_or_refuse() {
         total.words
     );
 }
+
+/// Every committed seed frame holds the property, and the corpus reaches
+/// both census paths: the valid-word baseline keeps the campaign's accept
+/// path anchored, and the unknown-major frame pins the refusal half. Only
+/// `*.frame` files are seeds; extension-less files are local campaign
+/// outputs and are skipped so the run stays deterministic.
+#[test]
+fn corpus_frames_hold_the_property() {
+    const DIR: &str = "../../fuzz/corpus/fuzz_code_words";
+    let mut seeds: Vec<_> = std::fs::read_dir(DIR)
+        .unwrap_or_else(|err| panic!("{DIR}: {err}"))
+        .map(|entry| entry.expect("readable dir entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "frame"))
+        .collect();
+    seeds.sort();
+    assert!(
+        seeds.len() >= 5,
+        "the committed seed corpus must be present (found {})",
+        seeds.len()
+    );
+    let mut total = Census::default();
+    for path in seeds {
+        let bytes = std::fs::read(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+        let census = exercise(&bytes);
+        total.words += census.words;
+        total.accepted += census.accepted;
+    }
+    assert!(total.words > 0, "the seed frames must decode words");
+    assert!(
+        total.accepted > 0,
+        "the seed frames must reach the accept path (got {}/{})",
+        total.accepted,
+        total.words
+    );
+}

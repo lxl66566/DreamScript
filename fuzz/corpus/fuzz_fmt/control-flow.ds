@@ -1,0 +1,7 @@
+fn f() {
+for i in 0..n { g(i) }
+while c { break }
+const g = (a: int, b: int) => a + b
+xs.push(1)
+match x { a | b if g(x) => 1, _ => 2, }
+}
