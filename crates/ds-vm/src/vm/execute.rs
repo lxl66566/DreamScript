@@ -90,18 +90,25 @@ impl Vm {
             // the debugger's stop-before guards the interpreted dispatch's
             // per-word read, so a debugged drive stays interpreted here
             // exactly as the run door's compiled path disengages
+            let facts = self.registry.pinned(active.version).word1(active.func);
             if first_dispatch
                 && self.tier2
                 && !stop_armed
                 && pc.0 == 0
                 && self.callinfo.len() == 1
                 && fp == 0
-                && self
-                    .registry
-                    .pinned(active.version)
-                    .word1(active.func)
-                    .is_some()
+                && facts.is_some()
             {
+                // the eligibility gate: an OSR-eligible body (no guarded
+                // self-call, no self tail transfer) arms the marking and
+                // stamps the armed stop-door shim into this seam's own
+                // context — the marking save/restored around the seam
+                // call, so a nested entry's disarm restores it
+                let osr_eligible = facts.is_some_and(|facts| facts.osr_eligible);
+                let was_osr = self.osr_entered.take();
+                if osr_eligible {
+                    self.osr_entered = Some(active.func);
+                }
                 // the VM face: the same stamping every call arm builds
                 let vm = std::ptr::from_ref(self);
                 let captures = self.pool[self.current.index()].entry_captures;
@@ -116,10 +123,11 @@ impl Vm {
                     vm,
                     &mut self.out,
                 );
+                let ctx = if osr_eligible { word1::arm_osr_shim(ctx) } else { ctx };
                 // the entry frame's claim directory: the ride-end mirror's
                 // source, derived once here (the walk caches per function)
                 let sites = self.hook_sites_for(active.version, active.func);
-                match word1::entry(
+                let outcome = word1::entry(
                     &self.registry,
                     &mut self.stack,
                     &ctx,
@@ -128,7 +136,9 @@ impl Vm {
                     fp,
                     captures,
                     &sites,
-                ) {
+                );
+                self.osr_entered = was_osr;
+                match outcome {
                     // the page answered the whole body: the entry frame's
                     // return is the fiber's Root completion, exactly the
                     // interpreted RET's arm
@@ -151,6 +161,38 @@ impl Vm {
                         word1::SeamRefusal::Cargo | word1::SeamRefusal::Suspend => {
                             self.pool[self.current.index()].first_dispatch = true;
                             return Ok(self.park_preempted(&active, pc));
+                        },
+                        // the fair OSR exit: the spill run moved the edge
+                        // transfer into the anchors, the claim witness
+                        // mirrored out of the dying scratch — the live
+                        // set decodes into the standing entry frame's
+                        // slots (slot i at fp+1+i), the words the
+                        // interpreted continuation reads. The resume is
+                        // mid-body at the back edge's own pc: the guard
+                        // stays disarmed (re-consulting the page would
+                        // restart the body), and the next turn's ceiling
+                        // is tier 1's own.
+                        word1::SeamRefusal::Fair { func, at, live } => {
+                            let kinds = self.registry.pinned(active.version).functions()
+                                [func as usize]
+                                .layout
+                                .slots();
+                            for (slot, word) in live.iter().enumerate() {
+                                let Some(kind) = kinds.get(slot) else {
+                                    break;
+                                };
+                                let at_slot = fp + 1 + slot;
+                                if at_slot < self.stack.len() {
+                                    self.stack[at_slot] = Word::Slot(word1::value_of(*word, *kind));
+                                }
+                            }
+                            return Ok(self.park_preempted(
+                                &Active {
+                                    version: active.version,
+                                    func,
+                                },
+                                CodePc(at),
+                            ));
                         },
                         word1::SeamRefusal::Cancel => match self.cancel_current() {
                             Some((a, at)) => {
@@ -554,6 +596,15 @@ impl Vm {
                             word1::SeamRefusal::Cargo | word1::SeamRefusal::Suspend => {
                                 return Ok(self.park_preempted(&active, pc))
                             },
+                            // the fair OSR exit names the entered page
+                            // alone (the armed shim is stamped only
+                            // there): a call-site Fair is the
+                            // corrupted-record class
+                            word1::SeamRefusal::Fair { .. } => {
+                                unreachable!(
+                                    "a fair OSR exit at a call site names a corrupted record"
+                                )
+                            },
                             word1::SeamRefusal::Cancel => match self.cancel_current() {
                                 Some((a, at)) => {
                                     active = a;
@@ -597,6 +648,15 @@ impl Vm {
                         match $e {
                             word1::SeamRefusal::Cargo | word1::SeamRefusal::Suspend => {
                                 return Ok(self.park_preempted(&active, pc))
+                            },
+                            // the fair OSR exit names the entered page
+                            // alone (the armed shim is stamped only
+                            // there): a tail-site Fair is the
+                            // corrupted-record class
+                            word1::SeamRefusal::Fair { .. } => {
+                                unreachable!(
+                                    "a fair OSR exit at a tail site names a corrupted record"
+                                )
                             },
                             word1::SeamRefusal::Cancel => match self.cancel_current() {
                                 Some((a, at)) => {

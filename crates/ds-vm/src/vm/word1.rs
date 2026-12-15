@@ -165,6 +165,23 @@ pub(super) enum SeamRefusal {
     /// parking the fiber at its own site, the drive ending with the bare
     /// bounce tag the suspension outcome carries.
     Suspend,
+    /// The eligibility-gated fair OSR exit: the entered page's own back
+    /// edge handed the turn ceiling to the interpreted cadence. `live`
+    /// is the edge transfer — the body slots' exit versions in slot
+    /// order, copied out of the seam's buffer before it dies — and
+    /// `func`/`at` name the record's own position (the back edge's
+    /// stream pc). The entry seams' consumers spill `live` into the
+    /// standing entry frame and park at the back edge; the resume is
+    /// mid-body interpreted, never a whole-body restart (the level-based
+    /// wait would re-bite one).
+    Fair {
+        /// The door's own function (the marked entered function).
+        func: u32,
+        /// The back edge's stream pc, the resume point.
+        at: u32,
+        /// The body slots' exit versions, slot order.
+        live: Vec<u64>,
+    },
 }
 
 /// The report frames a page trap renders, outermost first: one frame per
@@ -533,6 +550,17 @@ fn run_page(
             TrapKind::StopCargoPark => return Err(SeamRefusal::Cargo),
             TrapKind::StopCancelCut => return Err(SeamRefusal::Cancel),
             TrapKind::StopSuspendPark => return Err(SeamRefusal::Suspend),
+            // the eligibility-gated fair OSR exit: the live set is the
+            // edge transfer, the body slots' exit versions sitting at
+            // the spill run's anchors — copied out here, the seam's
+            // buffer dying with this frame
+            TrapKind::StopFairOsr => {
+                let body_len = registry.pinned(version).functions()[func as usize]
+                    .layout
+                    .body_len();
+                let live = scratch[TRAP_WORDS..TRAP_WORDS + body_len].to_vec();
+                return Err(SeamRefusal::Fair { func, at, live });
+            },
         };
         // tier 1's counter saturates, so an outgrown count answers the same
         // honest lower bound
@@ -795,7 +823,7 @@ fn raw_of(index: usize, word: Value, want: SlotType) -> Result<u64, Trap> {
 /// load, a fresh owned row for a native call's answer — both decode
 /// through [`RefId`] with no translation.
 #[allow(clippy::cast_possible_truncation)]
-fn value_of(word: u64, kind: SlotType) -> Value {
+pub(in crate::vm) fn value_of(word: u64, kind: SlotType) -> Value {
     match kind {
         SlotType::I64 => Value::I64(word.cast_signed()),
         SlotType::F64 => Value::F64(f64::from_bits(word)),
@@ -2268,6 +2296,17 @@ pub(super) fn word1_ctx(
     ctx
 }
 
+/// Stamps the OSR-armed stop-door shim into the context the entry seam
+/// built: the plain pages' contexts keep the plain shim, so the armed
+/// body's fair arm exists only where the marking (the eligibility gate's
+/// other half) stands. The context dies with the seam's own run — no
+/// restore face, nothing to desync.
+#[must_use]
+#[allow(clippy::large_types_passed_by_value)] // the context is the seam's own by-value word record, moved once into the run
+pub(super) fn arm_osr_shim(ctx: Ctx) -> Ctx {
+    ctx.with_shim(word1::ctx::STOP_DOOR, shim_stop_door_osr)
+}
+
 /// The observation shim's body: the back-edge stop door's one call — the
 /// full interpreted door family over the driving VM, the same fns the
 /// dispatch's cadence runs. The calling stencil carries the door's own
@@ -2282,8 +2321,18 @@ pub(super) fn word1_ctx(
 /// # Safety
 ///
 /// [`intern_borrow_body`]'s contract.
+/// `OSR` arms the fair turn-ceiling arm: the entry seams stamp the armed
+/// instantiation into their own contexts beside the marked function, so
+/// the arm exists only where the standing entry frame is the door's own
+/// invocation's frame; every other context keeps the plain body, whose
+/// fair arm is compiled out.
 #[inline(never)]
-unsafe extern "C" fn stop_door_body(ctx: *const Ctx, _out: *mut u64, a: u64, b: u64) -> u64 {
+unsafe extern "C" fn stop_door_body<const OSR: bool>(
+    ctx: *const Ctx,
+    _out: *mut u64,
+    a: u64,
+    b: u64,
+) -> u64 {
     // the VM face is the driving machine: the reconstruction is the
     // confinement's spelling, the same face the store and the routing
     // table ride — the drive holds no other mutator while the shim runs,
@@ -2295,7 +2344,8 @@ unsafe extern "C" fn stop_door_body(ctx: *const Ctx, _out: *mut u64, a: u64, b: 
         .expect("the context's version index fits u32");
     let at = u32::try_from(a).expect("the door's own stream pc fits u32");
     let func = u32::try_from(b).expect("the writer's own table index fits u32");
-    vm.word1_stop_door(version, func, at).unwrap_or_default()
+    vm.word1_stop_door::<OSR>(version, func, at)
+        .unwrap_or_default()
 }
 
 /// The stop door's shim pointer: the wrapper preserving the paste's
@@ -2318,7 +2368,7 @@ unsafe extern "C" fn shim_stop_door(ctx: *const Ctx, out: *mut u64, a: u64, b: u
                 "pop r8",
                 "pop r10",
                 "pop r11",
-                body = sym stop_door_body,
+                body = sym stop_door_body::<false>,
                 in("rdi") ctx,
                 in("rsi") out,
                 in("rdx") a,
@@ -2330,7 +2380,42 @@ unsafe extern "C" fn shim_stop_door(ctx: *const Ctx, out: *mut u64, a: u64, b: u
     }
     #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
     unsafe {
-        stop_door_body(ctx, out, a, b)
+        stop_door_body::<false>(ctx, out, a, b)
+    }
+}
+
+/// The armed instantiation's wrapper: the same persistent-register
+/// bracket around [`stop_door_body`] with `OSR` armed.
+///
+/// # Safety
+///
+/// [`stop_door_body`]'s contract.
+unsafe extern "C" fn shim_stop_door_osr(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    {
+        let code;
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym stop_door_body::<true>,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                out("rax") code,
+            );
+        }
+        code
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    unsafe {
+        stop_door_body::<true>(ctx, out, a, b)
     }
 }
 
@@ -3751,6 +3836,8 @@ mod native_call_pins {
 
 #[cfg(test)]
 mod entry_pins {
+    use std::time::{Duration, Instant};
+
     use super::*;
     use crate::{
         fiber::{FIBER_ROOT, FiberState},
@@ -4020,6 +4107,258 @@ mod entry_pins {
             off.run("m", "main", &[]),
             Ok(FrameAnswer::one(Value::I64(200_000))),
             "the interpreted run answers the same body"
+        );
+    }
+
+    /// The str-building looper the claim leg rides: the bounded
+    /// `str_loop` shape — every iteration borrows the separator,
+    /// converts the counter through the covered `str_int` row,
+    /// concatenates, and folds the joined length — with the bound raised
+    /// past several stop-door windows. The `Ref` slots live across the
+    /// back edge, the claim rows the same words tier 1's frame carries.
+    fn str_module() -> ds_mod::Module {
+        let main = ds_mod::Function::new(
+            "str_loop",
+            FrameLayout::new(
+                vec![
+                    SlotType::I64,  // 0: i
+                    SlotType::Bool, // 1: t
+                    SlotType::I64,  // 2: zero
+                    SlotType::I64,  // 3: one
+                    SlotType::Ref,  // 4: lit
+                    SlotType::Ref,  // 5: word
+                    SlotType::Ref,  // 6: part
+                    SlotType::I64,  // 7: acc
+                    SlotType::I64,  // 8: bound
+                    SlotType::Raw,  // 9: o0
+                ],
+                0,
+                1,
+            )
+            .expect("layout"),
+            vec![
+                ds_mod::Constant::I64(1),              // k0
+                ds_mod::Constant::I64(0),              // k1
+                ds_mod::Constant::Str("#".to_owned()), // k2
+                ds_mod::Constant::FuncRef {
+                    key: ds_mod::FuncRefKey::Native("builtin".to_owned()),
+                    func: BUILTIN_STR_INT,
+                }, // k3
+                ds_mod::Constant::FuncRef {
+                    key: ds_mod::FuncRefKey::Native("builtin".to_owned()),
+                    func: BUILTIN_STR_BYTE_LEN,
+                }, // k4
+                ds_mod::Constant::I64(20_000),         // k5: the bound
+            ],
+            [
+                ds_abi::uop::Uop::Funcf { frame_slots: 10 }, // 0
+                ds_abi::uop::Uop::Kimm {
+                    dst: 2,
+                    kidx: ConstIdx(1),
+                }, // 1: zero
+                ds_abi::uop::Uop::Kimm {
+                    dst: 3,
+                    kidx: ConstIdx(0),
+                }, // 2: one
+                ds_abi::uop::Uop::Kimm {
+                    dst: 8,
+                    kidx: ConstIdx(5),
+                }, // 3: the bound
+                ds_abi::uop::Uop::LeI64 {
+                    dst: 1,
+                    lhs: 8,
+                    rhs: 0,
+                }, /* 4: head: t = bound <= i (the
+                                                              * exit test) */
+                ds_abi::uop::Uop::Jmpif {
+                    cond: 1,
+                    target: 16,
+                }, // 5: exit, the fold
+                ds_abi::uop::Uop::KstrBorrow {
+                    dst: 4,
+                    kidx: ConstIdx(2),
+                }, // 6
+                ds_abi::uop::Uop::Mov { dst: 9, src: 0 }, // 7: stage the counter
+                ds_abi::uop::Uop::Call {
+                    callee: ConstIdx(3),
+                    nargs: 1,
+                }, // 8: str_int(i)
+                ds_abi::uop::Uop::Mov { dst: 5, src: 9 }, // 9: the word
+                ds_abi::uop::Uop::StrCat {
+                    dst: 6,
+                    lhs: 4,
+                    rhs: 5,
+                }, // 10: the join
+                ds_abi::uop::Uop::Mov { dst: 9, src: 6 }, // 11: stage the join
+                ds_abi::uop::Uop::Call {
+                    callee: ConstIdx(4),
+                    nargs: 1,
+                }, // 12: byte_len
+                ds_abi::uop::Uop::WrapAddI64 {
+                    dst: 7,
+                    lhs: 7,
+                    rhs: 9,
+                }, // 13: acc += len
+                ds_abi::uop::Uop::WrapAddI64 {
+                    dst: 0,
+                    lhs: 0,
+                    rhs: 3,
+                }, // 14: i += 1
+                ds_abi::uop::Uop::Jmp { target: 4 },      // 15: the back edge
+                ds_abi::uop::Uop::Ret { src: 7 },         // 16
+            ],
+        )
+        .expect("the pin module builds");
+        ds_mod::Module::new("m", ds_mod::TargetClass::Bytecode, ds_mod::Hash128::ZERO)
+            .with_function(main)
+    }
+
+    /// The fair OSR exit's park position, the deterministic observation
+    /// the pins owe P6: the contained-drive face armed by hand (the
+    /// drive's fairness flag, a far timer the standing wait), the entry
+    /// seam's page ends its ride at the door's own back edge — pc 11,
+    /// the `Jmp` word the interpreted back edge parks at, never the
+    /// entry — with the guard NOT re-armed (the resume is mid-body;
+    /// re-consulting the page would restart it) and the spill run's live
+    /// set in the standing frame's slots. The disarmed resume continues
+    /// interpreted from that pc and completes tier 1's answer: the
+    /// spilled counter is the word the continuation reads, so the
+    /// answer's value proves the spill faithful. The interpreted twin
+    /// parks at the same pc under the same armed ceiling.
+    #[test]
+    fn the_fair_osr_exit_parks_at_the_back_edge_and_the_resume_continues_interpreted() {
+        // the interpreted twin's park position: the ceiling's own arm
+        let mut t1 = Vm::new(ModuleRegistry::new());
+        t1.install_dsmod(loop_module()).expect("module installs");
+        let (_v1, _f1) = arm_root(&mut t1, "m", "main");
+        t1.fair_drive = true;
+        t1.sched.timers.push(std::cmp::Reverse((
+            Instant::now() + Duration::from_secs(600),
+            0,
+        )));
+        let (active, pc) = t1.switch_in(FIBER_ROOT, Value::Tag(PLATFORM_NONE));
+        let outcome = t1
+            .execute_host_step::<false>(active, pc, usize::MAX)
+            .expect("the ride drives");
+        assert!(
+            matches!(outcome, DriveOutcome::Yielded(_)),
+            "the interpreted ceiling parks the loop"
+        );
+        let t1_pc = t1.pool[FIBER_ROOT.index()]
+            .resume
+            .as_ref()
+            .expect("the park carries its point")
+            .pc;
+        assert_eq!(
+            t1_pc,
+            CodePc(11),
+            "the interpreted back edge parks at the Jmp word"
+        );
+
+        let mut vm = Vm::new(ModuleRegistry::new());
+        vm.enable_tier2();
+        let row = vm.install_dsmod(loop_module()).expect("module installs");
+        let version_row = vm.registry().version(row).expect("the row is live");
+        let facts = version_row.word1(0).expect("the entry's page flips");
+        assert!(facts.osr_eligible, "the loop body carries no self site");
+        let (version, func_id) = arm_root(&mut vm, "m", "main");
+        vm.fair_drive = true;
+        vm.sched.timers.push(std::cmp::Reverse((
+            Instant::now() + Duration::from_secs(600),
+            0,
+        )));
+
+        let (active, pc) = vm.switch_in(FIBER_ROOT, Value::Tag(PLATFORM_NONE));
+        let outcome = vm
+            .execute_host_step::<false>(active, pc, usize::MAX)
+            .expect("the ride drives");
+        assert!(
+            matches!(outcome, DriveOutcome::Yielded(_)),
+            "the ride ends at the fair window"
+        );
+        {
+            let fiber = &vm.pool[FIBER_ROOT.index()];
+            assert_eq!(fiber.state, FiberState::Preempted);
+            let resume = fiber.resume.as_ref().expect("the park carries its point");
+            assert_eq!(resume.pc, t1_pc, "the OSR exit parks where tier 1 parks");
+            assert_eq!(resume.pc, resume.park);
+            assert_ne!(resume.pc, CodePc(0), "the resume is mid-body");
+            assert_eq!((resume.version, resume.func), (version, func_id));
+            assert!(
+                !fiber.first_dispatch,
+                "the guard stays disarmed: the resume re-consulting the page would restart the \
+                 body"
+            );
+        }
+        // the disarmed ceiling (the host drive's contract): the resumed
+        // drive continues interpreted from the back edge to tier 1's
+        // answer
+        vm.fair_drive = false;
+        vm.sched.timers.clear();
+        let (active, pc) = vm.switch_in(FIBER_ROOT, Value::Tag(PLATFORM_NONE));
+        assert_eq!(pc, t1_pc, "the resume dispatches at the back edge");
+        let outcome = vm
+            .execute_host_step::<false>(active, pc, usize::MAX)
+            .expect("the continuation drives");
+        assert!(
+            matches!(outcome, DriveOutcome::Died(ref a) if *a == FrameAnswer::one(Value::I64(200_000))),
+            "the spilled counter drives the continuation to tier 1's answer"
+        );
+    }
+
+    /// P4, the claim leg: the str-building looper with `Ref` slots live
+    /// across the back edge OSR-exits mid-loop (the same armed ceiling),
+    /// completes tier 1's answer through the resumed interpreted
+    /// continuation, and the death drain leaves the ledger exactly the
+    /// spawn's — the exit crossed no claim boundary, the page's count
+    /// discipline being tier 1's own.
+    #[test]
+    fn a_str_loop_osr_exit_completes_and_drains_the_claim_ledger() {
+        let mut vm = Vm::new(ModuleRegistry::new());
+        vm.enable_tier2();
+        let row = vm.install_dsmod(str_module()).expect("module installs");
+        let version_row = vm.registry().version(row).expect("the row is live");
+        let facts = version_row.word1(0).expect("the entry's page flips");
+        assert!(facts.osr_eligible, "the str body carries no self site");
+        vm.fair_drive = true;
+        vm.sched.timers.push(std::cmp::Reverse((
+            Instant::now() + Duration::from_secs(600),
+            0,
+        )));
+        let n = vm.open_root_nursery();
+        let child = vm.spawn_fiber_in(n, "m", "str_loop", &[]).expect("spawn");
+        let outcome = vm.join_nursery(n).expect("the join joins");
+        let expected = FrameAnswer::one(Value::I64(108_890));
+        assert_eq!(
+            outcome,
+            JoinOutcome::Joined(vec![expected]),
+            "the OSR-exited str loop answers tier 1's fold"
+        );
+        // the interpreted twin under the same armed ceiling: the ledger
+        // each tier leaves at the child's death reads identical — the
+        // exit crossed no claim boundary, the page's count discipline
+        // being tier 1's own (the rows the intern-borrow pins hold are
+        // the fiber's own at-death face, either tier's drain reading the
+        // same words)
+        let mut t1 = Vm::new(ModuleRegistry::new());
+        t1.install_dsmod(str_module()).expect("module installs");
+        t1.fair_drive = true;
+        t1.sched.timers.push(std::cmp::Reverse((
+            Instant::now() + Duration::from_secs(600),
+            0,
+        )));
+        let n1 = t1.open_root_nursery();
+        let child1 = t1.spawn_fiber_in(n1, "m", "str_loop", &[]).expect("spawn");
+        let o1 = t1.join_nursery(n1).expect("the join joins");
+        assert_eq!(o1, outcome, "the interpreted twin folds the same");
+        assert_eq!(
+            vm.claims[child.index()].remaining(),
+            t1.claims[child1.index()].remaining(),
+            "the tiers leave the same ledger at the child's death"
+        );
+        assert!(
+            !vm.claims[child.index()].remaining().is_empty(),
+            "the str loop's borrow pins stand at the death face the pin reads"
         );
     }
 }

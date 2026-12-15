@@ -361,6 +361,15 @@ pub struct Facts {
     /// the width sit at zero; the word boundary decodes by [`Facts::answer`]
     /// alone.
     pub span_kinds: u64,
+    /// Whether the body carries neither a guarded plain self-call (whose
+    /// hop re-enters this page past its entry onto a fresh scratch frame
+    /// forwarding this context) nor a self tail transfer (whose hop door
+    /// fires mid-block, where the slot anchors hold the block-entry
+    /// versions, not the live env). The entry seams' OSR arming reads it:
+    /// an ineligible body's page keeps the plain stop-door shim, so the
+    /// fair exit exists only where the standing entry frame is the door's
+    /// own invocation's frame.
+    pub osr_eligible: bool,
 }
 
 impl Facts {
@@ -449,7 +458,10 @@ pub fn compile(
 ) -> Result<(CompiledBody, Facts), Refused> {
     #[cfg(ds_jit_stencil_target)]
     {
-        compile_x64(f, &[], func, module_id, false)
+        // the single-function entry links no callees, and a self tail
+        // call needs nothing but the page being laid out — so no OSR
+        // eligibility can be proven here
+        compile_x64(f, &[], func, module_id, false, false)
     }
     #[cfg(not(ds_jit_stencil_target))]
     {
@@ -630,7 +642,15 @@ fn compile_module_x64(m: &LoweredModule, module_id: u32) -> Vec<Option<(Compiled
         let Some(func) = m.functions[f].as_ref() else {
             continue;
         };
-        if let Ok((body, facts)) = compile_x64(func, &links, index, module_id, guarded[f]) {
+        // the OSR eligibility: no guarded self-call (whose hop would
+        // re-enter this page onto a child frame this context cannot
+        // distinguish) and no self tail transfer (whose hop door fires
+        // mid-block, where the anchors hold the block-entry env)
+        let self_tail = callees[f].iter().any(|(at, tail)| *at == index && *tail);
+        let osr_eligible = !guarded[f] && !self_tail;
+        if let Ok((body, facts)) =
+            compile_x64(func, &links, index, module_id, guarded[f], osr_eligible)
+        {
             links[f] = Some(Link {
                 code: body.code_ptr(),
                 scratch: facts.scratch,
@@ -1738,6 +1758,7 @@ fn compile_x64(
     func: u32,
     module_id: u32,
     guarded: bool,
+    osr_eligible: bool,
 ) -> Result<(CompiledBody, Facts), Refused> {
     use ds_abi::SlotType;
     use stencil::AVAILABLE;
@@ -1881,6 +1902,8 @@ fn compile_x64(
         pending_overs: Vec::new(),
         overs: Vec::new(),
         exits: Vec::new(),
+        door_spills: Vec::new(),
+        door_exits: Vec::new(),
         nexts: Vec::new(),
         trap_exit_at: 0,
         body_at: vec![0; f.blocks.len()],
@@ -1971,9 +1994,18 @@ fn compile_x64(
             e.ins(ins)?;
         }
         match &block.term {
-            Term::Jmp { target, .. } => {
+            Term::Jmp { target, args, .. } => {
                 if let Some(pc) = stop_door_pc(&block.term, block_id) {
-                    e.paste_stop_door(pc);
+                    // the spill list is the edge transfer: the body
+                    // slots' exit versions in slot order, the anchors
+                    // the landing moves keep and the consumer's frame
+                    // slots name
+                    let spill: Vec<usize> = args
+                        .iter()
+                        .take(f.body_len)
+                        .map(|v| e.scratch_of[v.0 as usize])
+                        .collect();
+                    e.paste_stop_door(pc, Some(&spill));
                 }
                 let at = e.paste_simple(stencil::JMP);
                 for hole in stencil::TABLE[stencil::JMP].holes {
@@ -1989,10 +2021,19 @@ fn compile_x64(
                 cond,
                 target,
                 otherwise,
+                targs,
                 ..
             } => {
                 if let Some(pc) = stop_door_pc(&block.term, block_id) {
-                    e.paste_stop_door(pc);
+                    // both arms share one env (the lowering clones the
+                    // taken arm's args into the other), so the taken
+                    // arm's transfer spells the spill list
+                    let spill: Vec<usize> = targs
+                        .iter()
+                        .take(f.body_len)
+                        .map(|v| e.scratch_of[v.0 as usize])
+                        .collect();
+                    e.paste_stop_door(pc, Some(&spill));
                 }
                 let cond = scratch_of[cond.0 as usize];
                 let at = e.paste_simple(stencil::JMPIF);
@@ -2049,6 +2090,7 @@ fn compile_x64(
     }
 
     // the page's own trap exit: one bare return every gate and take names
+    e.paste_door_spill_runs();
     e.trap_exit_at = e.out.len();
     e.paste_simple(stencil::TRAP_EXIT);
     let page = Page::alloc(e.out.len()).map_err(|()| Refused::NoPage)?;
@@ -2059,6 +2101,7 @@ fn compile_x64(
         words: answer_words,
         boundary: boundary_word.map(|word| u16::try_from(word).expect("a scratch index fits u16")),
         span_kinds,
+        osr_eligible,
     }))
 }
 
@@ -2154,6 +2197,13 @@ struct Emitter<'a> {
     /// Each gate and take's exit hole: `(imm offset)`, resolved to the
     /// page's own trap exit.
     exits: Vec<usize>,
+    /// Each back-edge door's exit hole with its spill run's srcs: the
+    /// edge transfer's arg words, body slots in slot order. The runs
+    /// paste past the blocks, and the hole resolves to the run.
+    door_spills: Vec<(usize, Vec<usize>)>,
+    /// Each back-edge door's exit hole with the run's offset: the
+    /// resolution the plain exits take elsewhere.
+    door_exits: Vec<(usize, usize)>,
     /// Each gate and take's fallthrough hole: `(imm offset, the next
     /// pasted byte's offset)`, resolved to the paste base plus that byte.
     nexts: Vec<(usize, usize)>,
@@ -2194,8 +2244,17 @@ impl Emitter<'_> {
     /// arms jump there); a stop code writes the record with the edge's
     /// own stream pc and takes the page's trap exit, the propagation a
     /// shim trap rides.
-    fn paste_stop_door(&mut self, pc: u32) {
-        self.paste_trap(stencil::STOP_DOOR, &[], &[
+    /// `spill` names the edge transfer's arg words for the body slots, in
+    /// slot order: `Some` marks a block-term back edge, whose exit lands
+    /// in a per-edge spill run (the moves into the slot anchors, then the
+    /// page's trap exit), `None` marks the self-tail hop's door, whose
+    /// exit keeps the plain trap exit — its pc names a mid-block position
+    /// the anchors do not spell, and an OSR-eligible body carries no such
+    /// site, so the fair arm can never meet it.
+    fn paste_stop_door(&mut self, pc: u32, spill: Option<&[usize]>) {
+        let start = self.paste_simple(stencil::STOP_DOOR);
+        let st = &stencil::TABLE[stencil::STOP_DOOR];
+        let imms = &[
             (Role::Imm, ds_abi::word1::STOP_DOOR_QUANTA),
             (
                 Role::Shim,
@@ -2205,7 +2264,56 @@ impl Emitter<'_> {
             (Role::Fn, u64::from(self.func)),
             (Role::SamplePc, u64::from(pc)),
             (Role::SampleFn, u64::from(self.func)),
-        ]);
+        ];
+        for hole in st.holes {
+            let at = start + hole.at as usize;
+            match hole.kind {
+                HoleKind::Imm => {
+                    self.values
+                        .push((at, operand(imms, hole.role, stencil::STOP_DOOR)));
+                },
+                HoleKind::Tgt => match spill {
+                    Some(srcs) => self.door_spills.push((at, srcs.to_vec())),
+                    None => self.exits.push(at),
+                },
+                HoleKind::Alt => self.nexts.push((at, start + st.len)),
+                HoleKind::Slot { .. } => {
+                    unreachable!("the stop-door stencil holds no slot hole")
+                },
+            }
+        }
+    }
+
+    /// The back-edge doors' spill runs: one per door, the landing stub's
+    /// move list into the slot anchors (the edge's arg words differ from
+    /// the anchors exactly where the pooled temps hold the live env),
+    /// then the page's own trap exit. The moves are scratch-internal, so
+    /// every stop kind rides them harmlessly: the trap classes read the
+    /// record alone, and the whole-body restart classes re-stage from the
+    /// frame slots, which only the fair consumer writes.
+    fn paste_door_spill_runs(&mut self) {
+        let spills = std::mem::take(&mut self.door_spills);
+        for (hole, srcs) in spills {
+            let run = self.out.len();
+            let mut moved = false;
+            for (slot, &src) in srcs.iter().enumerate() {
+                if src != slot {
+                    self.paste_slots(stencil::MOVE, &[(Role::Dst, slot), (Role::Lhs, src)]);
+                    moved = true;
+                }
+            }
+            if moved {
+                let at = self.paste_simple(stencil::JMP);
+                for hole in stencil::TABLE[stencil::JMP].holes {
+                    self.exits.push(at + hole.at as usize);
+                }
+                self.door_exits.push((hole, run));
+            } else {
+                // the args all sit at their anchors: the plain trap exit
+                // already holds the words the consumer reads
+                self.exits.push(hole);
+            }
+        }
     }
 
     /// The call boundary's fires door: the interpreter's OP_CALL boundary
@@ -2277,6 +2385,10 @@ impl Emitter<'_> {
         }
         for at in &self.exits {
             let value = base + self.trap_exit_at as u64;
+            out[*at..*at + 8].copy_from_slice(&value.to_le_bytes());
+        }
+        for (at, run) in &self.door_exits {
+            let value = base + *run as u64;
             out[*at..*at + 8].copy_from_slice(&value.to_le_bytes());
         }
         for (at, next) in &self.nexts {
@@ -3015,7 +3127,7 @@ impl Emitter<'_> {
                 // observation the interpreted tail transfer runs. A
                 // cross-page hop rides the callee's own entry and edges.
                 if at == self.func {
-                    self.paste_stop_door(pc);
+                    self.paste_stop_door(pc, None);
                 }
                 // the pairing rule: tier 1 closes the frame at the uop
                 // transfer door, before the callee enters, so the boundary

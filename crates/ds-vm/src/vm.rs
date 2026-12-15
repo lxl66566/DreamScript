@@ -535,6 +535,13 @@ pub struct Vm {
     /// contract runs the fiber to its own park or death. The dispatch's
     /// cadence door reads it beside the standing-wait test.
     fair_drive: bool,
+    /// The OSR-armed entry seam's marked function: `Some` only while an
+    /// entry seam's page run is in flight (save/restored around the seam
+    /// call), the eligibility gate's runtime half. The armed stop-door
+    /// shim answers its fair arm only for this function's own back
+    /// edges — every other door in the forwarded context (a callee
+    /// page's edges) fails the fn test and stays silent.
+    osr_entered: Option<u32>,
     /// The error-trace switch: armed, the ERR_MARK arm writes the
     /// failing frame's position into the running fiber's private ring.
     /// VM-layer state alone — no lowering input reads it, so flipping it
@@ -923,6 +930,7 @@ impl Vm {
             suspend_request: None,
             suspend_skip: None,
             fair_drive: false,
+            osr_entered: None,
             trace_errors: false,
             breakpoints: None,
             breakpoint_skip: None,

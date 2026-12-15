@@ -368,6 +368,15 @@ const TRAP_KINDS: &[(&str, u64)] = &[
     // shim stashed, which the seam reads and clears, the hosted-trap
     // face's own spelling.
     ("FiresTrap", 22),
+    // The back-edge door's fair OSR exit: the eligibility-gated turn
+    // ceiling of an entry-seam page. The door shim answers the kind only
+    // for the entered function's own back edges (the OSR-armed shim and
+    // the marked function, both stamped by the entry seams), the ride
+    // ending at the door's own back edge with the live set spilled to
+    // the standing frame — the resume is mid-body interpreted, never a
+    // whole-body restart (the level-based wait would re-bite it).
+    // Zero payload — the park names the door's own pc and fn.
+    ("StopFairOsr", 23),
 ];
 
 /// The hole immediate a magic occupies: distinct high bits per stencil so

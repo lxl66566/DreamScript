@@ -531,6 +531,20 @@ impl Vm {
             let to = word_of(0, arg_start + index, body_len);
             self.stack[to] = self.stack[from];
         }
+        // the eligibility gate, the dispatch hook's own spelling: an
+        // OSR-eligible body (the facts bit — no guarded self-call, no
+        // self tail transfer) arms the marking and stamps the armed
+        // stop-door shim into this seam's own context, the marking
+        // save/restored around the seam call
+        let osr_eligible = self
+            .registry
+            .pinned(version)
+            .word1(func_id)
+            .is_some_and(|facts| facts.osr_eligible);
+        let was_osr = self.osr_entered.take();
+        if osr_eligible {
+            self.osr_entered = Some(func_id);
+        }
         let vm = std::ptr::from_ref(self);
         let ctx = word1::word1_ctx(
             &self.registry,
@@ -543,7 +557,8 @@ impl Vm {
             vm,
             &mut self.out,
         );
-        match word1::call(
+        let ctx = if osr_eligible { word1::arm_osr_shim(ctx) } else { ctx };
+        let outcome = word1::call(
             &self.registry,
             &self.stack,
             &ctx,
@@ -552,7 +567,9 @@ impl Vm {
             &layout,
             0,
             &[],
-        ) {
+        );
+        self.osr_entered = was_osr;
+        match outcome {
             // the page answered the root: the death boundary runs the
             // same walk the interpreted drive's death did — the
             // delivered word's claim crosses with it, the store's
@@ -608,6 +625,27 @@ impl Vm {
             // answers the same sentinel death
             Err(word1::SeamRefusal::Cargo) => {
                 RootEntry::Done(Ok(FrameAnswer::one(Value::Tag(PLATFORM_CANCELLED))))
+            },
+            // the fair OSR exit: the spill run moved the edge transfer
+            // into the anchors — the live set decodes into the standing
+            // entry frame's slots (fp 0, slot i at 1+i), the words the
+            // interpreted continuation reads — and the dispatch loop
+            // takes over at the back edge's own pc, mid-body, the
+            // resume never a whole-body restart
+            Err(word1::SeamRefusal::Fair { func, at, live }) => {
+                let kinds = self.registry.pinned(version).functions()[func as usize]
+                    .layout
+                    .slots();
+                for (slot, word) in live.iter().enumerate() {
+                    let Some(kind) = kinds.get(slot) else {
+                        break;
+                    };
+                    let frame_slot = 1 + slot;
+                    if frame_slot < self.stack.len() {
+                        self.stack[frame_slot] = Word::Slot(word1::value_of(*word, *kind));
+                    }
+                }
+                RootEntry::Resume(Active { version, func }, CodePc(at))
             },
             // the dev host's suspension request the page's door observed:
             // the request is consumed, and the dispatch loop takes over

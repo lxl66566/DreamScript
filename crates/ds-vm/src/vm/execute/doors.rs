@@ -38,7 +38,7 @@ impl Vm {
     /// context): the sampling cadence the window advances records the
     /// back edge the window closed on, the row the interpreted tick
     /// would have written for the same edge.
-    pub(in crate::vm) fn word1_stop_door(
+    pub(in crate::vm) fn word1_stop_door<const OSR: bool>(
         &mut self,
         version: u32,
         func: u32,
@@ -78,6 +78,25 @@ impl Vm {
         }
         if self.cargo_door_fired() {
             return Some(TrapKind::StopCargoPark as u64);
+        }
+        // the fairness turn ceiling's OSR exit, the interpreted arm's own
+        // rank (after the cargo arm, before the cancel cut) and its own
+        // guards, plus the eligibility gate's two halves: the armed shim
+        // instantiation (the entry seams stamp it alone) and the marked
+        // entered function (the door's fn naming it — a callee page's
+        // edges fail the test; a hop child's invocation cannot exist,
+        // the body's facts bit having proved no such site). The ride
+        // ends at the door's own back edge, the spill run having moved
+        // the edge transfer into the anchors: the interpreted cadence
+        // takes the frozen frame from here, the level-based wait
+        // consumed by no restart.
+        if OSR
+            && self.fair_yield_due()
+            && !self.cancel_requested()
+            && self.reentry_depth == 0
+            && self.osr_entered == Some(func)
+        {
+            return Some(TrapKind::StopFairOsr as u64);
         }
         if self.cancel_requested() {
             // the teardown drive's observation refuses, never cuts: the
