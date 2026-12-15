@@ -25,6 +25,13 @@
 //! and the liveness match tier 1 word for word (the mixed-module
 //! contract the granularity door is built on).
 
+//! A second leg rides the maps kernel: the map-member surface whose named
+//! face the tier-2 slices unlocked (the map make/set rows first, then the
+//! frame-close arena concat's boundary bracket over the trailing
+//! interpolation). It pins main's whole page — the lowering refusal-free
+//! at its slot, the compiled facts carrying the boundary bracket — and
+//! the golden's bytes answered identically behind the switch.
+
 use ds_pins::kernel_chain;
 use ds_vm::{ModuleRegistry, Platform, Value, Vm, abi::Tier};
 
@@ -59,14 +66,8 @@ const COMPILED_LEAF: &str = "clone#int#clone";
 /// switch reads when the loader builds the module. The install consumes
 /// the module, so each tier state compiles the deterministic chain
 /// afresh.
-fn install(tier2: bool) -> Vm {
-    install_kernel(KERNEL, tier2)
-}
-
-/// The same install over any kernel file, the strings golden-parity leg
-/// sharing the seam.
-fn install_kernel(name: &str, tier2: bool) -> Vm {
-    let module = kernel_chain::compiled(name, &kernel_chain::source(name));
+fn install_kernel(kernel: &str, tier2: bool) -> Vm {
+    let module = kernel_chain::compiled(kernel, &kernel_chain::source(kernel));
     let mut registry = ModuleRegistry::new();
     registry.install_platform(Platform::std());
     let mut vm = Vm::new(registry);
@@ -80,12 +81,20 @@ fn install_kernel(name: &str, tier2: bool) -> Vm {
     vm
 }
 
+fn install(tier2: bool) -> Vm {
+    install_kernel(KERNEL, tier2)
+}
+
 /// Runs one entry and answers the frame's words.
-fn drive(vm: &mut Vm, entry: &str, args: &[Value]) -> Vec<Value> {
-    vm.run(MODULE, entry, args)
-        .unwrap_or_else(|trap| panic!("{MODULE}.{entry} traps: {trap:?}"))
+fn drive_module(vm: &mut Vm, module: &str, entry: &str, args: &[Value]) -> Vec<Value> {
+    vm.run(module, entry, args)
+        .unwrap_or_else(|trap| panic!("{module}.{entry} traps: {trap:?}"))
         .as_slice()
         .to_vec()
+}
+
+fn drive(vm: &mut Vm, entry: &str, args: &[Value]) -> Vec<Value> {
+    drive_module(vm, MODULE, entry, args)
 }
 
 /// The both-tier differential over the real kernel module: every drive
@@ -226,6 +235,99 @@ fn the_real_kernel_module_answers_identically_behind_the_tier_switch() {
     );
 }
 
+/// The maps kernel the second leg rides: the map make/set/get/len member
+/// rows over interpolated string keys, the kernel whose named face the
+/// slices unlocked (the map rows landed, then the frame-close boundary
+/// bracket admitted the trailing interpolation's unbracketed concats).
+const MAPS_KERNEL: &str = "maps";
+const MAPS_MODULE: &str = "maps";
+
+/// The maps kernel's both-tier differential: main lowers whole (its slot
+/// refusal-free, every row its body names covered), its page flips with
+/// the frame-close boundary bracket in its facts, and the switch-off and
+/// switch-on drives answer the same words, print the golden's bytes, and
+/// leave the same liveness.
+#[test]
+fn the_maps_kernel_main_flips_whole_and_answers_identically() {
+    let golden = kernel_chain::golden_line(MAPS_KERNEL);
+
+    // tier 1: the interpreted baseline, the switch-off drive
+    let mut off = install_kernel(MAPS_KERNEL, false);
+    let off_version = off
+        .registry()
+        .current_version(MAPS_MODULE)
+        .expect("the tier-1 install lands");
+    assert!(
+        off_version.lowering().is_none(),
+        "tier 1 builds no lowering"
+    );
+
+    // tier 2: the same records behind the switch
+    let mut on = install_kernel(MAPS_KERNEL, true);
+    let on_version = on
+        .registry()
+        .current_version(MAPS_MODULE)
+        .expect("the tier-2 install lands");
+    let lowered = on_version
+        .lowering()
+        .expect("the tier-2 load builds the partial lowering");
+    let (main_pos, _) = on_version
+        .functions()
+        .iter()
+        .enumerate()
+        .find(|(_, function)| function.name == "main")
+        .expect("main rides the module table");
+    assert!(
+        lowered.refusals[main_pos].is_none(),
+        "main lowers whole: no uncovered face stands in its body"
+    );
+    let facts = on_version
+        .word1(u32::try_from(main_pos).expect("main rides the table"))
+        .expect("main's page flips: every row its body names is covered");
+    assert_eq!(
+        facts.answer,
+        ds_abi::SlotType::I64,
+        "main's boundary answers the unit word"
+    );
+    assert_eq!(facts.words, 1, "main answers one word");
+    assert!(
+        facts.boundary.is_some(),
+        "main's page carries the frame-close boundary bracket: the trailing interpolation's \
+         unbracketed concats"
+    );
+    // the mixed install's invariant: a flip never outruns its lowering
+    for (pos, function) in on_version.functions().iter().enumerate() {
+        if function.entry.tier() == Tier::Compiled {
+            assert!(
+                lowered.functions[pos].is_some(),
+                "{}: a descriptor never flips past a refused lowering",
+                function.name
+            );
+        }
+    }
+
+    // the drives: the golden's bytes on both tiers, the answers equal,
+    // the leftover liveness equal
+    let off_answer = drive_module(&mut off, MAPS_MODULE, "main", &[]);
+    let on_answer = drive_module(&mut on, MAPS_MODULE, "main", &[]);
+    assert_eq!(off_answer, on_answer, "the tiers disagree on main");
+    assert_eq!(
+        String::from_utf8_lossy(off.captured_output()).trim_end(),
+        golden,
+        "the switch-off drive prints the golden line"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(on.captured_output()).trim_end(),
+        golden,
+        "the switch-on drive prints the golden line"
+    );
+    assert_eq!(
+        off.objects().len(),
+        on.objects().len(),
+        "the tiers disagree on the drive's leftover liveness"
+    );
+}
+
 /// The strings kernel's golden-parity leg: the kernel whose flipped
 /// helpers ride the checked/fallible str rows' marshal (the substring
 /// window answer and the parse_int span over the tag-test joins). Both
@@ -241,7 +343,7 @@ fn the_strings_kernel_answers_the_golden_on_both_tiers() {
     let golden = kernel_chain::golden_line(KERNEL);
 
     let mut off = install_kernel(KERNEL, false);
-    let off_answer = drive_module(&mut off, MODULE, "main");
+    let off_answer = drive_module(&mut off, MODULE, "main", &[]);
     assert_eq!(
         String::from_utf8_lossy(off.captured_output()).trim_end(),
         golden,
@@ -273,7 +375,7 @@ fn the_strings_kernel_answers_the_golden_on_both_tiers() {
             "view_slice's page flips: the covered str rows serve its sites"
         );
     }
-    let on_answer = drive_module(&mut on, MODULE, "main");
+    let on_answer = drive_module(&mut on, MODULE, "main", &[]);
     assert_eq!(off_answer, on_answer, "the tiers disagree on main");
     assert_eq!(
         String::from_utf8_lossy(off.captured_output()).trim_end(),
@@ -285,15 +387,6 @@ fn the_strings_kernel_answers_the_golden_on_both_tiers() {
         golden,
         "the tier-2 drive prints the committed golden"
     );
-}
-
-/// Runs one module's entry and answers the frame's words, the module
-/// name spelled because the leg rides two kernels.
-fn drive_module(vm: &mut Vm, module: &str, entry: &str) -> Vec<Value> {
-    vm.run(module, entry, &[])
-        .unwrap_or_else(|trap| panic!("{module}.{entry} traps: {trap:?}"))
-        .as_slice()
-        .to_vec()
 }
 
 /// The nursery kernel's leg: the spawn/join cycle main whose boundary

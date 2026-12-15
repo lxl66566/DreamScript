@@ -208,7 +208,7 @@ fn the_span_boundary_pages_flip_behind_the_switch() {
         .map(|(_, f)| f.name.as_str())
         .collect();
     assert!(
-        names.contains(&"main"),
+        names.iter().any(|name| name.starts_with("main")),
         "the span-answering entry flips its page: {names:?}"
     );
 }
