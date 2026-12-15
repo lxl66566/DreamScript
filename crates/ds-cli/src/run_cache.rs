@@ -80,19 +80,30 @@ static CACHE_BYTES: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
 /// oldest-first down to the budget. `just_written` names the entry the
 /// caller just landed, which the sweep never removes.
 pub(crate) fn note_store_write(root: &Path, just_written: &Path) {
-    let budget = cache_budget();
-    // The note counts the whole entry the write lands in -- the named
-    // artifact plus the verdict sidecar beside it when one exists -- so
-    // the tally's unit is the sweep's entry and no counted-tier write
-    // rides uncounted between sweeps.
+    note_into_tally(&CACHE_BYTES, root, just_written, cache_budget());
+}
+
+/// The tally update one write lands, over the lock the caller names:
+/// the production path passes the process's own [`CACHE_BYTES`], and a
+/// test drills the poison recovery over its own instance so a planted
+/// poison never rides the process-wide lock into a parallel test. The
+/// note counts the whole entry the write lands in -- the named artifact
+/// plus the verdict sidecar beside it when one exists -- so the tally's
+/// unit is the sweep's entry and no counted-tier write rides uncounted
+/// between sweeps. Recovered, never skipped: the tally is a plain count
+/// map and every crossing sweep reseeds it from a fresh walk, so a
+/// panic under the lock can leave at worst a stale count, while an
+/// early return here would leave accounting and eviction silently off
+/// for the rest of the process. `PoisonError::into_inner` is the
+/// workspace's recovery style for a poisoned lock.
+fn note_into_tally(
+    tally_lock: &Mutex<BTreeMap<PathBuf, u64>>,
+    root: &Path,
+    just_written: &Path,
+    budget: u64,
+) {
     let written = entry_bytes(just_written);
-    // Recovered, never skipped: the tally is a plain count map and every
-    // crossing sweep reseeds it from a fresh walk, so a panic under the
-    // lock can leave at worst a stale count, while an early return here
-    // would leave accounting and eviction silently off for the rest of
-    // the process. `PoisonError::into_inner` is the workspace's recovery
-    // style for a poisoned lock.
-    let mut tally = CACHE_BYTES.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut tally = tally_lock.lock().unwrap_or_else(PoisonError::into_inner);
     match tally.get(root).copied() {
         Some(used) if used.saturating_add(written) <= budget => {
             tally.insert(root.to_path_buf(), used.saturating_add(written));
@@ -1208,6 +1219,7 @@ mod tests {
         ffi::OsStr,
         fs,
         path::{Path, PathBuf},
+        sync::Mutex,
         time::{Duration, SystemTime},
     };
 
@@ -1215,7 +1227,7 @@ mod tests {
 
     use super::{
         AmbientFold, AmbientMode, BUILD_ID, CACHE_BUDGET, CACHE_BYTES, CacheKeys, RunCache,
-        cache_budget_from, note_store_write, parse_cache_limit, sweep_store,
+        cache_budget_from, note_into_tally, note_store_write, parse_cache_limit, sweep_store,
     };
 
     /// One written cache file under a synthetic store, stamped with the
@@ -1883,7 +1895,9 @@ mod tests {
     /// A poisoned tally lock leaves accounting active: the note
     /// recovers the guard and still counts, the plain count map
     /// surviving a panic under the lock with at worst a stale count.
-    /// The test clears the poison it planted.
+    /// The drill runs over the test's own tally instance, so the poison
+    /// it plants never rides the process-wide lock into a parallel
+    /// test's read.
     #[test]
     fn a_poisoned_tally_lock_still_accounts() {
         let store = tempfile::tempdir().expect("the synthetic store creates");
@@ -1892,25 +1906,25 @@ mod tests {
         // plants it, caught so the test survives its own crash -- the
         // guard is the panicking frame's local, so the unwind drops it
         // into the poisoned state
+        let tally = Mutex::new(BTreeMap::new());
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = CACHE_BYTES.lock().expect("the tally locks");
+            let _guard = tally.lock().expect("the tally locks");
             panic!("the panic that poisons the tally lock");
         }));
         assert!(
-            CACHE_BYTES.is_poisoned(),
+            tally.is_poisoned(),
             "the caught panic poisoned the tally lock"
         );
         let artifact = write_cache_file(root, "ir/bytecode/hardened.dsmod", 100, SystemTime::now());
-        note_store_write(root, &artifact);
+        note_into_tally(&tally, root, &artifact, CACHE_BUDGET);
         // the recovered lock stays poisoned by flag -- every later note
         // recovers it the same way -- so the read mirrors the recovery
-        let used = CACHE_BYTES
+        let used = tally
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(root)
             .copied();
         assert_eq!(used, Some(100), "a poisoned lock recovers and still counts");
-        CACHE_BYTES.clear_poison();
     }
 
     /// `DS_CACHE_LIMIT` parses as bytes or MiB/GiB and falls back to the

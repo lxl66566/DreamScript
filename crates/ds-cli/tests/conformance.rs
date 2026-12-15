@@ -68,9 +68,24 @@ fn tier_pair_ask(gate: bool) -> Option<&'static str> {
 /// beside it: on the gate host the same binary answers the same argv
 /// under the `--tier2` ask and byte-pins the identical bytes.
 fn run_golden_with(name: &str, golden: &str, extra: &[&str]) {
+    run_golden_in_dir(name, golden, extra, Path::new(env!("CARGO_MANIFEST_DIR")));
+}
+
+/// The golden ride whose corpus writes a scratch file at its working
+/// directory: the spawn-capture round writes, reads back, and removes
+/// one named file there, so each test rides in a private temp dir —
+/// two rides sharing the manifest directory remove each other's
+/// scratch under a parallel gate and the read-back answers unreadable.
+fn run_golden_scratching(name: &str, golden: &str, extra: &[&str]) {
+    let dir = support::guarded_dir("ds-cli-golden-scratch-");
+    run_golden_in_dir(name, golden, extra, &dir);
+}
+
+fn run_golden_in_dir(name: &str, golden: &str, extra: &[&str], dir: &Path) {
     let out = ds()
         .arg("run")
         .args(extra)
+        .current_dir(dir)
         .arg(corpus(name))
         .output()
         .expect("the binary runs");
@@ -85,6 +100,7 @@ fn run_golden_with(name: &str, golden: &str, extra: &[&str]) {
             .arg("run")
             .arg(ask)
             .args(extra)
+            .current_dir(dir)
             .arg(corpus(name))
             .output()
             .expect("the binary runs");
@@ -2649,7 +2665,7 @@ fn the_spawn_capture_moves_the_claim_into_the_childs_frame() {
     // stays open through the child's write, the string-carrying resource
     // reads whole, and each hook fires when the child's own frame dies —
     // before the join reports, never at the hand-off
-    run_golden(
+    run_golden_scratching(
         "claims_spawn_capture_hooks.ds",
         concat!(
             "child write ok\n",
@@ -2658,12 +2674,13 @@ fn the_spawn_capture_moves_the_claim_into_the_childs_frame() {
             "deinit 9 (child-owns-this)\n",
             "joined\n",
         ),
+        &[],
     );
 }
 
 #[test]
 fn the_spawn_capture_hooks_fire_the_same_under_the_multithread_executor() {
-    run_golden_with(
+    run_golden_scratching(
         "claims_spawn_capture_hooks.ds",
         concat!(
             "child write ok\n",

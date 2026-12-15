@@ -189,3 +189,49 @@ fn main() -> ExitCode {
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory as _;
+
+    use super::Cli;
+
+    /// The README's CLI table stays mechanically honest with the
+    /// binary's own command set: every visible subcommand has a row and
+    /// every row names a visible subcommand. The table's prose is
+    /// hand-written and unpinned; the verb inventory is clap's.
+    #[test]
+    fn the_readme_cli_table_tracks_the_visible_commands() {
+        let visible: Vec<String> = Cli::command()
+            .get_subcommands()
+            .filter(|command| !command.is_hide_set())
+            .map(|command| command.get_name().to_owned())
+            .collect();
+        assert!(!visible.is_empty(), "the subcommand set resolves");
+        let readme =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md"))
+                .expect("README.md is checked in");
+        let rows: Vec<String> = readme
+            .lines()
+            .filter_map(|line| line.strip_prefix("| `ds "))
+            .map(|row| {
+                row.split(['`', ' '])
+                    .next()
+                    .expect("a row leads with its verb")
+                    .to_owned()
+            })
+            .collect();
+        for name in &visible {
+            assert!(
+                rows.contains(name),
+                "the README CLI table misses the `{name}` subcommand"
+            );
+        }
+        for row in &rows {
+            assert!(
+                visible.contains(row),
+                "the README CLI table names the unknown subcommand `{row}`"
+            );
+        }
+    }
+}
