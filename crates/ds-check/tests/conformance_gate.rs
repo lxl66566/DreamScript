@@ -803,12 +803,47 @@ fn linearity_negative_rejects_render_recorded_shapes() {
 }
 
 /// lists_surface.ds: the list-literal and `list[t]()` constructor
-/// surface — every typecheck and run item checks clean under the list
-/// ambient stubs, and the reject items report exactly their mixed-element
-/// and range-only `in` errors.
+/// surface — every item checks clean under the list ambient stubs (the
+/// file is all-run-stage since its refusals moved to lists_refusal.ds).
 #[test]
-fn lists_surface_items_check_with_the_mixed_rejection() {
+fn lists_surface_items_check_clean() {
     let rejects = gate("../../conformance/lists_surface.ds", LISTS_AMBIENT);
+    assert!(
+        rejects.is_empty(),
+        "the affirmative file stages no rejects: {rejects:?}"
+    );
+
+    // every item checks clean under the same stubs
+    let path = ds_corpus_path::resolve("../../conformance/lists_surface.ds");
+    let source = std::fs::read_to_string(&path).unwrap();
+    let stages = stages(&source);
+    let mut files = Files::new();
+    let amb = files.add_source("ambient.ds", LISTS_AMBIENT);
+    let cor = files.add_source("corpus.ds", &source);
+    let asts = [parse(&files, amb).unwrap(), parse(&files, cor).unwrap()];
+    let checked = type_check(&files, &asts);
+    let items = items_of(&asts[1]);
+    for (item, stage) in items.iter().zip(stages.iter()) {
+        let diags: Vec<&ds_diag::Diagnostic> = checked
+            .diags
+            .iter()
+            .filter(|d| d.labels.iter().any(|l| within(l.span, item)))
+            .collect();
+        assert!(
+            diags.is_empty(),
+            "item `{}` carries diagnostics: {diags:?}",
+            stage.id
+        );
+    }
+}
+
+/// lists_refusal.ds: the list surface's named rejections beside the
+/// affirmative file — the reject items report exactly their mixed-element
+/// and range-only `in` errors, and the for-in record-member read checks
+/// clean beside them (its DS4009 sits at the lowering door).
+#[test]
+fn lists_refusal_items_check_with_the_mixed_rejection() {
+    let rejects = gate("../../conformance/lists_refusal.ds", LISTS_AMBIENT);
     let [(id, what, diag), (in_id, in_what, in_diag)] =
         rejects.try_into().expect("exactly the two reject items");
     assert_eq!(id, "reject-mixed");
@@ -831,7 +866,7 @@ fn lists_surface_items_check_with_the_mixed_rejection() {
     );
 
     // every other item checks clean under the same stubs
-    let path = ds_corpus_path::resolve("../../conformance/lists_surface.ds");
+    let path = ds_corpus_path::resolve("../../conformance/lists_refusal.ds");
     let source = std::fs::read_to_string(&path).unwrap();
     let stages = stages(&source);
     let mut files = Files::new();

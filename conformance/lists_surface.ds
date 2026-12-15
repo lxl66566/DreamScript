@@ -1,5 +1,5 @@
 // source: the record's declaration/construction story (B3, F7) and F9's type-namespace constructor resolution, adopted 2026-11-10
-// purpose: list literals and the list[t]() empty constructor against the checked list surface
+// purpose: list literals and the list[t]() empty constructor against the checked list surface, the join section printing its string rows beside the scalar row under the run golden (the file's named refusals and the lowering boundary live in lists_refusal.ds)
 // items:
 // page: stage: typecheck
 // sum_ints: stage: run
@@ -10,10 +10,9 @@
 // for_sum: stage: run
 // member_scan: stage: run
 // csv_line: stage: run
+// tally_line: stage: run
 // cons_records: stage: run (the stride-aware copy closes, heap-list slice 2026-11-12)
-// record_iteration: stage: run (for-in and contains membership over wider elements, heap-list slice 2026-11-12)
-// reject-mixed: stage: reject the mixed-element literal names the offending item's type (DS2001)
-// reject-in-membership: stage: reject the `x in xs` spelling refuses range-only (DS2017), `xs.contains(x)` the member spelling
+// main: stage: run
 
 struct page { url: string }
 
@@ -74,6 +73,14 @@ fn csv_line() -> string {
   csv + "|" + blank
 }
 
+// the scalar spelling beside the csv row: every element renders through
+// its own text impl, an int or bool its str form
+fn tally_line() -> string {
+  const hits = [3, 1, 4].join(", ")
+  const flags = [true, false].join("/")
+  hits + "|" + flags
+}
+
 // the copy closes carry whole record spans at the per-list stride: the
 // cons head stages its span, the first prepend fixes the empty list's
 // stride, and tail/collect/concat keep the source's
@@ -86,25 +93,7 @@ fn cons_records() -> int {
   joined.len() * 10 + rest.len()
 }
 
-// iteration and membership bind the whole element span per step
-fn record_iteration() -> int {
-  var total = 0
-  const pages = [page { url: "a" }, page { url: "b" }]
-  for p in pages {
-    if p.url == "b" { total += 1 }
-  }
-  const hit = pages.contains(page { url: "a" })
-  const miss = pages.contains(page { url: "z" })
-  if hit { total += 10 }
-  if miss { total += 100 }
-  total
-}
-
-fn reject_mixed() -> int {
-  const bad = [1, "a"]
-  0
-}
-
-fn reject_in_membership() -> bool {
-  2 in [1, 2, 3]
+fn main() -> () {
+  println(csv_line())
+  println(tally_line())
 }

@@ -180,9 +180,16 @@ fn the_corpus_checks_clean_under_the_stdlib_ambient() {
     assert_corpus_clean("range_for.ds", 0);
     // the one error is the file's own reject item, the value-tested member arm
     assert_corpus_clean("pattern_dispatch.ds", 1);
+    // zero noise — the two reject items and the for-in record-member
+    // read moved to lists_refusal.ds, the affirmative file's items check
+    // clean under the ambient, and main answers the join section's rows
+    // under the run golden in conformance.rs
+    assert_corpus_clean("lists_surface.ds", 0);
     // the two errors are the file's own reject items (the mixed-element
-    // literal, the range-only `in` spelling)
-    assert_corpus_clean("lists_surface.ds", 2);
+    // literal, the range-only `in` spelling); record_iteration stages
+    // typecheck beside them, the for-in record-member read sitting
+    // outside the M3 uop set (DS4009) on the file's check leg
+    assert_corpus_clean("lists_refusal.ds", 2);
     // the one error is the file's own reject item (the union destructuring)
     assert_corpus_clean("tuples_surface.ds", 3);
     // the three errors are the file's own reject items (the union

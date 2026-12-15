@@ -1,0 +1,11 @@
+---
+id: tier2-root-span-rerun
+description: "The compiled root boundary double-executes a span-answering entry: the door runs the page then falls through to the interpreted dispatch"
+status: open
+priority: 1
+type: task
+tags: [jit, tier2, vm]
+created_at: 2026-12-13T21:05:24.374529552Z
+updated_at: 2026-12-13T21:05:24.374529552Z
+---
+lane r18audit finding, 2026-12-14, against main 0dac483e1 (blocker, probe-verified). The compiled root boundary double-executes a span-answering entry: `word1_root_entry` gates on tier2/breakpoints/cargo_door, word1 presence, and arg-area width but never the facts row's answer width, rides `word1::call`, whose span path (`facts.words > 1`, crates/ds-vm/src/vm/word1.rs:299) runs the page whole, and the door's `SeamAnswer::Span` arm (crates/ds-vm/src/vm/debug.rs:573-579) answers `RootEntry::Interpreted` — the dispatch re-runs the body from pc 0 with every side effect doubled. Probe: `fn main() -> (int, int) { println("once") (7, 8) }`, dev build of 0dac483e1 — tier 1 prints `once` once, `--tier2` prints it twice, both exit 0 (samples /tmp/r18audit/). The arm's comment ("unreachable past the facts read above") names the word1-presence read, which checks nothing about width. Smallest fix: the root door reads the facts row before staging and answers `RootEntry::Interpreted` when `facts.words > 1` — the same pre-run gate the spawned-child entry seam spells (crates/ds-vm/src/vm/word1.rs:538); nothing has run, so the fall-through is honest — and the comment restated. Compile-side refusal is the wrong home: a span-answering body stays compilable as a callee (the plain-call seam's overlay copy serves its call sites), so refusing it would over-refuse; the boundary admission is seam-side, the same class the entry/tail/debugger seams already spell. No conflict with the answer crossing's joined-kinds contract: that governs span decode at the seams that deliver spans (call sites); the boundary gate is admission control before the run. This is the root-path remainder of the corpus gate's classes A/B (their decode faces discharged by tier2-seam-overlay-facts): any corpus main whose page flips with `facts.words > 1` double-executes under --tier2. Accept: the pre-run gate, a pin (a span-answering main whose page flips answers tier 1's bytes once on both tiers), the stale comment restated, the corpus gate's span mains green.

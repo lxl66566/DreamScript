@@ -1,5 +1,5 @@
 // source: the bytes representation round 2026-11-18 (the ambient's bytes collection: show/ord/hash over the payload, the utf8 bridges)
-// purpose: show renders the payload as a byte list (a high byte read through the checked byte_at beside literal low bytes, empty printing bytes[]), the derive families compose over a bytes part (show's rendering, ord's lexicographic shorter-prefix-first order, hash's content fold), the utf8_encode/utf8_decode bridges round-trip a multi-byte string (a lone lead byte answering utf8_err on the way back), and list[bytes] answers content equality and `xs.contains(x)` membership
+// purpose: show renders the payload as a byte list (a high byte read through the checked byte_at beside literal low bytes, empty printing bytes[]), the derive families compose over a bytes part (show's rendering, ord's lexicographic shorter-prefix-first order, hash's content fold), the utf8_encode/utf8_decode bridges round-trip a multi-byte string (a lone lead byte answering utf8_err on the way back), list[bytes] answers content equality and `xs.contains(x)` membership, and the byte parts join end to end through bytes_join (the empty list the empty block, one part a fresh copy of its own bytes)
 // items:
 // chunk: stage: run
 // render: stage: run
@@ -7,6 +7,7 @@
 // fingerprints: stage: run
 // bridges: stage: run
 // roster: stage: run
+// assembled: stage: run
 // main: stage: run
 
 #[derive(show, ord, hash)]
@@ -53,10 +54,26 @@ fn roster() -> () {
   println("${bs.contains(utf8_encode("ab"))} ${bs.contains(utf8_encode("xy"))}")
 }
 
+// the byte parts' multi-chunk assembly: the payloads laid end to end
+// into one fresh block, the empty list the empty block, one part a
+// fresh copy of its own bytes
+fn assembled() -> () {
+  const ab = utf8_encode("ab")
+  var parts = list[bytes]()
+  parts.push(ab)
+  parts.push(utf8_encode("cd"))
+  parts.push(bytes_of([b'e', b'f']))
+  var one = list[bytes]()
+  one.push(ab)
+  println(bytes_join(parts).show())
+  println("${bytes_join(list[bytes]()).len()} ${bytes_join(one) == ab}")
+}
+
 fn main() -> () {
   render()
   ordering()
   fingerprints()
   bridges()
   roster()
+  assembled()
 }

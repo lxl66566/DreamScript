@@ -159,20 +159,11 @@ struct minute_stat {
 fn by_minute(entries: list[log_entry]) -> map[string, minute_stat] {
   var m = map[string, minute_stat]()
   for e in entries {
-    const seen = m.get(e.minute)
-    if seen is none {
-      if e.level == "ERROR" {
-        m.set(e.minute, minute_stat { requests: 1, errors: 1 })
-      } else {
-        m.set(e.minute, minute_stat { requests: 1, errors: 0 })
-      }
-    } else {
-      if e.level == "ERROR" {
-        m.set(e.minute, minute_stat { requests: seen.requests + 1, errors: seen.errors + 1 })
-      } else {
-        m.set(e.minute, minute_stat { requests: seen.requests + 1, errors: seen.errors })
-      }
-    }
+    const is_error = e.level == "ERROR"
+    m = m.update(e.minute, minute_stat { requests: 0, errors: 0 }, (s: minute_stat) => {
+      const bump = if is_error { 1 } else { 0 }
+      minute_stat { requests: s.requests + 1, errors: s.errors + bump }
+    })
   }
   m
 }
@@ -197,23 +188,17 @@ fn by_errors(a: service_stat, b: service_stat) -> int {
 fn service_stats(entries: list[log_entry]) -> list[service_stat] {
   var m = map[string, service_stat]()
   for e in entries {
-    const seen = m.get(e.service)
+    const is_error = e.level == "ERROR"
+    // the service name and the latency pair bind once per entry, the
+    // transform carrying the name into the answer's own field
+    const service = e.service
     const latency = e.latency
     const add_latency = if latency is none { (0, 0) } else { (latency, 1) }
     const (sum, n) = add_latency
-    if seen is none {
-      if e.level == "ERROR" {
-        m.set(e.service, service_stat { service: e.service, requests: 1, errors: 1, latency_sum: sum, latency_n: n })
-      } else {
-        m.set(e.service, service_stat { service: e.service, requests: 1, errors: 0, latency_sum: sum, latency_n: n })
-      }
-    } else {
-      if e.level == "ERROR" {
-        m.set(e.service, service_stat { service: e.service, requests: seen.requests + 1, errors: seen.errors + 1, latency_sum: seen.latency_sum + sum, latency_n: seen.latency_n + n })
-      } else {
-        m.set(e.service, service_stat { service: e.service, requests: seen.requests + 1, errors: seen.errors, latency_sum: seen.latency_sum + sum, latency_n: seen.latency_n + n })
-      }
-    }
+    m = m.update(service, service_stat { service: "", requests: 0, errors: 0, latency_sum: 0, latency_n: 0 }, (s: service_stat) => {
+      const bump = if is_error { 1 } else { 0 }
+      service_stat { service: service, requests: s.requests + 1, errors: s.errors + bump, latency_sum: s.latency_sum + sum, latency_n: s.latency_n + n }
+    })
   }
   var out = list[service_stat]()
   for k in m.keys() {

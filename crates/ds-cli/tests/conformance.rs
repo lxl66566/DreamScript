@@ -241,8 +241,9 @@ fn the_bytes_surface_renders_orders_and_crosses_the_bridges() {
     // families composing over a bytes part (the lexicographic
     // shorter-prefix-first order, the content hash), the utf8 bridges
     // round-tripping a multi-byte string with a lone lead byte answering
-    // utf8_err, and list[bytes] answering content equality and
-    // `contains` membership
+    // utf8_err, list[bytes] answering content equality and `contains`
+    // membership, and the byte parts joining end to end (the multi-chunk
+    // answer, the empty list the empty block, one part a fresh copy)
     run_golden(
         "bytes_surface.ds",
         concat!(
@@ -256,8 +257,22 @@ fn the_bytes_surface_renders_orders_and_crosses_the_bridges() {
             "utf8_err\n",
             "true false\n",
             "true false\n",
+            "bytes[97, 98, 99, 100, 101, 102]\n",
+            "0 true\n",
             "",
         ),
+    );
+}
+
+#[test]
+fn the_list_surface_joins_strings_and_scalars() {
+    // the join section's rows: the string rows (the separator between
+    // neighbors, the empty list answering the empty one) beside the
+    // scalar row rendering through the elements' own text impls — an
+    // int list and a bool list through one answer
+    run_golden(
+        "lists_surface.ds",
+        concat!("alpha,beta,gamma|\n", "3, 1, 4|true/false\n"),
     );
 }
 

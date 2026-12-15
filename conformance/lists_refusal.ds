@@ -1,0 +1,31 @@
+// source: the record's declaration/construction story (B3, F7) and F9's type-namespace constructor resolution, adopted 2026-11-10
+// purpose: the list surface's named refusals and the lowering boundary beside lists_surface.ds's affirmative rows: the mixed-element literal names the offending item's type, the `x in xs` spelling refuses range-only naming the member spelling, and the for-in record-member read checks clean and refuses at lowering (DS4009, the M3 uop set's boundary — the run shape the indexed walk pins in records_lists.ds)
+// items:
+// page: stage: typecheck
+// reject-mixed: stage: reject the mixed-element literal names the offending item's type (DS2001)
+// reject-in-membership: stage: reject the `x in xs` spelling refuses range-only (DS2017), `xs.contains(x)` the member spelling
+// record_iteration: stage: typecheck (the for-in record-member read sits outside the M3 uop set; the file rides the check leg, the run verb refuses at lowering)
+
+struct page { url: string }
+
+fn reject_mixed() -> int {
+  const bad = [1, "a"]
+  0
+}
+
+fn reject_in_membership() -> bool {
+  2 in [1, 2, 3]
+}
+
+fn record_iteration() -> int {
+  var total = 0
+  const pages = [page { url: "a" }, page { url: "b" }]
+  for p in pages {
+    if p.url == "b" { total += 1 }
+  }
+  const hit = pages.contains(page { url: "a" })
+  const miss = pages.contains(page { url: "z" })
+  if hit { total += 10 }
+  if miss { total += 100 }
+  total
+}

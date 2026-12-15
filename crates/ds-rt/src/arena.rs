@@ -154,37 +154,6 @@ fn ladder_at_least(size: usize) -> usize {
     cap
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{FIRST_CHUNK, MAX_CHUNK, ladder_at_least};
-
-    /// The ladder snaps every in-range request to the smallest rung covering
-    /// it: exact on a rung, doubling between rungs, [`FIRST_CHUNK`] below the
-    /// first rung, and [`MAX_CHUNK`] at the cap the callers guarantee.
-    #[test]
-    fn the_ladder_snaps_to_the_smallest_covering_rung() {
-        let reference = |size: usize| {
-            let mut cap = FIRST_CHUNK;
-            while cap < size {
-                cap *= 2;
-            }
-            cap
-        };
-        for size in [
-            0,
-            1,
-            FIRST_CHUNK - 1,
-            FIRST_CHUNK,
-            FIRST_CHUNK + 1,
-            (FIRST_CHUNK * 3) - 1,
-        ] {
-            assert_eq!(ladder_at_least(size), reference(size), "size {size}");
-        }
-        assert_eq!(ladder_at_least(FIRST_CHUNK * 3), FIRST_CHUNK * 4);
-        assert_eq!(ladder_at_least(MAX_CHUNK), MAX_CHUNK);
-    }
-}
-
 /// Snapshot of arena memory state, for the residency accounting the
 /// runtime keeps and for tests.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -635,5 +604,36 @@ impl Inner {
             len: 0,
             align,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FIRST_CHUNK, MAX_CHUNK, ladder_at_least};
+
+    /// The ladder snaps every in-range request to the smallest rung covering
+    /// it: exact on a rung, doubling between rungs, [`FIRST_CHUNK`] below the
+    /// first rung, and [`MAX_CHUNK`] at the cap the callers guarantee.
+    #[test]
+    fn the_ladder_snaps_to_the_smallest_covering_rung() {
+        let reference = |size: usize| {
+            let mut cap = FIRST_CHUNK;
+            while cap < size {
+                cap *= 2;
+            }
+            cap
+        };
+        for size in [
+            0,
+            1,
+            FIRST_CHUNK - 1,
+            FIRST_CHUNK,
+            FIRST_CHUNK + 1,
+            (FIRST_CHUNK * 3) - 1,
+        ] {
+            assert_eq!(ladder_at_least(size), reference(size), "size {size}");
+        }
+        assert_eq!(ladder_at_least(FIRST_CHUNK * 3), FIRST_CHUNK * 4);
+        assert_eq!(ladder_at_least(MAX_CHUNK), MAX_CHUNK);
     }
 }

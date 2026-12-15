@@ -4,9 +4,10 @@ description: "The corpus gate runs tier 1 only: a tier-pair leg byte-pinning eac
 status: open
 priority: 2
 type: task
+deps: [tier2-span-ref-claims, tier2-root-span-rerun]
 tags: [conformance, corpus, jit, tier2]
 created_at: 2026-12-13T19:55:09.01346227Z
-updated_at: 2026-12-13T20:26:58.561449615Z
+updated_at: 2026-12-13T21:05:48.789512894Z
 ---
 # corpus-tier-pair-gate
 
@@ -58,3 +59,4 @@ fn main() -> () {
 
 tier 1 `start / freed / t`, tier 2 `start / t`. Control shapes: the child cancelling itself before any loop fires identically both tiers (so the drop is specific to the cut landing mid-loop through a compiled body), and a 10-iteration loop under tier 2 finishes before the sibling's cancel lands (a timing fact, distinct from the drop). The leg's diff was reverted unlanded and the golden untouched — no skip, no weakening.
 the tier-pair leg is built and blocked: 16/70 gate tests fail under --tier2 (two crash classes in the word1 seam, one deinit-hook divergence class); fix the seam and the teardown drain first, then re-land from the Entries entry of 2026-12-14
+Audit 2026-12-14 (lane r18audit, machine, against tip 0dac483e1): classes A and B are one face and stand discharged — both were the plain-call seam's span decode reading the callee's outgoing-argument overlay as a width/kind fact, and tier2-seam-overlay-facts ruled and landed the joined-kinds decode (the writer joins the span words' kinds per position and refuses an unspelled one, the seam reads `Facts::span_kind`), which removes the word1.rs:330 expect and the word1.rs:678 unreachable exactly as this card's findings named them. The honest-guard question resolves seam-side, not compile-side: refusing span-answering bodies at compile would over-refuse callees whose call sites ride the plain-call overlay copy, so the boundary seams keep refusing width past 1 pre-run — and the ROOT door rides `word1::call` and was the one seam that sentence missed: it answers the Span arm Interpreted after the page ran, double-executing the body (probe-verified; new card tier2-root-span-rerun, the gate's root-path blocker). No conflict with the joined-kinds contract, which governs decode at the seams that deliver spans; the boundary gates are admission control before the run. The corpus gate stays blocked on tier2-root-span-rerun plus tier2-span-ref-claims.

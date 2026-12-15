@@ -12,7 +12,7 @@ What the tree executes today and which boundary each milestone left. Residual wo
 | M5 Concurrency | done |
 | M6 Derives, comptime, reflection | done |
 | M7 Modules, packages, FFI, tooling | core done |
-| M8 Tier 2 and tier 3 | entry slice landed; the scalar-loop kernel mains (fib, float-loop, loops-arith) ride whole pages with 40x-plus walls on tier 2, the claiming loads ride the claims face, the other mains wait on the frame-close arena concat, the mains' own uncovered rows, the callable rows and answer kinds, and the nursery boundary width, tier 3 absent |
+| M8 Tier 2 and tier 3 | tier 2 whole pages run today: the fib kernel flips (its wall win callee-side), the float-loop and loops-arith mains flip through the entry seam at about 40x wall drops, and the maps main flips whole with tier 2 at about 0.80x tier 1 on the maps kernel; the remaining mains wait on the named faces, the world-op rows, the answer-shape fold, the callable rows, the nursery boundary width, and the fork pair parked by the 2026-12-14 ruling, and the corpus tier-2 gate stays blocked on the span seam findings; tier 3 absent |
 | M9 Hardening and 1.0 | not started; early legs landed |
 
 ## The lowered subset

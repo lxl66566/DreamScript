@@ -6,7 +6,7 @@ priority: 2
 type: task
 tags: [perf, jit, tier2]
 created_at: 2026-12-08T21:00:15.553233231Z
-updated_at: 2026-12-13T20:25:58.095997669Z
+updated_at: 2026-12-13T21:05:48.67093962Z
 ---
 ## Measured evidence (lane/perf-survey, 2026-12-09, harness over the `ds run` chain in /tmp/tier-ab; wall ratios from benchmarks/README.md 2026-12-09)
 
@@ -207,3 +207,6 @@ The lane picked for the maps kernel's face re-measured before building (the card
 - INHERITED RED, not this face, base-verified (git stash, the pristine 52626a16 answers the same refusal): `ds-pins::pin_bake the_seam_fixture_flips_through_the_dsmod_door` — its only-hot-compiles expectation predates the answer crossing's flip growth (r17slots' gate notes ran ds-abi + ds-jit + ds-vm, not ds-pins), and the seam fixture's main now compiles; the bake's re-seat is the seam fixture's own lane's commit.
 - Suites: ds-abi + ds-jit + ds-vm + ds-pins 1128 run / 1127 passed / 1 failed (the inherited bake named above; every other slot green) under flock -s + nextest -j 4 --no-fail-fast; clippy -D warnings clean over ds-abi/ds-jit/ds-vm/ds-pins; cargo fmt clean (the stencil C's gcc register-variable warnings are the build's own).
 - The maps kernel's face stands discharged by the census; the card stays open for the nursery boundary row's answer width and the callable rows (word1-calls' named remainder), with the world-op rows and the answer-shape fold riding word1-calls' census.
+## Audit (2026-12-14, lane r18audit, machine-made, against tip 0dac483e1): the compiled root's completion death walk (d71384ab) audits clean
+
+The inline walk's order matches `die_current`'s (claim release, intern pins, kstr rows, arena release_all, Dead/resume) and its omissions are provably no-ops for the root: `record_child_outcome` early-returns on the root's empty nursery link, `end_race_of` on the root's race field (closed at scope exit, the slot reset at run's teardown), and the root's resumer is None (run resets it), so no resumer acquisition or switch is owed; `finish_root` then runs the same drain and delivery the interpreted completion reaches after root_drive's Died (debug.rs:678), so a trap inside delivery (a chan-fire hook body trapping in the drain) propagates as the run's answer with the fiber already dead — the interpreted path's identical order. The suspension park arm runs no walk (`RootEntry::Resume` at pc 0, first_dispatch still armed since the door precedes any dispatch, the page re-consulted whole), and the batch pump never arms the door (the cargo_door disengagement at the door's first gate), so the batch resolution's parked-sibling cuts never meet the compiled root walk. Two adjacent notes from the same door, not this landing's regressions: the defensive Cargo arm answers Done without any death walk — unreachable by the disengagement, a leak class only if a root cargo door ever arms; and the door carries the audit's one real finding, the span-answering root's double execution after the page ran — pre-existing, carried as tier2-root-span-rerun.

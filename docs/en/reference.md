@@ -524,6 +524,15 @@ The FNV-1a content hash over the payload.
 pub extern fn bytes_hash(b: bytes) -> int
 ```
 
+#### `bytes_join`
+
+The byte parts' payloads laid end to end into one fresh block: the
+empty list the empty block, one part a fresh copy of its own bytes.
+
+```ds
+pub extern fn bytes_join(parts: list[bytes]) -> bytes
+```
+
 #### `bytes_of`
 
 Builds bytes from the byte list, one payload byte per element.
@@ -2637,7 +2646,12 @@ pub fn path_join(base: string, name: string) -> string
 The path's parent prefix: the text before the last separator with
 its trailing separators trimmed, the separator itself over a root
 (`/x` answers `/` on unix), none over a bare name (no separator) or
-a path of separators alone.
+a path of separators alone. The windows drive root stays
+addressable: a head closing at the drive colon over one ASCII
+letter answers the drive's own root (`C:/x` and `C:\x` answer
+`C:\` on windows), while on unix the same spellings are plain
+directory names (`C:/x` answers `C:`); the bare drive alone still
+has no parent (`C:` answers none).
 
 ```ds
 pub fn path_parent(path: string) -> string | none
