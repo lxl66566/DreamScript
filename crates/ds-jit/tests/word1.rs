@@ -3806,6 +3806,67 @@ fn a_callable_answer_word_refuses_the_writer() {
     );
 }
 
+/// The staged callable word's own gate: the trip shim decodes the
+/// window's nibble by the slot's static kind, and a `Fn`-kind slot's
+/// runtime word may be a closure `Ref` (the callable-defaulted staging
+/// the entry checks admit) whose raw bits would decode as a
+/// module-and-index mint — the wrong-callee class a real module drove
+/// into a zero-arity arity trap. Only a word the body minted proves the
+/// `Fn` spelling, so a spanned dynamic call whose callee the body did
+/// not mint keeps the function the interpreter's, named at the slot
+/// kinds.
+#[test]
+fn a_calls_site_keeps_a_non_minted_fn_callee_interpreted() {
+    if !stencils() {
+        return;
+    }
+    let record = Function::new(
+        "cmint",
+        FrameLayout::new(
+            vec![
+                SlotType::Fn,  // 0: the staged callable word
+                SlotType::I64, // 1: the argument
+                SlotType::Raw, // 2: overlay head (the staged arg, then the answer)
+            ],
+            1,
+            1,
+        )
+        .expect("fixture layout"),
+        vec![Constant::I64(7), Constant::CallsSpan {
+            nargs: 1,
+            answer: vec![SlotType::I64],
+        }],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            Uop::Kimm {
+                dst: 1,
+                kidx: ConstIdx(0),
+            }, // 1: the argument word
+            Uop::Mov { dst: 2, src: 1 },   // 2: stage the argument at the overlay head
+            Uop::CallsSpan {
+                callee_slot: 0,
+                span: ConstIdx(1),
+            }, // 3: the dynamic call over the parameter's word
+            Uop::Ret { src: 2 },           // 4: the answer word
+        ],
+    )
+    .expect("fixture function");
+    let lowered =
+        lower(&Module::new("w1cmint", TargetClass::Bytecode, Hash128::ZERO).with_function(record))
+            .expect("the fixture lowers whole: the gate is the writer's alone");
+    assert_eq!(
+        word1::compile(
+            lowered.function(0).expect("the function lowered"),
+            0,
+            TEST_MODULE_ID
+        )
+        .err(),
+        Some(word1::Refused::SlotKind),
+        "the non-minted Fn-kind callee keeps the function interpreted: the nibble cannot          \
+         spell its runtime shape"
+    );
+}
+
 // ---- the span answer's boundary (the delimited end section) ----
 
 /// Records one span-answer body in the shape the pin names: `arms`

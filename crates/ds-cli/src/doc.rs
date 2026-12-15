@@ -10,6 +10,11 @@
 //! newline-stable, so the checked-in documents (`docs/en/reference.md`,
 //! `docs/en/errors.md`) are the dumper's own bytes and the drift tests
 //! fail when the surface or the registry moves without regenerating them.
+//!
+//! The charter is the language and @std surface alone: the CLI's verbs
+//! are the binary's own help output (`ds <verb> --help`), generated from
+//! the same command definitions the binary dispatches on, and never
+//! render here.
 
 use std::{
     fs,

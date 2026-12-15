@@ -10647,10 +10647,13 @@ fn spanned_relay() -> FnFix {
 
 /// The spanned callable-parameter pair: `main` mints the leaf's word and
 /// passes it as `relay`'s parameter, so the word crosses the compiled
-/// caller's pasted call as raw bits, the relay page's dynamic call site
-/// trips through the shim, and the hosted seam drives the leaf's page —
-/// the same answer the interpreted drive reads off its own CALLS
-/// dispatch.
+/// caller's pasted call as raw bits. The relay page's dynamic call site
+/// stages a `Fn`-kind word the relay body did not mint — the runtime
+/// shape a `Fn` parameter carries is genuinely dynamic (a closure `Ref`
+/// is the callable-defaulted staging the entry checks admit) — so the
+/// writer keeps the relay the interpreter's, the refusal propagates to
+/// `main`, and the tiers answer the same words through tier 1's own
+/// CALLS dispatch with the staged word read by its runtime kind.
 #[test]
 fn tier_pair_a_spanned_callable_parameter_answers_identically() {
     let main = fix(
@@ -10682,15 +10685,18 @@ fn tier_pair_a_spanned_callable_parameter_answers_identically() {
         ],
     );
     let defs = vec![wrap_leaf(), spanned_relay(), main];
-    // every page compiles: the mint crosses the pasted call, the
-    // dynamic site rides the trip shim, the hosted seam drives the leaf
+    // the mint crosses the pasted call as raw bits the relay body cannot
+    // prove, so the relay stays interpreted over its dynamic site; the
+    // refusal propagates to its only caller (the links walk refuses a
+    // body whose callee refused), and the leaf's page still flips — the
+    // interpreted drive reads the staged word by its runtime kind
     assert_tier_pair(
         MODULE,
         &defs,
         "main",
         &[Value::I64(-2), Value::I64(9)],
         Some(&[NWord::I(91)]),
-        &["leaf", "relay", "main"],
+        &["leaf"],
     );
 }
 

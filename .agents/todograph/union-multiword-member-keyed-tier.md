@@ -1,6 +1,14 @@
 ---
 id: union-multiword-member-keyed-tier
 description: "Render a payloaded union element through a container: the member-keyed runtime dispatch grows past its one-Tag-word floor"
+status: done
+priority: 3
+type: task
+tags: [M6, dispatch, derive]
+created_at: 2026-12-13T22:30:12.658691886Z
+updated_at: 2026-12-15T10:30:00Z
+done_at: 2026-12-15T10:30:00Z
+---
 ## Landing 2026-12-15 (lane r19union, machine-made) — route (a) landed, commit e47e277ea on lane/r19-union (base main tip 73a7db7e1)
 
 Landed lowering-only (ds-lower src + ds-lower/ds-cli tests + conformance corpus; ds-check/ds-vm/ds-jit/ds-abi src untouched, word-layout data read-only). The covered seats (covered_dispatch_target direct + the re-seat Covered arm) lift the one-word guard into the keyed serving tier: per member one shape-keyed copy of the serving body whose receiver claims the union's whole staged span and reads the member words through the member_fields offsets — PlannedFn carries a `relay` (the union Ty), bind_params binds the receiver by the union for words/shape/claims while the binder fact keeps the member's own type (the narrowed-binder vocabulary, item 76-2, on a parameter), and the claims anchor per the union layout, so a consuming member re-anchors under the copy's own band and fires exactly once. The copy memo keys by (serving instance, member atom, relay layout) where the layout is the union span words plus the member's claimed field (offset, span) pairs — the ShapeKey union rule, because first-fit region allocation gives the same atom different offsets under different member orders. Discovery anticipates: enter_member_site's member_table arm and enter_assumption_site's Members arm plan the copies beside the ONE bodies; a new arm decomposes an absorbed-union One answer (a generic head serving a multi-atom union per member — the containment test tells the shapes apart; spelled containment heads keep the Static route). The covering rows' staged contract runs over the true arguments; the receiver stages the union's whole span for every row alike. The one-Tag-word tier's route stays verbatim, the ONE-body seats' guards keep their wordings, VM/dsmod/tier-2 faces untouched.

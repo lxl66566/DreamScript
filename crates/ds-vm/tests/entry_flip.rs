@@ -665,9 +665,10 @@ fn a_string_hopping_entry_answers_tier1_and_the_hop_leaves_the_dispatch() {
 }
 
 /// A callable-defaulted closure staged into a `Fn` entry parameter: the
-/// entry's raw word cannot carry the shape, so the seam refuses and the
-/// interpreted dispatch answers the call — the same gate the call seam's
-/// parameter loop runs.
+/// raw word cannot carry the shape, so the dynamic call site keeps the
+/// body the interpreter's (the writer's mint gate — the trip shim's
+/// nibble decodes by the static kind alone) and tier 1's own CALLS
+/// dispatch answers the call by the word's runtime kind.
 #[test]
 fn a_ref_into_fn_entry_falls_through() {
     let program = |vm: &mut Vm| -> FrameAnswer {
@@ -708,8 +709,8 @@ fn a_ref_into_fn_entry_falls_through() {
     };
     assert_eq!(
         tier_of("apply"),
-        Tier::Compiled,
-        "the callable site's page flips"
+        Tier::Interpreted,
+        "the callable site's page keeps the interpreter: its staged callee word's runtime          shape the body cannot prove"
     );
     let on_answer = program(&mut on);
     assert_eq!(on_answer, off_answer, "the fall-through answers tier 1");

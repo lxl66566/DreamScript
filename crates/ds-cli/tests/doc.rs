@@ -35,6 +35,25 @@ fn the_reference_is_the_dumpers_own_bytes() {
     );
 }
 
+/// The charter pin: the bare dump renders the language and @std sections
+/// alone, never a CLI verb section — the verbs' documentation is the
+/// binary's own help output, generated from the same command definitions
+/// the binary dispatches on. A future section lands only by re-deciding
+/// the charter and re-pinning here.
+#[test]
+fn the_reference_renders_the_language_sections_alone() {
+    let dumped = ds_doc(&[]);
+    let sections: Vec<&str> = dumped
+        .lines()
+        .filter(|line| line.starts_with("## "))
+        .collect();
+    assert_eq!(
+        sections,
+        ["## Language (ambient)", "## @std"],
+        "the reference's section set is the charter: {sections:?}"
+    );
+}
+
 /// The checked-in error table is `ds doc --errors`'s own output: the
 /// generation pin against the diagnostic registry, so a registry change
 /// without a regenerated table fails here.

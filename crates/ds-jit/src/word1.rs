@@ -823,13 +823,29 @@ fn call_sites(
                 // words must spell kinds the generic convention
                 // carries, and a callable answer word (the marshal
                 // cannot spell a mint back into the page) refuses the
-                // function
+                // function. The static kind alone cannot spell a Fn
+                // slot's runtime word: the entry checks admit a closure
+                // Ref staged against a Fn parameter (the
+                // callable-defaulted slot), and the window's nibble
+                // would decode the Ref's raw bits as a module-and-index
+                // mint — the wrong-callee class. Only a word this body
+                // minted proves the Fn spelling, so a Fn-kind callee or
+                // argument no mint names keeps the function the
+                // interpreter's
                 Ins::Calls {
                     callee, args, dsts, ..
                 } => {
                     let callee_kind = f.ty(*callee);
                     if !matches!(callee_kind, ds_abi::SlotType::Fn | ds_abi::SlotType::Ref) {
                         return Err(Refused::SlotKind);
+                    }
+                    if callee_kind == ds_abi::SlotType::Fn && !minted[callee.0 as usize] {
+                        return Err(Refused::SlotKind);
+                    }
+                    for &v in args {
+                        if f.ty(v) == ds_abi::SlotType::Fn && !minted[v.0 as usize] {
+                            return Err(Refused::SlotKind);
+                        }
                     }
                     let staged_len = args.len() + 1;
                     if staged_len + 1 > ds_abi::word1::span::MAX_WORDS {
