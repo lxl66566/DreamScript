@@ -60,13 +60,13 @@
 //! i64/f64/bool constants and the frame-entry zero, wrapping and bitwise
 //! i64 arithmetic, f64 arithmetic, the typed comparisons and conversions,
 //! the checked arithmetic with its trap edges and the report those edges
-//! raise out of a page, branches, the one-word return, the tag word's
-//! construction and its two tests, and plain and tail intra-module calls
-//! whose callee compiled. Strings, heap words, placed RC counts, the
-//! error mark, span answers, and native or generic callees get no page
-//! from the writer, and a bound callee or a callable word no mint names
-//! gets no lowering at all: the body stays interpreted, and a refusal is
-//! invisible except as speed.
+//! raise out of a page, branches, the word and span returns, the tag
+//! word's construction and its two tests, the string loads and compares,
+//! the placed RC counts, plain and tail intra-module calls whose callee
+//! compiled, and the covered native and generic call-outs. The error mark
+//! gets no page from the writer, and a bound callee or a callable word no
+//! mint names gets no lowering at all: the body stays interpreted, and a
+//! refusal is invisible except as speed.
 
 mod defs;
 pub mod lower;

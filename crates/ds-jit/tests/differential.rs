@@ -2269,11 +2269,12 @@ fn tier_pair_borrow_string_constants_answer_identically() {
     ]);
 }
 
-/// Both load shapes over the compiled boundary: the claiming load refuses
-/// the page, so the mixed-shape body compiles nothing and both tier
-/// states answer identically — the refusal is a speed difference only.
+/// Both load shapes over the compiled boundary: the mixed-shape body
+/// compiles — both intern shapes ride the one load row, the claim
+/// entering the running fiber's ledger row — and both tier states answer
+/// identically word for word, the flip pinned.
 #[test]
-fn tier_pair_the_claiming_load_refuses_its_page() {
+fn tier_pair_the_mixed_shape_loads_compile_and_answer_identically() {
     let defs = vec![fix(
         "bstr",
         &[
@@ -2320,7 +2321,9 @@ fn tier_pair_the_claiming_load_refuses_its_page() {
             ret(5),                        // 7
         ],
     )];
-    assert_tier_pair(MODULE, &defs, "bstr", &[], Some(&[NWord::B(true)]), &[]);
+    assert_tier_pair(MODULE, &defs, "bstr", &[], Some(&[NWord::B(true)]), &[
+        "bstr",
+    ]);
 }
 
 /// The borrow-only spelling of the same body compiles and answers the
@@ -2379,61 +2382,51 @@ fn tier_pair_the_borrow_only_loads_compile_and_answer_identically() {
     ]);
 }
 
-/// A flipped page answering a borrow word into an interpreted caller: the
-/// caller holds a claiming load (its page refuses), the leaf compiles,
-/// and the interpreted call's seam stamps the context the leaf's shim
-/// reads.
+/// A claimed answer crossing the seam boundary: the leaf's claiming load
+/// compiles, its claimed `Ref` word rides the answer boundary raw into an
+/// interpreted caller (the error mark keeps the caller's page refused),
+/// and the caller's own placed dec releases the claim — the ledger tracks
+/// counts, not slots, so no boundary operation touches it, both tiers.
 #[test]
-fn tier_pair_a_flipped_page_answers_a_borrow_word_into_an_interpreted_caller() {
+fn tier_pair_a_claimed_answer_crosses_the_seam_boundary() {
     let leaf = fix(
         "leaf",
-        &[SlotType::Ref, SlotType::Ref, SlotType::Bool],
-        0,
-        0,
-        vec![Pool::Str("abc"), Pool::Str("abc")],
-        vec![
-            Uop::Funcf { frame_slots: 3 }, // 0
-            Uop::KstrBorrow {
-                dst: 0,
-                kidx: ConstIdx(0),
-            }, // 1
-            Uop::KstrBorrow {
-                dst: 1,
-                kidx: ConstIdx(1),
-            }, // 2
-            Uop::EqStr {
-                dst: 2,
-                lhs: 0,
-                rhs: 1,
-            }, // 3: T
-            ret(2),                        // 4
-        ],
-    );
-    // the caller's claiming load keeps the page interpreted
-    let entry = fix(
-        "entry",
-        &[SlotType::Ref, SlotType::Bool, SlotType::Bool],
+        &[SlotType::Ref, SlotType::Ref],
         0,
         1,
-        vec![Pool::Str("unused"), Pool::Callee("leaf")],
+        vec![Pool::Str("abc")],
         vec![
-            Uop::Funcf { frame_slots: 3 }, // 0
+            Uop::Funcf { frame_slots: 2 }, // 0
             Uop::Kstr {
                 dst: 0,
                 kidx: ConstIdx(0),
-            }, // 1: the claim shape
+            }, // 1: the claim shape, the answer's own word
+            ret(0),                        // 2
+        ],
+    );
+    // the error mark keeps the caller's page interpreted; the overlay
+    // word carries the answer's own kind, the claimed Ref
+    let entry = fix_insts(
+        "entry",
+        &[SlotType::I64, SlotType::Ref],
+        0,
+        1,
+        vec![Pool::Callee("leaf"), Pool::Int(1)],
+        vec![
+            Uop::Funcf { frame_slots: 2 }.into(), // 0
+            Uop::ErrMark.into(),                  // 1: the uncovered mark
             Uop::Call {
-                callee: ConstIdx(1),
+                callee: ConstIdx(0),
                 nargs: 0,
-            }, // 2
-            mov(1, 2),                     // 3
-            ret(1),                        // 4
+            }
+            .into(), // 2: the claimed answer overlays slot 1
+            Inst::Rc(RcOp::Dec { src: 1 }),       // 3: the caller's drop releases the claim
+            kimm(0, 1).into(),                    // 4
+            ret(0).into(),                        // 5
         ],
     );
     let defs = vec![leaf, entry];
-    assert_tier_pair(MODULE, &defs, "entry", &[], Some(&[NWord::B(true)]), &[
-        "leaf",
-    ]);
+    assert_tier_pair(MODULE, &defs, "entry", &[], Some(&[NWord::I(1)]), &["leaf"]);
 }
 
 /// A compiled caller over a compiled leaf: the pasted call forwards the
@@ -4289,12 +4282,12 @@ fn tier_pair_an_rc_failure_traps_identically_across_the_hop() {
     assert_tier_trap_pair(MODULE, &defs, "entry", &[], &["rcboom", "entry"]);
 }
 
-/// The claiming load keeps its refusal over an RC-bearing body: the claim
-/// face is not the context's, so the mixed body compiles nothing and both
-/// tier states answer identically — the RC words stay with the
-/// interpreted arm.
+/// An RC-bearing claiming body compiles: the load's claim enters the
+/// ledger row, the page's placed pair dupes and releases it, and the
+/// count arithmetic — acquire, inc, dec, the claim surviving at one —
+/// runs identically on both tiers, the mixed page flipped.
 #[test]
-fn tier_pair_the_claim_refusal_covers_an_rc_body() {
+fn tier_pair_the_claiming_rc_body_compiles_and_answers_identically() {
     let defs = vec![fix_insts(
         "mixed",
         &[SlotType::Ref, SlotType::Ref, SlotType::I64],
@@ -4313,13 +4306,15 @@ fn tier_pair_the_claim_refusal_covers_an_rc_body() {
                 kidx: ConstIdx(1),
             }
             .into(), // 2: the claim shape
-            Inst::Rc(RcOp::Inc { src: 0 }),       // 3
-            Inst::Rc(RcOp::Dec { src: 0 }),       // 4
+            Inst::Rc(RcOp::Inc { src: 1 }),       // 3: the dup inc
+            Inst::Rc(RcOp::Dec { src: 1 }),       // 4: the release, the claim surviving
             kimm(2, 2).into(),                    // 5
             ret(2).into(),                        // 6
         ],
     )];
-    assert_tier_pair(MODULE, &defs, "mixed", &[], Some(&[NWord::I(7)]), &[]);
+    assert_tier_pair(MODULE, &defs, "mixed", &[], Some(&[NWord::I(7)]), &[
+        "mixed",
+    ]);
 }
 
 /// The Raw operand stays the interpreter's: the writer's gate refuses the
@@ -4415,12 +4410,12 @@ fn tier_pair_a_concat_compiles_and_answers_identically() {
     assert_tier_pair(MODULE, &defs, "cat", &[], Some(&[NWord::B(true)]), &["cat"]);
 }
 
-/// The claiming operand keeps the concatenation interpreted: the claim
-/// fact rides the load's own refusal, so the mixed body compiles nothing
-/// and both tier states answer identically — a compiled body claims no
-/// count beyond its produced row's own.
+/// A claiming operand compiles through the concatenation: the load's
+/// claim enters the ledger row, the concat spends the produced row's own,
+/// and both tier states answer identically — the claims draining at the
+/// owner's death door, the same arithmetic either way.
 #[test]
-fn tier_pair_the_claim_refusal_covers_a_concat_body() {
+fn tier_pair_the_claiming_concat_body_compiles_and_answers_identically() {
     let defs = vec![fix(
         "mixed",
         &[
@@ -4451,7 +4446,9 @@ fn tier_pair_the_claim_refusal_covers_a_concat_body() {
             ret(3),                        // 5
         ],
     )];
-    assert_tier_pair(MODULE, &defs, "mixed", &[], Some(&[NWord::I(9)]), &[]);
+    assert_tier_pair(MODULE, &defs, "mixed", &[], Some(&[NWord::I(9)]), &[
+        "mixed",
+    ]);
 }
 
 /// The concat shim's failure across a page hop: the borrowed pin decs

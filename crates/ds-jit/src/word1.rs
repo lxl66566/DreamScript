@@ -22,24 +22,22 @@
 //! fiber's intern face and the entered function's pool, the entry stencil
 //! leaves it standing like the caller record words, and the call stencil
 //! forwards it into the callee region beside the staged arguments, so a
-//! chain of pages rides one entry's context. The heap stencils (a
-//! borrowing string load, the two string comparisons, the placed RC
-//! pair, and the concatenation) call the one shim their op names through
-//! the context's per-op table, each joining the call stencil's calling
-//! class: one indirect call, the persistent registers restored around
-//! it, the paste stack-neutral. Only the borrow shape compiles: a
-//! compiled body claims no count and moves none across its boundary, so
-//! a claiming load refuses (`Refused::ClaimedLoad`) — and with it every
-//! concatenation it would feed, the operand's claim fact riding the
-//! load's own refusal — and a `Ref`-kind parameter slot refuses with the
-//! slot kinds (`Refused::SlotKind`) — the seam stages no `Ref` word. The
-//! RC pair moves counts inside the body only: the shims enter and leave
-//! the running fiber's own ledger rows through the heap face tier 1
-//! routes, and no count crosses the seam boundary. The concatenation is
-//! the one producer: its shim interns the joined bytes and spends the
-//! fresh row's claim on the running fiber's ledger, so the produced
-//! row's count is the producer's own — held past the body's return and
-//! released at the owner's death door, the ledger drain.
+//! chain of pages rides one entry's context. The heap stencils (the
+//! string load, the two string comparisons, the placed RC pair, and the
+//! concatenation) call the one shim their op names through the context's
+//! per-op table, each joining the call stencil's calling class: one
+//! indirect call, the persistent registers restored around it, the paste
+//! stack-neutral. Both intern shapes ride the one load row, the SHIM
+//! hole naming the op: the borrow intern's pinned canonical word for a
+//! borrowed load, the claiming intern's counted word for a claiming one
+//! — the claim enters the running fiber's ledger row exactly as the
+//! interpreter's claiming arm does, and releases through the page's own
+//! placed decs or the receiver's drops past the boundary, so no boundary
+//! operation touches a count. The RC pair moves counts the same routed
+//! way inside the body; the concatenation interns the joined bytes and
+//! spends the fresh row's claim on the running fiber's ledger, so the
+//! produced row's count is the producer's own — held past the body's
+//! return and released at the owner's death door, the ledger drain.
 //!
 //! # The covered subset
 //!
@@ -83,7 +81,7 @@
 //! transfer, a CALLTG-shaped generic site (its boundary-return answer
 //! lands on the original caller's overlay), an uncovered generic row (the
 //! callable combinators reenter the dispatcher, the fork pair parks the
-//! site), callable words, claiming loads, and the error mark refuse: the
+//! site), callable words, and the error mark refuse: the
 //! function stays interpreted, its entry descriptor never flips, and the
 //! refusal is invisible except as speed. Frame slots hold i64, f64, bool,
 //! tag, or `Ref` words — any other slot kind refuses the whole function,
@@ -320,9 +318,6 @@ pub enum Refused {
     /// tier 1's strict read traps the kind mismatch at runtime, and a
     /// compiled page carries no slot kinds to check the word against.
     SlotKind,
-    /// A claiming string load: the count face is not the context's yet, so
-    /// a compiled body claims no count and moves none across its boundary.
-    ClaimedLoad,
     /// The function needs more scratch words than the budget.
     ScratchOverflow,
     /// The page allocation or its read-execute seal refused.
@@ -2915,18 +2910,24 @@ impl Emitter<'_> {
                 claim,
                 pc,
             } => {
-                // only the borrow shape compiles: the count face is not
-                // the context's yet, so a claiming load keeps the
-                // function interpreted
-                if claim {
-                    return Err(Refused::ClaimedLoad);
-                }
+                // both intern shapes ride the one row: the SHIM hole
+                // names the op — the borrow intern for a borrowed load,
+                // the claiming intern (the claim entered on the running
+                // fiber's ledger row) for a claiming one, whose count the
+                // page's own placed decs release
                 self.paste_trap(
-                    KSTR_BORROW,
+                    KSTR_INTERN,
                     &[(Role::Dst, self.scratch_of[dst.0 as usize])],
                     &[
                         (Role::Kidx, u64::from(pool)),
-                        (Role::Shim, shim_offset(ds_abi::word1::ctx::INTERN_BORROW)),
+                        (
+                            Role::Shim,
+                            shim_offset(if claim {
+                                ds_abi::word1::ctx::INTERN
+                            } else {
+                                ds_abi::word1::ctx::INTERN_BORROW
+                            }),
+                        ),
                         (Role::Pc, u64::from(pc)),
                         (Role::Fn, u64::from(self.func)),
                     ],
@@ -3233,7 +3234,7 @@ mod pins {
             stencil::RET_ONE,
             stencil::ANS_STORE,
             stencil::CALL,
-            stencil::KSTR_BORROW,
+            stencil::KSTR_INTERN,
             stencil::RC_INC,
             stencil::RC_DEC,
             stencil::STOP_DOOR,

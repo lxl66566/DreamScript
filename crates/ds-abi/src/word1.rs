@@ -159,13 +159,21 @@ pub mod ctx {
     /// a platform serves the row, the table word naming the runtime
     /// truth.
     pub const PLATFORM_BASE: usize = PLATFORM_TABLE + 1;
+    /// The claiming-intern shim (`KSTR`'s op): the pool text interned on
+    /// the running fiber's store, the produced word's claim entered on
+    /// the running fiber's ledger row — the interpreter's own claiming
+    /// load arm. Appended past the platform slots, so every baked offset
+    /// stays stable; the borrow load's stencil shares the row, the SHIM
+    /// hole naming the op.
+    pub const INTERN: usize = super::platform_call::WORDS;
     /// The context's word count: the faces, the two call-out faces, the
     /// covered rows' shim slots, the mint faces, the generic rows'
     /// slots, the arena face with its bracket pair and the domain
     /// concat shims, the guarded self-call's trip shim, the closure
     /// construction, the callable-word call trip, the platform face,
-    /// and the covered platform rows' slots appended past them.
-    pub const WORDS: usize = super::platform_call::WORDS;
+    /// the covered platform rows' slots, and the claiming-intern shim
+    /// appended past them.
+    pub const WORDS: usize = INTERN + 1;
 }
 
 /// The builtin rows a compiled page calls out to, and the context slots
@@ -842,9 +850,14 @@ mod tests {
             "the span-shaped world ops are not page-covered"
         );
         assert_eq!(
-            ctx::WORDS,
+            ctx::INTERN,
             ctx::PLATFORM_BASE + platform_call::ROWS.len(),
-            "the context closes over the covered platform rows' slots"
+            "the claiming-intern shim appends past the platform slots"
+        );
+        assert_eq!(
+            ctx::WORDS,
+            ctx::INTERN + 1,
+            "the context closes over the claiming-intern shim"
         );
     }
 

@@ -800,6 +800,135 @@ fn the_compiled_concat_claims_the_row_the_interpreted_arm_claims() {
     );
 }
 
+/// The claiming load's claims-seam leg: the compiled page's claiming
+/// intern interns the pool text on the running fiber's store and enters
+/// the produced word's claim on the running fiber's ledger row — the
+/// interpreter's own claiming arm — and the row releases exactly at the
+/// owner's death door (the next run's reset, the ledger drain), the same
+/// numbers the interpreted arm leaves.
+fn claim_load_module() -> Module {
+    let leaf = Function::new(
+        "claimmove",
+        layout(&[Ref, I64], 0, 0),
+        vec![Constant::Str("ab".to_owned()), Constant::I64(7)],
+        vec![
+            Uop::Funcf { frame_slots: 2 },    // 0
+            Uop::Kstr { dst: 0, kidx: k(0) }, // 1: the claim shape
+            Uop::Kimm { dst: 1, kidx: k(1) }, // 2
+            Uop::Ret { src: 1 },              // 3
+        ],
+    )
+    .expect("valid function");
+    let main = Function::new(
+        "main",
+        layout(&[I64], 0, 1),
+        vec![Constant::FuncRef {
+            key: FuncRefKey::Dep(0),
+            func: 0,
+        }],
+        vec![
+            Uop::Funcf { frame_slots: 1 }, // 0
+            Uop::Call {
+                callee: k(0),
+                nargs: 0,
+            }, // 1
+            Uop::Halt { slot: 0 },         // 2: the answer overlays the staged word
+        ],
+    )
+    .expect("valid function");
+    // a scalar entry that allocates nothing: its run's reset door is the
+    // death walk that releases the previous drive's kept claims
+    let main2 = Function::new("main2", layout(&[I64], 0, 1), vec![Constant::I64(0)], vec![
+        Uop::Funcf { frame_slots: 1 },    // 0
+        Uop::Kimm { dst: 0, kidx: k(0) }, // 1
+        Uop::Halt { slot: 0 },            // 2
+    ])
+    .expect("valid function");
+    Module::new(
+        "claimload",
+        TargetClass::Bytecode,
+        Hash128::compute(b"claimload"),
+    )
+    .with_function(leaf)
+    .with_function(main)
+    .with_function(main2)
+}
+
+#[test]
+fn the_compiled_claim_load_claims_the_row_the_interpreted_arm_claims() {
+    // tier 1 first: the same numbers the compiled arm must answer
+    let mut off = Vm::new(ModuleRegistry::new());
+    off.install_dsmod(claim_load_module())
+        .expect("module installs");
+    let off_answer = off
+        .run("claimload", "main", &[])
+        .expect("the off drive answers");
+    assert_eq!(off_answer, FrameAnswer::one(Value::I64(7)));
+    // the claimed row lives past the run on the load's claim alone (the
+    // claim intern is unpinned, so no borrow pin outlives the completed
+    // root's death door)
+    assert_eq!(
+        off.objects().len(),
+        1,
+        "the one claimed row is the store's only live object"
+    );
+    assert_eq!(
+        off.objects().rc_at(0),
+        Ok(1),
+        "the load's claim is the row's whole count"
+    );
+    // the owner's death door: the next run's reset drains the ledger and
+    // the unpinned row frees
+    let off_reset = off
+        .run("claimload", "main2", &[])
+        .expect("the reset drive answers");
+    assert_eq!(off_reset, FrameAnswer::one(Value::I64(0)));
+    assert!(
+        off.objects().is_empty(),
+        "the claim released at the owner's death door: {} live",
+        off.objects().len()
+    );
+
+    let mut on = Vm::new(ModuleRegistry::new());
+    on.enable_tier2();
+    let row = on
+        .install_dsmod(claim_load_module())
+        .expect("module installs");
+    let version = on.registry().version(row).expect("the row is live");
+    if ds_jit::word1::available() {
+        let leaf = &version.functions()[0];
+        assert_eq!(leaf.entry.tier(), Tier::Compiled, "the claim leaf flips");
+        let facts = version
+            .word1(0)
+            .expect("the leaf's facts row rode the flip");
+        assert_eq!(facts.answer, I64);
+        assert!(facts.scratch <= ds_jit::word1::SCRATCH_SLOTS);
+    }
+    let on_answer = on
+        .run("claimload", "main", &[])
+        .expect("the on drive answers");
+    assert_eq!(on_answer, FrameAnswer::one(Value::I64(7)));
+    assert_eq!(
+        on.objects().len(),
+        1,
+        "the shim's row is the one claimed object, the pins already released"
+    );
+    assert_eq!(
+        on.objects().rc_at(0),
+        Ok(1),
+        "the shim entered the claim: the row's count is the load's own"
+    );
+    let on_reset = on
+        .run("claimload", "main2", &[])
+        .expect("the reset drive answers");
+    assert_eq!(on_reset, FrameAnswer::one(Value::I64(0)));
+    assert!(
+        on.objects().is_empty(),
+        "the shim's claim released at the owner's death door: {} live",
+        on.objects().len()
+    );
+}
+
 /// The callable rows' module: the ord pair's page carries the staged
 /// comparator as a baked mint and re-enters it through the hosted seam —
 /// the whole covered chain (the comparator leaf, the ord caller, and the

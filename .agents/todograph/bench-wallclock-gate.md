@@ -6,7 +6,7 @@ priority: 2
 type: task
 tags: [M9, performance]
 created_at: 2026-12-04T09:57:28.326057003Z
-updated_at: 2026-12-06T19:00:35.360236699Z
+updated_at: 2026-12-12T20:23:04.997607502Z
 ---
 M9's instruction-count gate is live (the `pin-bake` CI job asserts the nine gungraun kernels against the committed Ir table on every pull request and main push), and the wall-clock gate landed 2026-12-05 informational: the `wallclock` CI job (`.github/workflows/ci.yml`:220-243) builds the release CLI, runs `benchmarks/wallclock.sh self-test` first, then one `flock -x` pass of `benchmarks/wallclock.sh` that times the four startup faces beside the mutation kernel wall, posts each number with its threshold to the job summary, appends a CSV row under `target/`, and annotates a breach as a warning without failing. The residual is the tightening: ten green CI runs fix the runner noise band, then the thresholds move to it and a breach starts failing.
 
@@ -24,3 +24,6 @@ The gate times the startup stages the loader already measures (the benchmarks/st
 ## Trigger change (2026-12-07, author's ruling; machine note)
 
 The test legs, `pin-bake` and `wallclock` among them, answer a tag push or a dispatch alone since 2026-12-07, so this card's "every pull request and main push" reading of `pin-bake` no longer holds and the ten green runs advance one per tag unless the job is dispatched on purpose. The calibration step gains a choice: dispatch the job to gather the ten runs, or count tags alone and accept the wait.
+## Tier-2 columns in the dev-host record (2026-12-13, machine-made, lane r15-tables)
+
+The dev-host wallclock record now carries the tier-2 columns: lane r15-t2f's sweep (10 review kernels, dev profile, `--no-cache`, three interleaved rounds, exclusive flock, goldens matched, medians of 3) landed as the per-kernel tier A/B table in `docs/en/pitfalls/testing-and-perf.md`, its noise band labeled dev-host provisional. The failing-verdict tightening stays gated on the CI-runner-class noise band; this dev-host evidence does not move it. The dependency chain, explicitly: (1) `bench-pin-bake-runner-wall` records the pin-bake cell's per-kernel and whole-cell wall on the CI runner class; (2) ten green `wallclock` runs fix the runner band (one per tag or dispatch since the 2026-12-07 trigger change); (3) the thresholds move to that band and a breach starts failing. No touch on this card before (1) lands.

@@ -12,7 +12,7 @@ What the tree executes today and which boundary each milestone left. Residual wo
 | M5 Concurrency | done |
 | M6 Derives, comptime, reflection | done |
 | M7 Modules, packages, FFI, tooling | core done |
-| M8 Tier 2 and tier 3 | entry slice landed; the scalar-loop kernel mains (fib, float-loop, loops-arith) ride whole pages with 40x-plus walls on tier 2, the other mains wait on the frame-close arena concat, the claiming loads, the callable rows, and the nursery boundary width, tier 3 absent |
+| M8 Tier 2 and tier 3 | entry slice landed; the scalar-loop kernel mains (fib, float-loop, loops-arith) ride whole pages with 40x-plus walls on tier 2, the claiming loads ride the claims face, the other mains wait on the frame-close arena concat, the mains' own uncovered rows, the callable rows and answer kinds, and the nursery boundary width, tier 3 absent |
 | M9 Hardening and 1.0 | not started; early legs landed |
 
 ## The lowered subset

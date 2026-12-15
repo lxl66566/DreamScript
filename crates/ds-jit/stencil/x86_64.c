@@ -530,19 +530,19 @@ typedef uint64_t (*shim_t)(const void *ctx, uint64_t *out, uint64_t a, uint64_t 
 // word the answer pointer names and the stencil copies it to the
 // destination slot; a nonzero return code writes the record (the payload
 // riding the answer word) and exits.
-void s_kstr_borrow(void) {
+void s_kstr_intern(void) {
     const void *ctx = (const void *)slots[TRAP_CTX_SLOT];
-    shim_t shim = SHIM_OF(ctx, kstr_borrow);
+    shim_t shim = SHIM_OF(ctx, kstr_intern);
     uint64_t code;
-    SHIM_CALL(code, shim, ctx, ans, M(kstr_borrow, KIDX), 0);
+    SHIM_CALL(code, shim, ctx, ans, M(kstr_intern, KIDX), 0);
     if (code != 0) {
         slots[TRAP_KIND_SLOT] = code;
-        slots[TRAP_PC_SLOT] = M(kstr_borrow, PC);
-        slots[TRAP_FN_SLOT] = M(kstr_borrow, FN);
-        goto *(void *)M(kstr_borrow, EXIT);
+        slots[TRAP_PC_SLOT] = M(kstr_intern, PC);
+        slots[TRAP_FN_SLOT] = M(kstr_intern, FN);
+        goto *(void *)M(kstr_intern, EXIT);
     }
-    slots[M(kstr_borrow, DST)] = *ans;
-    goto *(void *)M(kstr_borrow, ALT);
+    slots[M(kstr_intern, DST)] = *ans;
+    goto *(void *)M(kstr_intern, ALT);
 }
 
 // The string equality pair: the shim routes both operands' words to their

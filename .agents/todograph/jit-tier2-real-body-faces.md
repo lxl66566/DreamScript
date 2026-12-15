@@ -1,13 +1,13 @@
 ---
 id: jit-tier2-real-body-faces
-description: "Per-face refusals that keep real kernel bodies off tier 2: callable rows, arena brackets, the closure pair, map rows, str rows, and the UndefSlotRead diagnosis"
+description: "Real-body tier-2 faces: the frame-close arena concat, the claiming loads, the callable rows, and the nursery boundary row's width"
 status: in_progress
 priority: 2
 type: task
 tags: [perf, jit, tier2]
-assignee: r15t2f
+assignee: r16frame
 created_at: 2026-12-08T21:00:15.553233231Z
-updated_at: 2026-12-12T19:45:48.825590024Z
+updated_at: 2026-12-12T20:21:02.665984586Z
 ---
 ## Measured evidence (lane/perf-survey, 2026-12-09, harness over the `ds run` chain in /tmp/tier-ab; wall ratios from benchmarks/README.md 2026-12-09)
 
@@ -148,3 +148,32 @@ Measured on the real `ds run` chain (a temporary ds-pins probe reading the walk'
 
 - The flip-signal probe (3 interleaved rounds per kernel, dev-profile whole-process `ds run`, --no-cache, baseline vs landed binaries, exclusive flock, samples in /tmp/t2scratch-lane/): every wall moves inside the run-to-run noise (strings baseline t1 381/381/384 t2 391/385/391 vs after t1 404/374/379 t2 394/399/396; maps baseline 645/659/656 vs 666/670/663, after 657/667/658 vs 682/678/676; records baseline 2964/2864/2900 vs 2846/2834/2872, after 2890/2895/2924 vs 2899/2904/2957) and every output pair is byte-identical — honest: all three mains still run interpreted behind their next named faces (ClaimedLoad, ClaimedLoad, Instruction), so the tier-2 wall drop waits on those slices; the budget face itself moved no wall, as expected of a refusal-boundary change over interpreted bodies.
 - The temporary probe file (crates/ds-pins/tests/probe_scratch.rs) and the HANDOFF are deleted from the branch history (rebase --onto dropped the tmp commit); the scratch lane's evidence lives in this card and /tmp/t2scratch-lane/notes.md.the scratch budget face landed (cd52b741): the reuse pool plus the re-baselined 184-word budget passes all three kernel mains' measured demand; the remaining faces per main are ClaimedLoad (strings, records) and Instruction (maps' own uncovered row). Card stays in_progress for those faces; claim released.
+## Census (2026-12-13, machine-made, lane r15-t2f): the per-main faces on tip a3f5f10d
+
+The whole-module word1 census over the real chain (a temporary ds-pins probe running `lower_partial` plus `compile_module` per kernel module, samples in /tmp/r15t2f/census-clean.txt; the bisection and instrumented-writer evidence in /tmp/r15t2f/bisect*.log and instr*.log; the probe files deleted after the read). The card's face list above was stale: the arena loop brackets, the scratch budget, the str and map rows, the closure pair, and the boundary-tail face have all landed, and the mains' doors moved behind them. Mains riding whole pages: fib (fib and main flip, 61 of 244 functions), float-loop (60 flip), loops-arith (60 flip). The remaining mains, exact faces: strings main = `ClaimedLoad` (the claiming `LoadStr` at pc 2, word1-kstr-claim's named scope); records main = `ClaimedLoad` (pc 67); lists main = `ClaimedLoad` (pc 2); maps main = `Refused::Instruction` at `Ins::ArenaConcat { pc: 258, bracketed: false }`; containers main = the same face at `ArenaConcat { pc: 128, bracketed: false }`; combinators main = `SlotKind` (the callable rows, word1-calls' named remainder); closures main = ssa `SlotTypeMismatch { pc: 10, expected: Ref, found: I64 }` (the callable answer-kind neighborhood, make_adder's fn-typed answer); nursery main/deep/deep$0 = ssa `IndeterminateAnswerWidth { pc: 31/15, index: 43 }` and pool row 43 is `BUILTIN_NURSERY_BOUNDARY` — the nursery-open row whose answer width is a call-site fact the row table only floors and whose pool entry carries no span. No function of any kernel refuses `ScratchOverflow` (the 184-word budget confirmed live).
+
+The diagnosis behind maps' and containers' Instruction faces (a temporary word1.rs stage-marker patch, reverted byte-identical after the read): both mains refuse at the emitter's arena-concat paste for the trailing multi-hole `println` interpolation — the placement pass lowers every count-free concat temporary as StrCatArena, loops carrying concats gain brackets, but the frame's trailing join sits outside any loop, so its `bracketed` fact is false and the writer refuses it per this card's arena ruling (the parked boundary-bracket window). The one-hole println bodies (fib, float-loop, loops-arith) lower no unbracketed arena concat and flip whole. Source bisection pins the shape: the identical two-set-loop body compiles with a one-hole println and refuses with a two-hole println (set_two_loops vs set_ab_keys_n, /tmp/r15t2f/bisect8.log and instr.log), while first/tail/get/ok-err/cons/max shapes all compile standalone — the earlier candidate faces (a second map_set site, the accumulator, the arena carry) were artifacts of the trailing println's hole count. The census's containers `Callee` label was the single-function compile's own artifact (its Uop site names int#max, which compiles and links; the module walk reaches the emitter and refuses the concat). So the frame-close bracket face is the card's highest-leverage open face: maps and containers wait on it alone, and strings, records, and lists land on it the moment the claiming loads clear.
+
+## Shape sweep (2026-12-13, machine-made, lane r15-t2f): the round's one bench, 3 interleaved rounds tier1 vs tier2 over the 10 review kernels (fib excluded, its own card)
+
+Dev-profile whole-process `ds run` walls from my worktree, --no-cache, exclusive flock with hard timeouts, medians of 3 (samples in /tmp/r15t2f/sweep-times.txt and out_*.txt; concurrent lanes were compiling, so read the shape, not the deltas). Every kernel printed the committed golden on both tiers in every round.
+
+| kernel | tier1 ms | tier2 ms | shape |
+|---|---:|---:|---|
+| float-loop | 7309 | 153 | main flips: about 48x |
+| loops-arith | 10109 | 251 | main flips: about 40x |
+| closures | 8990 | 23672 | 2.6x regression, the known seam cost (main interpreted, the flipped 2-4-word closure bodies pay the per-call crossing) |
+| nursery | 4930 | 6522 | about 1.3x regression, the same seam shape |
+| combinators | 4039 | 4082 | flat, main interpreted |
+| lists | 7805 | 7783 | flat |
+| records | 2930 | 2904 | flat |
+| maps | 680 | 695 | flat |
+| strings | 386 | 407 | flat |
+| containers | 211 | 277 | flat |
+
+The shape matches the census exactly: only the flipping mains' walls drop and the drop is the entry seam's promise landing on the scalar-loop kernels; every other main stays interpreted behind the face named above, so its wall is flat or carries the closures-style seam regression.
+
+## Next slices (2026-12-13, machine-made, lane r15-t2f)
+
+In leverage order: (1) the frame-close bracket face, this card's own arena-bracket remainder — admit the unbracketed designated concat through a page-side boundary bracket (tier 1's lazy frame-entry mark served at the frame's first allocation and popped at frame close; the page needs the boundary bracket plus the tail-hop pairing rule the ruling names); it alone flips the maps and containers mains. (2) The claiming loads (word1-kstr-claim's scope) for strings, records, and lists, which then land on face (1). (3) The nursery boundary row's answer width — the producer's NativeCall span for the boundary shape class or the row table's declared shape — for nursery main and deep. (4) The callable rows and the callable answer kinds (word1-calls) for combinators and closures. The card's landed-face history below stands discharged by the census; the open faces are exactly these four.
+r15 census + sweep landed: flips (fib, float-loop ~48x, loops-arith ~40x dev) recorded, remaining faces diagnosed (frame-close arena concat, ClaimedLoad, callable rows/kinds, nursery boundary width); released for the r16 lane

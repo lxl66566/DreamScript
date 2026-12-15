@@ -929,6 +929,94 @@ unsafe extern "C" fn intern_borrow_body(ctx: *const Ctx, out: *mut u64, a: u64, 
     0
 }
 
+/// The claiming-intern face's shim body: the pool text at the baked
+/// constant index, interned for a claim into the running fiber's store —
+/// the produced word's claim entered on the running fiber's ledger row,
+/// the interpreter's own claiming load arm whole (its per-(pool, fiber)
+/// cache excepted as the speed face it is). The claim releases through
+/// the page's placed decs or the receiver's drops past the boundary, so
+/// the ledger arithmetic is the stream's, not the boundary's; a corrupted
+/// pool index or kind traps as `PoolKind` (the lowering proves both for
+/// every body it lowers, so the arm is the corrupted-module tripwire).
+///
+/// # Safety
+///
+/// [`intern_borrow_body`]'s contract.
+#[inline(never)]
+unsafe extern "C" fn intern_body(ctx: *const Ctx, out: *mut u64, a: u64, _b: u64) -> u64 {
+    let faces = unsafe { Faces::of(ctx) };
+    #[allow(clippy::cast_possible_truncation)]
+    let kidx = a as u16;
+    let pool = unsafe { faces.pool() };
+    let found = pool
+        .get(usize::from(kidx))
+        .map_or(ConstKind::I64, Const::kind);
+    if found != ConstKind::Str {
+        unsafe { *out = pool_kind_payload(kidx, found) };
+        return TrapKind::PoolKind as u64;
+    }
+    let Const::Str(text) = &pool[usize::from(kidx)] else {
+        unreachable!("the kind was checked above")
+    };
+    // the intern face is the running fiber's own store; the fiber
+    // confinement makes this call the only mutator of the shared borrow's
+    // object for the shim's duration
+    let objects = unsafe { &mut *(faces.word(word1::ctx::OBJECTS) as *mut Objects) };
+    let id = objects.intern(text);
+    let word = ref_word(faces.current(), id);
+    let claims = unsafe {
+        std::slice::from_raw_parts_mut(
+            faces.word(word1::ctx::CLAIMS) as *mut ClaimTable,
+            faces.pool_len(),
+        )
+    };
+    claims[faces.current().index()].acquire(RefId::new(faces.current(), id));
+    unsafe { *out = word };
+    0
+}
+
+/// `KSTR`'s shim pointer: the guarded wrapper over [`intern_body`], one
+/// call at the SysV alignment.
+///
+/// # Safety
+///
+/// [`intern_body`]'s contract, reached with the paste's persistent
+/// registers saved on the host stack.
+unsafe extern "C" fn shim_intern(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    {
+        let code;
+        // three pushes keep the inner call at the SysV alignment the
+        // frame-free stencil's call rides; nothing below unwinds (the body
+        // answers codes, never panics into the page)
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym intern_body,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                out("rax") code,
+            );
+        }
+        code
+    }
+    // the pushes preserve the paste's persistent registers, a need only
+    // the verified stencil class has; off that class no compiled page
+    // calls the shim, so a plain call serves
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    unsafe {
+        intern_body(ctx, out, a, b)
+    }
+}
+
 /// # Safety
 ///
 /// [`intern_borrow_body`]'s contract, reached with the paste's persistent
@@ -1920,6 +2008,7 @@ pub(super) fn word1_ctx(
         .with_shim(word1::ctx::REC_TRIP, shim_rec_trip)
         .with_shim(word1::ctx::CLOSURE_NEW, shim_closure_new)
         .with_shim(word1::ctx::CALLS_TRIP, shim_calls_trip)
+        .with_shim(word1::ctx::INTERN, shim_intern)
         .with_word(word1::ctx::POOL, pool.as_ptr() as u64)
         .with_word(word1::ctx::POOL_LEN, pool.len() as u64)
         .with_word(word1::ctx::FIBERS, fibers.as_ptr() as u64)

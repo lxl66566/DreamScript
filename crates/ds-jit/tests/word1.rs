@@ -1280,6 +1280,7 @@ mod ctx_probe {
     struct Probe {
         seen_ctx: Cell<usize>,
         intern_calls: Cell<u32>,
+        claim_calls: Cell<u32>,
         fail_now: Cell<bool>,
         rc_incs: Cell<u32>,
         rc_decs: Cell<u32>,
@@ -1297,6 +1298,7 @@ mod ctx_probe {
             Self {
                 seen_ctx: Cell::new(0),
                 intern_calls: Cell::new(0),
+                claim_calls: Cell::new(0),
                 fail_now: Cell::new(false),
                 rc_incs: Cell::new(0),
                 rc_decs: Cell::new(0),
@@ -1316,6 +1318,7 @@ mod ctx_probe {
         fn reset(&self) {
             self.seen_ctx.set(0);
             self.intern_calls.set(0);
+            self.claim_calls.set(0);
             self.fail_now.set(false);
             self.rc_incs.set(0);
             self.rc_decs.set(0);
@@ -1362,6 +1365,57 @@ mod ctx_probe {
             + 1;
         unsafe { *out = (u64::from(FIBER) << 32) | u64::from(id) };
         0
+    }
+
+    /// The toy claiming intern: the same canonical word the borrow shape
+    /// answers — the claim is the ledger's, never the word's spelling —
+    /// with its own tally the claim-shape pins read. A set `FAIL_NOW`
+    /// answers `UnknownObject` like the borrow toy's.
+    unsafe extern "C" fn toy_claim_body(ctx: *const Ctx, out: *mut u64, a: u64, _b: u64) -> u64 {
+        PROBE.with(|p| p.seen_ctx.set(ctx as usize));
+        PROBE.with(|p| p.claim_calls.set(p.claim_calls.get() + 1));
+        let kidx = usize::try_from(a).expect("a pool index fits the pointer width");
+        let Some(text) = POOL.get(kidx) else {
+            unsafe { *out = u64::from(u16::try_from(kidx).expect("the pool index fits u16")) };
+            return TrapKind::PoolKind as u64;
+        };
+        if PROBE.with(|p| p.fail_now.get()) {
+            unsafe { *out = 99 };
+            return TrapKind::UnknownObject as u64;
+        }
+        let id = u32::try_from(
+            POOL.iter()
+                .position(|c| c == text)
+                .expect("content is in the pool"),
+        )
+        .expect("the toy pool fits u32")
+            + 1;
+        unsafe { *out = (u64::from(FIBER) << 32) | u64::from(id) };
+        0
+    }
+
+    /// `KSTR`'s toy pointer: the wrapper preserving the paste's
+    /// persistent registers around the claiming body.
+    unsafe extern "C" fn toy_claim(ctx: *const Ctx, out: *mut u64, a: u64, b: u64) -> u64 {
+        let code;
+        unsafe {
+            std::arch::asm!(
+                "push r11",
+                "push r10",
+                "push r8",
+                "call {body}",
+                "pop r8",
+                "pop r10",
+                "pop r11",
+                body = sym toy_claim_body,
+                in("rdi") ctx,
+                in("rsi") out,
+                in("rdx") a,
+                in("rcx") b,
+                out("rax") code,
+            );
+        }
+        code
     }
 
     /// The wrapper: the paste's persistent registers survive the Rust
@@ -1611,6 +1665,7 @@ mod ctx_probe {
     pub(super) fn toy_ctx() -> Ctx {
         Ctx::zeroed()
             .with_shim(ds_abi::word1::ctx::INTERN_BORROW, toy_intern)
+            .with_shim(ds_abi::word1::ctx::INTERN, toy_claim)
             .with_shim(ds_abi::word1::ctx::EQ_STR, toy_str_eq)
             .with_shim(ds_abi::word1::ctx::NEQ_STR, toy_str_neq)
             .with_shim(ds_abi::word1::ctx::RC_INC, toy_rc_inc)
@@ -1648,6 +1703,33 @@ mod ctx_probe {
         )
         .expect("fixture function");
         Module::new("w1ctxleaf", TargetClass::Bytecode, Hash128::ZERO).with_function(leaf)
+    }
+
+    /// A frame: one claiming load answered raw — the claim shape of the
+    /// borrow leaf, the claimed word's count the load's own.
+    fn claim_leaf() -> Module {
+        let leaf = Function::new(
+            "clampleaf",
+            // the one overlay word carries the answer's own kind: an
+            // untyped overlay head floors a caller's answer register to
+            // the Raw wildcard, which the answer-kind gate refuses
+            FrameLayout::new(vec![SlotType::Ref, SlotType::Ref], 0, 1).expect("fixture layout"),
+            vec![
+                Constant::Str("abc".to_owned()),
+                Constant::Str("abc".to_owned()),
+                Constant::Str("xyz".to_owned()),
+            ],
+            vec![
+                Uop::Funcf { frame_slots: 2 }, // 0
+                Uop::Kstr {
+                    dst: 0,
+                    kidx: ConstIdx(0),
+                }, // 1: the claim shape
+                Uop::Ret { src: 0 },           // 2
+            ],
+        )
+        .expect("fixture function");
+        Module::new("w1claimleaf", TargetClass::Bytecode, Hash128::ZERO).with_function(leaf)
     }
 
     /// The compare frame: two borrowed loads, the equal/unequal pair, the
@@ -1834,6 +1916,62 @@ mod ctx_probe {
         );
     }
 
+    /// A claiming load compiles and answers through the claiming intern:
+    /// the claim shape's paste bakes the claiming shim's own table slot —
+    /// the borrow shim's tally stays at zero while the claim shim serves
+    /// the owner-stamped word, the same canonical word the borrow shape
+    /// answers, the claim the ledger's business.
+    #[test]
+    fn a_claiming_load_answers_through_the_claiming_intern() {
+        if !stencils() {
+            return;
+        }
+        reset_probe();
+        let lowered = lower(&claim_leaf()).expect("the fixture lowers");
+        let (body, facts) = word1::compile(
+            lowered.function(0).expect("the function lowered"),
+            0,
+            TEST_MODULE_ID,
+        )
+        .expect("the claim shape compiles");
+        assert_eq!(
+            facts.answer,
+            SlotType::Ref,
+            "the answer kind is the claimed Ref"
+        );
+        let ctx = toy_ctx();
+        let mut scratch = vec![0u64; facts.scratch];
+        scratch[word1::TRAP_CTX_SLOT] = std::ptr::from_ref(&ctx) as u64;
+        let mut answer = 0u64;
+        unsafe {
+            enter(
+                body.code_ptr(),
+                scratch.as_mut_ptr(),
+                scratch.len(),
+                std::ptr::from_mut(&mut answer),
+            );
+        }
+        assert_eq!(
+            PROBE.with(|p| p.claim_calls.get()),
+            1,
+            "the claiming shim served the load"
+        );
+        assert_eq!(
+            PROBE.with(|p| p.intern_calls.get()),
+            0,
+            "the borrow shim's slot stayed cold: the shapes bake different ops"
+        );
+        assert_eq!(
+            answer,
+            (u64::from(FIBER) << 32) | 1,
+            "the canonical word of the first pool content"
+        );
+        assert_eq!(
+            scratch[TRAP_KIND_SLOT], 0,
+            "a clean load leaves the record zero"
+        );
+    }
+
     /// The string comparisons ride the same context: equal contents
     /// answer true unequal false, the bools folded into one word.
     #[test]
@@ -1951,11 +2089,12 @@ mod ctx_probe {
         );
     }
 
-    /// A claiming load refuses the writer: a compiled body claims no
-    /// count and moves none across its boundary, so the claim shape stays
-    /// interpreted and the module-level compile flips nothing for it.
+    /// A claiming load compiles: the claim enters the running fiber's
+    /// ledger row through the claiming intern shim, the claim shape
+    /// riding the same pasted row the borrow shape does — the SHIM hole
+    /// naming the op — and the module-level compile flips its page.
     #[test]
-    fn a_claiming_load_refuses_the_writer() {
+    fn a_claiming_load_compiles_and_flips_its_page() {
         if !stencils() {
             return;
         }
@@ -1976,22 +2115,22 @@ mod ctx_probe {
         let module =
             Module::new("w1claim", TargetClass::Bytecode, Hash128::ZERO).with_function(claiming);
         let lowered = lower(&module).expect("the claim body lowers");
+        let (_, facts) = word1::compile(
+            lowered.function(0).expect("the function lowered"),
+            0,
+            TEST_MODULE_ID,
+        )
+        .expect("the claim shape compiles");
         assert_eq!(
-            word1::compile(
-                lowered.function(0).expect("the function lowered"),
-                0,
-                TEST_MODULE_ID
-            )
-            .err(),
-            Some(word1::Refused::ClaimedLoad),
-            "the claim shape refuses by name"
+            facts.answer,
+            SlotType::Ref,
+            "the answer kind is the claimed Ref"
         );
-        assert!(
-            word1::compile_module(&lowered, TEST_MODULE_ID)
-                .iter()
-                .all(Option::is_none),
-            "the refusal flips nothing"
-        );
+        let flipped: Vec<bool> = word1::compile_module(&lowered, TEST_MODULE_ID)
+            .iter()
+            .map(Option::is_some)
+            .collect();
+        assert_eq!(flipped, vec![true], "the claim shape flips its page");
     }
 
     /// A count-move frame: one borrowed load, the placed RC pair over its
@@ -2390,13 +2529,12 @@ mod ctx_probe {
         );
     }
 
-    /// A claiming operand keeps the concatenation interpreted: the claim
-    /// fact rides the load's own instruction (`Refused::ClaimedLoad`), so
-    /// the load refuses the function and every concatenation it would
-    /// feed — a compiled body claims no count beyond its produced row's
-    /// own.
+    /// A claiming operand compiles through the concatenation: the load's
+    /// claim enters the ledger row and the concat spends the produced
+    /// row's own — both claims drain at the owner's death door, the same
+    /// arithmetic the interpreted arm runs.
     #[test]
-    fn a_claiming_concat_operand_refuses_the_writer() {
+    fn a_claiming_concat_operand_compiles() {
         if !stencils() {
             return;
         }
@@ -2430,22 +2568,17 @@ mod ctx_probe {
         let module =
             Module::new("w1claimcat", TargetClass::Bytecode, Hash128::ZERO).with_function(claiming);
         let lowered = lower(&module).expect("the claim concat body lowers");
-        assert_eq!(
-            word1::compile(
-                lowered.function(0).expect("the function lowered"),
-                0,
-                TEST_MODULE_ID
-            )
-            .err(),
-            Some(word1::Refused::ClaimedLoad),
-            "the claiming operand's load refuses by name"
-        );
-        assert!(
-            word1::compile_module(&lowered, TEST_MODULE_ID)
-                .iter()
-                .all(Option::is_none),
-            "the refusal flips nothing"
-        );
+        word1::compile(
+            lowered.function(0).expect("the function lowered"),
+            0,
+            TEST_MODULE_ID,
+        )
+        .expect("the claiming operand compiles");
+        let flipped: Vec<bool> = word1::compile_module(&lowered, TEST_MODULE_ID)
+            .iter()
+            .map(Option::is_some)
+            .collect();
+        assert_eq!(flipped, vec![true], "the claiming concat flips its page");
     }
 }
 

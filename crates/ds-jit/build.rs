@@ -708,8 +708,12 @@ const STENCILS: &[StencilSpec] = &[
         checked: true,
         calls: false,
     },
-    // The heap shims: a borrowing string load and the two string
-    // comparisons. Each loads the context word the entry leaves standing,
+    // The heap shims: the string load and the two string comparisons.
+    // The load row serves both intern shapes — the SHIM hole names the
+    // op, the borrow intern's table offset for a borrowed load, the
+    // claiming intern's for a claiming one (the page's placed count moves
+    // release the claim, so a claiming body compiles the same shape).
+    // Each loads the context word the entry leaves standing,
     // calls the one shim its op names through the context's table, and
     // takes the checked shape on the return code: zero stores the answer
     // word into the destination and falls through, a kind code writes the
@@ -718,7 +722,7 @@ const STENCILS: &[StencilSpec] = &[
     // saved and restored around it (the SysV callee may clobber them, so
     // the restore is pinned with an empty asm a dead store would lose).
     StencilSpec {
-        name: "kstr_borrow",
+        name: "kstr_intern",
         end: End::Goto,
         ops: &["DST", "KIDX", "SHIM", "PC", "FN", "EXIT", "ALT"],
         checked: true,

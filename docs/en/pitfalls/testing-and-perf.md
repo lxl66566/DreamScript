@@ -17,6 +17,22 @@
 - The pin-bake harness (`crates/ds-pins/tests/pin_bake.rs`) asserts the twelve gungraun pins' whole-process Callgrind Ir against the committed `PINS` table on every required-measurement run, failing past the kernel's band (default ±0.8%, the string-heavy rows ±1.2%/±2.2%; debug profiles and valgrind-less hosts skip); re-baseline with `PIN_BAKE_RECORD=1` in the commit that changed the codegen. The table is keyed to the canonical binary with no `RUSTFLAGS`.
 - Two pins swing run to run on an unchanged binary: `strcat_temp::claiming_cats` measured 14,746,416,560 then 14,706,423,011 and `serving_cats` 7,571,422,636 against 7,531,414,793 (±40M Ir, ~8 per iteration over the kernel's 5M) while the other seven held inside 0.001% in that round, so a pin red confined to those two ids is re-run before it is attributed to codegen. The harness's child count is not the cause — both regimes appear at two and at nine children in flight, and direct child runs stay in one — and the swing's cause (glibc's `__memcmp_avx2_movbe` page-offset arm split) is what the two strcat ids' ±1.2% band now carries.
 - A toolchain roll moves every pin uniformly, so its re-baseline is its own commit on a pristine tree; a feature commit that moves the table states its own attributed per-kernel delta in the message, since one re-baseline absorbing both movements leaves the gate unable to tell a regression from a roll (ruled 2026-11-27).
+- The per-kernel tier-2 wallclock record (2026-12-13, machine-made, lane r15-t2f, tree `a3f5f10d`, an ancestor of today's main): whole-process `ds run` walls per kernel, dev profile, `--no-cache`, three interleaved rounds (tier 1 then tier 2 per kernel per round) under the exclusive flock with hard timeouts, medians of 3, every run's output matched the committed golden, fib excluded (its own card). Concurrent lanes were compiling, so the band is dev-host provisional — the CI-runner-class noise band stays open (`bench-pin-bake-runner-wall`). This is the first durable per-kernel tier-2 wall table; the only earlier one, the release-profile review A/B (`docs/reviews/2026-12-11-language-and-dx-review.md` finding #27), read the same closures seam regression at 0.78x.
+
+| Kernel | tier 1 ms | tier 2 ms | shape |
+|---|---:|---:|---|
+| float-loop | 7309 | 153 | main flips, ~48x |
+| loops-arith | 10109 | 251 | main flips, ~40x |
+| closures | 8990 | 23672 | 2.6x regression, the per-call seam |
+| nursery | 4930 | 6522 | ~1.3x regression, the same seam |
+| combinators | 4039 | 4082 | flat, main interpreted |
+| lists | 7805 | 7783 | flat, main interpreted |
+| records | 2930 | 2904 | flat, main interpreted |
+| maps | 680 | 695 | flat, main interpreted |
+| strings | 386 | 407 | flat, main interpreted |
+| containers | 211 | 277 | flat, main interpreted |
+
+- Read the shape, not the deltas: only the flipping mains' walls drop and the drop is the entry seam landing on the scalar-loop kernels, every interpreted main stays flat or carries the closures-style seam cost (main's loop interpreted while the flipped 2-4-word bodies pay the per-call crossing), and the walls move only when the mains' remaining faces land (the per-main chain on `jit-tier2-real-body-faces`) and the sweep re-runs under this protocol.
 - gungraun's `main!` defines `fn main` itself, so wrapping the invocation in a `fn main()` runs nothing; its macros' fully-qualified std paths need a targeted `unused_qualifications` allow, and Callgrind pinning needs `[profile.bench] debug = true`. A new pin kernel goes to `crates/ds-pins`, and every bench group states its unit.
 - Whole-process callgrind Ir is a noisy per-run sample, so a kernel A/B treats a sub-0.3% Ir delta as flat, and a layout verdict for a stable wall gap at flat Ir comes from perf-stat aggregate counters, never callgrind's simulated cache model. A wall A/B on the gate host is excursion-hostage: only medians of >=10 interleaved reps per side attribute, and perf-stat instructions must match before any cycles delta is read.
 - A checked read's per-instruction arithmetic never predicts its measured cost: the stored reference's read pass measures 3,532 Ir per read against the hand-rolled id-plus-table guard's 9,425 (`crates/ds-pins/benches/ref_deref.rs`), because the guard's check is interpreted bytecode plus two native table reads while the deref's three loads and two compares sit inside one native call. Price a check by the A/B against the bypass a program would actually write, and read the per-read split as the loop's, not the check's.
