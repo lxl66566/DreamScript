@@ -45,6 +45,7 @@ impl Placement {
                         Self::emit_band(code, band, false);
                     }
                     self.owned.remove(&src);
+                    self.forwarded.insert(src);
                     return;
                 }
                 if let Some(band) = owned.band {
@@ -64,11 +65,24 @@ impl Placement {
                         owned.band = Some(keep);
                     }
                 }
-                // the count moves with the word
+                // the count moves with the word; the source's memory
+                // stays readable, so the spent word marks forwarded — a
+                // later read in the same statement (one call staging the
+                // source in a second argument position after a field
+                // store spent it) hands its own count instead of
+                // aliasing bare
                 self.owned.remove(&src);
+                self.forwarded.insert(src);
                 self.owned.insert(dst, owned);
             } else {
                 self.emit_inc(code, src);
+                // the dup is a fresh life: its count starts at the copy,
+                // not at the source's birth, so a loop-body copy from an
+                // outer-scope source is not itself loop-carried (a
+                // re-stored slot's kept entry stays the carrier)
+                if !self.owned.contains_key(&dst) {
+                    owned.depth = self.loop_depth;
+                }
                 self.owned.insert(dst, owned);
             }
             return;
