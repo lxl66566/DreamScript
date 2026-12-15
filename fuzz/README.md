@@ -1,5 +1,7 @@
 # The fuzz crate
 
+The cfg seam: cargo-fuzz passes `--cfg fuzzing` to every dependency it builds (ds-vm's framing re-exports compile only under it), so `cargo fuzz build` is the crate's verification; a plain `cargo check --all-targets` here reds `fuzz_net_frame` on the gated re-exports unless it runs under `RUSTFLAGS="--cfg fuzzing"`.
+
 Standalone (its own `[workspace]` table, see `Cargo.toml`'s comment), cargo-fuzz targets over the library crates. Each target's property lives in its own header comment; the shared legs (`run_diff.rs`, `parity_leg.rs`, the generators) are included by path from both the target and its nextest mirror, so the two can never drift.
 
 ## The check-vs-run parity harness (`fuzz_parity`)

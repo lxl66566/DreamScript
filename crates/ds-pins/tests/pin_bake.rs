@@ -596,9 +596,11 @@ fn the_forced_tier_promotes_the_compilable_kernel_and_tier_1_keeps_it_interprete
         "the tier-2 drive answers the pinned sum"
     );
 }
-/// The seam fixture's own pin: the dsmod door flips the called leaf and
-/// the root's call site rides the seam, on both tiers' answers to the
-/// pinned sum — the pairing the baked tier-2 row records. A target
+/// The seam fixture's own pin: the dsmod door flips the called leaf
+/// and the root's call site rides the seam — the root stays
+/// interpreted by its own frame spelling (an untouched slot kind the
+/// writer's covered set lacks), the pairing the baked tier-2 row
+/// records, on both tiers' answers to the pinned sum. A target
 /// without a verified stencil build keeps both functions interpreted
 /// and answers the same.
 #[test]

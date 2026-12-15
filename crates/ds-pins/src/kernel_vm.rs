@@ -126,13 +126,15 @@ pub const SEAM_SUM: i64 = 230_047_953;
 const SEAM_ITERATIONS: i64 = 5_000_000;
 
 /// The seam fixture: scalar_loop's Lehmer loop in a leaf named `hot`,
-/// called through an interpreted root's plain call site. The entry
-/// contract starts at a call site — the root frame a `run` drives
-/// always interprets — so a self-contained root never enters its own
-/// page, and the tier-2 baked row hangs the compiled mass off this
-/// call: the root stages the iteration count, the seam enters `hot`'s
-/// page, and the page's own body carries the five-million-iteration
-/// loop the compiled dispatch's Ir rides.
+/// called through an interpreted root's plain call site. The root's
+/// own frame spells one untouched `I32` slot — a kind outside the
+/// word-1 writer's covered set — so the writer refuses the root and
+/// the interpreted plain call stays the seam into `hot`'s page: a
+/// plain-call root over a covered callee compiles since the world-op
+/// face, and the refusal spelling keeps the crossing the baked tier-2
+/// row measures (the root stages the iteration count, the seam enters
+/// `hot`'s page, and the page's own body carries the
+/// five-million-iteration loop the compiled dispatch's Ir rides).
 #[must_use]
 pub fn seam_fixture() -> Module {
     let pool: [Constant; 7] = [
@@ -254,14 +256,14 @@ pub fn seam_fixture() -> Module {
     .expect("the leaf records");
     // `main() -> int`: stage the iteration count, call, return the sum
     let root_body: Vec<Inst> = vec![
-        Uop::Funcf { frame_slots: 1 }.into(),
-        Uop::Kimm { dst: 0, kidx: k(0) }.into(), // slot 0 = n
+        Uop::Funcf { frame_slots: 3 }.into(),
+        Uop::Kimm { dst: 2, kidx: k(0) }.into(), // the outgoing slot stages n
         Uop::Call {
             callee: k(1),
             nargs: 1,
         }
-        .into(), // the answer lands back in slot 0
-        Uop::Ret { src: 0 }.into(),
+        .into(), // the answer lands in the outgoing slot
+        Uop::Ret { src: 2 }.into(),
     ];
     let root_pool = [Constant::I64(SEAM_ITERATIONS), Constant::FuncRef {
         key: FuncRefKey::Dep(0),
@@ -269,7 +271,12 @@ pub fn seam_fixture() -> Module {
     }];
     let root = ds_mod::Function::new(
         "main",
-        FrameLayout::new(vec![SlotType::I64], 0, 1).expect("the root's layout"),
+        // slot 1 is the untouched `I32` local whose kind the writer's
+        // covered set lacks: the refusal that keeps the root interpreted
+        // (slot 2 is the outgoing-argument area the tail reserves, its
+        // kind the staged word's own)
+        FrameLayout::new(vec![SlotType::I64, SlotType::I32, SlotType::I64], 0, 1)
+            .expect("the root's layout"),
         root_pool.to_vec(),
         root_body,
     )

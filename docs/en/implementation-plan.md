@@ -9,7 +9,7 @@ Empty repository to 1.0 in Rust (edition 2024), subordinate to `docs/en/design-d
 4. Invariants: no import-time execution [G3, entry-file script-mode statements excepted]; guaranteed self-and-mutual TCO [H2]; dispatch correctness independent of cache state [H3]; generic-body correctness independent of the JIT tier, per-shape instantiation being compile-time [H3.5]; no `any` fallback, inference failure a compile error [B1].
 5. A round that moves the language surface or the diagnostic registry ends with `python3 tools/regen_docs.py`: it rebuilds the `ds` bin, rewrites `docs/en/reference.md` and `docs/en/errors.md` from that output, and prints the per-file diff summary reviewed in the same commit; the ds-cli drift tests fail only a skipped regen.
 
-Rust engineering: edition 2024; fmt and clippy clean per commit; nextest; `codegen-units = 1`, `lto = "thin"`. Unsafe code lives in `ds-rt`, `ds-vm`, `ds-ffi`, and `ds-jit`; the binary's signal and watch seams in `ds-cli`; invariant checks under the debug-assertion layer CI enables, except the executable-code boundary, which the JIT page's write bounds and read-execute seal check in every profile. Stencil builds need clang/LLVM on x86-64 Linux; every other target ships the empty stencil table and stays interpreted; CI is linux, windows-msvc, macos. Fibers are interpreter data: no native stack switching, no async color; fork-join workers take ownership transfers only, keeping non-atomic RC sound [C4, E3]. Only the `ds` binary configures logging; libraries log through the `log` facade.
+Rust engineering: edition 2024; fmt and clippy clean per commit; nextest; `codegen-units = 1`, `lto = "thin"`. Unsafe code lives in `ds-rt`, `ds-vm`, `ds-ffi`, and `ds-jit`; the binary's signal and watch seams in `ds-cli`; invariant checks under the debug-assertion layer CI enables, except the executable-code boundary, which the JIT page's write bounds and read-execute seal check in every profile. The stencil C speaks GCC-family dialect (file-scope register variables, computed goto; clang rejects both), so its compile needs a GCC-family C toolchain on x86-64 Linux and the musl cross pins musl-gcc; every other target ships the empty stencil table and stays interpreted; CI is linux, windows-msvc, macos. Fibers are interpreter data: no native stack switching, no async color; fork-join workers take ownership transfers only, keeping non-atomic RC sound [C4, E3]. Only the `ds` binary configures logging; libraries log through the `log` facade.
 
 ## 2. Workspace layout
 One Cargo workspace at the repository root; a crate appears in the milestone that first fills it (no empty shells).
@@ -26,7 +26,7 @@ One Cargo workspace at the repository root; a crate appears in the milestone tha
 | `ds-corpus-path` | Run-time corpus resolution for the workspace's test binaries | M1 |
 | `ds-check` | Set algebra, disjointness, refinement, affine, trait coherence | M2 |
 | `ds-lower` | Frame layouts, uop bytecode, dup/drop placement | M3 |
-| `ds-vm` | Tier-1 interpreter, fibers, nurseries, module table, inline caches, natives | M0 skeleton, M3 real, M5 fibers |
+| `ds-vm` | Tier-1 interpreter, fibers, nurseries, module table, the tier-2 install and staging seams, inline caches, natives | M0 skeleton, M3 real, M5 fibers |
 | `ds-rt` | Arenas, non-atomic RC, reuse threading, object layout | M4 |
 | `ds-meta` | The derive engine and the derive-expanding analyze entries | M6 |
 | `ds-comptime` | The comptime evaluator, its world fence, the embedded answers | M6, split out of `ds-meta` in M7 |
@@ -76,7 +76,7 @@ The milestone order is the schedule.
 - Conformance corpus at `conformance/` plus every bug regression, each with stage expectations and goldens; from M8 every file runs on every tier.
 - Negative suite: golden two-span diagnostics over overlap witnesses, moved/used pairs, set-difference exhaustiveness, and inference failures.
 - Differential across tiers and optimization toggles: identical observable behavior; par combinators replay deterministically.
-- Fuzz (cargo-fuzz): ds-mod reader, lexer/parser, checker generator, VM differential, and query-engine edit sequences, with seeded nextest mirrors in CI; the overflow and diagnostic layers stay on there.
+- Fuzz (cargo-fuzz): the ds-mod reader, lexer/parser, the checker generator pair, the formatter, packages, the jit lower run-diff pair, the VM execution pair, the lsp/net/dsi framing trio, the abi code words, the query-engine edit sequences, and the check-vs-run parity differential, with seeded nextest mirrors in CI; the overflow and diagnostic layers stay on there.
 - Unit tests are few but sharp: emptiness/disjointness, refinement, ABI argument-slide edges, arena/RC invariants; trivial plumbing gets none.
 
 ## 6. Performance methodology

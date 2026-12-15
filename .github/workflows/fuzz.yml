@@ -1,9 +1,11 @@
 name: fuzz
 
 on:
-  schedule:
-    - cron: "0 3 * * 1"
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always

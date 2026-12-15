@@ -91,11 +91,6 @@ jobs:
       # the action's `targets` block per runner; the gate pins that block, and
       # a drift here shows up as an archive missing from the artifacts.
 
-  # The editor's vsix rides the same release as the ds binaries: one build on
-  # one runner (the esbuild bundle carries no per-platform difference), from
-  # the tag's tree, with the extension version the verify job already checked
-  # against the workspace version. It waits for the matrix job so the release
-  # exists to attach to.
       - name: install the rust toolchain
         if: "github.ref_type != 'tag' || inputs.dry_run == true"
         uses: dtolnay/rust-toolchain@stable
@@ -192,6 +187,11 @@ jobs:
           name: SHA256SUMS
           path: dist/SHA256SUMS
           if-no-files-found: error
+  # The editor's vsix rides the same release as the ds binaries: one build on
+  # one runner (the esbuild bundle carries no per-platform difference), from
+  # the tag's tree, with the extension version the verify job already checked
+  # against the workspace version. It waits for the matrix job so the release
+  # exists to attach to.
   vsix:
     needs: [verify, release]
     runs-on: ubuntu-latest

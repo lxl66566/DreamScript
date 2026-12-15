@@ -1026,3 +1026,65 @@ fn a_standing_cancel_outranks_a_standing_suspension_request() {
         ChildOutcome::Completed(FrameAnswer::one(Value::I64(7))),
     ]);
 }
+
+/// The ride-end park's batch-resolution face: the host's requested park
+/// leaves the looper Preempted (the entry seam's park at pc 0 with the
+/// guard re-armed, the interpreted twin at its first branch with the
+/// skip marker), and the join sweep over [the parked looper, plain]
+/// resolves the park through the sweep bottom — the preempted encounter
+/// yields to the bottom, whose bounded pass runs without blocking and
+/// whose marker turns the re-sweep's encounter into the delivery-less
+/// resume, the restart completing the body whole — and the batch ledger
+/// holds the completion beside the plain child's. The cut is not the
+/// only batch face a parked sibling takes.
+#[test]
+fn a_suspension_ride_end_park_resolves_through_the_batch_sweep() {
+    let plain = Function::new("plain", layout(&[I64], 1, 0), vec![], vec![
+        Uop::Funcf { frame_slots: 1 },
+        Uop::Ret { src: 0 },
+    ])
+    .expect("valid function");
+    let module = Module::new(
+        "ef",
+        TargetClass::Bytecode,
+        Hash128::compute(b"batch ride end resolution"),
+    )
+    .with_function(spin())
+    .with_function(plain);
+    let program = |vm: &mut Vm| -> JoinOutcome {
+        let n = vm.open_root_nursery();
+        let looper = vm
+            .spawn_fiber_in(n, "ef", "spin", &[Value::I64(20_000)])
+            .expect("spawn the looper");
+        vm.spawn_fiber_in(n, "ef", "plain", &[Value::I64(7)])
+            .expect("spawn the plain child");
+        vm.request_suspend(looper);
+        let parked = vm
+            .resume_fiber(looper, Value::I64(0))
+            .expect("the requested park rides");
+        assert_eq!(parked, FrameAnswer::one(Value::Tag(PLATFORM_NONE)));
+        assert_eq!(vm.fiber_state(looper), Some(FiberState::Preempted));
+        vm.join_nursery(n).expect("the join resolves")
+    };
+
+    let mut off = Vm::new(ModuleRegistry::new());
+    off.install_dsmod(module.clone()).expect("module installs");
+    let off_outcome = program(&mut off);
+
+    let mut on = Vm::new(ModuleRegistry::new());
+    on.enable_tier2();
+    let row = on.install_dsmod(module).expect("module installs");
+    let version = on.registry().version(row).expect("the row is live");
+    let flipped = version.functions()[0].entry.tier();
+    assert_eq!(flipped, Tier::Compiled, "the looper's page flips");
+    let on_outcome = program(&mut on);
+    assert_eq!(on_outcome, off_outcome, "the batch answers tier 1");
+    assert_eq!(
+        on_outcome,
+        JoinOutcome::Joined(vec![
+            FrameAnswer::one(Value::I64(220_000)),
+            FrameAnswer::one(Value::I64(7)),
+        ]),
+        "the parked sibling's restart lands in the ledger"
+    );
+}
