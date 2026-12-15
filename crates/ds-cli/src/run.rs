@@ -75,7 +75,8 @@ pub struct RunArgs {
     #[arg(long, default_value = "main")]
     entry: String,
     /// String arguments the running program reads through `args()` (the
-    /// CLI process surface)
+    /// CLI process surface), staged verbatim — every word after `--args`
+    /// joins the program's argv, so stage `--args` last
     #[arg(long, num_args = 0.., value_name = "STRING", allow_hyphen_values = true)]
     args: Vec<String>,
     /// Compile without the stdlib ambient package member (source files only)

@@ -121,7 +121,9 @@ pub struct DevArgs {
     #[arg(long, default_value_t = 100)]
     poll_ms: u64,
     /// String arguments the dev-served program reads through `args()`
-    /// (the CLI process surface), staged verbatim on the session VM
+    /// (the CLI process surface), staged verbatim on the session VM —
+    /// every word after `--args` joins the program's argv, so stage
+    /// `--args` last
     #[arg(long, num_args = 0.., value_name = "STRING", allow_hyphen_values = true)]
     args: Vec<String>,
     #[command(flatten)]

@@ -188,10 +188,10 @@ mod tests {
         );
         assert_eq!(
             served.functions.last().map(ds_mod::Function::name),
-            Some("path_file_name"),
+            Some("args_split_flag"),
             "each struct's deinit plans right after its own item, so a growing module's\ntable \
              ends on its last item's entries and stays append-stable under live-frame swaps (the \
-             merged composition's tail is the @std fs face, its last entry the path_file_name \
+             merged composition's tail is the @std args face, its last entry the args_split_flag \
              body)",
         );
         assert!(

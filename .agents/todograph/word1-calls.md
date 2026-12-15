@@ -4,9 +4,9 @@ description: "Word-1 call lanes: calls, traps, chain rows, native call-outs, the
 status: in_progress
 priority: 1
 type: task
-assignee: lane-word1
+assignee: r15word1
 created_at: 2026-12-04T05:24:14.959241583Z
-updated_at: 2026-12-11T21:49:37.708854884Z
+updated_at: 2026-12-12T19:45:37.354641228Z
 ---
 # Word-1 calls: the writer's covered subset over plain intra-module calls
 
@@ -178,3 +178,4 @@ The census pick probed the real bodies before committing: a temporary ds-pins pr
 - Re-measure (the entry-seam probe technique, dev-profile whole-process walls beside concurrent lanes — read the shape): strings t1 373-388 / t2 381-385 ms, maps 648-652 / 660-676, records 2874-2893 / 2891-2970 — unchanged, honestly: no kernel main flips (the masked chain stands: arena edge-carry, then the scratch budget, then claims on strings only). The flip sets moved: 36 → 46 per kernel module — +10 span-answer leaves and callers (view_char_at, hex_digit, json_of_char, the encoder trio, encodes#json#json?#encode, box_err#of, the path separator pair), none lost; outputs golden everywhere. Samples in /tmp/word1-lane/ (kprobe2.log, flips.log, delta.txt).
 - Suites: ds-jit 167 green (the word1 unit, the differential, entry, coverage), ds-vm 858 green, ds-abi 68 green, ds-pins green (dev-profile legs), clippy `-D warnings` clean over ds-abi/ds-jit/ds-vm/ds-pins, fmt clean. The comment-refs scanner's over-budget counts are pre-existing at this lane's base (358b6840 verified in a throwaway worktree; the base itself is over, and main's tip sits higher still — other lanes' prose, not this landing's: the diff is budget-neutral).
 - Residuals on this card: the answers face closes at the seam boundary — page-to-page span answers and the span-answer entry ride this landing; the remaining faces are the slot kinds (the Raw staging faces), the claiming loads (masked behind jit-tier2-real-body-faces' arena-edge and budget faces), and the fork pair (the parked-site face).
+Round r15 manager release: previous round lanes finished; claims re-taken by fresh r15 lanes

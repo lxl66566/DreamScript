@@ -412,9 +412,11 @@ fn a_tuple_winner_crosses_whole() {
 fn a_multi_atom_winner_adopts_its_enum_span_verbatim() {
     // the racer answers its own enum value, whose tag-and-region layout
     // the call's result union shares member for member, so the whole
-    // span adopts with no re-span
+    // span adopts with no re-span. The second case spells `txt`, not
+    // `text`: the std raw-text face trait owns that name in the merged
+    // ambient, and a same-named case refuses with DS2005
     let (status, stdout, stderr) = run_source(
-        r#"enum shaped { num { n: int }, text { s: string } }
+        r#"enum shaped { num { n: int }, txt { s: string } }
 
 fn pick() -> shaped {
   num(7)
@@ -424,7 +426,7 @@ fn main() -> () {
   const held = timeout(500000000, pick)
   match held {
     num(n) => println("num ${n}")
-    text(s) => println("text ${s}")
+    txt(s) => println("txt ${s}")
     timed_out => println("timeout")
   }
 }

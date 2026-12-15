@@ -1,12 +1,13 @@
 ---
 id: tutorial-channel-hook-doors-unfenced
 description: The tutorial's channel hook-fact doors outside delivery are prose with no fence; pin them when a cancellation example lands
-status: open
+status: done
 priority: 3
 type: task
 tags: [docs, tutorial]
 created_at: 2026-12-04T11:35:42.846998588Z
-updated_at: 2026-12-12T05:30:04.396657234Z
+updated_at: 2026-12-12T19:44:12.862293375Z
+done_at: 2026-12-12T19:44:12.862293375Z
 ---
 The tutorial's channel hook-fact sentence lists four fire doors for a deinit-carrying payload (the delivery, the never-delivered channel's death, a cut or deadline-cut sender, and the teardown drain), and its fence pins the delivery alone.
 

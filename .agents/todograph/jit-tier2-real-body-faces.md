@@ -1,12 +1,13 @@
 ---
 id: jit-tier2-real-body-faces
 description: "Per-face refusals that keep real kernel bodies off tier 2: callable rows, arena brackets, the closure pair, map rows, str rows, and the UndefSlotRead diagnosis"
-status: open
+status: in_progress
 priority: 2
 type: task
 tags: [perf, jit, tier2]
+assignee: r15t2f
 created_at: 2026-12-08T21:00:15.553233231Z
-updated_at: 2026-12-12T06:24:55.770412071Z
+updated_at: 2026-12-12T19:45:48.825590024Z
 ---
 ## Measured evidence (lane/perf-survey, 2026-12-09, harness over the `ds run` chain in /tmp/tier-ab; wall ratios from benchmarks/README.md 2026-12-09)
 

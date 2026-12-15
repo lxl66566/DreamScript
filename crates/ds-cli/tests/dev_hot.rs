@@ -93,17 +93,20 @@ impl Dev {
     fn spawn(path: &std::path::Path, poll_ms: u64) -> Self {
         let mut command = ds();
         command.arg("dev").arg(path);
-        Self::launch(command, poll_ms)
+        Self::launch(command, poll_ms, &[])
     }
 
     /// The dev child over a command the test already shaped (a package
-    /// root's store env, an entry's staged arguments): the watch flags
-    /// ride along as with every spawn.
-    fn launch(mut command: Command, poll_ms: u64) -> Self {
+    /// root's store env): the watch flags ride along as with every
+    /// spawn, and `staged` rides last — `--args` stages verbatim with
+    /// `allow_hyphen_values`, so every word after it joins the
+    /// program's argv and the session's own flags must precede it.
+    fn launch(mut command: Command, poll_ms: u64, staged: &[&str]) -> Self {
         let mut child = command
             .arg("--hot")
             .arg("--poll-ms")
             .arg(poll_ms.to_string())
+            .args(staged.iter())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -845,8 +848,8 @@ fn an_argv_entry_survives_a_reload_reading_the_process_arguments() {
               10\n}\n";
     swap_source(&prog, v1).expect("the source writes");
     let mut command = ds();
-    command.arg("dev").arg(&prog).arg("--args").arg("21");
-    let mut dev = Dev::launch(command, 100);
+    command.arg("dev").arg(&prog);
+    let mut dev = Dev::launch(command, 100, &["--args", "21"]);
     assert_eq!(dev.line(), "got 21", "the first round reads --args");
     assert_eq!(dev.line(), "42", "the completed entry answers n * 2");
     swap_source(&prog, v2).expect("the change writes");
@@ -972,10 +975,8 @@ fn a_package_root_dev_session_hot_swaps_on_a_member_edit() {
         .env("DS_CACHE", &cache)
         .env_remove("DS_REGISTRY")
         .arg("dev")
-        .arg(&entry)
-        .arg("--args")
-        .arg("21");
-    let mut dev = Dev::launch(command, 500);
+        .arg(&entry);
+    let mut dev = Dev::launch(command, 500, &["--args", "21"]);
     assert_eq!(
         dev.line(),
         "42",
@@ -1156,7 +1157,7 @@ fn a_dev_reload_serves_through_the_session_s_registry_client() {
         .env("DS_REGISTRY", &url)
         .arg("dev")
         .arg(&entry);
-    let mut dev = Dev::launch(command, 500);
+    let mut dev = Dev::launch(command, 500, &[]);
     assert_eq!(
         dev.line(),
         "42",
@@ -1215,10 +1216,8 @@ fn a_package_root_sibling_edit_hot_reloads() {
         .env("DS_CACHE", dir.path().join("cache"))
         .env_remove("DS_REGISTRY")
         .arg("dev")
-        .arg(&entry)
-        .arg("--args")
-        .arg("21");
-    let mut dev = Dev::launch(command, 500);
+        .arg(&entry);
+    let mut dev = Dev::launch(command, 500, &["--args", "21"]);
     assert_eq!(
         dev.line(),
         "42",
@@ -1364,7 +1363,7 @@ fn a_repinned_dep_swaps_alongside_the_root() {
         .env_remove("DS_REGISTRY")
         .arg("dev")
         .arg(&fix.entry);
-    let mut dev = Dev::launch(command, 500);
+    let mut dev = Dev::launch(command, 500, &[]);
     assert_eq!(
         dev.line(),
         "0",
@@ -1440,7 +1439,7 @@ fn a_dep_swap_refusing_over_a_live_call_site_keeps_running() {
         .env_remove("DS_REGISTRY")
         .arg("dev")
         .arg(&fix.entry);
-    let mut dev = Dev::launch(command, 500);
+    let mut dev = Dev::launch(command, 500, &[]);
     assert_eq!(
         dev.line(),
         "0",
@@ -1540,7 +1539,7 @@ fn a_path_dep_source_edit_hot_reloads_without_a_repin() {
         .env_remove("DS_REGISTRY")
         .arg("dev")
         .arg(&entry);
-    let mut dev = Dev::launch(command, 500);
+    let mut dev = Dev::launch(command, 500, &[]);
     assert_eq!(
         dev.line(),
         "0",
