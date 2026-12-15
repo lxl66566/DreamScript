@@ -697,6 +697,40 @@ struct CallSites {
     calls_kinds: Vec<u64>,
 }
 
+/// The register call-out's static face of the call boundary's staging
+/// checks: the shim decodes its two pasted words by the row's own
+/// parameter list, so a site staging fewer words than the row names
+/// (tier 1's staged-count floor), or a known static kind the row does
+/// not admit, is the corrupted module tier 1 traps at the same boundary
+/// — the refusal keeps the tiers identical. A `Raw`-typed staged word
+/// keeps the seat to the boundary's runtime check: its kind is the
+/// join's own fact (the carried payload both arms leave), the same
+/// static-face limit every named check over overlay words carries. The
+/// covered lists' audits admit fixed rows of at most two parameters; a
+/// wider covered row would tripwire at every served site while tier 1
+/// answers.
+#[cfg(ds_jit_stencil_target)]
+fn check_register_staging(
+    f: &SsaFunction,
+    params: &[ds_abi::SlotType],
+    args: &[Vreg],
+) -> Result<(), Refused> {
+    if params.len() > 2 || args.len() < params.len() {
+        return Err(Refused::Instruction);
+    }
+    for (at, &want) in params.iter().enumerate() {
+        let found = f.ty(args[at]);
+        if found != want
+            && found != ds_abi::SlotType::Raw
+            && want != ds_abi::SlotType::Raw
+            && !(found == ds_abi::SlotType::Ref && want == ds_abi::SlotType::Fn)
+        {
+            return Err(Refused::SlotKind);
+        }
+    }
+    Ok(())
+}
+
 /// Walks the call sites: a plain call demands a compiled callee and its
 /// scratch region, the window sizing to the widest one the sites share,
 /// one call completing before the next; a tail call stages into this
@@ -944,6 +978,12 @@ fn call_sites(
                         }
                         sites.span_words = sites.span_words.max(args.len() + 1);
                         sites.span_kinds.push(kinds);
+                    } else {
+                        let row = ds_abi::native::NATIVES
+                            .iter()
+                            .find(|r| r.module == ds_abi::NativeModule::Builtin && r.index == index)
+                            .ok_or(Refused::Instruction)?;
+                        check_register_staging(f, row.params, args)?;
                     }
                 },
                 // a covered generic row re-enters its one body through the
@@ -1047,6 +1087,11 @@ fn call_sites(
                     if ds_abi::word1::platform_call::slot(index).is_none() {
                         return Err(Refused::Instruction);
                     }
+                    let row = ds_abi::native::NATIVES
+                        .iter()
+                        .find(|r| r.module == ds_abi::NativeModule::Platform && r.index == index)
+                        .ok_or(Refused::Instruction)?;
+                    check_register_staging(f, row.params, args)?;
                 },
             }
         }

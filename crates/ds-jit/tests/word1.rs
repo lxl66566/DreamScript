@@ -2891,6 +2891,211 @@ fn a_covered_native_call_compiles_and_an_uncovered_one_refuses() {
     );
 }
 
+/// The register call-out's staging face: the shim decodes its two
+/// pasted words by the row's own parameter list, so an under-staged
+/// site or a staged kind the row does not admit refuses by name — the
+/// corrupted module tier 1 traps both at its call boundary — while an
+/// over-staged site stays legal (tier 1 reads the row's own count) and
+/// the platform rows take the same face over their declared params.
+#[test]
+fn a_register_row_stages_its_named_arities_and_kinds_or_refuses() {
+    if !stencils() {
+        return;
+    }
+    let native = |name: &str, slots: Vec<SlotType>, overlay: usize, body: Vec<Uop>| {
+        let f = Function::new(
+            name,
+            FrameLayout::new(slots, 0, overlay).expect("fixture layout"),
+            vec![
+                Constant::FuncRef {
+                    key: FuncRefKey::Native("builtin".to_owned()),
+                    func: ds_abi::native::BUILTIN_STR_BYTE_LEN,
+                },
+                Constant::Str("abc".to_owned()),
+                Constant::I64(7),
+            ],
+            body,
+        )
+        .expect("fixture function");
+        Module::new(name, TargetClass::Bytecode, Hash128::ZERO).with_function(f)
+    };
+    // the under-staged site: tier 1's call boundary refuses the staged
+    // count under the row's own list
+    let lowered = lower(&native(
+        "w1regunder",
+        vec![SlotType::Ref, SlotType::Raw],
+        1,
+        vec![
+            Uop::Funcf { frame_slots: 2 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(1),
+            }, // 1
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 0,
+            }, // 2: the row names one word
+            Uop::Ret { src: 1 },           // 3
+        ],
+    ))
+    .expect("the under-staged body still lowers");
+    assert_eq!(
+        word1::compile(
+            lowered.function(0).expect("the function lowered"),
+            0,
+            TEST_MODULE_ID
+        )
+        .err(),
+        Some(word1::Refused::Instruction),
+        "an under-staged register site refuses"
+    );
+    // the kind-mismatched site: an i64 word where the row names Ref
+    let lowered = lower(&native(
+        "w1regkind",
+        vec![SlotType::Ref, SlotType::Raw],
+        1,
+        vec![
+            Uop::Funcf { frame_slots: 2 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(1),
+            }, // 1
+            Uop::Kimm {
+                dst: 1,
+                kidx: ConstIdx(2),
+            }, // 2: the staged word the row does not admit
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 3
+            Uop::Ret { src: 1 },           // 4
+        ],
+    ))
+    .expect("the kind-mismatched body still lowers");
+    assert_eq!(
+        word1::compile(
+            lowered.function(0).expect("the function lowered"),
+            0,
+            TEST_MODULE_ID
+        )
+        .err(),
+        Some(word1::Refused::SlotKind),
+        "a kind-mismatched register site refuses"
+    );
+    // the over-staged site stays legal: tier 1 reads the row's own
+    // count, the extra staged word rides the arg area
+    let lowered = lower(&native(
+        "w1regover",
+        vec![SlotType::Ref, SlotType::Raw, SlotType::Raw],
+        2,
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            Uop::KstrBorrow {
+                dst: 0,
+                kidx: ConstIdx(1),
+            }, // 1
+            Uop::Mov { dst: 1, src: 0 },   // 2: the row's word
+            Uop::Kimm {
+                dst: 2,
+                kidx: ConstIdx(2),
+            }, // 3: the arg area's extra word
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 4
+            Uop::Ret { src: 1 },           // 5
+        ],
+    ))
+    .expect("the over-staged body lowers");
+    let compiled = word1::compile(
+        lowered.function(0).expect("the function lowered"),
+        0,
+        TEST_MODULE_ID,
+    );
+    assert!(
+        compiled.is_ok(),
+        "an over-staged register site compiles: {:?}",
+        compiled.err()
+    );
+    // the platform rows take the same face over their declared params
+    let platform = |name: &str, body: Vec<Uop>| {
+        let f = Function::new(
+            name,
+            FrameLayout::new(vec![SlotType::Ref, SlotType::Raw], 0, 1).expect("fixture layout"),
+            vec![
+                Constant::FuncRef {
+                    key: FuncRefKey::Native("std".to_owned()),
+                    func: ds_abi::native::OP_PRINT,
+                },
+                Constant::I64(7),
+            ],
+            body,
+        )
+        .expect("fixture function");
+        Module::new(name, TargetClass::Bytecode, Hash128::ZERO).with_function(f)
+    };
+    let lowered = lower(&platform("w1platunder", vec![
+        Uop::Funcf { frame_slots: 2 }, // 0
+        Uop::Call {
+            callee: ConstIdx(0),
+            nargs: 0,
+        }, // 1: println names one Ref
+        Uop::Ret { src: 1 },           // 2
+    ]))
+    .expect("the under-staged platform body still lowers");
+    assert_eq!(
+        word1::compile(
+            lowered.function(0).expect("the function lowered"),
+            0,
+            TEST_MODULE_ID
+        )
+        .err(),
+        Some(word1::Refused::Instruction),
+        "an under-staged platform site refuses"
+    );
+    // the kind-mismatched site stages over Raw body slots, so the
+    // lowering's own slot-kind walk admits it and the writer's row check
+    // names it: the i64 word where println names Ref
+    let f = Function::new(
+        "w1platkind",
+        FrameLayout::new(vec![SlotType::Raw, SlotType::Raw], 0, 1).expect("fixture layout"),
+        vec![
+            Constant::FuncRef {
+                key: FuncRefKey::Native("std".to_owned()),
+                func: ds_abi::native::OP_PRINT,
+            },
+            Constant::I64(7),
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 2 }, // 0
+            Uop::Kimm {
+                dst: 1,
+                kidx: ConstIdx(1),
+            }, /* 1: the i64 word on the overlay head where println
+                                            * names Ref */
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 2
+            Uop::Ret { src: 1 }, // 3
+        ],
+    )
+    .expect("fixture function");
+    let lowered =
+        lower(&Module::new("w1platkind", TargetClass::Bytecode, Hash128::ZERO).with_function(f))
+            .expect("the kind-mismatched platform body still lowers");
+    assert_eq!(
+        word1::compile(
+            lowered.function(0).expect("the function lowered"),
+            0,
+            TEST_MODULE_ID
+        )
+        .err(),
+        Some(word1::Refused::SlotKind),
+        "a kind-mismatched platform site refuses"
+    );
+}
+
 /// The answer-kind gate: a function whose answer register is the `Raw`
 /// wildcard — a `TotalByInstance` row's runtime-kind answer returned
 /// directly — refuses by name, the seam spelling the boundary's raw

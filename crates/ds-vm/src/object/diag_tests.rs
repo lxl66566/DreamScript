@@ -96,7 +96,14 @@ fn a_native_body_freeing_its_staged_word_dies_at_the_funnel() {
     let fire = def("fire", &[SlotType::Ref, SlotType::Raw], 0, 1, &[
         Uop::Funcf { frame_slots: 2 }.into(),
         Uop::Kstr { dst: 0, kidx: k(0) }.into(),
-        Uop::Mov { dst: 1, src: 0 }.into(),
+        // a count-owning word: the intern row's pin would hold a KSTR
+        // claim's dec above zero, so the staged word is a fresh concat
+        Uop::StrCat {
+            dst: 1,
+            lhs: 0,
+            rhs: 0,
+        }
+        .into(),
         Uop::Call {
             callee: k(1),
             nargs: 1,

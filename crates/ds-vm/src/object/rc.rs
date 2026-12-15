@@ -520,11 +520,11 @@ impl Objects {
         spill: &mut Vec<Value>,
         collected: Option<&CollectedSet>,
     ) {
-        // the fires the arms queue: one stamp bump per dying object, the
-        // payload borrow inside the match holding `self`, so the bump
-        // lands after it
-        let mut queued = false;
         while let Some((id, header)) = dying.pop() {
+            // the fires this death's arms queue: one stamp bump per dying
+            // object that queued one, the payload borrow inside the match
+            // holding `self`, so the bump lands after it
+            let mut queued = false;
             #[cfg(feature = "diag")]
             self.diag_assert_unborrowed(id);
             // an interned entry pointing here must not outlive the object:

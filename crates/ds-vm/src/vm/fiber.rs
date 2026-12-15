@@ -257,6 +257,10 @@ impl Vm {
             // door
             let recycled = FiberId(u32::try_from(slot).expect("slot fits u32"));
             self.teardown_fiber(recycled, &[]);
+            // the pass's hooks re-pinned canonical copies on the recycled
+            // store: the old life's frames never run again, so the pins
+            // release with the door (idempotent beside the death doors')
+            self.pool[recycled.index()].objects.release_pins();
             self.reclaim_fiber_kstr_rows(recycled);
             // the new life starts with an empty error trace: the ring is
             // the recycled life's diagnostic, and the root's reset door
@@ -619,6 +623,10 @@ impl Vm {
         // never reports into a released slot
         self.cancel_wait(fiber);
         self.teardown_fiber(fiber, &[]);
+        // the second hook pass's own literals re-pinned canonical copies:
+        // the frames never run again, so the idempotent release drops them
+        // here (the drain_worker_exit_fires door's own discipline)
+        self.pool[fiber.index()].objects.release_pins();
         self.reclaim_fiber_kstr_rows(fiber);
         let slot = &mut self.pool[fiber.index()];
         slot.callinfo.clear();

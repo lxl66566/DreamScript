@@ -71,8 +71,17 @@ impl Vm {
                     return Ok(NativeResult::Word(held));
                 }
                 let hook = take_hook_stamp(&self.registry, &mut words, version, module)?;
-                let held = self.heaps().alloc_cell(&words, hook)?;
-                Ok(NativeResult::Word(held))
+                // the staging spent the claim, so a refused construction
+                // queues the minted fact count-free here: the frame's own
+                // drop site fires nothing (the arena insert's same defense)
+                let refused = hook.clone();
+                match self.heaps().alloc_cell(&words, hook) {
+                    Ok(held) => Ok(NativeResult::Word(held)),
+                    Err(trap) => {
+                        self.queue_refused_fire(refused.as_ref(), &words);
+                        Err(trap)
+                    },
+                }
             },
             CellNative::Set => {
                 let Value::Ref(target) = control_word(&self.stack, fp, caller, 0)? else {

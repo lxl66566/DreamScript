@@ -91,15 +91,29 @@ fn registry() -> ModuleRegistry {
     ]);
     let mut witness = witness;
     witness.pool = vec![Const::I64(0)];
-    let killer = def("killer", &[SlotType::Ref, SlotType::I64], 0, 0, &[
-        Uop::Funcf { frame_slots: 2 }.into(),
-        Uop::Kstr { dst: 0, kidx: k(0) }.into(),
-        RcOp::Dec { src: 0 }.into(),
-        Uop::Kimm { dst: 1, kidx: k(1) }.into(),
-        // the second dec names the freed slot
-        RcOp::Dec { src: 0 }.into(),
-        Uop::Ret { src: 1 }.into(),
-    ]);
+    let killer = def(
+        "killer",
+        &[SlotType::Ref, SlotType::Ref, SlotType::I64],
+        0,
+        0,
+        &[
+            Uop::Funcf { frame_slots: 3 }.into(),
+            Uop::Kstr { dst: 0, kidx: k(0) }.into(),
+            // a count-owning word: the intern row's pin would hold a KSTR
+            // claim's dec above zero, so the killer builds a fresh concat
+            Uop::StrCat {
+                dst: 1,
+                lhs: 0,
+                rhs: 0,
+            }
+            .into(),
+            RcOp::Dec { src: 1 }.into(),
+            Uop::Kimm { dst: 2, kidx: k(1) }.into(),
+            // the second dec names the freed slot
+            RcOp::Dec { src: 1 }.into(),
+            Uop::Ret { src: 2 }.into(),
+        ],
+    );
     let mut killer = killer;
     killer.pool = vec![Const::Str("doomed".into()), Const::I64(0)];
     let mut reg = ModuleRegistry::new();
@@ -277,7 +291,7 @@ fn a_dec_naming_a_freed_object_traps() {
     let mut vm = Vm::new(registry());
     assert_eq!(
         vm.run("rc", "killer", &[]),
-        Err(Trap::UnknownObject { obj: 0 }),
+        Err(Trap::UnknownObject { obj: 1 }),
         "the second dec names the freed slot"
     );
 }
